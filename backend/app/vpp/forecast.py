@@ -1,0 +1,112 @@
+"""次日 96 点电价预测。决策时点是目标日前一天上午：日前价可用到前一天，实时价只能用到前两天。"""
+from datetime import date, timedelta
+
+import numpy as np
+
+from .prices import SLOTS, complete
+
+MODELS = {'naive': '照抄最近一天', 'ridge': '线性回归', 'boost': '梯度提升树'}
+TARGETS = ('day_ahead', 'real_time')
+# 目标价格相对目标日最近能用到哪一天。
+LAG = {'day_ahead': 1, 'real_time': 2}
+MIN_TRAIN_DAYS = 7
+RIDGE_ALPHA = 10.0
+
+# 国务院办公厅公布的节假日与调休上班日（2026 年及 2027 年元旦）。
+HOLIDAYS = {'2026-01-01', '2026-01-02', '2026-01-03', *(f'2026-02-{d}' for d in range(15, 24)), '2026-04-04', '2026-04-05',
+            '2026-04-06', *(f'2026-05-0{d}' for d in range(1, 6)), '2026-06-19', '2026-06-20', '2026-06-21', '2026-09-25',
+            '2026-09-26', '2026-09-27', *(f'2026-10-0{d}' for d in range(1, 8)), '2027-01-01'}
+WORKDAYS = {'2026-01-04', '2026-02-14', '2026-02-28', '2026-05-09', '2026-09-20', '2026-10-10'}
+
+
+def shift(day, days):
+    return (date.fromisoformat(day) + timedelta(days=days)).isoformat()
+
+
+def rest_day(day):
+    if day in WORKDAYS:
+        return False
+    return day in HOLIDAYS or date.fromisoformat(day).weekday() >= 5
+
+
+def history(prices, target, kind, count):
+    """决策时点能看到的、最近 count 个完整日的曲线，新的在前。"""
+    last = shift(target, -LAG[kind])
+    days = sorted((d for d, v in prices.items() if d <= last and complete(v[kind])), reverse=True)[:count]
+    return [np.array(prices[d][kind], dtype=float) for d in days]
+
+
+def features(prices, weather, target):
+    """目标日 96 行特征；历史价格或气象不足时返回 None。"""
+    sky = weather.get(target)
+    recent = {kind: history(prices, target, kind, 7) for kind in TARGETS}
+    if sky is None or not all(recent.values()):
+        return None
+    angle = np.arange(SLOTS)/SLOTS*2*np.pi
+    flat = lambda value: np.full(SLOTS, value, dtype=float)
+    columns = [np.sin(angle), np.cos(angle), np.sin(2*angle), np.cos(2*angle), np.arange(SLOTS), flat(rest_day(target))]
+    for kind in TARGETS:
+        stack = np.array(recent[kind])
+        columns += [stack[0], stack.mean(axis=0), flat(stack[0].mean()), flat(stack[0].min()), flat(stack[0].max())]
+    wind = np.array(sky['wind'])
+    for name in ('temperature', 'radiation', 'cloud', 'wind'):
+        values = np.array(sky[name])
+        columns += [values, flat(values.mean())]
+    columns.append(wind**2)
+    return np.column_stack(columns)
+
+
+def ridge(x, y, x_new):
+    mean, scale = x.mean(axis=0), x.std(axis=0)
+    scale[scale == 0] = 1
+    z, z_new, center = (x-mean)/scale, (x_new-mean)/scale, y.mean()
+    # macOS 的 Accelerate 在矩阵乘法时会误报浮点告警，这里关掉告警、改为直接检查结果。
+    with np.errstate(all='ignore'):
+        weights = np.linalg.solve(z.T@z + RIDGE_ALPHA*np.eye(z.shape[1]), z.T@(y-center))
+        result = z_new@weights + center
+    if not np.isfinite(result).all():
+        raise ValueError('线性回归结果无效')
+    return result
+
+
+def boost(x, y, x_new):
+    from sklearn.ensemble import HistGradientBoostingRegressor
+    model = HistGradientBoostingRegressor(loss='absolute_error', learning_rate=0.05, max_iter=200, max_leaf_nodes=15,
+                                          min_samples_leaf=60, l2_regularization=1.0, early_stopping=False, random_state=0)
+    return model.fit(x, y).predict(x_new)
+
+
+def predict(prices, weather, target, model):
+    """返回 {day_ahead, real_time, train_days}；数据不够时返回 None。只使用决策时点已有的数据。"""
+    if model == 'naive':
+        result = {}
+        for kind in TARGETS:
+            last = history(prices, target, kind, 1)
+            if not last:
+                return None
+            result[kind] = [round(float(v), 2) for v in last[0]]
+        return {**result, 'train_days': 0}
+    x_new = features(prices, weather, target)
+    if x_new is None:
+        return None
+    result, counts = {}, []
+    for kind in TARGETS:
+        last = shift(target, -LAG[kind])
+        xs, ys = [], []
+        for day in sorted(prices):
+            if day > last or not complete(prices[day][kind]):
+                continue
+            x = features(prices, weather, day)
+            if x is not None:
+                xs.append(x)
+                ys.append(np.array(prices[day][kind], dtype=float))
+        if len(xs) < MIN_TRAIN_DAYS:
+            return None
+        fit = {'ridge': ridge, 'boost': boost}[model]
+        # 学习目标是相对“照抄最近一天”的偏差，样本少时更稳。
+        base_column = 6 if kind == 'day_ahead' else 11
+        x_all, y_all = np.vstack(xs), np.concatenate(ys)
+        delta = fit(x_all, y_all - x_all[:, base_column], x_new)
+        result[kind] = [round(float(v), 2) for v in x_new[:, base_column] + delta]
+        counts.append(len(xs))
+    return {**result, 'train_days': min(counts)}

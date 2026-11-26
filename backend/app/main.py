@@ -19,6 +19,7 @@ from .spatial_provider import SpatialDataError
 from .weather_service import WeatherDataError, get_weather_grid, get_weather_particles
 from .site_forecast import SiteCreate, _station, create_station, forecast as site_forecast, list_station_points, list_stations, power_outlook, satellite_radiation
 from .price.fetcher import price_loop
+from .vpp.service import vpp_loop
 from .satellite_catalog import categories as satellite_categories, constellation_members, get_satellite, list_satellites, satellite_orbit_loop, track as satellite_track
 
 
@@ -30,6 +31,7 @@ async def lifespan(app):
     orbit_task = asyncio.create_task(satellite_orbit_loop())
     basemap_task = asyncio.create_task(warm_world_imagery())
     price_task = asyncio.create_task(price_loop())
+    vpp_task = asyncio.create_task(vpp_loop())
     yield
     STOP.set()
     task.cancel()
@@ -37,6 +39,7 @@ async def lifespan(app):
     orbit_task.cancel()
     basemap_task.cancel()
     price_task.cancel()
+    vpp_task.cancel()
     with suppress(asyncio.CancelledError):
         await satellite_task
     with suppress(asyncio.CancelledError):
@@ -47,6 +50,8 @@ async def lifespan(app):
         await basemap_task
     with suppress(asyncio.CancelledError):
         await price_task
+    with suppress(asyncio.CancelledError):
+        await vpp_task
 
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
@@ -424,7 +429,9 @@ async def satellite_image(product: str, time: str):
     except (ValueError, FileNotFoundError) as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
 
-from .news.api import router as news_router
-app.include_router(news_router)
 from .price.api import router as price_router
 app.include_router(price_router)
+from .vpp.api import router as vpp_router
+from .vpp.auth import router as auth_router
+app.include_router(auth_router)
+app.include_router(vpp_router)

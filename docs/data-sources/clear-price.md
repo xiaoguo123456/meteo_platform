@@ -184,7 +184,7 @@ API 重启时，如果距上次拉取不到 30 分钟，就跳过这一轮。
 
 ### 存储
 
-数据存在 SQLite 数据库 `data/price/price.sqlite` 里，与资讯库分开：
+数据存在 SQLite 数据库 `data/price/price.sqlite` 里：
 
 | 表 | 主键 | 内容 |
 |---|---|---|

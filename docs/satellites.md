@@ -44,4 +44,4 @@ GET /api/satellites/{id}/track?hours=4&step_minutes=10&at=2026-10-15T08:30:00Z&o
 PYTHONPATH=backend python -m app.satellite_ai --limit 8
 ```
 
-沿用资讯模块的 `NEWS_LLM_URL`、`NEWS_LLM_KEY`、`NEWS_LLM_MODEL`，结果写入 `data/satellite_ai.json`。模型只根据名称、轨道目录和已核验来源写摘要，没有可靠来源时显示「公开资料不足」。点击卫星时只读缓存。
+读取环境变量（或 `backend/.env.news`）中的 `NEWS_LLM_URL`、`NEWS_LLM_KEY`、`NEWS_LLM_MODEL`，结果写入 `data/satellite_ai.json`。模型只根据名称、轨道目录和已核验来源写摘要，没有可靠来源时显示「公开资料不足」。点击卫星时只读缓存。

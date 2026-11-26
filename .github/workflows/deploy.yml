@@ -90,7 +90,7 @@ jobs:
           if [ -n "$OPEN_METEO_ORIGIN" ]; then printf 'OPEN_METEO_ORIGIN=%s\n' "$OPEN_METEO_ORIGIN" > deploy/.env; fi
           # 前端原先由 Docker Nginx 提供；先移除旧容器，释放 8091 给主机 Nginx。
           docker ps -aq --filter label=com.docker.compose.project=qingchuan --filter label=com.docker.compose.service=frontend | xargs -r docker rm -f
-          docker compose -f deploy/compose.yml up -d --build backend news-worker
+          docker compose -f deploy/compose.yml up -d --build --remove-orphans backend
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y nginx certbot
           install -d /var/www/qingchuan

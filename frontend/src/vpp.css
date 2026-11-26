@@ -1,0 +1,61 @@
+.vpp-page .vpp-primary,.vpp-actions button,.vpp-switch button,.vpp-switch select{font:inherit;font-size:12px;border:1px solid #d0e0e0;border-radius:7px;background:#fff;color:#36555c;padding:8px 14px;cursor:pointer}
+.vpp-page .vpp-primary{background:#1f5f62;border-color:#1f5f62;color:#fff;white-space:nowrap}
+.vpp-page button:disabled{opacity:.45;cursor:default}
+.vpp-page :is(button,input,select,a):focus-visible{outline:2px solid #7da6ab;outline-offset:2px}
+.vpp-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+.vpp-actions .vpp-danger{margin-left:auto;color:#a54f43;border-color:#e8c9bf}
+.vpp-form fieldset{border:0;border-top:1px solid #e1ecec;margin:14px 0 0;padding:10px 0 0}
+.vpp-form legend{font-size:11px;color:#7d9397;padding-right:8px}
+.vpp-fields{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.vpp-fields+.vpp-fields{margin-top:12px}
+.vpp-fields label{display:flex;flex-direction:column;gap:6px;font-size:12px;color:#36555c;min-width:0}
+.vpp-fields label.wide{grid-column:span 2}
+.vpp-fields small{color:#8ea2a6;margin-left:6px}
+.vpp-fields input,.vpp-fields select{font:inherit;font-size:13px;color:#21434b;border:1px solid #d0e0e0;border-radius:6px;background:#fff;padding:7px 9px;min-width:0}
+.vpp-error{font-size:12px;color:#a54f43;background:#fdf6f3;border:1px solid #e8c9bf;border-radius:7px;padding:9px 12px}
+.vpp-table button{font:inherit;border:0;background:none;padding:0;color:#1f5f62;cursor:pointer;text-align:left;text-decoration:underline;text-underline-offset:3px;text-decoration-color:#b5d0d1}
+.vpp-table tr.selected td{background:#e9f4f3}
+.vpp-table td{white-space:nowrap}
+.vpp-table td.negative,.price-stats.vpp-stats dd.negative{color:#a54f43}
+.vpp-table td.best{color:#1f5f62;font-weight:500}
+.vpp-ledger{max-height:380px;overflow:auto}
+.vpp-ledger th{position:sticky;top:0;background:#fafdfc}
+.vpp-link{font:inherit;font-size:12px;border:0;background:none;color:#27787b;cursor:pointer}
+.vpp-stats dd.text{font:600 14px/1.9 inherit}
+.vpp-kind{display:inline-block;font:400 10px/1 system-ui,sans-serif;padding:3px 6px;border-radius:3px;vertical-align:middle;background:#eef2f2;color:#6d858a}
+.vpp-kind-live{background:#1f5f62;color:#fff}
+.vpp-switch{display:flex;gap:4px;align-items:center}
+.vpp-switch button,.vpp-switch select{padding:5px 10px}
+.vpp-switch button.active{background:#e3f1ef;color:#1f5f62;border-color:#a9cdca}
+.vpp-page .price-legend{flex-wrap:wrap}
+.price-legend i.vpp-dashed{height:0;border-top:2px dashed #27787b;border-radius:0}
+.vpp-predicted{stroke-dasharray:5 4}
+.vpp-chart{display:grid;grid-template-columns:44px minmax(0,1fr);grid-template-rows:230px 90px 70px 22px;row-gap:14px}
+.vpp-chart .price-chart-x{margin-top:-10px}
+.vpp-axis-label{font-size:10px;color:#8ea2a6;align-self:center;text-align:right;padding-right:8px}
+.vpp-cumulative{display:grid;grid-template-columns:52px minmax(0,1fr);grid-template-rows:150px 22px;margin-top:4px}
+.vpp-cumulative .price-chart-plot{cursor:default}
+.vpp-range{grid-column:2;display:flex;justify-content:space-between;padding-top:7px;font:500 10px 'DM Mono',monospace;color:#8ea2a6}
+.price-stats.vpp-stats{margin-bottom:18px}
+.vpp-page .price-source{line-height:1.8}
+.vpp-page .price-source a{color:inherit}
+@media(max-width:680px){
+  .vpp-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .vpp-chart{grid-template-columns:36px minmax(0,1fr);grid-template-rows:180px 76px 60px 22px}
+  .vpp-page .price-section-head{flex-wrap:wrap;gap:8px}
+}
+.vpp-table th{white-space:nowrap}
+.price-line.vpp-chosen{stroke-width:2.4}
+.vpp-models{margin-top:18px}
+.vpp-confirm{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:12px;font-size:12px;color:#36555c}
+.vpp-confirm input{font:inherit;border:1px solid #d0e0e0;border-radius:6px;padding:5px 9px}
+.vpp-page .price-legend em{white-space:nowrap}
+.vpp-account{display:flex;align-items:center;gap:10px;font-size:12px;color:#5f7d82}
+.vpp-account span{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vpp-account button:not(.vpp-primary){font:inherit;font-size:12px;border:0;background:none;color:#27787b;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+.vpp-auth{max-width:420px}
+.vpp-auth .vpp-switch{margin-bottom:16px}
+.vpp-auth .vpp-fields{grid-template-columns:1fr}
+.vpp-auth .vpp-fields label.wide{grid-column:auto}
+.vpp-auth .vpp-error{margin:12px 0 0}
+@media(max-width:680px){.vpp-account{flex-wrap:wrap}}

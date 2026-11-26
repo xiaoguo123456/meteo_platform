@@ -16,9 +16,10 @@ services:
       WEATHER_S3_BLOCK_SIZE: "262144"
       WEATHER_POLL_SECONDS: "300"
       METEO_DATA_DIR: /data
-      NEWS_DATA_DIR: /data/news
       PRICE_DATA_DIR: /data/price
+      VPP_DATA_DIR: /data/vpp
       OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -32,24 +33,6 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
-    logging:
-      driver: json-file
-      options: {max-size: "10m", max-file: "3"}
-  news-worker:
-    build: ../backend
-    restart: unless-stopped
-    command: ["python", "-m", "app.news.worker"]
-    env_file:
-      - ../backend/.env.news
-    environment:
-      NEWS_DATA_DIR: /data/news
-      NEWS_SOURCE_BATCH: "12"
-      OPENBLAS_NUM_THREADS: "1"
-    volumes:
-      - ../data:/data
-    mem_limit: 512m
-    cpus: "0.40"
-    pids_limit: 64
     logging:
       driver: json-file
       options: {max-size: "10m", max-file: "3"}
