@@ -253,7 +253,7 @@ def settle(row, days, today):
     expected = meta.get('expected', 0.0) if strategy == 'bid' else optimize.value(planned, charge, discharge, params)['profit']
     item = {'date': row['target_date'], 'strategy': strategy, 'kind': row['kind'], 'created_at': row['created_at'], 'model': row['model'],
             'charge_mwh': sum(charge), 'discharge_mwh': sum(discharge), 'expected': expected,
-            'revenue': None, 'degradation': None, 'profit': None, 'optimal': None, 'preliminary': False,
+            'revenue': None, 'degradation': None, 'other': None, 'profit': None, 'optimal': None, 'preliminary': False,
             'market': row['market'], 'bid': meta or None}
     basis = row['market']
     day = days.get(row['target_date'])
@@ -285,24 +285,52 @@ def ledger(plant_id, days=None, today=None, strategy='fixed'):
     return [settle(r, days, today) for r in rows]
 
 
+TARGET_YEARS = 10
+
+
+def economics(daily_market, params, years=TARGET_YEARS):
+    """盈亏平衡：daily_market 是日均市场收益（现货收益 + 放电补贴 − 充电附加费，不含容量电价和其他固定收入）。
+
+    容量电价、其他收入的单位是元/kW·年。返回年收益、运维费，以及
+    年净现金流转正所需的容量电价、target 年回本所需的容量电价，和 target 年回本的投资单价上限。"""
+    kw = params['power_mw']*1000
+    kwh = params['capacity_mwh']*1000
+    capex = params['capex_per_kwh']*kwh
+    om_rate = params['om_rate']
+    ancillary_day = params.get('ancillary_income', 0.0)*kw/365
+    market_year = (daily_market + ancillary_day)*365
+    om_year = capex*om_rate
+    capacity_year = params.get('capacity_price', 0.0)*kw
+    return {'target_years': years, 'daily_market': daily_market, 'ancillary_day': ancillary_day, 'market_year': market_year,
+            'om_year': om_year, 'capacity_year': capacity_year,
+            'breakeven_capacity': max(0.0, (om_year - market_year)/kw),
+            'capacity_for_target': max(0.0, (capex/years + om_year - market_year)/kw),
+            'capex_for_target': max(0.0, years*(market_year + capacity_year)/(1 + years*om_rate)/kwh)}
+
+
 def summarize(items, params):
-    """已结算日期的合计。运维费按天分摊；回本年限用 收益-运维（损耗是非现金成本，不重复扣投资）。"""
+    """已结算日期的合计。运维费按天分摊；容量电价和其他收入（元/kW·年）按天计入。
+    回本年限用 现金收益 − 运维（损耗是非现金成本，不重复扣投资）。"""
     done = [i for i in items if i['status'] == 'settled']
     capex = params['capex_per_kwh']*params['capacity_mwh']*1000
     om_day = capex*params['om_rate']/365
+    fixed_day = (params.get('capacity_price', 0.0) + params.get('ancillary_income', 0.0))*params['power_mw']*1000/365
     n = len(done)
     revenue = sum(i['revenue'] for i in done)
+    other = sum(i['other'] or 0.0 for i in done)
     degradation = sum(i['degradation'] for i in done)
     comparable = [i for i in done if i['optimal'] is not None]
     optimal = sum(i['optimal'] for i in comparable)
-    result = {'days': n, 'live_days': sum(i['kind'] == 'live' for i in done), 'revenue': revenue, 'degradation': degradation,
-              'om': om_day*n, 'net': revenue - degradation - om_day*n, 'optimal': optimal,
+    result = {'days': n, 'live_days': sum(i['kind'] == 'live' for i in done), 'revenue': revenue, 'other': other,
+              'fixed_income': fixed_day*n, 'degradation': degradation,
+              'om': om_day*n, 'net': revenue + other + fixed_day*n - degradation - om_day*n, 'optimal': optimal,
               'capture': sum(i['profit'] for i in comparable)/optimal if optimal > 0 else None,
-              'loss_days': sum(i['profit'] < 0 for i in done), 'capex': capex, 'annual_cash': None, 'payback_years': None}
+              'loss_days': sum(i['profit'] < 0 for i in done), 'capex': capex, 'annual_cash': None, 'payback_years': None, 'econ': None}
     if n:
-        result['annual_cash'] = (revenue/n - om_day)*365
+        result['annual_cash'] = ((revenue + other)/n + fixed_day - om_day)*365
         if result['annual_cash'] > 0:
             result['payback_years'] = capex/result['annual_cash']
+        result['econ'] = economics((revenue + other)/n, params)
     return result
 
 

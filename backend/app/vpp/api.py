@@ -36,6 +36,11 @@ class PlantParams(BaseModel):
     degradation_cost: float = Field(ge=0, le=2000)
     capex_per_kwh: float = Field(ge=0, le=10000)
     om_rate: float = Field(ge=0, le=0.2)
+    # 收入与费用，默认都是 0，数值由用户核实后填写。容量电价、其他收入：元/kW·年；放电补贴、充电附加费：元/MWh。
+    capacity_price: float = Field(0, ge=0, le=1000)
+    ancillary_income: float = Field(0, ge=0, le=1000)
+    discharge_subsidy: float = Field(0, ge=0, le=2000)
+    charge_fee: float = Field(0, ge=0, le=1000)
 
     @model_validator(mode='after')
     def check(self):

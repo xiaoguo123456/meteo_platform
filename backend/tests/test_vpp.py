@@ -458,6 +458,8 @@ class FlowTests(unittest.TestCase):
         with patch.object(service, 'beijing_now', lambda: at('2026-11-15T12:00:00')):
             data = client.get('/api/vpp/overview').json()
             self.assertEqual(set(data['plants'][0]['strategies']), {'fixed', 'bid'})
+            econ = data['plants'][0]['strategies']['fixed']['summary']['econ']
+            self.assertEqual(set(econ), {'target_years', 'daily_market', 'ancillary_day', 'market_year', 'om_year', 'capacity_year', 'breakeven_capacity', 'capacity_for_target', 'capex_for_target'})
             self.assertEqual(data['ensemble']['days'], 0)
             shown = client.get(f'/api/vpp/plants/{plant}/day', params={'date': days[10], 'strategy': 'bid'}).json()
             self.assertTrue(shown['cleared'])
@@ -465,6 +467,51 @@ class FlowTests(unittest.TestCase):
             self.assertEqual(client.get(f'/api/vpp/plants/{plant}/day', params={'date': days[10]}).json()['strategy'], 'fixed')
             self.assertEqual(client.get(f'/api/vpp/plants/{plant}', params={'strategy': 'bid'}).status_code, 200)
             self.assertEqual(client.get(f'/api/vpp/plants/{plant}', params={'strategy': 'x'}).status_code, 422)
+
+    def test_subsidy_and_fee_change_dispatch_but_not_market_clearing(self):
+        flat = [400.0]*96
+        self.assertEqual(sum(optimize.solve(flat, PARAMS)[0]), 0)                       # 平价日、有损耗：不动
+        subsidised = {**PARAMS, 'discharge_subsidy': 100.0}
+        charge, discharge = optimize.solve(flat, subsidised)
+        self.assertGreater(sum(discharge), 0)                                           # 放电补贴让平价日也值得循环
+        result = optimize.value(flat, charge, discharge, subsidised)
+        self.assertAlmostEqual(result['other'], 100.0*sum(discharge), 6)
+        self.assertAlmostEqual(result['profit'], result['revenue'] - result['degradation'] + result['other'], 6)
+        pricey = {**PARAMS, 'charge_fee': 1000.0}
+        self.assertEqual(sum(optimize.solve(STEP, pricey)[0]), 0)                       # 充电附加费吃掉价差：不充
+        self.assertGreater(sum(optimize.clear(STEP, pricey)[0]), 0)                     # 市场出清并不知道你的附加费
+        fee_only = optimize.value(STEP, *optimize.clear(STEP, pricey), pricey)
+        self.assertLess(fee_only['other'], 0)
+
+    def test_economics_and_breakeven(self):
+        params = {**PARAMS, 'capacity_price': 200.0, 'ancillary_income': 50.0}
+        items = [{'status': 'settled', 'kind': 'replay', 'revenue': 150.0, 'other': 10.0, 'degradation': 20.0, 'profit': 140.0, 'optimal': 200.0}]*2
+        summary = service.summarize(items, params)
+        om_day, fixed_day = 2e6*0.02/365, 250*1000/365
+        self.assertAlmostEqual(summary['fixed_income'], fixed_day*2, 6)
+        self.assertAlmostEqual(summary['net'], 300 + 20 + fixed_day*2 - 40 - om_day*2, 6)
+        self.assertAlmostEqual(summary['annual_cash'], (160 + fixed_day - om_day)*365, 4)
+        self.assertAlmostEqual(summary['payback_years'], 2e6/summary['annual_cash'], 6)
+        econ = summary['econ']
+        self.assertAlmostEqual(econ['daily_market'], 160.0)
+        self.assertAlmostEqual(econ['market_year'], 160*365 + 50000, 4)
+        self.assertEqual(econ['breakeven_capacity'], 0.0)                               # 已经靠现货和其他收入覆盖运维
+        self.assertAlmostEqual(econ['capacity_for_target'], (2e6/10 + 40000 - 108400)/1000, 6)
+        self.assertAlmostEqual(econ['capex_for_target'], 10*(108400 + 200000)/(1 + 10*0.02)/2000, 6)
+        empty = service.summarize([], params)
+        self.assertEqual((empty['days'], empty['econ'], empty['payback_years']), (0, None, None))
+        # 现货太差时需要容量电价才能覆盖运维：年运维 4 万，现货年收益 1.46 万 → 至少约 25.5 元/kW·年
+        weak = service.economics(40.0, PARAMS)
+        self.assertAlmostEqual(weak['breakeven_capacity'], (40000 - 40*365)/1000, 6)
+
+    def test_new_income_fields_validate_and_default_to_zero(self):
+        plain = api.PlantParams(**PARAMS)
+        self.assertEqual((plain.capacity_price, plain.ancillary_income, plain.discharge_subsidy, plain.charge_fee), (0, 0, 0, 0))
+        rich = api.PlantParams(**{**PARAMS, 'capacity_price': 280, 'discharge_subsidy': 300, 'charge_fee': 120})
+        self.assertEqual(rich.model_dump()['capacity_price'], 280)
+        for bad in ({'capacity_price': -1}, {'capacity_price': 5000}, {'discharge_subsidy': 99999}):
+            with self.assertRaises(ValueError):
+                api.PlantParams(**{**PARAMS, **bad})
 
     def test_plant_validation(self):
         with self.assertRaises(ValueError):

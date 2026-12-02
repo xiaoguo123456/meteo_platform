@@ -67,3 +67,10 @@
 .vpp-sub{display:block;font-size:10px;color:#8ea2a6;margin-top:2px}
 .vpp-threshold{fill:none;stroke:#b5654f;stroke-width:1;stroke-dasharray:6 4}
 .vpp-switch .vpp-link{margin-left:8px}
+.vpp-breakeven{margin:0 0 16px;padding-left:18px;font-size:13px;line-height:1.9;color:#36555c}
+.vpp-breakeven b{font:500 14px 'DM Mono',monospace;color:#1f5f62}
+.vpp-grid caption{caption-side:top;text-align:left;font-size:11px;color:#7d9397;padding:0 0 8px}
+.vpp-grid th:first-child{text-align:left}
+.vpp-grid tbody th{text-align:left;font:500 12px 'DM Mono',monospace;color:#36555c;border-bottom:1px solid #edf3f3;padding:8px 10px}
+.vpp-grid td.good{background:#dcefe9;color:#1f5f62;font-weight:500}
+.vpp-grid td.ok{background:#f1f6f4}

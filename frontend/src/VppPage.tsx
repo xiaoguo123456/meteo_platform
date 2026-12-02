@@ -5,8 +5,9 @@ import './vpp.css';
 import {fetchJson,RequestError} from './net';
 
 type ModelId='naive'|'ridge'|'boost';
-type Params={name:string;power_mw:number;capacity_mwh:number;charge_efficiency:number;discharge_efficiency:number;soc_min:number;soc_max:number;max_cycles:number;degradation_cost:number;capex_per_kwh:number;om_rate:number};
-type Summary={days:number;live_days:number;revenue:number;degradation:number;om:number;net:number;optimal:number;capture:number|null;loss_days:number;capex:number;annual_cash:number|null;payback_years:number|null};
+type Params={name:string;power_mw:number;capacity_mwh:number;charge_efficiency:number;discharge_efficiency:number;soc_min:number;soc_max:number;max_cycles:number;degradation_cost:number;capex_per_kwh:number;om_rate:number;capacity_price:number;ancillary_income:number;discharge_subsidy:number;charge_fee:number};
+type Econ={target_years:number;daily_market:number;ancillary_day:number;market_year:number;om_year:number;capacity_year:number;breakeven_capacity:number;capacity_for_target:number;capex_for_target:number};
+type Summary={days:number;live_days:number;revenue:number;degradation:number;om:number;net:number;optimal:number;capture:number|null;loss_days:number;capex:number;annual_cash:number|null;payback_years:number|null;other:number;fixed_income:number;econ:Econ|null};
 type Strategy='fixed'|'bid';
 type Bid={pc:number|null;pd:number|null;expected:number;scenarios:number;source:'ensemble'|'history'|'point';idle:boolean};
 type Plant={id:number;params:Params;strategies:Record<Strategy,{summary:Summary;compare:Summary;live:Summary}>};
@@ -24,7 +25,7 @@ const STRATEGIES:Strategy[]=['fixed','bid'];
 const STRATEGY_NAMES:Record<Strategy,string>={fixed:'固定计划',bid:'阈值报价'};
 const SOURCE_TEXT={ensemble:'IFS 集合预报 + 历史误差',history:'历史预测误差',point:'仅点预测，历史不足'};
 const bidText=(b:Bid)=>b.idle?'预计价差不够，选择不参与':b.pc==null||b.pd==null?'不设阈值，任何价格都接受，由市场挑最划算的时段':`价格 ≤ ${Math.round(b.pc)} 愿意充，≥ ${Math.round(b.pd)} 愿意放（元/MWh）`;
-const DEFAULTS:Params={name:'',power_mw:1,capacity_mwh:2,charge_efficiency:.92,discharge_efficiency:.92,soc_min:.05,soc_max:.95,max_cycles:1,degradation_cost:50,capex_per_kwh:1000,om_rate:.02};
+const DEFAULTS:Params={name:'',power_mw:1,capacity_mwh:2,charge_efficiency:.92,discharge_efficiency:.92,soc_min:.05,soc_max:.95,max_cycles:1,degradation_cost:50,capex_per_kwh:1000,om_rate:.02,capacity_price:0,ancillary_income:0,discharge_subsidy:0,charge_fee:0};
 // scale：页面按百分数填写，接口按小数保存。
 const FIELDS:{key:Exclude<keyof Params,'name'>;label:string;unit:string;scale?:number;min:number;max:number;group:string}[]=[
   {key:'power_mw',label:'充放电功率',unit:'MW',min:.01,max:1000,group:'储能'},
@@ -34,6 +35,10 @@ const FIELDS:{key:Exclude<keyof Params,'name'>;label:string;unit:string;scale?:n
   {key:'soc_min',label:'电量下限',unit:'%',scale:100,min:0,max:95,group:'运行限制'},
   {key:'soc_max',label:'电量上限',unit:'%',scale:100,min:5,max:100,group:'运行限制'},
   {key:'max_cycles',label:'每天最多循环',unit:'次',min:.1,max:4,group:'运行限制'},
+  {key:'capacity_price',label:'容量电价',unit:'元/kW·年',min:0,max:1000,group:'收入与费用'},
+  {key:'ancillary_income',label:'调频等其他收入',unit:'元/kW·年',min:0,max:1000,group:'收入与费用'},
+  {key:'discharge_subsidy',label:'放电补贴',unit:'元/kWh 放电',scale:.001,min:0,max:2,group:'收入与费用'},
+  {key:'charge_fee',label:'充电附加费',unit:'元/kWh 充电',scale:.001,min:0,max:1,group:'收入与费用'},
   {key:'degradation_cost',label:'电池损耗成本',unit:'元/MWh 放电',min:0,max:2000,group:'成本'},
   {key:'capex_per_kwh',label:'投资单价',unit:'元/kWh',min:0,max:10000,group:'成本'},
   {key:'om_rate',label:'年运维费',unit:'% 投资额',scale:100,min:0,max:20,group:'成本'},
@@ -57,7 +62,7 @@ async function send(method:string,url:string,body?:unknown){
 function PlantForm({plant,onDone,onCancel}:{plant:Plant|null;onDone:(id:number|null)=>void;onCancel:()=>void}){
   const initial=plant?.params??DEFAULTS;
   const [name,setName]=useState(initial.name);
-  const [values,setValues]=useState<Record<string,string>>(()=>Object.fromEntries(FIELDS.map(f=>[f.key,String(+(initial[f.key]*(f.scale??1)).toFixed(4))])));
+  const [values,setValues]=useState<Record<string,string>>(()=>Object.fromEntries(FIELDS.map(f=>[f.key,String(+((initial[f.key]??0)*(f.scale??1)).toFixed(4))])));
   const [error,setError]=useState(''),[busy,setBusy]=useState(false),[confirming,setConfirming]=useState(false);
   const run=async(action:()=>Promise<number|null>)=>{setBusy(true);setError('');
     try{const id=await action();onDone(id);}catch(e){setError((e as Error).message);setBusy(false);}};
@@ -69,10 +74,10 @@ function PlantForm({plant,onDone,onCancel}:{plant:Plant|null;onDone:(id:number|n
     <div className="vpp-fields">
       <label className="wide">名称<input required maxLength={30} value={name} onChange={e=>setName(e.target.value)} placeholder="例如：苏州 1MW 储能"/></label>
     </div>
-    {['储能','运行限制','成本'].map(group=><fieldset key={group}><legend>{group}</legend><div className="vpp-fields">
+    {['储能','运行限制','收入与费用','成本'].map(group=><fieldset key={group}><legend>{group}</legend><div className="vpp-fields">
       {FIELDS.filter(f=>f.group===group).map(f=><label key={f.key}><span>{f.label}<small>{f.unit}</small></span><input required type="number" step="any" min={f.min} max={f.max} value={values[f.key]} onChange={e=>setValues({...values,[f.key]:e.target.value})}/></label>)}
     </div></fieldset>)}
-    <p className="price-note">投资单价、运维费和损耗成本的默认值只是假设，请按你掌握的报价修改。</p>
+    <p className="price-note">投资单价、运维费和损耗成本的默认值只是假设，收入与费用默认都是 0。江苏现行的容量电价、补贴等标准我没有找到官方文件，请核实后自己填写；充电附加费指充电时的线损费、系统运行费等。</p>
     {error&&<p className="vpp-error" role="alert">{error}</p>}
     <div className="vpp-actions">
       <button type="submit" className="vpp-primary" disabled={busy}>{plant?'保存':'创建'}</button>
@@ -136,6 +141,40 @@ function DayChart({day}:{day:DayDetail}){
     </div>
     {!day.charge.some(v=>v>0)&&<p className="price-note">这一天预测价差覆盖不了效率和损耗成本，计划是不充不放。</p>}
   </>;
+}
+
+const CAPEX_GRID=[400,600,800,1000,1200],CAP_GRID=[0,100,200,300,400];
+const yuan=(v:number)=>v.toLocaleString('zh-CN',{maximumFractionDigits:0});
+
+// 盈亏测算：用已结算日子的日均市场收益外推全年，看什么条件下能回本。
+function Economics({plant,summary,strategy}:{plant:Plant;summary:Summary;strategy:Strategy}){
+  const e=summary.econ,p=plant.params;
+  if(!e||!summary.days)return null;
+  const kw=p.power_mw*1000,kwh=p.capacity_mwh*1000;
+  const payback=(capex:number,cap:number)=>{const annual=e.market_year+cap*kw-capex*kwh*p.om_rate;return annual>0?capex*kwh/annual:Infinity;};
+  const cell=(v:number)=>v>50?'—':`${v.toFixed(1)} 年`;
+  const tier=(v:number)=>v<=e.target_years?'good':v<=2*e.target_years?'ok':'';
+  const nowAnnual=summary.annual_cash;
+  return <section className="price-card">
+    <div className="price-section-head"><h2>盈亏测算 · {STRATEGY_NAMES[strategy]}</h2><span>基于已结算 {summary.days} 天，按 365 天外推，单位元</span></div>
+    <dl className="price-stats vpp-stats">
+      <div><dt title="现货收益 + 放电补贴 − 充电附加费">日均市场收益</dt><dd>{yuan(e.daily_market)}</dd></div>
+      <div><dt>年固定收入</dt><dd>{money(e.capacity_year+e.ancillary_day*365)}<small>容量电价等</small></dd></div>
+      <div><dt>年运维费</dt><dd>{money(e.om_year)}</dd></div>
+      <div><dt title="不扣电池损耗（损耗相当于投资的折旧，不重复计入）">年净现金流</dt><dd className={(nowAnnual??0)<0?'negative':''}>{money(nowAnnual)}</dd></div>
+      <div><dt>回本年限</dt><dd>{payback(p.capex_per_kwh,p.capacity_price)>50?'无法回本':`${payback(p.capex_per_kwh,p.capacity_price).toFixed(1)} 年`}</dd></div>
+    </dl>
+    <ul className="vpp-breakeven">
+      <li>年净现金流转正，容量电价至少 <b>{yuan(e.breakeven_capacity)}</b> 元/kW·年{e.breakeven_capacity===0&&'（现货和其他收入已能覆盖运维）'}。</li>
+      <li>{e.target_years} 年回本，容量电价至少 <b>{yuan(e.capacity_for_target)}</b> 元/kW·年；或在当前容量电价 {p.capacity_price} 下，投资单价不超过 <b>{yuan(e.capex_for_target)}</b> 元/kWh。</li>
+    </ul>
+    <div className="price-table-wrap vpp-grid"><table className="price-table">
+      <caption>回本年限：投资单价（元/kWh）× 容量电价（元/kW·年）</caption>
+      <thead><tr><th>投资单价＼容量电价</th>{CAP_GRID.map(c=><th key={c}>{c}</th>)}</tr></thead>
+      <tbody>{CAPEX_GRID.map(x=><tr key={x}><th>{x}</th>{CAP_GRID.map(c=>{const v=payback(x,c);return <td key={c} className={tier(v)}>{cell(v)}</td>;})}</tr>)}</tbody>
+    </table></div>
+    <p className="price-note">绿色表示 {e.target_years} 年内回本，浅色表示 {2*e.target_years} 年内。表里已含你填的放电补贴、充电附加费和其他收入，容量电价按列变化。国家发改价格〔2026〕114 号：容量电价 = 煤电容量电价标准 × 折算比例（满功率放电时长 ÷ 全年最长净负荷高峰时长，不超过 1）；江苏的标准没有核实，请自行填入。样本天数少，且是价差偏小的冬季，外推全年可能偏低。</p>
+  </section>;
 }
 
 // 累计账：实际利润与事后最优利润，只含已结算且当天价格完整的日期。
@@ -341,9 +380,9 @@ function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
 
       {data.plants.length?<section className="price-card">
         <div className="price-section-head"><h2>电厂与策略对比</h2><span>只统计都已结算的 {Math.max(...data.plants.flatMap(p=>STRATEGIES.map(st=>p.strategies[st].compare.days)))} 天，单位元</span></div>
-        <p className="vpp-lead">固定计划：前一天用预测价排好时段，严格执行。阈值报价：申报“价格低于多少愿意充、高于多少愿意放”，由市场按实际日前价出清；阈值在集合预报和历史误差生成的价格情景里，选平均收益最高的一组。</p>
+        <p className="vpp-lead">固定计划：前一天用预测价排好时段，严格执行。阈值报价：申报“价格低于多少愿意充、高于多少愿意放”，由市场按实际日前价出清；阈值在集合预报和历史误差生成的价格情景里，选平均收益最高的一组。净收益 = 现货收益 + 放电补贴 − 充电附加费 + 容量电价等固定收入 − 损耗 − 运维。</p>
         <div className="price-table-wrap"><table className="price-table vpp-table">
-          <thead><tr><th>名称</th><th>策略</th><th>规模</th><th>现货收益</th><th>扣损耗和运维</th><th>达到理论上限</th><th>亏损天数</th><th>估算回本</th></tr></thead>
+          <thead><tr><th>名称</th><th>策略</th><th>规模</th><th>现货收益</th><th title="现货收益 + 放电补贴 − 充电附加费 + 容量电价等固定收入 − 损耗 − 运维">净收益</th><th>达到理论上限</th><th>亏损天数</th><th>估算回本</th></tr></thead>
           <tbody>{data.plants.flatMap(p=>STRATEGIES.map(st=>{const v=p.strategies[st].compare,on=p.id===plant?.id&&st===strategy;return <tr key={`${p.id}-${st}`} className={on?'selected':''}>
             <td><button onClick={()=>{setSelected(p.id);setStrategy(st);}} aria-pressed={on}>{p.params.name}</button></td><td>{STRATEGY_NAMES[st]}</td>
             <td>{p.params.power_mw}MW / {p.params.capacity_mwh}MWh</td>
@@ -358,7 +397,7 @@ function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
             <button className="vpp-link" onClick={()=>setEditing('edit')}>修改参数</button></div></div>
         <dl className="price-stats vpp-stats">
           <div><dt>已结算</dt><dd>{cur!.summary.days}<small>天，实盘 {cur!.live.days} 天</small></dd></div>
-          <div><dt>扣损耗和运维</dt><dd className={cur!.summary.net<0?'negative':''}>{money(cur!.summary.days?cur!.summary.net:null)}<small>元</small></dd></div>
+          <div><dt title="现货收益 + 放电补贴 − 充电附加费 + 容量电价等固定收入 − 损耗 − 运维">净收益</dt><dd className={cur!.summary.net<0?'negative':''}>{money(cur!.summary.days?cur!.summary.net:null)}<small>元</small></dd></div>
           <div><dt>实盘部分</dt><dd className={cur!.live.net<0?'negative':''}>{money(cur!.live.days?cur!.live.net:null)}<small>元</small></dd></div>
           <div><dt>投资额（按假设单价）</dt><dd>{money(cur!.summary.capex)}<small>元</small></dd></div>
           <div><dt>估算回本</dt><dd>{payback(cur!.summary)}</dd></div>
@@ -366,6 +405,8 @@ function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
         <Cumulative items={items}/>
         {!items.length&&<div className="price-chart-empty">正在回放历史数据，通常一两分钟内出结果。</div>}
       </section>}
+
+      {plant&&cur&&<Economics plant={plant} summary={cur.summary} strategy={strategy}/>}
 
       {plant&&item&&<section className="price-card">
         <div className="price-section-head"><h2>{shortDate(item.date)}的计划 <Kind kind={item.kind}/></h2>
