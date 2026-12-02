@@ -7,15 +7,23 @@ import {fetchJson,RequestError} from './net';
 type ModelId='naive'|'ridge'|'boost';
 type Params={name:string;power_mw:number;capacity_mwh:number;charge_efficiency:number;discharge_efficiency:number;soc_min:number;soc_max:number;max_cycles:number;degradation_cost:number;capex_per_kwh:number;om_rate:number};
 type Summary={days:number;live_days:number;revenue:number;degradation:number;om:number;net:number;optimal:number;capture:number|null;loss_days:number;capex:number;annual_cash:number|null;payback_years:number|null};
-type Plant={id:number;params:Params;summary:Summary;compare:Summary;live:Summary};
+type Strategy='fixed'|'bid';
+type Bid={pc:number|null;pd:number|null;expected:number;scenarios:number;source:'ensemble'|'history'|'point';idle:boolean};
+type Plant={id:number;params:Params;strategies:Record<Strategy,{summary:Summary;compare:Summary;live:Summary}>};
 type Accuracy={days:number;mae:Record<ModelId,number|null>};
-type Overview={active_model:ModelId;plants:Plant[];models:{id:ModelId;name:string}[];accuracy:{day_ahead:Accuracy;real_time:Accuracy};data:{first:string|null;last:string|null;days:number;missing:string[];incomplete:string[]};status:{last_run_at:string|null;error:string};email:string};
-type Item={model:ModelId;date:string;kind:'live'|'replay';status:'planned'|'settled'|'missing';preliminary:boolean;charge_mwh:number;discharge_mwh:number;expected:number;profit:number|null;optimal:number|null};
+type Overview={active_model:ModelId;plants:Plant[];models:{id:ModelId;name:string}[];accuracy:{day_ahead:Accuracy;real_time:Accuracy};rolling_accuracy:RollingAccuracy;ensemble:{days:number;first:string|null;last:string|null};data:{first:string|null;last:string|null;days:number;missing:string[];incomplete:string[]};status:{last_run_at:string|null;error:string};email:string};
+type RollingAccuracy={days:number;buckets:string[];models:Record<ModelId,Record<string,{mae:number;day_before_mae:number}|null>>};
+type RollingDay={date:string;dates:string[];is_today:boolean;cutoffs:number[];models:Partial<Record<ModelId,Record<string,{kind:'live'|'replay';created_at:string;train_days:number;price:(number|null)[]}>>>;day_ahead:(number|null)[];actual:(number|null)[]};
+type Item={strategy:Strategy;bid:Bid|null;market:'day_ahead'|'real_time';model:ModelId;date:string;kind:'live'|'replay';status:'planned'|'settled'|'missing';preliminary:boolean;charge_mwh:number;discharge_mwh:number;expected:number;profit:number|null;optimal:number|null};
 type Curves={day_ahead:(number|null)[];real_time:(number|null)[]};
 type ForecastDay={date:string;dates:string[];models:Partial<Record<ModelId,Curves&{kind:'live'|'replay';created_at:string;train_days:number}>>;actual:Curves};
-type DayDetail={model:ModelId;date:string;kind:'live'|'replay';created_at:string;params:Params;train_days:number;predicted:Curves;actual:Curves;charge:number[];discharge:number[];soc:number[]};
+type DayDetail={strategy:Strategy;bid:Bid|null;cleared:boolean;market:'day_ahead'|'real_time';model:ModelId;date:string;kind:'live'|'replay';created_at:string;params:Params;train_days:number;predicted:Curves;actual:Curves;charge:number[];discharge:number[];soc:number[]};
 
 const COLORS={predicted:'#27787b',actual:'#c6904c',charge:'#6f9fc4',discharge:'#c0705a'};
+const STRATEGIES:Strategy[]=['fixed','bid'];
+const STRATEGY_NAMES:Record<Strategy,string>={fixed:'固定计划',bid:'阈值报价'};
+const SOURCE_TEXT={ensemble:'IFS 集合预报 + 历史误差',history:'历史预测误差',point:'仅点预测，历史不足'};
+const bidText=(b:Bid)=>b.idle?'预计价差不够，选择不参与':b.pc==null||b.pd==null?'不设阈值，任何价格都接受，由市场挑最划算的时段':`价格 ≤ ${Math.round(b.pc)} 愿意充，≥ ${Math.round(b.pd)} 愿意放（元/MWh）`;
 const DEFAULTS:Params={name:'',power_mw:1,capacity_mwh:2,charge_efficiency:.92,discharge_efficiency:.92,soc_min:.05,soc_max:.95,max_cycles:1,degradation_cost:50,capex_per_kwh:1000,om_rate:.02};
 // scale：页面按百分数填写，接口按小数保存。
 const FIELDS:{key:Exclude<keyof Params,'name'>;label:string;unit:string;scale?:number;min:number;max:number;group:string}[]=[
@@ -36,7 +44,7 @@ const percent=(v:number|null|undefined)=>v==null?'—':`${(v*100).toFixed(0)}%`;
 const payback=(s:Summary)=>!s.days?'—':s.payback_years==null?'无法回本':s.payback_years>50?'超过 50 年':`${s.payback_years.toFixed(1)} 年`;
 const shortDate=(s:string)=>`${Number(s.slice(5,7))}月${Number(s.slice(8,10))}日`;
 const slotTime=(i:number)=>{const m=i*15;return `${String(Math.floor(m/60)).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`;};
-const statusText=(i:Item)=>i.status==='planned'?'待结算':i.status==='missing'?'缺实时价':i.preliminary?'已结算（价格待确认）':'已结算';
+const statusText=(i:Item)=>i.status==='planned'?'待结算':i.status==='missing'?`缺${i.market==='day_ahead'?'日前':'实时'}价`:i.preliminary?'已结算（价格待确认）':'已结算';
 const Kind=({kind}:{kind:'live'|'replay'})=><span className={`vpp-kind vpp-kind-${kind}`}>{kind==='live'?'实盘':'回放'}</span>;
 
 async function send(method:string,url:string,body?:unknown){
@@ -76,9 +84,10 @@ function PlantForm({plant,onDone,onCancel}:{plant:Plant|null;onDone:(id:number|n
 }
 
 function DayChart({day}:{day:DayDetail}){
-  const [hover,setHover]=useState<number|null>(null),[kind,setKind]=useState<'real_time'|'day_ahead'>('real_time');
+  const [hover,setHover]=useState<number|null>(null),[kind,setKind]=useState<'real_time'|'day_ahead'>(day.market);
   const predicted=day.predicted[kind],actual=day.actual[kind];
-  const values=[...predicted,...actual].filter((v):v is number=>v!=null);
+  const marks:[string,number][]=day.bid&&!day.bid.idle&&day.bid.pc!=null&&day.bid.pd!=null&&kind==='day_ahead'?[['充电阈值',day.bid.pc],['放电阈值',day.bid.pd]]:[];
+  const values=[...predicted,...actual,...marks.map(m=>m[1])].filter((v):v is number=>v!=null);
   const pad=Math.max((Math.max(...values)-Math.min(...values))*.08,5),lo=Math.floor((Math.min(...values)-pad)/50)*50,hi=Math.ceil((Math.max(...values)+pad)/50)*50;
   const x=(i:number)=>(i+.5)/96*100,y=(v:number)=>100-(v-lo)/(hi-lo)*100;
   const path=(list:(number|null)[])=>{let d='',open=false;list.forEach((v,i)=>{if(v==null){open=false;return;}d+=`${open?'L':'M'}${x(i).toFixed(2)},${y(v).toFixed(2)} `;open=true;});return d.trim();};
@@ -88,15 +97,16 @@ function DayChart({day}:{day:DayDetail}){
   const events={onPointerMove:pick,onPointerDown:pick,onPointerLeave:()=>setHover(null)};
   return <>
     <div className="price-legend">
-      <div className="vpp-switch">{([['real_time','实时价'],['day_ahead','日前价']] as const).map(([id,label])=><button key={id} className={kind===id?'active':''} aria-pressed={kind===id} onClick={()=>setKind(id)}>{label}</button>)}</div>
+      <div className="vpp-switch">{([['day_ahead','日前价'],['real_time','实时价']] as const).map(([id,label])=><button key={id} className={kind===id?'active':''} aria-pressed={kind===id} onClick={()=>setKind(id)}>{label}</button>)}</div>
       <span><i className="vpp-dashed"/>预测</span><span><i style={{background:COLORS.actual}}/>实际</span><span><i style={{background:COLORS.charge}}/>充电</span><span><i style={{background:COLORS.discharge}}/>放电</span>
-      <em>{kind==='day_ahead'?'计划按实时价预测制定，日前价只用于比较准确率':'元/MWh'}</em>
+      <em>{day.strategy==='bid'&&kind==='day_ahead'?`${bidText(day.bid!)} · 虚线为阈值`:kind===day.market?(day.market==='day_ahead'?'计划按这条日前价预测制定，按实际日前价结算 · 元/MWh':'该计划按实时价预测制定并结算 · 元/MWh'):(day.market==='day_ahead'?'实时价不参与结算，仅供对照 · 元/MWh':'日前价仅供对照 · 元/MWh')}</em>
     </div>
     <div className="vpp-chart">
       <div className="price-chart-y">{[hi,(hi+lo)/2,lo].map(t=><span key={t} style={{top:`${y(t)}%`}}>{t}</span>)}</div>
       <div className="price-chart-plot vpp-prices" {...events}>
         <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="预测与实际电价">
           {[hi,(hi+lo)/2,lo].map(t=><path key={t} d={`M0 ${y(t)}H100`} className="price-grid" vectorEffect="non-scaling-stroke"/>)}
+          {marks.map(([name,v])=><path key={name} d={`M0 ${y(v)}H100`} className="vpp-threshold" vectorEffect="non-scaling-stroke"><title>{name} {Math.round(v)}</title></path>)}
           <path d={path(actual)} stroke={COLORS.actual} className="price-line" vectorEffect="non-scaling-stroke"/>
           <path d={path(predicted)} stroke={COLORS.predicted} className="price-line vpp-predicted" vectorEffect="non-scaling-stroke"/>
         </svg>
@@ -151,10 +161,78 @@ function Cumulative({items}:{items:Item[]}){
 }
 
 const MODEL_COLORS:Record<ModelId,string>={naive:'#9aa9ad',ridge:'#6f9fc4',boost:'#27787b'};
+// 当天滚动预测里，基线是“直接用日前价当实时价”。
+const ROLLING_NAMES:Record<ModelId,string>={naive:'日前价（基线）',ridge:'线性回归',boost:'梯度提升树'};
+const clockText=(iso:string)=>iso.slice(11,16);
+
+// 当天实时价滚动预测：随新价格出来不断更新，预测当天尚未发生的时段。
+function RollingPanel({data,tick}:{data:Overview;tick:number}){
+  const [value,setValue]=useState<RollingDay|null>(null),[date,setDate]=useState(''),[cutoff,setCutoff]=useState(''),[hover,setHover]=useState<number|null>(null);
+  useEffect(()=>{const abort=new AbortController();
+    fetchJson<RollingDay>('/api/vpp/rolling'+(date?`?date=${date}`:''),{signal:abort.signal}).then(setValue).catch(()=>{});
+    return()=>abort.abort();},[date,tick]);
+  useEffect(()=>setCutoff(''),[value?.date]);
+  const accuracy=data.rolling_accuracy;
+  const models=data.models.filter(m=>value?.models[m.id]);
+  const chosen=value&&value.cutoffs.length?(value.cutoffs.map(String).includes(cutoff)?cutoff:String(value.cutoffs[value.cutoffs.length-1])):'';
+  const k=Number(chosen||0);
+  const lines=models.map(m=>({id:m.id,price:value!.models[m.id]![chosen]?.price??[]}));
+  const meta=value?.models[data.active_model]?.[chosen]??models.map(m=>value!.models[m.id]![chosen]).find(Boolean);
+  const all=[...(value?.day_ahead??[]),...(value?.actual??[]),...lines.flatMap(l=>l.price)].filter((v):v is number=>v!=null);
+  const pad=all.length?Math.max((Math.max(...all)-Math.min(...all))*.08,5):0;
+  const lo=all.length?Math.floor((Math.min(...all)-pad)/50)*50:0,hi=all.length?Math.ceil((Math.max(...all)+pad)/50)*50:1;
+  const x=(i:number)=>(i+.5)/96*100,y=(v:number)=>100-(v-lo)/(hi-lo)*100;
+  const path=(list:(number|null)[],from=0)=>{let d='',open=false;list.forEach((v,i)=>{if(v==null||i<from){open=false;return;}d+=`${open?'L':'M'}${x(i).toFixed(2)},${y(v).toFixed(2)} `;open=true;});return d.trim();};
+  const pick=(e:PointerEvent<HTMLDivElement>)=>{const r=e.currentTarget.getBoundingClientRect();setHover(Math.min(95,Math.max(0,Math.floor((e.clientX-r.left)/r.width*96))));};
+  const index=value?value.dates.indexOf(value.date):-1;
+  const known=slotTime(k);
+
+  return <section className="price-card">
+    <div className="price-section-head"><h2>实时价 · 当天滚动预测{value?.date&&` · ${shortDate(value.date)}`}</h2>
+      {value&&value.dates.length>0&&<div className="vpp-switch"><button disabled={index<=0} onClick={()=>setDate(value.dates[index-1])}>前一天</button>
+        <select aria-label="选择滚动预测日期" value={value.date} onChange={e=>setDate(e.target.value)}>{[...value.dates].reverse().map(d=><option key={d} value={d}>{d}</option>)}</select>
+        <button disabled={index>=value.dates.length-1} onClick={()=>setDate(value.dates[index+1])}>后一天</button></div>}</div>
+    <p className="vpp-lead">{value?.is_today?'每隔 15–25 分钟拉一次江苏最新分时价，已出的实时价进入模型后，重新预测当天剩余时段。':'选中日期的历史回放：每隔 2 小时模拟一次更新，只使用当时已知的信息。'}</p>
+    {!value||!value.cutoffs.length?<div className="price-chart-empty">{value?'这一天还没有滚动预测。需要当天日前价、气象和至少 8 个历史日，满足后几分钟内生成。':'读取中…'}</div>:<>
+      <div className="price-legend">
+        <label className="vpp-version">预测版本<select value={chosen} onChange={e=>setCutoff(e.target.value)}>{[...value.cutoffs].reverse().map(c=><option key={c} value={c}>已知到 {slotTime(c)}</option>)}</select></label>
+        {lines.map(l=><span key={l.id}><i style={{background:MODEL_COLORS[l.id]}}/>{ROLLING_NAMES[l.id]}</span>)}<span><i style={{background:COLORS.actual}}/>实际实时价</span>
+        <em>{meta&&<><Kind kind={meta.kind}/> {value.is_today&&chosen===String(value.cutoffs[value.cutoffs.length-1])?`更新于 ${clockText(meta.created_at)}`:`生成于 ${meta.created_at.slice(5,16).replace('T',' ')}`} · </>}元/MWh</em>
+      </div>
+      <div className="price-chart">
+        <div className="price-chart-y">{[hi,(hi+lo)/2,lo].map(t=><span key={t} style={{top:`${y(t)}%`}}>{t}</span>)}</div>
+        <div className="price-chart-plot" onPointerMove={pick} onPointerDown={pick} onPointerLeave={()=>setHover(null)}>
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="当天实时价滚动预测">
+            {[hi,(hi+lo)/2,lo].map(t=><path key={t} d={`M0 ${y(t)}H100`} className="price-grid" vectorEffect="non-scaling-stroke"/>)}
+            <path d={path(value.day_ahead)} stroke="#9aa9ad" className="price-line vpp-predicted" vectorEffect="non-scaling-stroke"/>
+            {lines.map(l=><path key={l.id} d={path(l.price,k)} stroke={MODEL_COLORS[l.id]} className={`price-line${l.id===data.active_model?' vpp-chosen':''}`} vectorEffect="non-scaling-stroke"/>)}
+            <path d={path(value.actual)} stroke={COLORS.actual} className="price-line" vectorEffect="non-scaling-stroke"/>
+          </svg>
+          {k>0&&k<96&&<span className="vpp-now" style={{left:`${k/96*100}%`}}><b>{known}</b></span>}
+          {hover!=null&&<><span className="price-guide" style={{left:`${x(hover)}%`}}/>
+            <div className="price-tip" style={{left:`${x(hover)}%`,transform:`translateX(${hover>70?'-100%':hover<25?'0':'-50%'})`}}>
+              <strong>{slotTime(hover)}–{slotTime(hover+1)}</strong>
+              <span><i style={{background:'#9aa9ad'}}/>日前价 {value.day_ahead[hover]?.toFixed(1)??'—'}</span>
+              {lines.map(l=><span key={l.id}><i style={{background:MODEL_COLORS[l.id]}}/>{ROLLING_NAMES[l.id]} {hover>=k?l.price[hover]?.toFixed(1)??'—':'—'}</span>)}
+              <span><i style={{background:COLORS.actual}}/>实际 {value.actual[hover]?.toFixed(1)??'—'}</span>
+            </div></>}
+        </div>
+        <div className="price-chart-x">{[0,3,6,9,12,15,18,21,24].map(h=><span key={h} className={h%6?'minor':''} style={{left:`${h/24*100}%`}}>{String(h).padStart(2,'0')}:00</span>)}</div>
+      </div>
+    </>}
+    <div className="price-table-wrap vpp-models"><table className="price-table vpp-table">
+      <thead><tr><th>模型</th>{accuracy.buckets.map(b=><th key={b}>预测未来 {b}</th>)}</tr></thead>
+      <tbody>{data.models.map(m=><tr key={m.id}><td>{ROLLING_NAMES[m.id]}</td>{accuracy.buckets.map(b=>{const v=accuracy.models[m.id]?.[b];
+        const best=v!=null&&v.mae===Math.min(...data.models.map(n=>accuracy.models[n.id]?.[b]?.mae).filter((n):n is number=>n!=null));
+        return <td key={b} className={best?'best':''}>{v==null?'—':<>{v.mae.toFixed(1)}{best&&'（最小）'}<small className="vpp-sub">提前一天 {v.day_before_mae.toFixed(1)}</small></>}</td>;})}</tr>)}</tbody>
+    </table></div>
+    <p className="price-note">误差为平均绝对误差，元/MWh，统计 {accuracy.days} 个已结束的日子；小字是同一批时段上“提前一天预测”的误差。当天最新的实时价可能含预出清值，之后会被修正。充放电计划仍在前一天锁定，不随滚动预测调整。</p>
+  </section>;
+}
 
 // 电价预测与电厂无关：对比各模型，并选择充放电计划采用哪一个。
 function ForecastPanel({data,tick,onChanged}:{data:Overview;tick:number;onChanged:()=>void}){
-  const [value,setValue]=useState<ForecastDay|null>(null),[date,setDate]=useState(''),[kind,setKind]=useState<'real_time'|'day_ahead'>('real_time');
+  const [value,setValue]=useState<ForecastDay|null>(null),[date,setDate]=useState(''),[kind,setKind]=useState<'real_time'|'day_ahead'>('day_ahead');
   const [hover,setHover]=useState<number|null>(null),[pending,setPending]=useState<ModelId|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   useEffect(()=>{const abort=new AbortController();
     fetchJson<ForecastDay>('/api/vpp/forecast'+(date?`?date=${date}`:''),{signal:abort.signal}).then(setValue).catch(()=>{});
@@ -173,13 +251,13 @@ function ForecastPanel({data,tick,onChanged}:{data:Overview;tick:number;onChange
   const index=value?value.dates.indexOf(value.date):-1,chosen=value?.models[data.active_model];
 
   return <section className="price-card">
-    <div className="price-section-head"><h2>电价预测{value?.date&&` · ${shortDate(value.date)}`}</h2>
+    <div className="price-section-head"><h2>次日电价预测{value?.date&&` · ${shortDate(value.date)}`}</h2>
       {value&&value.dates.length>0&&<div className="vpp-switch"><button disabled={index<=0} onClick={()=>setDate(value.dates[index-1])}>前一天</button>
         <select aria-label="选择预测日期" value={value.date} onChange={e=>setDate(e.target.value)}>{[...value.dates].reverse().map(d=><option key={d} value={d}>{d}</option>)}</select>
         <button disabled={index>=value.dates.length-1} onClick={()=>setDate(value.dates[index+1])}>后一天</button></div>}</div>
     {!values.length?<div className="price-chart-empty">还没有预测结果，后台计算完成后显示。</div>:<>
       <div className="price-legend">
-        <div className="vpp-switch">{([['real_time','实时价'],['day_ahead','日前价']] as const).map(([id,label])=><button key={id} className={kind===id?'active':''} aria-pressed={kind===id} onClick={()=>setKind(id)}>{label}</button>)}</div>
+        <div className="vpp-switch">{([['day_ahead','日前价（用于排计划）'],['real_time','实时价（提前一天）']] as const).map(([id,label])=><button key={id} className={kind===id?'active':''} aria-pressed={kind===id} onClick={()=>setKind(id)}>{label}</button>)}</div>
         {shownModels.map(m=><span key={m.id}><i style={{background:MODEL_COLORS[m.id]}}/>{m.name}</span>)}<span><i style={{background:COLORS.actual}}/>实际</span>
         <em>{chosen&&<><Kind kind={chosen.kind}/> </>}元/MWh</em>
       </div>
@@ -214,29 +292,30 @@ function ForecastPanel({data,tick,onChanged}:{data:Overview;tick:number;onChange
       <div className="vpp-switch"><button type="submit" disabled={busy}>确认</button><button type="button" disabled={busy} onClick={()=>setPending(null)}>取消</button></div>
       {error&&<span className="vpp-error" role="alert">{error}</span>}
     </form>}
-    <p className="price-note">误差为平均绝对误差，元/MWh，越小越好；日前价比较 {data.accuracy.day_ahead.days} 天，实时价比较 {data.accuracy.real_time.days} 天，样本少时排名容易变化。充放电计划使用实时价预测。</p>
+    <p className="price-note">误差为平均绝对误差，元/MWh，越小越好；日前价比较 {data.accuracy.day_ahead.days} 天，实时价比较 {data.accuracy.real_time.days} 天，样本少时排名容易变化。充放电计划使用日前价预测，所以日前价误差更重要。</p>
   </section>;
 }
 
 function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
   const [data,setData]=useState<Overview|null>(null),[error,setError]=useState(''),[tick,setTick]=useState(0);
-  const [selected,setSelected]=useState<number|null>(null),[items,setItems]=useState<Item[]>([]),[date,setDate]=useState(''),[day,setDay]=useState<DayDetail|null>(null);
+  const [selected,setSelected]=useState<number|null>(null),[strategy,setStrategy]=useState<Strategy>('fixed'),[items,setItems]=useState<Item[]>([]),[date,setDate]=useState(''),[day,setDay]=useState<DayDetail|null>(null);
   const [editing,setEditing]=useState<'new'|'edit'|null>(null);
   const plant=data?.plants.find(p=>p.id===selected)??data?.plants[0]??null;
   // 刚创建或改参数后后台在回放，短间隔刷新直到出现结果。
-  const computing=!!data?.plants.some(p=>!p.summary.days);
+  const cur=plant?.strategies[strategy];
+  const computing=!!data?.plants.some(p=>!p.strategies.fixed.summary.days);
   useEffect(()=>{const timer=setTimeout(()=>setTick(t=>t+1),computing?8000:5*60000);return()=>clearTimeout(timer);},[tick,computing]);
   useEffect(()=>{const abort=new AbortController();
     fetchJson<Overview>('/api/vpp/overview',{signal:abort.signal,timeout:30000}).then(v=>{setData(v);setError('');}).catch(e=>{if(abort.signal.aborted)return;if(e instanceof RequestError&&e.status===401)onLogout();else setError(e.message);});
     return()=>abort.abort();},[tick]);
-  useEffect(()=>{setItems([]);setDate('');setDay(null);},[plant?.id]);
+  useEffect(()=>{setItems([]);setDate('');setDay(null);},[plant?.id,strategy]);
   useEffect(()=>{if(!plant)return;const abort=new AbortController();
-    fetchJson<{items:Item[]}>(`/api/vpp/plants/${plant.id}`,{signal:abort.signal,timeout:30000}).then(v=>setItems(v.items)).catch(()=>{});
-    return()=>abort.abort();},[plant?.id,tick]);
+    fetchJson<{items:Item[]}>(`/api/vpp/plants/${plant.id}?strategy=${strategy}`,{signal:abort.signal,timeout:30000}).then(v=>setItems(v.items)).catch(()=>{});
+    return()=>abort.abort();},[plant?.id,strategy,tick]);
   const shown=items.some(i=>i.date===date)?date:items[items.length-1]?.date??'';
   useEffect(()=>{if(!plant||!shown){setDay(null);return;}const abort=new AbortController();
-    fetchJson<DayDetail>(`/api/vpp/plants/${plant.id}/day?date=${shown}`,{signal:abort.signal}).then(setDay).catch(()=>{});
-    return()=>abort.abort();},[plant?.id,shown,tick]);
+    fetchJson<DayDetail>(`/api/vpp/plants/${plant.id}/day?date=${shown}&strategy=${strategy}`,{signal:abort.signal}).then(setDay).catch(()=>{});
+    return()=>abort.abort();},[plant?.id,shown,strategy,tick]);
   const modelName=(id:ModelId)=>data?.models.find(m=>m.id===id)?.name??id;
   const index=items.findIndex(i=>i.date===shown),item=items[index];
 
@@ -245,7 +324,7 @@ function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
       <div>
         <div className="price-eyebrow">江苏 · 研究模拟</div>
         <h1>储能虚拟电厂</h1>
-        <p>先用气象预报和历史电价预测次日价格；你的各个电厂按同一份预测安排充放电，再用实际实时价记账。</p>
+        <p>先用气象预报和历史电价预测次日价格；你的各个电厂按日前价预测排好次日计划并锁定，严格执行，按实际日前价记账。当天实时价另有滚动预测，随新价格更新，目前只用于观察。</p>
       </div>
       <div className="vpp-account">
         <span title={email}>{email}</span>
@@ -255,30 +334,34 @@ function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
     </header>
     {!data?<div className="price-empty">{error||'读取中…'}</div>:<>
       {data.status.error&&<p className="vpp-error" role="status">{data.status.error}</p>}
+      <RollingPanel data={data} tick={tick}/>
       <ForecastPanel data={data} tick={tick} onChanged={()=>setTick(t=>t+1)}/>
       {editing&&<PlantForm key={editing==='edit'?plant?.id:'new'} plant={editing==='edit'?plant:null} onCancel={()=>setEditing(null)}
         onDone={id=>{setEditing(null);setSelected(id);setTick(t=>t+1);}}/>}
 
       {data.plants.length?<section className="price-card">
-        <div className="price-section-head"><h2>电厂对比</h2><span>只统计各电厂都已结算的 {Math.max(...data.plants.map(p=>p.compare.days))} 天，单位元</span></div>
+        <div className="price-section-head"><h2>电厂与策略对比</h2><span>只统计都已结算的 {Math.max(...data.plants.flatMap(p=>STRATEGIES.map(st=>p.strategies[st].compare.days)))} 天，单位元</span></div>
+        <p className="vpp-lead">固定计划：前一天用预测价排好时段，严格执行。阈值报价：申报“价格低于多少愿意充、高于多少愿意放”，由市场按实际日前价出清；阈值在集合预报和历史误差生成的价格情景里，选平均收益最高的一组。</p>
         <div className="price-table-wrap"><table className="price-table vpp-table">
-          <thead><tr><th>名称</th><th>规模</th><th>现货收益</th><th>扣损耗和运维</th><th>达到理论上限</th><th>亏损天数</th><th>估算回本</th></tr></thead>
-          <tbody>{data.plants.map(p=><tr key={p.id} className={p.id===plant?.id?'selected':''}>
-            <td><button onClick={()=>setSelected(p.id)} aria-pressed={p.id===plant?.id}>{p.params.name}</button></td>
+          <thead><tr><th>名称</th><th>策略</th><th>规模</th><th>现货收益</th><th>扣损耗和运维</th><th>达到理论上限</th><th>亏损天数</th><th>估算回本</th></tr></thead>
+          <tbody>{data.plants.flatMap(p=>STRATEGIES.map(st=>{const v=p.strategies[st].compare,on=p.id===plant?.id&&st===strategy;return <tr key={`${p.id}-${st}`} className={on?'selected':''}>
+            <td><button onClick={()=>{setSelected(p.id);setStrategy(st);}} aria-pressed={on}>{p.params.name}</button></td><td>{STRATEGY_NAMES[st]}</td>
             <td>{p.params.power_mw}MW / {p.params.capacity_mwh}MWh</td>
-            <td>{money(p.compare.days?p.compare.revenue:null)}</td><td className={p.compare.net<0?'negative':''}>{money(p.compare.days?p.compare.net:null)}</td>
-            <td>{percent(p.compare.capture)}</td><td>{p.compare.days?p.compare.loss_days:'—'}</td><td>{payback(p.compare)}</td></tr>)}</tbody>
+            <td>{money(v.days?v.revenue:null)}</td><td className={v.net<0?'negative':''}>{money(v.days?v.net:null)}</td>
+            <td>{percent(v.capture)}</td><td>{v.days?v.loss_days:'—'}</td><td>{payback(v)}</td></tr>;}))}</tbody>
         </table></div>
       </section>:<div className="price-empty">你还没有虚拟电厂。点右上角新建一个，会立即用已有数据回放。</div>}
 
       {plant&&<section className="price-card">
-        <div className="price-section-head"><h2>{plant.params.name}</h2><button className="vpp-link" onClick={()=>setEditing('edit')}>修改参数</button></div>
+        <div className="price-section-head"><h2>{plant.params.name} · {STRATEGY_NAMES[strategy]}</h2>
+          <div className="vpp-switch">{STRATEGIES.map(st=><button key={st} className={strategy===st?'active':''} aria-pressed={strategy===st} onClick={()=>setStrategy(st)}>{STRATEGY_NAMES[st]}</button>)}
+            <button className="vpp-link" onClick={()=>setEditing('edit')}>修改参数</button></div></div>
         <dl className="price-stats vpp-stats">
-          <div><dt>已结算</dt><dd>{plant.summary.days}<small>天，实盘 {plant.live.days} 天</small></dd></div>
-          <div><dt>扣损耗和运维</dt><dd className={plant.summary.net<0?'negative':''}>{money(plant.summary.days?plant.summary.net:null)}<small>元</small></dd></div>
-          <div><dt>实盘部分</dt><dd className={plant.live.net<0?'negative':''}>{money(plant.live.days?plant.live.net:null)}<small>元</small></dd></div>
-          <div><dt>投资额（按假设单价）</dt><dd>{money(plant.summary.capex)}<small>元</small></dd></div>
-          <div><dt>估算回本</dt><dd>{payback(plant.summary)}</dd></div>
+          <div><dt>已结算</dt><dd>{cur!.summary.days}<small>天，实盘 {cur!.live.days} 天</small></dd></div>
+          <div><dt>扣损耗和运维</dt><dd className={cur!.summary.net<0?'negative':''}>{money(cur!.summary.days?cur!.summary.net:null)}<small>元</small></dd></div>
+          <div><dt>实盘部分</dt><dd className={cur!.live.net<0?'negative':''}>{money(cur!.live.days?cur!.live.net:null)}<small>元</small></dd></div>
+          <div><dt>投资额（按假设单价）</dt><dd>{money(cur!.summary.capex)}<small>元</small></dd></div>
+          <div><dt>估算回本</dt><dd>{payback(cur!.summary)}</dd></div>
         </dl>
         <Cumulative items={items}/>
         {!items.length&&<div className="price-chart-empty">正在回放历史数据，通常一两分钟内出结果。</div>}
@@ -296,9 +379,10 @@ function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
           <div><dt>理论上限</dt><dd>{money(item.optimal)}<small>元</small></dd></div>
           <div><dt>放电量</dt><dd>{item.discharge_mwh.toFixed(2)}<small>MWh</small></dd></div>
         </dl>
-        {day&&day.date===shown?<><DayChart day={day}/>
+        {day&&day.date===shown?<><DayChart key={`${day.date}-${day.market}`} day={day}/>
           <p className="price-note">{day.kind==='live'?`计划生成于 ${day.created_at.slice(0,16).replace('T',' ')}，之后未改动。`:'事后回放：只使用当时应该已知的数据，但不是提前锁定的结果。'}
-            {`采用${modelName(day.model)}的预测。`}{day.train_days>0&&`模型训练样本 ${day.train_days} 天。`}</p></>:<div className="price-chart-empty">读取中…</div>}
+            {`采用${modelName(day.model)}的预测。`}{day.train_days>0&&`模型训练样本 ${day.train_days} 天。`}
+            {day.bid&&` 阈值报价：${bidText(day.bid)}；情景 ${day.bid.scenarios} 个（${SOURCE_TEXT[day.bid.source]}）。${day.cleared?'充放电为按实际日前价出清的结果。':'充放电为按预测价的预期出清，实际出清要等日前价公布。'}`}</p></>:<div className="price-chart-empty">读取中…</div>}
       </section>}
 
       {plant&&items.length>0&&<section className="price-card">
@@ -311,8 +395,8 @@ function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
         </table></div>
       </section>}
 
-      <p className="price-source">电价数据 {data.data.first??'—'} 至 {data.data.last??'—'}，共 {data.data.days} 天{data.data.missing.length?`；缺 ${data.data.missing.map(shortDate).join('、')}`:''}{data.data.incomplete.length?`；不完整 ${data.data.incomplete.map(shortDate).join('、')}`:''}。气象数据来自 <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo</a>。<br/>
-        研究模拟：你的电厂和账本只有自己能看到。全部电量按全省实时均价结算，未计输配电费、市场准入和偏差考核等；回本年限由少量天数外推，不构成投资依据。电价来自第三方非公开接口，未经官方核验。</p>
+      <p className="price-source">电价数据 {data.data.first??'—'} 至 {data.data.last??'—'}，共 {data.data.days} 天{data.data.missing.length?`；缺 ${data.data.missing.map(shortDate).join('、')}`:''}{data.data.incomplete.length?`；不完整 ${data.data.incomplete.map(shortDate).join('、')}`:''}。IFS 集合预报已存 {data.ensemble.days} 天{data.ensemble.last?`（至 ${data.ensemble.last}）`:''}，过去的日子没有，情景只用历史误差。气象数据来自 <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo</a>。<br/>
+        研究模拟：你的电厂和账本只有自己能看到。固定计划严格执行、按全省日前均价结算，实时价不影响收益；阈值报价假设市场能按实际日前价为储能挑出最划算的时段，是乐观的上限，真实出清是否如此未核实；未计充电时的输配电费和线损、容量电价、调频收入、实时偏差与考核，也不考虑自身对价格的影响；回本年限由少量天数外推，不构成投资依据。电价来自第三方非公开接口，未经官方核验。</p>
     </>}
   </main>;
 }

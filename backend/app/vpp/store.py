@@ -46,12 +46,39 @@ def initialize():
           target_date TEXT NOT NULL,model TEXT NOT NULL,kind TEXT NOT NULL,created_at TEXT NOT NULL,
           day_ahead TEXT NOT NULL,real_time TEXT NOT NULL,train_days INTEGER NOT NULL,
           PRIMARY KEY(target_date,model));
+        -- IFS 集合预报：每个目标日只存实盘窗口内取到的第一份，data 为 [成员][要素][96 点]。
+        CREATE TABLE IF NOT EXISTS ensemble(date TEXT PRIMARY KEY,data TEXT NOT NULL,fetched_at TEXT NOT NULL);
+        -- 当天滚动预测：cutoff 为预测时已知的时段数，price 中 cutoff 之前的时段为 null。
+        CREATE TABLE IF NOT EXISTS rolling(
+          target_date TEXT NOT NULL,model TEXT NOT NULL,cutoff INTEGER NOT NULL,kind TEXT NOT NULL,created_at TEXT NOT NULL,
+          train_days INTEGER NOT NULL,price TEXT NOT NULL,PRIMARY KEY(target_date,model,cutoff));
         -- params 是生成计划时的电厂参数快照，结算沿用它；model 是当时采用的预测模型。
+        -- strategy：fixed 为按预测价排固定计划；bid 为阈值报价（charge/discharge 是预期出清，实际出清按实际日前价算）。
+        -- meta：bid 策略的报价阈值、情景来源和预期收益。
         CREATE TABLE IF NOT EXISTS plans(
-          plant_id INTEGER NOT NULL,target_date TEXT NOT NULL,kind TEXT NOT NULL,created_at TEXT NOT NULL,
+          plant_id INTEGER NOT NULL,target_date TEXT NOT NULL,strategy TEXT NOT NULL DEFAULT 'fixed',
+          kind TEXT NOT NULL,created_at TEXT NOT NULL,
           model TEXT NOT NULL,params TEXT NOT NULL,charge TEXT NOT NULL,discharge TEXT NOT NULL,price TEXT NOT NULL,
-          PRIMARY KEY(plant_id,target_date));
+          market TEXT NOT NULL DEFAULT 'real_time',meta TEXT NOT NULL DEFAULT '',PRIMARY KEY(plant_id,target_date,strategy));
         ''')
+        # market：计划按哪种价格预测制定、也按哪种价格结算。早期版本全部按实时价，补列时默认 real_time；
+        # 新口径 day_ahead：按日前价预测排计划，严格执行，按实际日前价结算。回放计划可重算，直接清掉。
+        if 'market' not in {r[1] for r in c.execute('PRAGMA table_info(plans)')}:
+            c.execute("ALTER TABLE plans ADD COLUMN market TEXT NOT NULL DEFAULT 'real_time'")
+            c.execute("DELETE FROM plans WHERE kind='replay'")
+        # 加入策略维度：主键变化，需要重建表；旧计划都属于 fixed 策略。
+        if 'strategy' not in {r[1] for r in c.execute('PRAGMA table_info(plans)')}:
+            c.executescript('''
+            ALTER TABLE plans RENAME TO plans_old;
+            CREATE TABLE plans(
+              plant_id INTEGER NOT NULL,target_date TEXT NOT NULL,strategy TEXT NOT NULL DEFAULT 'fixed',
+              kind TEXT NOT NULL,created_at TEXT NOT NULL,
+              model TEXT NOT NULL,params TEXT NOT NULL,charge TEXT NOT NULL,discharge TEXT NOT NULL,price TEXT NOT NULL,
+              market TEXT NOT NULL DEFAULT 'real_time',meta TEXT NOT NULL DEFAULT '',PRIMARY KEY(plant_id,target_date,strategy));
+            INSERT INTO plans(plant_id,target_date,strategy,kind,created_at,model,params,charge,discharge,price,market,meta)
+              SELECT plant_id,target_date,'fixed',kind,created_at,model,params,charge,discharge,price,market,'' FROM plans_old;
+            DROP TABLE plans_old;
+            ''')
 
 
 def active_model(user_id):

@@ -59,3 +59,11 @@
 .vpp-auth .vpp-fields label.wide{grid-column:auto}
 .vpp-auth .vpp-error{margin:12px 0 0}
 @media(max-width:680px){.vpp-account{flex-wrap:wrap}}
+.vpp-lead{margin:-4px 0 14px;font-size:12px;color:#7d9397}
+.vpp-version{display:flex;align-items:center;gap:6px}
+.vpp-version select{font:inherit;font-size:12px;border:1px solid #d0e0e0;border-radius:6px;background:#fff;color:#36555c;padding:4px 8px}
+.vpp-now{position:absolute;top:0;bottom:0;width:0;border-left:1px dashed #6d858a;pointer-events:none}
+.vpp-now b{position:absolute;top:-1px;left:4px;font:500 10px 'DM Mono',monospace;color:#6d858a;font-weight:500;white-space:nowrap}
+.vpp-sub{display:block;font-size:10px;color:#8ea2a6;margin-top:2px}
+.vpp-threshold{fill:none;stroke:#b5654f;stroke-width:1;stroke-dasharray:6 4}
+.vpp-switch .vpp-link{margin-left:8px}

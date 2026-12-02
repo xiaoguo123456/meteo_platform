@@ -5,14 +5,16 @@ from scipy.optimize import linprog
 HOURS = 0.25
 
 
-def solve(price, params):
-    """最大化 售电收入 - 购电支出 - 损耗成本。日初日末都停在电量下限；返回 (充电, 放电)。"""
+def solve(price, params, can_charge=None, can_discharge=None, degradation=None):
+    """最大化 售电收入 - 购电支出 - 损耗成本。日初日末都停在电量下限；返回 (充电, 放电)。
+
+    can_charge / can_discharge：逐时段是否允许充、放（报价曲线被市场接受的时段）；degradation 覆盖损耗成本。"""
     p = np.asarray(price, dtype=float)
     n = len(p)
     limit = params['power_mw']*HOURS
     usable = params['capacity_mwh']*(params['soc_max'] - params['soc_min'])
     eta_in, eta_out = params['charge_efficiency'], params['discharge_efficiency']
-    cost = np.concatenate([p, params['degradation_cost'] - p])
+    cost = np.concatenate([p, (params['degradation_cost'] if degradation is None else degradation) - p])
     # 储能内部电量 = 累计充电×充电效率 - 累计放电÷放电效率
     lower = np.tril(np.ones((n, n)))
     stored = np.hstack([lower*eta_in, -lower/eta_out])
@@ -20,12 +22,22 @@ def solve(price, params):
             np.concatenate([np.zeros(n), np.full(n, 1/eta_out)])[None, :],  # 每天循环次数
             np.hstack([np.eye(n), np.eye(n)])]                             # 同一时段不能又充又放超过功率
     bounds = [np.full(n, usable), np.zeros(n), [params['max_cycles']*usable], np.full(n, limit)]
+    upper = np.concatenate([np.full(n, limit) if can_charge is None else np.where(can_charge, limit, 0.0),
+                            np.full(n, limit) if can_discharge is None else np.where(can_discharge, limit, 0.0)])
     result = linprog(cost, A_ub=np.vstack(rows), b_ub=np.concatenate(bounds), A_eq=stored[-1:], b_eq=[0],
-                     bounds=[(0, limit)]*(2*n), method='highs')
+                     bounds=[(0, u) for u in upper], method='highs')
     if not result.success:
         raise ValueError(f'充放电优化求解失败：{result.message}')
     values = np.where(result.x < 1e-7, 0, result.x)
     return values[:n].round(6).tolist(), values[n:].round(6).tolist()
+
+
+def clear(price, params, charge_below=None, discharge_above=None):
+    """日前市场按报价曲线出清：价格 ≤ charge_below 的时段愿意充，≥ discharge_above 的时段愿意放；
+    市场在这些时段里按实际价格挑最划算的，但并不知道你的损耗成本，所以出清时不计损耗。"""
+    p = np.asarray(price, dtype=float)
+    return solve(p, params, None if charge_below is None else p <= charge_below,
+                 None if discharge_above is None else p >= discharge_above, degradation=0.0)
 
 
 def value(price, charge, discharge, params):

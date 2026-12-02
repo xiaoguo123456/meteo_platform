@@ -76,6 +76,41 @@ def boost(x, y, x_new):
     return model.fit(x, y).predict(x_new)
 
 
+def training_set(prices, weather, target, kind):
+    """决策时点能看到的训练日：每天 96 行特征和对应的实际价格。"""
+    last = shift(target, -LAG[kind])
+    xs, ys = [], []
+    for day in sorted(prices):
+        if day > last or not complete(prices[day][kind]):
+            continue
+        x = features(prices, weather, day)
+        if x is not None:
+            xs.append(x)
+            ys.append(np.array(prices[day][kind], dtype=float))
+    return xs, ys
+
+
+def member_deviations(prices, weather, variants, target, model):
+    """目标日换成若干份扰动气象（variants）后，日前价预测相对确定性气象的偏差，形状 (份数, 96)。
+    照抄模型不用气象，返回 None；数据不足时也返回 None。"""
+    if model == 'naive':
+        return None
+    x_det = features(prices, weather, target)
+    xs, ys = training_set(prices, weather, target, 'day_ahead')
+    if x_det is None or len(xs) < MIN_TRAIN_DAYS:
+        return None
+    rows = [x_det]
+    for sky in variants:
+        x = features(prices, {**weather, target: sky}, target)
+        if x is None:
+            return None
+        rows.append(x)
+    x_all, y_all = np.vstack(xs), np.concatenate(ys)
+    fit = {'ridge': ridge, 'boost': boost}[model]
+    delta = fit(x_all, y_all - x_all[:, 6], np.vstack(rows)).reshape(len(rows), SLOTS)
+    return delta[1:] - delta[0]
+
+
 def predict(prices, weather, target, model):
     """返回 {day_ahead, real_time, train_days}；数据不够时返回 None。只使用决策时点已有的数据。"""
     if model == 'naive':
@@ -91,15 +126,7 @@ def predict(prices, weather, target, model):
         return None
     result, counts = {}, []
     for kind in TARGETS:
-        last = shift(target, -LAG[kind])
-        xs, ys = [], []
-        for day in sorted(prices):
-            if day > last or not complete(prices[day][kind]):
-                continue
-            x = features(prices, weather, day)
-            if x is not None:
-                xs.append(x)
-                ys.append(np.array(prices[day][kind], dtype=float))
+        xs, ys = training_set(prices, weather, target, kind)
         if len(xs) < MIN_TRAIN_DAYS:
             return None
         fit = {'ridge': ridge, 'boost': boost}[model]

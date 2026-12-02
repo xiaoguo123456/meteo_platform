@@ -3,18 +3,31 @@ import asyncio
 import json
 import logging
 import threading
-from datetime import datetime
+import zlib
+from datetime import datetime, timedelta
 from functools import lru_cache
 
 from ..price import store as price_store
-from . import forecast, optimize, prices, store, weather
+import random
 
-# 北京时间 9 点起生成次日计划，17 点后日前价即将公布，不再算作实盘锁定。
-LIVE_HOURS = range(9, 17)
-POLL_SECONDS = 600
+from ..price import fetcher as price_fetcher
+from . import bid, ensemble, forecast, optimize, prices, rolling, store, weather
+
+# 江苏日前申报 D-1 日 10:30 截止：北京时间 9:00–10:30 之间生成的次日计划才算实盘锁定。
+LIVE_WINDOW = ((9, 0), (10, 30))
+STRATEGIES = ('fixed', 'bid')
+POLL_SECONDS = 300
+# 当天实时价每 15–25 分钟只拉一次江苏（一个请求），6:00–23:20 之间；23:25 起交给电价模块的晚间完整轮次。
+QUICK_GAP = (15, 25)
+QUICK_HOURS = ((6, 0), (23, 20))
+_next_quick = [None]
 LOCK = threading.Lock()
 STATUS = {'last_run_at': None, 'error': ''}
 log = logging.getLogger(__name__)
+
+
+def in_live_window(current):
+    return LIVE_WINDOW[0] <= (current.hour, current.minute) < LIVE_WINDOW[1]
 
 
 def beijing_now():
@@ -31,7 +44,7 @@ def targets(days, current):
         result.append((day, 'replay'))
         day = forecast.shift(day, 1)
     # 实盘必须已经拿到当天（目标日前一天）的日前价。
-    if current.hour in LIVE_HOURS and today in days and prices.complete(days[today]['day_ahead']):
+    if in_live_window(current) and today in days and prices.complete(days[today]['day_ahead']):
         result.append((forecast.shift(today, 1), 'live'))
     return result
 
@@ -58,45 +71,132 @@ def make_forecasts(current=None):
 
 
 def make_plans(current=None):
+    """为每个电厂、每种策略生成还没有的计划。先做完所有 fixed，再做较慢的 bid，页面能更早看到结果。"""
     current = current or beijing_now()
     created = 0
     models = {}
-    for plant in store.plants():
-        params = plant['params']
-        model = models.setdefault(plant['user_id'], store.active_model(plant['user_id']))
-        with store.db() as c:
-            rows = c.execute('''SELECT f.* FROM forecasts f LEFT JOIN plans p ON p.plant_id=? AND p.target_date=f.target_date
-              WHERE f.model=? AND p.plant_id IS NULL''', (plant['id'], model)).fetchall()
-        for row in rows:
-            kind = row['kind']
-            # 实盘预测只有在目标日开始前、且电厂当时就存在时生成的计划才算实盘；事后补的一律记回放。
-            if kind == 'live' and (current.date().isoformat() >= row['target_date'] or current.hour not in LIVE_HOURS):
-                kind = 'replay'
-            price = json.loads(row['real_time'])
-            charge, discharge = optimize.solve(price, params)
+    days, sky = prices.load(), weather.load()
+    memo = {}
+
+    def scenario_inputs(target, model, base):
+        """同一目标日、同一模型的情景输入只算一次：历史误差和集合预报带来的价格偏差。"""
+        if (target, model) not in memo:
+            errors = bid.residuals(days, target, model)
+            members = ensemble.load(target)
+            deviations = None
+            if members and target in sky:
+                deviations = forecast.member_deviations(days, sky, ensemble.perturbed(sky[target], members), target, model)
+            memo[(target, model)] = (errors, deviations)
+        return memo[(target, model)]
+
+    for strategy in STRATEGIES:
+        for plant in store.plants():
+            params = plant['params']
+            model = models.setdefault(plant['user_id'], store.active_model(plant['user_id']))
             with store.db() as c:
-                # 计算期间电厂可能被删除、改参数，或换了模型，写入前核对。
-                saved = c.execute('SELECT params FROM plants WHERE id=?', (plant['id'],)).fetchone()
-                chosen = c.execute('SELECT model FROM users WHERE id=?', (plant['user_id'],)).fetchone()
-                if not saved or json.loads(saved[0]) != params or not chosen or chosen[0] != model:
-                    break
-                c.execute('INSERT OR IGNORE INTO plans VALUES(?,?,?,?,?,?,?,?,?)',
-                          (plant['id'], row['target_date'], kind, current.isoformat(timespec='seconds'), model,
-                           json.dumps(params, ensure_ascii=False), json.dumps(charge), json.dumps(discharge), row['real_time']))
-            created += 1
+                rows = c.execute('''SELECT f.* FROM forecasts f LEFT JOIN plans p
+                  ON p.plant_id=? AND p.target_date=f.target_date AND p.strategy=?
+                  WHERE f.model=? AND p.plant_id IS NULL''', (plant['id'], strategy, model)).fetchall()
+            for row in rows:
+                kind = row['kind']
+                # 实盘预测只有在目标日开始前、且电厂当时就存在时生成的计划才算实盘；事后补的一律记回放。
+                if kind == 'live' and (current.date().isoformat() >= row['target_date'] or not in_live_window(current)):
+                    kind = 'replay'
+                # 申报时只能用日前价预测：真实的日前价要到出清之后才公布。
+                price, meta = json.loads(row['day_ahead']), ''
+                if strategy == 'fixed':
+                    charge, discharge = optimize.solve(price, params)
+                else:
+                    errors, deviations = scenario_inputs(row['target_date'], model, price)
+                    charge, discharge, info = bid.plan(price, errors, deviations, zlib.crc32(f"{row['target_date']}{model}".encode()), params)
+                    meta = json.dumps(info)
+                with store.db() as c:
+                    # 计算期间电厂可能被删除、改参数，或换了模型，写入前核对。
+                    saved = c.execute('SELECT params FROM plants WHERE id=?', (plant['id'],)).fetchone()
+                    chosen = c.execute('SELECT model FROM users WHERE id=?', (plant['user_id'],)).fetchone()
+                    if not saved or json.loads(saved[0]) != params or not chosen or chosen[0] != model:
+                        break
+                    c.execute('''INSERT OR IGNORE INTO plans(plant_id,target_date,strategy,kind,created_at,model,params,charge,discharge,price,market,meta)
+                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)''',
+                              (plant['id'], row['target_date'], strategy, kind, current.isoformat(timespec='seconds'), model,
+                               json.dumps(params, ensure_ascii=False), json.dumps(charge), json.dumps(discharge), row['day_ahead'], 'day_ahead', meta))
+                created += 1
+    return created
+
+
+def known_slots(values, current):
+    """当天已经出来的实时价时段数：时段已结束超过延迟、且从 0 点起连续有价格。"""
+    limit = min(prices.SLOTS, (current.hour*60 + current.minute - rolling.DELAY)//15)
+    k = 0
+    while k < limit and values[k] is not None:
+        k += 1
+    return k
+
+
+def make_rolling(current=None):
+    """今天按当前已知时段数生成一版滚动预测；过去的日子按固定时间网格回放一次。已有的版本不改。"""
+    current = current or beijing_now()
+    today = current.date().isoformat()
+    days, sky = prices.load(), weather.load()
+    with store.db() as c:
+        have = {(r[0], r[1], r[2]) for r in c.execute('SELECT target_date,model,cutoff FROM rolling')}
+    dated = {d for d, _, _ in have}
+    created = 0
+
+    def save(day, kind, value, cutoffs):
+        nonlocal created
+        with store.db() as c:
+            for model, versions in value['models'].items():
+                for k in cutoffs:
+                    cur = c.execute('INSERT OR IGNORE INTO rolling VALUES(?,?,?,?,?,?,?)',
+                                    (day, model, k, kind, current.isoformat(timespec='seconds'), value['train_days'], json.dumps(versions[k])))
+                    created += cur.rowcount
+
+    today_prices = days.get(today)
+    if today_prices and prices.complete(today_prices['day_ahead']):
+        k = known_slots(today_prices['real_time'], current)
+        if any((today, m, k) not in have for m in forecast.MODELS):
+            value = rolling.predict(days, sky, today, [k])
+            if value:
+                save(today, 'live', value, [k])
+    for day in sorted(days):
+        if day >= today or day in dated or not (prices.complete(days[day]['real_time']) and prices.complete(days[day]['day_ahead'])):
+            continue
+        value = rolling.predict(days, sky, day, rolling.CUTOFF_GRID)
+        if value:
+            save(day, 'replay', value, rolling.CUTOFF_GRID)
     return created
 
 
 def compute():
     with LOCK:
         store.initialize()
-        return {'forecasts': make_forecasts(), 'plans': make_plans()}
+        return {'forecasts': make_forecasts(), 'plans': make_plans(), 'rolling': make_rolling()}
+
+
+async def refresh_today(current):
+    """白天定时拉一次江苏当天分时价，让滚动预测跟上最新实时价。"""
+    if not QUICK_HOURS[0] <= (current.hour, current.minute) < QUICK_HOURS[1]:
+        return
+    if _next_quick[0] and current < _next_quick[0]:
+        return
+    _next_quick[0] = current + timedelta(minutes=random.uniform(*QUICK_GAP))
+    await price_fetcher.fetch_area(prices.AREA)
 
 
 async def run_once():
     store.initialize()
     errors = []
     current = beijing_now()
+    try:
+        await refresh_today(current)
+    except Exception:
+        log.exception('当天电价拉取异常')
+    if in_live_window(current):
+        try:
+            await ensemble.refresh(forecast.shift(current.date().isoformat(), 1), current.isoformat(timespec='seconds'))
+        except Exception as error:
+            log.warning('IFS 集合预报拉取失败：%r', error)
     try:
         wanted = [d for d, _ in targets(prices.load(), current)] + list(prices.load())
         await weather.refresh(wanted, current.isoformat(timespec='seconds'))
@@ -136,33 +236,52 @@ def best_profit(price, params_text):
     return optimize.value(price, charge, discharge, params)['profit']
 
 
+@lru_cache(maxsize=4096)
+def cleared_schedule(price, params_text, pc, pd):
+    """阈值报价按实际日前价出清的充放电。"""
+    charge, discharge = optimize.clear(price, json.loads(params_text), pc, pd)
+    return tuple(charge), tuple(discharge)
+
+
 def settle(row, days, today):
-    """一天的账。当天及以后只有预计值；过去的日子按实时价结算。"""
+    """一天的账。当天及以后只有预计值；过去的日子严格按计划执行：新计划按实际日前价结算（实时价不影响），
+    早期按实时价制定的计划仍按实时价结算。阈值报价没有固定计划：按报价曲线和实际日前价出清，再结算。"""
     params = json.loads(row['params'])
     charge, discharge, planned = (json.loads(row[k]) for k in ('charge', 'discharge', 'price'))
-    expected = optimize.value(planned, charge, discharge, params)
-    item = {'date': row['target_date'], 'kind': row['kind'], 'created_at': row['created_at'], 'model': row['model'],
-            'charge_mwh': sum(charge), 'discharge_mwh': sum(discharge), 'expected': expected['profit'],
-            'revenue': None, 'degradation': None, 'profit': None, 'optimal': None, 'preliminary': False}
+    strategy = row['strategy']
+    meta = json.loads(row['meta']) if row['meta'] else {}
+    expected = meta.get('expected', 0.0) if strategy == 'bid' else optimize.value(planned, charge, discharge, params)['profit']
+    item = {'date': row['target_date'], 'strategy': strategy, 'kind': row['kind'], 'created_at': row['created_at'], 'model': row['model'],
+            'charge_mwh': sum(charge), 'discharge_mwh': sum(discharge), 'expected': expected,
+            'revenue': None, 'degradation': None, 'profit': None, 'optimal': None, 'preliminary': False,
+            'market': row['market'], 'bid': meta or None}
+    basis = row['market']
     day = days.get(row['target_date'])
     if row['target_date'] >= today:
         item['status'] = 'planned'
         return item
-    actual = optimize.value(day['real_time'], charge, discharge, params) if day else None
+    if strategy == 'bid':
+        if not (day and prices.complete(day['day_ahead'])):
+            item['status'] = 'missing'
+            return item
+        charge, discharge = cleared_schedule(tuple(day['day_ahead']), json.dumps(params, sort_keys=True), meta['pc'], meta['pd'])
+        item.update(charge_mwh=sum(charge), discharge_mwh=sum(discharge))
+    actual = optimize.value(day[basis], charge, discharge, params) if day else None
     if actual is None:
         item['status'] = 'missing'
         return item
-    item.update(status='settled', preliminary=prices.preliminary(row['target_date'], day['fetched_at']), **actual)
-    if prices.complete(day['real_time']):
-        item['optimal'] = best_profit(tuple(day['real_time']), json.dumps(params, sort_keys=True))
+    # 日前价公布后不再变化；实时价在当天 23 点前拉到的可能含预出清值。
+    item.update(status='settled', preliminary=basis == 'real_time' and prices.preliminary(row['target_date'], day['fetched_at']), **actual)
+    if prices.complete(day[basis]):
+        item['optimal'] = best_profit(tuple(day[basis]), json.dumps(params, sort_keys=True))
     return item
 
 
-def ledger(plant_id, days=None, today=None):
+def ledger(plant_id, days=None, today=None, strategy='fixed'):
     days = prices.load() if days is None else days
     today = today or beijing_now().date().isoformat()
     with store.db() as c:
-        rows = c.execute('SELECT * FROM plans WHERE plant_id=? ORDER BY target_date', (plant_id,)).fetchall()
+        rows = c.execute('SELECT * FROM plans WHERE plant_id=? AND strategy=? ORDER BY target_date', (plant_id, strategy)).fetchall()
     return [settle(r, days, today) for r in rows]
 
 
@@ -219,6 +338,53 @@ def forecast_day(date=''):
             'models': {r['model']: {'kind': r['kind'], 'created_at': r['created_at'], 'train_days': r['train_days'],
                                     **{k: json.loads(r[k]) for k in forecast.TARGETS}} for r in rows},
             'actual': {k: actual[k] if actual else [None]*prices.SLOTS for k in forecast.TARGETS}}
+
+
+def rolling_day(date=''):
+    """某一天的各版滚动预测，以及已知的日前价和实际实时价。今天的实际价只给到当前时刻。"""
+    current = beijing_now()
+    today = current.date().isoformat()
+    with store.db() as c:
+        dates = [r[0] for r in c.execute('SELECT DISTINCT target_date FROM rolling ORDER BY target_date')]
+        date = date or (today if today in dates else (dates[-1] if dates else ''))
+        found = c.execute('SELECT * FROM rolling WHERE target_date=? ORDER BY cutoff', (date,)).fetchall()
+    day = prices.load().get(date)
+    actual = list(day['real_time']) if day else [None]*prices.SLOTS
+    if date == today:
+        limit = min(prices.SLOTS, (current.hour*60 + current.minute - rolling.DELAY)//15)
+        actual = [v if i < limit else None for i, v in enumerate(actual)]
+    models = {}
+    for r in found:
+        models.setdefault(r['model'], {})[str(r['cutoff'])] = {'kind': r['kind'], 'created_at': r['created_at'], 'train_days': r['train_days'],
+                                                               'price': json.loads(r['price'])}
+    return {'date': date, 'dates': dates, 'is_today': date == today, 'cutoffs': sorted({r['cutoff'] for r in found}), 'models': models,
+            'day_ahead': list(day['day_ahead']) if day else [None]*prices.SLOTS, 'actual': actual}
+
+
+def rolling_accuracy(days=None, today=None):
+    """各模型滚动预测在不同步长上的平均绝对误差，并与同一批时段上“提前一天预测”对比。只含已结束的日子。"""
+    days = prices.load() if days is None else days
+    today = today or beijing_now().date().isoformat()
+    with store.db() as c:
+        rows = c.execute('SELECT target_date,model,cutoff,price FROM rolling WHERE target_date<?', (today,)).fetchall()
+        day_before = {(r[0], r[1]): json.loads(r[2]) for r in c.execute('SELECT target_date,model,real_time FROM forecasts')}
+    sums, dates = {}, set()
+    for r in rows:
+        actual, early = (days.get(r['target_date']) or {}).get('real_time'), day_before.get((r['target_date'], r['model']))
+        if not prices.complete(actual) or early is None:
+            continue
+        dates.add(r['target_date'])
+        k, price = r['cutoff'], json.loads(r['price'])
+        for j in range(k, prices.SLOTS):
+            step = j - k + 1
+            label = next(name for low, high, name in rolling.BUCKETS if low <= step <= high)
+            item = sums.setdefault((r['model'], label), [0, 0.0, 0.0])
+            item[0] += 1
+            item[1] += abs(price[j] - actual[j])
+            item[2] += abs(early[j] - actual[j])
+    result = {m: {name: ({'mae': sums[(m, name)][1]/sums[(m, name)][0], 'day_before_mae': sums[(m, name)][2]/sums[(m, name)][0]}
+                         if (m, name) in sums else None) for _, _, name in rolling.BUCKETS} for m in forecast.MODELS}
+    return {'days': len(dates), 'buckets': [name for _, _, name in rolling.BUCKETS], 'models': result}
 
 
 def coverage(days=None, today=None):

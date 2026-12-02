@@ -7,11 +7,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 import httpx
+import numpy as np
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from app.price import store as price_store
-from app.vpp import api, auth, forecast, optimize, prices, service, store, weather
+from app.price import fetcher
+from app.vpp import api, auth, bid, ensemble, forecast, optimize, prices, rolling, service, store, weather
 
 PARAMS = {'name': '测试电厂', 'power_mw': 1.0, 'capacity_mwh': 2.0, 'charge_efficiency': 0.9, 'discharge_efficiency': 0.9,
           'soc_min': 0.0, 'soc_max': 1.0, 'max_cycles': 1.0, 'degradation_cost': 0.0, 'capex_per_kwh': 1000.0, 'om_rate': 0.02}
@@ -162,10 +164,62 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(set(shown['models']), set(forecast.MODELS))
         self.assertNotIn('model', store.plant(plant, self.uid)['params'])
 
-    def test_missing_real_time_is_not_settled(self):
+    def test_strict_execution_settles_at_day_ahead_not_real_time(self):
+        for n in (8, 9):
+            self.add_day(f'2026-11-{n:02d}')
+        # 10 日：日前价走势正常，实时价走势完全相反
+        self.add_day('2026-11-10', STEP, real_time=STEP[::-1])
+        store.set_active_model(self.uid, 'naive')
+        plant = store.create_plant(self.uid, PARAMS, 'now')
+        service.make_forecasts(at('2026-11-11T08:00:00'))
+        service.make_plans(at('2026-11-11T08:00:00'))
+        item = {i['date']: i for i in service.ledger(plant, today='2026-11-11')}['2026-11-10']
+        self.assertEqual((item['market'], item['status'], item['preliminary']), ('day_ahead', 'settled', False))
+        self.assertGreater(item['profit'], 0)
+        self.assertAlmostEqual(item['profit'], item['expected'], 4)   # 预测价=实际日前价，严格执行，实时价不影响
+        self.assertAlmostEqual(item['optimal'], item['profit'], 4)
+        with store.db() as c:
+            self.assertEqual(c.execute("SELECT DISTINCT market FROM plans").fetchall()[0][0], 'day_ahead')
+
+    def test_plan_is_made_from_day_ahead_forecast(self):
+        for n in (8, 9):
+            self.add_day(f'2026-11-{n:02d}', STEP, real_time=STEP[::-1])
+        store.set_active_model(self.uid, 'naive')
+        plant = store.create_plant(self.uid, PARAMS, 'now')
+        service.make_forecasts(at('2026-11-10T10:00:00'))
+        service.make_plans(at('2026-11-10T10:00:00'))
+        with store.db() as c:
+            row = c.execute("SELECT charge,discharge,price FROM plans WHERE target_date='2026-11-10'").fetchone()
+        self.assertEqual(json.loads(row['price']), STEP)
+        self.assertEqual(sum(json.loads(row['charge'])[48:]), 0)   # 按日前价低价区间充电；实时价预测则相反
+
+    def test_legacy_real_time_plans_keep_their_basis_and_migration(self):
+        with store.db() as c:
+            c.execute('DROP TABLE plans')
+            c.execute("""CREATE TABLE plans(plant_id INTEGER NOT NULL,target_date TEXT NOT NULL,kind TEXT NOT NULL,created_at TEXT NOT NULL,
+              model TEXT NOT NULL,params TEXT NOT NULL,charge TEXT NOT NULL,discharge TEXT NOT NULL,price TEXT NOT NULL,
+              PRIMARY KEY(plant_id,target_date))""")
+            charge, discharge = optimize.solve(STEP, PARAMS)
+            for date, kind in (('2026-11-10', 'live'), ('2026-11-09', 'replay')):
+                c.execute('INSERT INTO plans VALUES(1,?,?,?,?,?,?,?,?)', (date, kind, 'now', 'naive', json.dumps(PARAMS), json.dumps(charge), json.dumps(discharge), json.dumps(STEP)))
+        store.initialize()
+        with store.db() as c:
+            rows = c.execute('SELECT target_date,kind,market FROM plans').fetchall()
+        self.assertEqual([tuple(r) for r in rows], [('2026-11-10', 'live', 'real_time')])   # 回放清掉，实盘保留
+        with store.db() as c:
+            self.assertEqual(c.execute('SELECT strategy FROM plans').fetchone()[0], 'fixed')   # 旧计划归入 fixed 策略
+            c.execute("INSERT INTO plans(plant_id,target_date,strategy,kind,created_at,model,params,charge,discharge,price,market,meta) VALUES(1,'2026-11-10','bid','live','n','naive','{}','[]','[]','[]','day_ahead','')")
+        self.add_day('2026-11-10', STEP, real_time=STEP[::-1])
+        self.assertLess(service.ledger(1, today='2026-11-11')[0]['profit'], 0)   # 旧计划仍按实时价结算
+
+    def test_live_window_ends_at_bid_deadline(self):
+        for moment, expected in (('08:59', False), ('09:00', True), ('10:29', True), ('10:30', False), ('16:00', False)):
+            self.assertEqual(service.in_live_window(at(f'2026-11-10T{moment}:00')), expected, moment)
+
+    def test_missing_settlement_price_is_not_settled(self):
         self.add_day('2026-11-08')
         self.add_day('2026-11-09')
-        self.add_day('2026-11-10', real_time=[None]*96)
+        self.add_day('2026-11-10', [None]*96, real_time=[None]*96)
         store.set_active_model(self.uid, 'naive')
         plant = store.create_plant(self.uid, PARAMS, 'now')
         service.make_forecasts(at('2026-11-11T08:00:00'))
@@ -186,6 +240,231 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(len(weather.load()['2026-11-10']['wind']), 96)
         self.assertEqual(asyncio.run(weather.refresh(['2026-11-10'], 'now', transport)), 0)
         self.assertEqual(len(calls), 1)
+
+    def wavy(self, count=14, start='2026-11-01'):
+        """日前价 + 一天内起伏；实时价 = 日前价 + 偏差（偏差随天变化）。"""
+        days = [forecast.shift(start, i) for i in range(count)]
+        for n, d in enumerate(days):
+            da = [300 + 40*((j//8) % 3) + n for j in range(96)]
+            self.add_day(d, da, real_time=[v + 15*((n % 3) - 1) + (j % 5) for j, v in enumerate(da)])
+        return days
+
+    def test_rolling_never_reads_unknown_data(self):
+        days = self.wavy()
+        sky = self.sky(days)
+        day, k = days[10], 44
+        before = rolling.predict(prices.load(), sky, day, [k])
+        self.assertEqual(before['train_days'], 9)
+        self.assertEqual(set(before['models']), set(forecast.MODELS))
+        mine = before['models']['boost'][k]
+        self.assertTrue(all(v is None for v in mine[:k]) and all(v is not None for v in mine[k:]))
+        # 改掉当天 k 之后的实时价、当天之后各天的全部价格，结果必须不变
+        for later in days[10:]:
+            self.add_day(later, prices.load()[later]['day_ahead'], real_time=[1234.0 if (later != day or j >= k) else v
+                                                                                for j, v in enumerate(prices.load()[later]['real_time'])])
+        for later in days[11:]:
+            self.add_day(later, [9999.0]*96, real_time=[9999.0]*96)
+        self.assertEqual(before, rolling.predict(prices.load(), sky, day, [k]))
+        # 当天已知部分改变，预测随之改变
+        known = [v + 80 for v in prices.load()[day]['real_time'][:k]] + prices.load()[day]['real_time'][k:]
+        self.add_day(day, prices.load()[day]['day_ahead'], real_time=known)
+        self.assertNotEqual(before['models']['ridge'][k], rolling.predict(prices.load(), sky, day, [k])['models']['ridge'][k])
+
+    def test_rolling_uses_day_ahead_and_learns_deviation(self):
+        days = self.wavy(20)
+        value = rolling.predict(prices.load(), self.sky(days), days[18], [0, 48])
+        da = prices.load()[days[18]]['day_ahead']
+        self.assertEqual(value['models']['naive'][48][48:], da[48:])
+        actual = prices.load()[days[18]]['real_time']
+        error = lambda model: sum(abs(p - a) for p, a in zip(value['models'][model][48][48:], actual[48:]))
+        self.assertLess(error('ridge'), error('naive'))
+
+    def test_known_slots_follow_clock_and_gaps(self):
+        values = [1.0]*40 + [None]*56
+        self.assertEqual(service.known_slots(values, at('2026-11-10T00:10:00')), 0)
+        self.assertEqual(service.known_slots(values, at('2026-11-10T01:00:00')), 3)
+        self.assertEqual(service.known_slots(values, at('2026-11-10T23:00:00')), 40)
+        self.assertEqual(service.known_slots([1.0]*96, at('2026-11-10T23:59:00')), 94)
+        self.assertEqual(service.known_slots([None]+[1.0]*95, at('2026-11-10T12:00:00')), 0)
+
+    def test_rolling_schedule_and_masking(self):
+        days = self.wavy(14, '2026-11-01')
+        today = '2026-11-14'
+        sky = self.sky(days)
+        live_day = prices.load()[today]
+        with patch.object(weather, 'load', lambda: sky):
+            service.make_forecasts(at(f'{today}T10:20:00'))
+            first = service.make_rolling(at(f'{today}T10:20:00'))
+            again = service.make_rolling(at(f'{today}T10:20:00'))
+            later = service.make_rolling(at(f'{today}T14:05:00'))
+        self.assertGreater(first, 3*12)
+        self.assertEqual(again, 0)
+        self.assertEqual(later, 3)
+        with store.db() as c:
+            live = c.execute("SELECT DISTINCT cutoff FROM rolling WHERE kind='live' AND target_date=?", (today,)).fetchall()
+            replay_days = {r[0] for r in c.execute("SELECT DISTINCT target_date FROM rolling WHERE kind='replay' AND model='boost'")}
+        self.assertEqual(sorted(r[0] for r in live), [40, 55])
+        self.assertNotIn(today, replay_days)
+        self.assertEqual(min(replay_days), '2026-11-09')
+        with patch.object(service, 'beijing_now', lambda: at(f'{today}T14:05:00')):
+            shown = service.rolling_day('')
+        self.assertTrue(shown['is_today'])
+        self.assertEqual(shown['cutoffs'], [40, 55])
+        self.assertEqual([i for i, v in enumerate(shown['actual']) if v is not None], list(range(55)))
+        self.assertEqual(shown['day_ahead'], live_day['day_ahead'])
+        report = service.rolling_accuracy(today=today)
+        self.assertGreater(report['days'], 0)
+        self.assertEqual(report['buckets'], ['1小时内', '1-4小时', '4小时以上'])
+        self.assertIsNotNone(report['models']['ridge']['1小时内'])
+
+    def test_quick_fetch_updates_today_and_respects_token_and_hours(self):
+        calls = []
+        def handle(request):
+            calls.append(json.loads(request.content)['areaCode'])
+            if request.headers['Authorization'] != 'good':
+                return httpx.Response(200, json={'code': 401, 'msg': 'Token已过期，请重新登录'})
+            data = [{'time96': f'{(m+15)//60:02d}:{(m+15) % 60:02d}', 'avgDayAheadPrice': '400', 'avgRealTimePrice': 410.5} for m in range(0, 1440, 15)]
+            return httpx.Response(200, json={'code': 200, 'message': 'OK', 'data': data})
+        make = lambda: httpx.AsyncClient(base_url=fetcher.BASE, transport=httpx.MockTransport(handle))
+        with patch.object(fetcher, 'client', make), patch.object(price_store, 'today', lambda: '2026-11-20'):
+            price_store.write_token('bad')
+            self.assertFalse(asyncio.run(fetcher.fetch_area(prices.AREA)))
+            self.assertFalse(asyncio.run(fetcher.fetch_area(prices.AREA)))
+            self.assertEqual(len(calls), 1)  # 已判定失效，不再重复请求
+            price_store.write_token('good')
+            price_store.set_state('token', {'state': 'valid'})
+            self.assertTrue(asyncio.run(fetcher.fetch_area(prices.AREA)))
+            self.assertEqual(prices.load()['2026-11-20']['real_time'][0], 410.5)
+            service._next_quick[0] = None
+            asyncio.run(service.refresh_today(at('2026-11-20T03:00:00')))   # 夜间不拉
+            asyncio.run(service.refresh_today(at('2026-11-20T23:30:00')))   # 晚间交给完整轮次
+            self.assertEqual(len(calls), 2)
+            asyncio.run(service.refresh_today(at('2026-11-20T10:00:00')))
+            asyncio.run(service.refresh_today(at('2026-11-20T10:05:00')))   # 间隔未到
+            self.assertEqual(len(calls), 3)
+
+    def test_clearing_follows_bid_prices_but_ignores_degradation(self):
+        low, high = optimize.clear(STEP, PARAMS, 300.0, 500.0)
+        self.assertGreater(sum(low), 0)
+        self.assertEqual(sum(low[48:]) + sum(high[:48]), 0)          # 只在价格 ≤300 的时段充、≥500 的时段放
+        low, high = optimize.clear(STEP, PARAMS, 100.0, 500.0)
+        self.assertEqual(sum(low), 0)                                 # 没有时段满足充电阈值
+        costly = {**PARAMS, 'degradation_cost': 900.0}
+        self.assertEqual(sum(optimize.solve(STEP, costly)[1]), 0)     # 自己排计划会因损耗而不动
+        low, high = optimize.clear(STEP, costly, None, None)
+        self.assertGreater(sum(high), 0)                              # 市场不知道损耗成本，照样出清
+        self.assertLess(optimize.value(STEP, low, high, costly)['profit'], 0)
+
+    def test_bid_thresholds_open_on_big_spreads_and_idle_on_flat_prices(self):
+        wide = [np.array(STEP) + n for n in range(5)]
+        mean, pc, pd = bid.choose(wide, PARAMS)
+        self.assertGreater(mean, 100)
+        self.assertFalse(pc is not None and pc < 0)
+        flat = [np.full(96, 400.0) + n for n in range(5)]
+        mean, pc, pd = bid.choose(flat, PARAMS)
+        self.assertEqual(mean, 0.0)                                   # 平价日：选了不成交的报价，收益 0，不亏
+        for scene in flat:
+            self.assertEqual(sum(optimize.clear(scene, PARAMS, pc, pd)[1]), 0)
+
+    def test_scenarios_sources_and_no_future_residuals(self):
+        base = np.full(96, 400.0)
+        errors = [np.full(96, float(e)) for e in range(-5, 6)]
+        scene, source = bid.scenarios(base, errors, None, 1)
+        self.assertEqual((source, len(scene)), ('history', 11))
+        self.assertEqual(bid.scenarios(base, errors[:3], None, 1)[1], 'point')
+        devs = np.array([np.full(96, float(d)) for d in range(40)])
+        first, source = bid.scenarios(base, errors, devs, 7)
+        again, _ = bid.scenarios(base, errors, devs, 7)
+        self.assertEqual((source, len(first)), ('ensemble', bid.MAX_SCENARIOS))
+        self.assertTrue(all((a == b).all() for a, b in zip(first, again)))   # 同一种子，结果可复现
+        self.assertTrue(all((s >= 0).all() and (s <= 1500).all() for s in first))
+        days = self.wavy(12)
+        for n, d in enumerate(days):
+            with store.db() as c:
+                c.execute("INSERT INTO forecasts VALUES(?,?,?,?,?,?,?)", (d, 'naive', 'replay', 'now', json.dumps([1.0]*96), json.dumps([1.0]*96), 0))
+        pool = bid.residuals(prices.load(), days[8], 'naive')
+        self.assertEqual(len(pool), 8)                                # 只含目标日之前的 8 天
+
+    def test_ensemble_fetch_parse_and_perturbation(self):
+        day = '2026-11-12'
+        times = [f'{d}T{h:02d}:00' for d in (day, '2026-11-13') for h in range(24)]
+        def member(m):
+            return {variable + ('' if m == 0 else f'_member{m:02d}'): [float(m + h % 5) for h in range(48)] for _, variable, _ in weather.FEATURES}
+        place = {'hourly': {'time': times, **{k: v for m in range(ensemble.MEMBERS) for k, v in member(m).items()}}}
+        calls = []
+        def handle(request):
+            calls.append(dict(request.url.params))
+            return httpx.Response(200, json=[place]*len(weather.CITIES))
+        transport = httpx.MockTransport(handle)
+        self.assertEqual(asyncio.run(ensemble.refresh(day, 'now', transport)), 1)
+        self.assertEqual(asyncio.run(ensemble.refresh(day, 'later', transport)), 0)   # 已有的不覆盖
+        self.assertEqual((len(calls), calls[0]['models']), (1, 'ecmwf_ifs025'))
+        members = ensemble.load(day)
+        self.assertEqual((len(members), len(members[0]['wind'])), (51, 96))
+        self.assertNotEqual(members[0]['wind'], members[50]['wind'])
+        self.assertEqual(ensemble.status()['days'], 1)
+        sky = {k: [10.0]*96 for k in members[0]}
+        variants = ensemble.perturbed(sky, members)
+        self.assertEqual(len(variants), 51)
+        self.assertAlmostEqual(float(np.mean([v['temperature'][0] for v in variants])), 10.0, 1)   # 以确定性预报为中心
+
+    def test_member_deviations_use_training_data_before_target(self):
+        days = self.wavy(14)
+        sky = {d: {k: [float(n % 7) + j/96 for j in range(96)] for k, _, _ in weather.FEATURES} for n, d in enumerate(days)}
+        members = [{k: [v + 3.0*(m % 3 - 1) for v in sky[days[12]][k]] for k in sky[days[12]]} for m in range(6)]
+        variants = ensemble.perturbed(sky[days[12]], members)
+        self.assertIsNone(forecast.member_deviations(prices.load(), sky, variants, days[12], 'naive'))
+        result = forecast.member_deviations(prices.load(), sky, variants, days[12], 'ridge')
+        self.assertEqual(result.shape, (6, 96))
+        self.assertIsNone(forecast.member_deviations(prices.load(), sky, variants, days[3], 'ridge'))   # 训练日不足
+
+    def test_bid_strategy_end_to_end(self):
+        days = self.wavy(14)
+        store.set_active_model(self.uid, 'naive')
+        plant = store.create_plant(self.uid, PARAMS, 'now')
+        with patch.object(weather, 'load', lambda: self.sky(days)):
+            service.make_forecasts(at('2026-11-15T10:00:00'))
+            service.make_plans(at('2026-11-15T10:00:00'))
+        with store.db() as c:
+            self.assertEqual({r[0] for r in c.execute('SELECT DISTINCT strategy FROM plans')}, {'fixed', 'bid'})
+        fixed = {i['date']: i for i in service.ledger(plant, today='2026-11-15', strategy='fixed')}
+        bidded = {i['date']: i for i in service.ledger(plant, today='2026-11-15', strategy='bid')}
+        self.assertEqual(set(fixed), set(bidded))
+        day = days[10]
+        item = bidded[day]
+        self.assertEqual((item['strategy'], item['status']), ('bid', 'settled'))
+        self.assertIn(item['bid']['source'], ('history', 'point'))
+        # 结算 = 按实际日前价出清后的充放电，用同一价格结算
+        actual = prices.load()[day]['day_ahead']
+        charge, discharge = optimize.clear(actual, PARAMS, item['bid']['pc'], item['bid']['pd'])
+        self.assertAlmostEqual(item['profit'], optimize.value(actual, charge, discharge, PARAMS)['profit'], 4)
+        self.assertGreaterEqual(item['optimal'] + 1e-6, item['profit'])
+        # 价格形状每天固定、预测很准：两种策略都应赚到钱
+        self.assertGreater(fixed[day]['profit'], 0)
+        self.assertGreater(item['profit'], 0)
+
+    def test_overview_and_day_expose_strategies(self):
+        days = self.wavy(14)
+        user = self.uid
+        store.set_active_model(user, 'naive')
+        plant = store.create_plant(user, PARAMS, 'now')
+        with patch.object(weather, 'load', lambda: self.sky(days)):
+            service.make_forecasts(at('2026-11-15T10:00:00'))
+            service.make_plans(at('2026-11-15T10:00:00'))
+        app = FastAPI()
+        app.dependency_overrides[auth.current_user] = lambda: {'id': user, 'email': 'a@x.com'}
+        app.include_router(api.router)
+        client = TestClient(app)
+        with patch.object(service, 'beijing_now', lambda: at('2026-11-15T12:00:00')):
+            data = client.get('/api/vpp/overview').json()
+            self.assertEqual(set(data['plants'][0]['strategies']), {'fixed', 'bid'})
+            self.assertEqual(data['ensemble']['days'], 0)
+            shown = client.get(f'/api/vpp/plants/{plant}/day', params={'date': days[10], 'strategy': 'bid'}).json()
+            self.assertTrue(shown['cleared'])
+            self.assertIn('pc', shown['bid'])
+            self.assertEqual(client.get(f'/api/vpp/plants/{plant}/day', params={'date': days[10]}).json()['strategy'], 'fixed')
+            self.assertEqual(client.get(f'/api/vpp/plants/{plant}', params={'strategy': 'bid'}).status_code, 200)
+            self.assertEqual(client.get(f'/api/vpp/plants/{plant}', params={'strategy': 'x'}).status_code, 422)
 
     def test_plant_validation(self):
         with self.assertRaises(ValueError):
@@ -220,7 +499,7 @@ class AccountTests(unittest.TestCase):
 
     def test_module_requires_login(self):
         for method, url in [('get', '/api/vpp/overview'), ('get', '/api/vpp/forecast'), ('post', '/api/vpp/plants'),
-                            ('put', '/api/vpp/model'), ('get', '/api/auth/me')]:
+                            ('put', '/api/vpp/model'), ('get', '/api/vpp/rolling'), ('get', '/api/auth/me')]:
             self.assertEqual(getattr(self.client, method)(url).status_code, 401, url)
 
     def test_register_login_logout(self):

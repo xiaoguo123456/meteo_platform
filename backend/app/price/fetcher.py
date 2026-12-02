@@ -220,6 +220,29 @@ async def _fetch_once(full=None):
     return {'ok': ok, 'message': message, 'full': full, 'requested': len(targets), 'curves': curves, 'averages': averages}
 
 
+async def fetch_area(code):
+    """只拉一个地区当天的分时曲线，供当天滚动预测频繁更新；一次一个请求，token 失效时不再尝试。"""
+    async with LOCK:
+        store.initialize()
+        token = (store.read_token() or {}).get('token')
+        if not token or (store.get_state('token', {}) or {}).get('state') == 'expired':
+            return False
+        try:
+            async with client() as http:
+                slots = parse_curve(await call(http, '/queryData/clearPrice/detail', {'dateType': 0, 'areaCode': code}, token))
+        except TokenExpired as error:
+            mark_token('expired', str(error))
+            return False
+        except UpstreamError as error:
+            log.warning('单区域电价拉取失败：%s', error)
+            return False
+        if not slots:
+            return False
+        store.save_curve(code, store.today(), slots, store.now())
+        mark_token('valid')
+        return True
+
+
 def next_run(after=None, rng=random):
     current = after or datetime.now(store.CST)
     gap = NIGHT_GAP if current.hour in NIGHT_HOURS else DAY_GAP

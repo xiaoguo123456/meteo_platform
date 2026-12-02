@@ -5,7 +5,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, model_validator
 
-from . import forecast, optimize, prices, service, store
+from . import ensemble, forecast, optimize, prices, service, store
 from .auth import current_user
 
 
@@ -16,6 +16,7 @@ def private(response: Response):
 # 整个模块需要登录；响应含个人数据，不允许被缓存。
 router = APIRouter(prefix='/api/vpp', dependencies=[Depends(current_user), Depends(private)])
 MAX_PLANTS = 5
+STRATEGY = r'^(fixed|bid)$'
 _background = set()
 
 
@@ -64,24 +65,32 @@ def found(plant_id, user):
 def overview(user=Depends(current_user)):
     store.initialize()
     days = prices.load()
-    ledgers = [(plant, service.ledger(plant['id'], days)) for plant in store.plants(user['id'])]
-    # 横向对比只统计所有电厂都已结算的日期，避免天数不同造成的偏差。
-    # 刚创建、还在回放的电厂不参与取交集，否则整张表会暂时清空。
-    dates = [{i['date'] for i in items if i['status'] == 'settled'} for _, items in ledgers]
+    ledgers = [(plant, {name: service.ledger(plant['id'], days, strategy=name) for name in service.STRATEGIES}) for plant in store.plants(user['id'])]
+    # 横向对比只统计所有“电厂×策略”都已结算的日期，避免天数不同造成的偏差。
+    # 刚创建、还在回放的不参与取交集，否则整张表会暂时清空。
+    dates = [{i['date'] for i in items if i['status'] == 'settled'} for _, by in ledgers for items in by.values()]
     dates = [d for d in dates if d]
     shared = set.intersection(*dates) if dates else set()
-    plants = [{**plant, 'compare': service.summarize([i for i in items if i['date'] in shared], plant['params']),
-               'summary': service.summarize(items, plant['params']),
-               'live': service.summarize([i for i in items if i['kind'] == 'live'], plant['params'])}
-              for plant, items in ledgers]
+    plants = [{**plant, 'strategies': {name: {'compare': service.summarize([i for i in items if i['date'] in shared], plant['params']),
+                                              'summary': service.summarize(items, plant['params']),
+                                              'live': service.summarize([i for i in items if i['kind'] == 'live'], plant['params'])}
+                                       for name, items in by.items()}}
+              for plant, by in ledgers]
     return {'plants': plants, 'models': [{'id': k, 'name': v} for k, v in forecast.MODELS.items()],
-            'active_model': store.active_model(user['id']), 'accuracy': service.accuracy(days), 'data': service.coverage(days), 'status': service.STATUS, 'email': user['email']}
+            'active_model': store.active_model(user['id']), 'accuracy': service.accuracy(days), 'rolling_accuracy': service.rolling_accuracy(days),
+            'data': service.coverage(days), 'ensemble': ensemble.status(), 'status': service.STATUS, 'email': user['email']}
 
 
 @router.get('/forecast')
 def forecasts(date: str = Query('', pattern=r'^$|^\d{4}-\d{2}-\d{2}$')):
     store.initialize()
     return service.forecast_day(date)
+
+
+@router.get('/rolling')
+def rolling_forecast(date: str = Query('', pattern=r'^$|^\d{4}-\d{2}-\d{2}$')):
+    store.initialize()
+    return service.rolling_day(date)
 
 
 @router.put('/model')
@@ -93,23 +102,30 @@ async def choose_model(payload: ModelChoice, user=Depends(current_user)):
 
 
 @router.get('/plants/{plant_id}')
-def detail(plant_id: int, user=Depends(current_user)):
+def detail(plant_id: int, strategy: str = Query('fixed', pattern=STRATEGY), user=Depends(current_user)):
     found(plant_id, user)
-    return {'items': service.ledger(plant_id)}
+    return {'items': service.ledger(plant_id, strategy=strategy)}
 
 
 @router.get('/plants/{plant_id}/day')
-def day(plant_id: int, date: str = Query(pattern=r'^\d{4}-\d{2}-\d{2}$'), user=Depends(current_user)):
+def day(plant_id: int, date: str = Query(pattern=r'^\d{4}-\d{2}-\d{2}$'), strategy: str = Query('fixed', pattern=STRATEGY),
+        user=Depends(current_user)):
     found(plant_id, user)
     with store.db() as c:
-        plan = c.execute('SELECT * FROM plans WHERE plant_id=? AND target_date=?', (plant_id, date)).fetchone()
+        plan = c.execute('SELECT * FROM plans WHERE plant_id=? AND target_date=? AND strategy=?', (plant_id, date, strategy)).fetchone()
         if not plan:
             raise HTTPException(404, '这一天没有计划')
         params = json.loads(plan['params'])
         predicted = c.execute('SELECT * FROM forecasts WHERE target_date=? AND model=?', (date, plan['model'])).fetchone()
     actual = prices.load().get(date)
     charge, discharge = json.loads(plan['charge']), json.loads(plan['discharge'])
-    return {'date': date, 'kind': plan['kind'], 'created_at': plan['created_at'], 'model': plan['model'], 'params': params,
+    meta = json.loads(plan['meta']) if plan['meta'] else None
+    cleared = False
+    # 阈值报价：日前价公布、这一天结束后，显示按实际日前价出清的充放电，而不是预期出清。
+    if meta and date < service.beijing_now().date().isoformat() and actual and prices.complete(actual['day_ahead']):
+        charge, discharge = (list(x) for x in service.cleared_schedule(tuple(actual['day_ahead']), json.dumps(params, sort_keys=True), meta['pc'], meta['pd']))
+        cleared = True
+    return {'date': date, 'strategy': strategy, 'bid': meta, 'cleared': cleared, 'kind': plan['kind'], 'created_at': plan['created_at'], 'model': plan['model'], 'market': plan['market'], 'params': params,
             'train_days': predicted['train_days'],
             'predicted': {k: json.loads(predicted[k]) for k in forecast.TARGETS},
             'actual': {k: actual[k] if actual else [None]*prices.SLOTS for k in forecast.TARGETS},
