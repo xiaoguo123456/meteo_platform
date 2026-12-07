@@ -15,8 +15,11 @@ from . import bid, ensemble, forecast, optimize, prices, rolling, store, weather
 
 # 江苏日前申报 D-1 日 10:30 截止：北京时间 9:00–10:30 之间生成的次日计划才算实盘锁定。
 LIVE_WINDOW = ((9, 0), (10, 30))
-STRATEGIES = ('fixed', 'bid')
+STRATEGIES = ('fixed', 'bid', 'rolling')
 POLL_SECONDS = 300
+# 2026 年江苏公用煤电容量电价标准（元/kW·年），按发改价格〔2026〕114 号文结合全年最长净负荷高峰持续时长（典型 4–6 小时）折算独立储能参考容量电价。
+JS_COAL_CAPACITY_PRICE = 165.0
+JS_PEAK_HOURS = (4.0, 6.0)
 # 当天实时价每 15–25 分钟只拉一次江苏（一个请求），6:00–23:20 之间；23:25 起交给电价模块的晚间完整轮次。
 QUICK_GAP = (15, 25)
 QUICK_HOURS = ((6, 0), (23, 20))
@@ -71,14 +74,14 @@ def make_forecasts(current=None):
 
 
 def make_plans(current=None):
-    """为每个电厂、每种策略生成还没有的计划。先做完所有 fixed，再做较慢的 bid，页面能更早看到结果。"""
+    """为每个电厂、每种策略生成还没有的计划。先做完较快的 fixed 与 rolling，再做 bid，页面能更早看到结果。"""
     current = current or beijing_now()
     created = 0
     models = {}
     days, sky = prices.load(), weather.load()
     memo = {}
 
-    def scenario_inputs(target, model, base):
+    def scenario_inputs(target, model):
         """同一目标日、同一模型的情景输入只算一次：历史误差和集合预报带来的价格偏差。"""
         if (target, model) not in memo:
             errors = bid.residuals(days, target, model)
@@ -89,26 +92,46 @@ def make_plans(current=None):
             memo[(target, model)] = (errors, deviations)
         return memo[(target, model)]
 
-    for strategy in STRATEGIES:
+    for strategy in ('fixed', 'rolling', 'bid'):
         for plant in store.plants():
             params = plant['params']
             model = models.setdefault(plant['user_id'], store.active_model(plant['user_id']))
             with store.db() as c:
-                rows = c.execute('''SELECT f.* FROM forecasts f LEFT JOIN plans p
-                  ON p.plant_id=? AND p.target_date=f.target_date AND p.strategy=?
-                  WHERE f.model=? AND p.plant_id IS NULL''', (plant['id'], strategy, model)).fetchall()
-            for row in rows:
+                all_forecasts = {r['target_date']: r for r in c.execute(
+                    'SELECT * FROM forecasts WHERE model=? ORDER BY target_date', (model,))}
+                existing_plans = {r['target_date']: r for r in c.execute(
+                    'SELECT target_date,charge,discharge,meta FROM plans WHERE plant_id=? AND strategy=? ORDER BY target_date',
+                    (plant['id'], strategy))}
+            missing_dates = [d for d in sorted(all_forecasts) if d not in existing_plans]
+            carry_socs = {}
+            for d, ep in existing_plans.items():
+                ep_meta = json.loads(ep['meta']) if ep['meta'] else {}
+                carry_socs[d] = ep_meta.get('end_soc', params['soc_min'])
+
+            for target_date in missing_dates:
+                row = all_forecasts[target_date]
                 kind = row['kind']
                 # 实盘预测只有在目标日开始前、且电厂当时就存在时生成的计划才算实盘；事后补的一律记回放。
-                if kind == 'live' and (current.date().isoformat() >= row['target_date'] or not in_live_window(current)):
+                if kind == 'live' and (current.date().isoformat() >= target_date or not in_live_window(current)):
                     kind = 'replay'
                 # 申报时只能用日前价预测：真实的日前价要到出清之后才公布。
                 price, meta = json.loads(row['day_ahead']), ''
-                if strategy == 'fixed':
-                    charge, discharge = optimize.solve(price, params)
+                if strategy in ('fixed', 'rolling'):
+                    prev_date = forecast.shift(target_date, -1)
+                    next_date = forecast.shift(target_date, 1)
+                    init_soc = carry_socs.get(prev_date, params['soc_min'])
+                    # 若次日日前预测已存在（连续多日衔接），赋予日末电量次日早高峰保守折现估值，允许深夜低谷跨日蓄电；末日/实盘锁定期末回到 soc_min。
+                    tv = None
+                    if strategy == 'fixed' and next_date in all_forecasts:
+                        next_price = json.loads(all_forecasts[next_date]['day_ahead'])
+                        tv = optimize.terminal_valuation(next_price, params)
+                    charge, discharge = optimize.solve(price, params, initial_soc=init_soc, terminal_value=tv)
+                    end_soc = optimize.ending_soc(charge, discharge, params, initial_soc=init_soc)
+                    carry_socs[target_date] = end_soc
+                    meta = json.dumps({'init_soc': init_soc, 'end_soc': end_soc})
                 else:
-                    errors, deviations = scenario_inputs(row['target_date'], model, price)
-                    charge, discharge, info = bid.plan(price, errors, deviations, zlib.crc32(f"{row['target_date']}{model}".encode()), params)
+                    errors, deviations = scenario_inputs(target_date, model)
+                    charge, discharge, info = bid.plan(price, errors, deviations, zlib.crc32(f"{target_date}{model}".encode()), params)
                     meta = json.dumps(info)
                 with store.db() as c:
                     # 计算期间电厂可能被删除、改参数，或换了模型，写入前核对。
@@ -118,7 +141,7 @@ def make_plans(current=None):
                         break
                     c.execute('''INSERT OR IGNORE INTO plans(plant_id,target_date,strategy,kind,created_at,model,params,charge,discharge,price,market,meta)
                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?)''',
-                              (plant['id'], row['target_date'], strategy, kind, current.isoformat(timespec='seconds'), model,
+                              (plant['id'], target_date, strategy, kind, current.isoformat(timespec='seconds'), model,
                                json.dumps(params, ensure_ascii=False), json.dumps(charge), json.dumps(discharge), row['day_ahead'], 'day_ahead', meta))
                 created += 1
     return created
@@ -237,43 +260,67 @@ def best_profit(price, params_text):
 
 
 @lru_cache(maxsize=4096)
-def cleared_schedule(price, params_text, pc, pd):
-    """阈值报价按实际日前价出清的充放电。"""
-    charge, discharge = optimize.clear(price, json.loads(params_text), pc, pd)
+def cleared_schedule(price, params_text, meta_text):
+    """阶梯报价按实际日前价出清的充放电（兼容两段式 tiers 与旧单段 pc/pd）。"""
+    charge, discharge = bid.clear_bid(price, json.loads(params_text), json.loads(meta_text))
+    return tuple(charge), tuple(discharge)
+
+
+@lru_cache(maxsize=4096)
+def rolling_schedule(da_price, rt_price, c_da, d_da, params_text, init_soc):
+    """日前锁定 + 日内按实时价滚动重优化的实际执行曲线（严格因果屏蔽未来实时价）。"""
+    charge, discharge = optimize.reoptimize_intraday(
+        da_price, rt_price, c_da, d_da, json.loads(params_text), initial_soc=init_soc
+    )
     return tuple(charge), tuple(discharge)
 
 
 def settle(row, days, today):
-    """一天的账。当天及以后只有预计值；过去的日子严格按计划执行：新计划按实际日前价结算（实时价不影响），
-    早期按实时价制定的计划仍按实时价结算。阈值报价没有固定计划：按报价曲线和实际日前价出清，再结算。"""
+    """一天的账。当天及以后只有预计值；过去的日子：
+    - fixed：按日前计划严格执行，以实际日前价结算（兼容旧版 real_time 计划）；
+    - bid：按两段式阶梯报价和实际日前价出清后结算；
+    - rolling：日前计划按实际日前价结算，日内滚动调整后的实际执行与日前计划的差额按实际实时价结算。"""
     params = json.loads(row['params'])
     charge, discharge, planned = (json.loads(row[k]) for k in ('charge', 'discharge', 'price'))
     strategy = row['strategy']
     meta = json.loads(row['meta']) if row['meta'] else {}
-    expected = meta.get('expected', 0.0) if strategy == 'bid' else optimize.value(planned, charge, discharge, params)['profit']
+    expected = meta['expected'] if strategy == 'bid' and 'expected' in meta else optimize.value(planned, charge, discharge, params)['profit']
+    bid_meta = meta if strategy == 'bid' and meta else None
+    init_soc = meta.get('init_soc', params['soc_min']) if isinstance(meta, dict) else params['soc_min']
     item = {'date': row['target_date'], 'strategy': strategy, 'kind': row['kind'], 'created_at': row['created_at'], 'model': row['model'],
             'charge_mwh': sum(charge), 'discharge_mwh': sum(discharge), 'expected': expected,
-            'revenue': None, 'degradation': None, 'other': None, 'profit': None, 'optimal': None, 'preliminary': False,
-            'market': row['market'], 'bid': meta or None}
+            'revenue': None, 'da_revenue': None, 'rt_revenue': None, 'degradation': None, 'other': None, 'profit': None,
+            'optimal': None, 'preliminary': False, 'market': row['market'], 'bid': bid_meta, 'init_soc': init_soc}
     basis = row['market']
     day = days.get(row['target_date'])
     if row['target_date'] >= today:
         item['status'] = 'planned'
         return item
+    params_key = json.dumps(params, sort_keys=True)
     if strategy == 'bid':
         if not (day and prices.complete(day['day_ahead'])):
             item['status'] = 'missing'
             return item
-        charge, discharge = cleared_schedule(tuple(day['day_ahead']), json.dumps(params, sort_keys=True), meta['pc'], meta['pd'])
+        charge, discharge = cleared_schedule(tuple(day['day_ahead']), params_key, json.dumps(meta, sort_keys=True))
         item.update(charge_mwh=sum(charge), discharge_mwh=sum(discharge))
-    actual = optimize.value(day[basis], charge, discharge, params) if day else None
+        actual = optimize.value(day['day_ahead'], charge, discharge, params)
+    elif strategy == 'rolling':
+        if not (day and prices.complete(day['day_ahead']) and prices.complete(day['real_time'])):
+            item['status'] = 'missing'
+            return item
+        c_rt, d_rt = rolling_schedule(tuple(day['day_ahead']), tuple(day['real_time']), tuple(charge), tuple(discharge), params_key, init_soc)
+        item.update(charge_mwh=sum(c_rt), discharge_mwh=sum(d_rt))
+        actual = optimize.value_dual(day['day_ahead'], day['real_time'], charge, discharge, c_rt, d_rt, params)
+    else:
+        actual = optimize.value(day[basis], charge, discharge, params) if day else None
     if actual is None:
         item['status'] = 'missing'
         return item
-    # 日前价公布后不再变化；实时价在当天 23 点前拉到的可能含预出清值。
-    item.update(status='settled', preliminary=basis == 'real_time' and prices.preliminary(row['target_date'], day['fetched_at']), **actual)
+    # 日前价公布后不再变化；涉及实时价结算时，当天 23 点前拉到的可能含预出清值。
+    uses_rt = basis == 'real_time' or strategy == 'rolling'
+    item.update(status='settled', preliminary=uses_rt and prices.preliminary(row['target_date'], day['fetched_at']), **actual)
     if prices.complete(day[basis]):
-        item['optimal'] = best_profit(tuple(day[basis]), json.dumps(params, sort_keys=True))
+        item['optimal'] = best_profit(tuple(day[basis]), params_key)
     return item
 
 
@@ -289,9 +336,9 @@ TARGET_YEARS = 10
 
 
 def economics(daily_market, params, years=TARGET_YEARS):
-    """盈亏平衡：daily_market 是日均市场收益（现货收益 + 放电补贴 − 充电附加费，不含容量电价和其他固定收入）。
+    """盈亏平衡：daily_market 是日均市场收益（现货收益 + 放电补贴 − 充电附加费 − 损耗输配差额 + 爬坡/调频闲置补偿，不含容量电价和其他固定收入）。
 
-    容量电价、其他收入的单位是元/kW·年。返回年收益、运维费，以及
+    容量电价、其他收入的单位是元/kW·年。返回年收益、运维费、114 号文江苏容量电价折算参考值，以及
     年净现金流转正所需的容量电价、target 年回本所需的容量电价，和 target 年回本的投资单价上限。"""
     kw = params['power_mw']*1000
     kwh = params['capacity_mwh']*1000
@@ -301,8 +348,13 @@ def economics(daily_market, params, years=TARGET_YEARS):
     market_year = (daily_market + ancillary_day)*365
     om_year = capex*om_rate
     capacity_year = params.get('capacity_price', 0.0)*kw
+    duration_hours = round(params['capacity_mwh']/params['power_mw'], 2)
+    policy_low = round(JS_COAL_CAPACITY_PRICE*min(1.0, duration_hours/JS_PEAK_HOURS[1]), 1)
+    policy_high = round(JS_COAL_CAPACITY_PRICE*min(1.0, duration_hours/JS_PEAK_HOURS[0]), 1)
     return {'target_years': years, 'daily_market': daily_market, 'ancillary_day': ancillary_day, 'market_year': market_year,
             'om_year': om_year, 'capacity_year': capacity_year,
+            'duration_hours': duration_hours, 'coal_benchmark': JS_COAL_CAPACITY_PRICE,
+            'policy_capacity_low': policy_low, 'policy_capacity_high': policy_high,
             'breakeven_capacity': max(0.0, (om_year - market_year)/kw),
             'capacity_for_target': max(0.0, (capex/years + om_year - market_year)/kw),
             'capex_for_target': max(0.0, years*(market_year + capacity_year)/(1 + years*om_rate)/kwh)}

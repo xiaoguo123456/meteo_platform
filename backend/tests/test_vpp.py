@@ -70,6 +70,8 @@ class FlowTests(unittest.TestCase):
         store.initialize()
         price_store.initialize()
         service.best_profit.cache_clear()
+        service.cleared_schedule.cache_clear()
+        service.rolling_schedule.cache_clear()
         auth._failures.clear()
         auth._signups.clear()
         with store.db() as c:
@@ -426,22 +428,26 @@ class FlowTests(unittest.TestCase):
             service.make_forecasts(at('2026-11-15T10:00:00'))
             service.make_plans(at('2026-11-15T10:00:00'))
         with store.db() as c:
-            self.assertEqual({r[0] for r in c.execute('SELECT DISTINCT strategy FROM plans')}, {'fixed', 'bid'})
+            self.assertEqual({r[0] for r in c.execute('SELECT DISTINCT strategy FROM plans')}, {'fixed', 'bid', 'rolling'})
         fixed = {i['date']: i for i in service.ledger(plant, today='2026-11-15', strategy='fixed')}
         bidded = {i['date']: i for i in service.ledger(plant, today='2026-11-15', strategy='bid')}
+        rolled = {i['date']: i for i in service.ledger(plant, today='2026-11-15', strategy='rolling')}
         self.assertEqual(set(fixed), set(bidded))
+        self.assertEqual(set(fixed), set(rolled))
         day = days[10]
         item = bidded[day]
         self.assertEqual((item['strategy'], item['status']), ('bid', 'settled'))
         self.assertIn(item['bid']['source'], ('history', 'point'))
-        # 结算 = 按实际日前价出清后的充放电，用同一价格结算
+        self.assertIsNotNone(item['bid']['pc'])   # 已移除不设阈值 (None, None) 的理想化假设
+        # 结算 = 按两段式阶梯报价和实际日前价出清后的充放电，用同一价格结算
         actual = prices.load()[day]['day_ahead']
-        charge, discharge = optimize.clear(actual, PARAMS, item['bid']['pc'], item['bid']['pd'])
+        charge, discharge = bid.clear_bid(actual, PARAMS, item['bid'])
         self.assertAlmostEqual(item['profit'], optimize.value(actual, charge, discharge, PARAMS)['profit'], 4)
         self.assertGreaterEqual(item['optimal'] + 1e-6, item['profit'])
-        # 价格形状每天固定、预测很准：两种策略都应赚到钱
+        # 价格形状每天固定、预测很准：三种策略都应赚到钱
         self.assertGreater(fixed[day]['profit'], 0)
         self.assertGreater(item['profit'], 0)
+        self.assertGreater(rolled[day]['profit'], 0)
 
     def test_overview_and_day_expose_strategies(self):
         days = self.wavy(14)
@@ -457,16 +463,76 @@ class FlowTests(unittest.TestCase):
         client = TestClient(app)
         with patch.object(service, 'beijing_now', lambda: at('2026-11-15T12:00:00')):
             data = client.get('/api/vpp/overview').json()
-            self.assertEqual(set(data['plants'][0]['strategies']), {'fixed', 'bid'})
+            self.assertEqual(set(data['plants'][0]['strategies']), {'fixed', 'bid', 'rolling'})
             econ = data['plants'][0]['strategies']['fixed']['summary']['econ']
-            self.assertEqual(set(econ), {'target_years', 'daily_market', 'ancillary_day', 'market_year', 'om_year', 'capacity_year', 'breakeven_capacity', 'capacity_for_target', 'capex_for_target'})
+            self.assertEqual(set(econ), {
+                'target_years', 'daily_market', 'ancillary_day', 'market_year', 'om_year', 'capacity_year',
+                'duration_hours', 'coal_benchmark', 'policy_capacity_low', 'policy_capacity_high',
+                'breakeven_capacity', 'capacity_for_target', 'capex_for_target',
+            })
+            self.assertEqual((econ['duration_hours'], econ['coal_benchmark']), (2.0, 165.0))
+            self.assertEqual((econ['policy_capacity_low'], econ['policy_capacity_high']), (55.0, 82.5))
             self.assertEqual(data['ensemble']['days'], 0)
             shown = client.get(f'/api/vpp/plants/{plant}/day', params={'date': days[10], 'strategy': 'bid'}).json()
             self.assertTrue(shown['cleared'])
             self.assertIn('pc', shown['bid'])
+            shown_roll = client.get(f'/api/vpp/plants/{plant}/day', params={'date': days[10], 'strategy': 'rolling'}).json()
+            self.assertTrue(shown_roll['cleared'])
+            self.assertEqual(shown_roll['strategy'], 'rolling')
             self.assertEqual(client.get(f'/api/vpp/plants/{plant}/day', params={'date': days[10]}).json()['strategy'], 'fixed')
             self.assertEqual(client.get(f'/api/vpp/plants/{plant}', params={'strategy': 'bid'}).status_code, 200)
+            self.assertEqual(client.get(f'/api/vpp/plants/{plant}', params={'strategy': 'rolling'}).status_code, 200)
             self.assertEqual(client.get(f'/api/vpp/plants/{plant}', params={'strategy': 'x'}).status_code, 422)
+
+    def test_multiday_soc_carryover_beats_midnight_reset(self):
+        # 第 1 天深夜极低价（100 元），第 2 天早高峰高价（800 元）、下午平价（400 元）
+        day1 = [400.0]*80 + [100.0]*16
+        day2 = [800.0]*24 + [400.0]*72
+        # 单日独立：第 1 天深夜充了也没高价放，第 2 天早高峰没电可放
+        c1_iso, d1_iso = optimize.solve(day1, PARAMS)
+        c2_iso, d2_iso = optimize.solve(day2, PARAMS)
+        iso_profit = optimize.value(day1, c1_iso, d1_iso, PARAMS)['profit'] + optimize.value(day2, c2_iso, d2_iso, PARAMS)['profit']
+        # 跨日衔接：第 1 天按第 2 天早高峰终端估值蓄满过夜，第 2 天早高峰高价放出
+        tv = optimize.terminal_valuation(day2, PARAMS)
+        c1, d1 = optimize.solve(day1, PARAMS, initial_soc=0.0, terminal_value=tv)
+        soc_end1 = optimize.ending_soc(c1, d1, PARAMS, initial_soc=0.0)
+        self.assertGreater(soc_end1, 0.8)
+        c2, d2 = optimize.solve(day2, PARAMS, initial_soc=soc_end1, terminal_value=None)
+        carry_profit = optimize.value(day1, c1, d1, PARAMS)['profit'] + optimize.value(day2, c2, d2, PARAMS)['profit']
+        self.assertGreater(carry_profit, iso_profit + 800.0)
+
+    def test_dual_market_rolling_arbitrage_and_causality(self):
+        # 日前价全天温和（前半 350，后半 480），实时价下午突然出现持续高价尖峰（900 元）
+        da = [350.0]*48 + [480.0]*48
+        rt = [350.0]*56 + [900.0]*16 + [350.0]*24
+        c_da, d_da = optimize.solve(da, PARAMS)
+        da_only = optimize.value(da, c_da, d_da, PARAMS)['profit']
+        c_rt, d_rt = optimize.reoptimize_intraday(da, rt, c_da, d_da, PARAMS)
+        dual = optimize.value_dual(da, rt, c_da, d_da, c_rt, d_rt, PARAMS)
+        self.assertGreater(dual['profit'], da_only + 200.0)
+        self.assertGreater(dual['rt_revenue'], 200.0)
+        # 严格因果性：在 cutoff_limit=50（下午尖峰尚未发生）时，把未来 56..72 的实时价改成 0 或 1500，截至当前的决策完全不变
+        rt_alt = [350.0]*56 + [0.0]*16 + [1500.0]*24
+        early_a = optimize.reoptimize_intraday(da, rt, c_da, d_da, PARAMS, cutoff_limit=50)
+        early_b = optimize.reoptimize_intraday(da, rt_alt, c_da, d_da, PARAMS, cutoff_limit=50)
+        self.assertEqual(early_a, early_b)
+
+    def test_jiangsu_policy_transmission_refund_and_ramp_ancillary(self):
+        # 1. 输配电价“充缴放退”：充电交 135.1，放电退 135.1，由于充放电效率 0.9×0.9=0.81，净输配支出等于损耗电量的输配费
+        with_trans = {**PARAMS, 'transmission_fee': 135.1}
+        c, d = optimize.solve(STEP, with_trans)
+        settled = optimize.value(STEP, c, d, with_trans)
+        self.assertAlmostEqual(settled['other'], 135.1*(sum(d) - sum(c)), 5)
+        self.assertLess(settled['other'], 0.0)
+        # 2. 平盘日自动切换江苏爬坡/调频辅助服务：平价 400 元日不充不放，24h 闲置 1MW 功率赚取 15×24=360 元辅助服务收益
+        with_aux = {**PARAMS, 'aux_price': 15.0}
+        c_flat, d_flat = optimize.solve([400.0]*96, with_aux)
+        self.assertEqual(sum(c_flat) + sum(d_flat), 0.0)
+        flat_val = optimize.value([400.0]*96, c_flat, d_flat, with_aux)
+        self.assertAlmostEqual(flat_val['profit'], 15.0 * 1.0 * 24, 5)
+        # 3. 2027 年节假日识别
+        self.assertTrue(forecast.rest_day('2027-02-06'))   # 2027 春节假期
+        self.assertFalse(forecast.rest_day('2027-02-13'))  # 2027 春节调休上班日
 
     def test_subsidy_and_fee_change_dispatch_but_not_market_clearing(self):
         flat = [400.0]*96

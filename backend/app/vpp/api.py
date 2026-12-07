@@ -16,7 +16,7 @@ def private(response: Response):
 # 整个模块需要登录；响应含个人数据，不允许被缓存。
 router = APIRouter(prefix='/api/vpp', dependencies=[Depends(current_user), Depends(private)])
 MAX_PLANTS = 5
-STRATEGY = r'^(fixed|bid)$'
+STRATEGY = r'^(fixed|bid|rolling)$'
 _background = set()
 
 
@@ -36,11 +36,14 @@ class PlantParams(BaseModel):
     degradation_cost: float = Field(ge=0, le=2000)
     capex_per_kwh: float = Field(ge=0, le=10000)
     om_rate: float = Field(ge=0, le=0.2)
-    # 收入与费用，默认都是 0，数值由用户核实后填写。容量电价、其他收入：元/kW·年；放电补贴、充电附加费：元/MWh。
+    # 收入与费用，默认都是 0，数值由用户核实或选江苏参考预设填入。
+    # 容量电价、其他固定收入：元/kW·年；放电补贴、充电附加费（线损+系统运行费）、输配电价（充缴放退）：元/MWh；闲置爬坡/调频补偿：元/MW·h。
     capacity_price: float = Field(0, ge=0, le=1000)
     ancillary_income: float = Field(0, ge=0, le=1000)
     discharge_subsidy: float = Field(0, ge=0, le=2000)
     charge_fee: float = Field(0, ge=0, le=1000)
+    transmission_fee: float = Field(0, ge=0, le=1000)
+    aux_price: float = Field(0, ge=0, le=500)
 
     @model_validator(mode='after')
     def check(self):
@@ -124,17 +127,36 @@ def day(plant_id: int, date: str = Query(pattern=r'^\d{4}-\d{2}-\d{2}$'), strate
         predicted = c.execute('SELECT * FROM forecasts WHERE target_date=? AND model=?', (date, plan['model'])).fetchone()
     actual = prices.load().get(date)
     charge, discharge = json.loads(plan['charge']), json.loads(plan['discharge'])
-    meta = json.loads(plan['meta']) if plan['meta'] else None
+    da_charge, da_discharge = list(charge), list(discharge)
+    raw_meta = json.loads(plan['meta']) if plan['meta'] else {}
+    bid_meta = raw_meta if strategy == 'bid' and raw_meta else None
+    init_soc = raw_meta.get('init_soc', params['soc_min']) if isinstance(raw_meta, dict) else params['soc_min']
     cleared = False
-    # 阈值报价：日前价公布、这一天结束后，显示按实际日前价出清的充放电，而不是预期出清。
-    if meta and date < service.beijing_now().date().isoformat() and actual and prices.complete(actual['day_ahead']):
-        charge, discharge = (list(x) for x in service.cleared_schedule(tuple(actual['day_ahead']), json.dumps(params, sort_keys=True), meta['pc'], meta['pd']))
+    now_dt = service.beijing_now()
+    today_iso = now_dt.date().isoformat()
+    params_key = json.dumps(params, sort_keys=True)
+    # 阶梯报价：日前价公布、这一天结束后，显示按实际日前价出清的充放电，而不是预期出清。
+    if strategy == 'bid' and bid_meta and date < today_iso and actual and prices.complete(actual['day_ahead']):
+        charge, discharge = (list(x) for x in service.cleared_schedule(tuple(actual['day_ahead']), params_key, json.dumps(bid_meta, sort_keys=True)))
         cleared = True
-    return {'date': date, 'strategy': strategy, 'bid': meta, 'cleared': cleared, 'kind': plan['kind'], 'created_at': plan['created_at'], 'model': plan['model'], 'market': plan['market'], 'params': params,
+    elif strategy == 'rolling' and actual and prices.complete(actual['day_ahead']):
+        if date < today_iso and prices.complete(actual['real_time']):
+            charge, discharge = (list(x) for x in service.rolling_schedule(
+                tuple(actual['day_ahead']), tuple(actual['real_time']), tuple(da_charge), tuple(da_discharge), params_key, init_soc
+            ))
+            cleared = True
+        elif date == today_iso:
+            k_known = service.known_slots(actual['real_time'], now_dt)
+            charge, discharge = optimize.reoptimize_intraday(
+                actual['day_ahead'], actual['real_time'], da_charge, da_discharge, params, initial_soc=init_soc, cutoff_limit=k_known
+            )
+    return {'date': date, 'strategy': strategy, 'bid': bid_meta, 'cleared': cleared, 'kind': plan['kind'], 'created_at': plan['created_at'],
+            'model': plan['model'], 'market': plan['market'], 'params': params, 'init_soc': init_soc,
+            'da_charge': da_charge, 'da_discharge': da_discharge,
             'train_days': predicted['train_days'],
             'predicted': {k: json.loads(predicted[k]) for k in forecast.TARGETS},
             'actual': {k: actual[k] if actual else [None]*prices.SLOTS for k in forecast.TARGETS},
-            'charge': charge, 'discharge': discharge, 'soc': optimize.soc_curve(charge, discharge, params)}
+            'charge': charge, 'discharge': discharge, 'soc': optimize.soc_curve(charge, discharge, params, initial_soc=init_soc)}
 
 
 @router.post('/plants')

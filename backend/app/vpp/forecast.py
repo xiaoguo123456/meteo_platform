@@ -12,11 +12,21 @@ LAG = {'day_ahead': 1, 'real_time': 2}
 MIN_TRAIN_DAYS = 7
 RIDGE_ALPHA = 10.0
 
-# 国务院办公厅公布的节假日与调休上班日（2026 年及 2027 年元旦）。
-HOLIDAYS = {'2026-01-01', '2026-01-02', '2026-01-03', *(f'2026-02-{d}' for d in range(15, 24)), '2026-04-04', '2026-04-05',
-            '2026-04-06', *(f'2026-05-0{d}' for d in range(1, 6)), '2026-06-19', '2026-06-20', '2026-06-21', '2026-09-25',
-            '2026-09-26', '2026-09-27', *(f'2026-10-0{d}' for d in range(1, 8)), '2027-01-01'}
-WORKDAYS = {'2026-01-04', '2026-02-14', '2026-02-28', '2026-05-09', '2026-09-20', '2026-10-10'}
+# 法定节假日与调休上班日（2026–2027 年）。
+HOLIDAYS = {
+    '2026-01-01', '2026-01-02', '2026-01-03', *(f'2026-02-{d}' for d in range(15, 24)),
+    '2026-04-04', '2026-04-05', '2026-04-06', *(f'2026-05-0{d}' for d in range(1, 6)),
+    '2026-06-19', '2026-06-20', '2026-06-21', '2026-09-25', '2026-09-26', '2026-09-27',
+    *(f'2026-10-0{d}' for d in range(1, 8)),
+    '2027-01-01', '2027-01-02', '2027-01-03', *(f'2027-02-{d:02d}' for d in range(5, 13)),
+    '2027-04-03', '2027-04-04', '2027-04-05', *(f'2027-05-0{d}' for d in range(1, 6)),
+    '2027-06-09', '2027-06-10', '2027-06-11', '2027-09-15', '2027-09-16', '2027-09-17',
+    *(f'2027-10-0{d}' for d in range(1, 8)),
+}
+WORKDAYS = {
+    '2026-01-04', '2026-02-14', '2026-02-28', '2026-05-09', '2026-09-20', '2026-10-10',
+    '2027-01-31', '2027-02-13', '2027-04-25', '2027-05-08', '2027-09-26', '2027-10-09',
+}
 
 
 def shift(day, days):
@@ -36,23 +46,43 @@ def history(prices, target, kind, count):
     return [np.array(prices[d][kind], dtype=float) for d in days]
 
 
+def same_type_mean(prices, target, kind, fallback):
+    """决策时点可见的最近 3 个同作息类型日（同为工作日或同为休息日）均价曲线；不足时回退到最近一天。"""
+    last = shift(target, -LAG[kind])
+    is_rest = rest_day(target)
+    days = sorted((d for d, v in prices.items() if d <= last and complete(v[kind]) and rest_day(d) == is_rest), reverse=True)[:3]
+    return np.mean([np.array(prices[d][kind], dtype=float) for d in days], axis=0) if days else fallback
+
+
 def features(prices, weather, target):
-    """目标日 96 行特征；历史价格或气象不足时返回 None。"""
+    """目标日 96 行特征；历史价格或气象不足时返回 None。包含作息切换与日际气象差分，对齐相对前一日的价格偏差目标。"""
     sky = weather.get(target)
     recent = {kind: history(prices, target, kind, 7) for kind in TARGETS}
     if sky is None or not all(recent.values()):
         return None
+    prev_day = shift(target, -1)
+    sky_prev = weather.get(prev_day) or sky
     angle = np.arange(SLOTS)/SLOTS*2*np.pi
-    flat = lambda value: np.full(SLOTS, value, dtype=float)
-    columns = [np.sin(angle), np.cos(angle), np.sin(2*angle), np.cos(2*angle), np.arange(SLOTS), flat(rest_day(target))]
+    flat = lambda value: np.full(SLOTS, float(value), dtype=float)
+    is_rest = float(rest_day(target))
+    prev_rest = float(rest_day(prev_day))
+    columns = [np.sin(angle), np.cos(angle), np.sin(2*angle), np.cos(2*angle), np.arange(SLOTS), flat(is_rest)]
     for kind in TARGETS:
         stack = np.array(recent[kind])
         columns += [stack[0], stack.mean(axis=0), flat(stack[0].mean()), flat(stack[0].min()), flat(stack[0].max())]
-    wind = np.array(sky['wind'])
+    wind = np.array(sky['wind'], dtype=float)
     for name in ('temperature', 'radiation', 'cloud', 'wind'):
-        values = np.array(sky[name])
+        values = np.array(sky[name], dtype=float)
         columns += [values, flat(values.mean())]
     columns.append(wind**2)
+    # 增量特征：同作息类型日与最近一日的曲线差、工作日↔休息日切换标记、日际气象变化（Δ气象）。
+    columns += [
+        same_type_mean(prices, target, 'day_ahead', recent['day_ahead'][0]) - recent['day_ahead'][0],
+        same_type_mean(prices, target, 'real_time', recent['real_time'][0]) - recent['real_time'][0],
+        flat(is_rest - prev_rest),
+    ]
+    for name in ('temperature', 'radiation', 'cloud', 'wind'):
+        columns.append(np.array(sky[name], dtype=float) - np.array(sky_prev[name], dtype=float))
     return np.column_stack(columns)
 
 
@@ -60,9 +90,12 @@ def ridge(x, y, x_new):
     mean, scale = x.mean(axis=0), x.std(axis=0)
     scale[scale == 0] = 1
     z, z_new, center = (x-mean)/scale, (x_new-mean)/scale, y.mean()
+    # 样本天数少时自适应提高正则化，防止差分与共线特征在小样本下外推过拟合。
+    train_days = max(1.0, len(x) / SLOTS)
+    alpha = max(RIDGE_ALPHA, 1400.0 / train_days)
     # macOS 的 Accelerate 在矩阵乘法时会误报浮点告警，这里关掉告警、改为直接检查结果。
     with np.errstate(all='ignore'):
-        weights = np.linalg.solve(z.T@z + RIDGE_ALPHA*np.eye(z.shape[1]), z.T@(y-center))
+        weights = np.linalg.solve(z.T@z + alpha*np.eye(z.shape[1]), z.T@(y-center))
         result = z_new@weights + center
     if not np.isfinite(result).all():
         raise ValueError('线性回归结果无效')
@@ -71,8 +104,9 @@ def ridge(x, y, x_new):
 
 def boost(x, y, x_new):
     from sklearn.ensemble import HistGradientBoostingRegressor
-    model = HistGradientBoostingRegressor(loss='absolute_error', learning_rate=0.05, max_iter=200, max_leaf_nodes=15,
-                                          min_samples_leaf=60, l2_regularization=1.0, early_stopping=False, random_state=0)
+    # 平方损失保留条件期望的峰谷波幅，避免中位数回归削平尖峰深谷而导致储能优化器频繁踏空。
+    model = HistGradientBoostingRegressor(loss='squared_error', learning_rate=0.045, max_iter=160, max_leaf_nodes=15,
+                                          min_samples_leaf=60, l2_regularization=3.0, early_stopping=False, random_state=0)
     return model.fit(x, y).predict(x_new)
 
 

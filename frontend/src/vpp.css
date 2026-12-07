@@ -6,6 +6,7 @@
 .vpp-actions .vpp-danger{margin-left:auto;color:#a54f43;border-color:#e8c9bf}
 .vpp-form fieldset{border:0;border-top:1px solid #e1ecec;margin:14px 0 0;padding:10px 0 0}
 .vpp-form legend{font-size:11px;color:#7d9397;padding-right:8px}
+.vpp-preset-bar{margin-left:10px;font-weight:400}
 .vpp-fields{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
 .vpp-fields+.vpp-fields{margin-top:12px}
 .vpp-fields label{display:flex;flex-direction:column;gap:6px;font-size:12px;color:#36555c;min-width:0}

@@ -1,4 +1,4 @@
-"""Open-Meteo 气象预报。训练和预测都取“提前两天发布的预报”（previous_day2），避免用到决策时还不存在的信息。"""
+"""Open-Meteo 气象预报。训练和预测都取“提前一天发布的预报”（previous_day1），在江苏日前申报（D-1 10:30）前已发布且无未来信息泄露。"""
 import json
 from datetime import date, timedelta
 
@@ -8,7 +8,7 @@ import numpy as np
 from . import store
 
 URL = 'https://previous-runs-api.open-meteo.com/v1/forecast'
-LEAD = '_previous_day2'
+LEAD = '_previous_day1'
 # 负荷中心看气温，沿海看风，全省看辐照和云量。
 CITIES = [
     ('南京', 32.06, 118.80), ('苏州', 31.30, 120.62), ('徐州', 34.26, 117.18),

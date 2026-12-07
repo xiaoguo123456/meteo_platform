@@ -7,6 +7,7 @@ from pathlib import Path
 
 ROOT = Path(os.getenv('VPP_DATA_DIR', str(Path(__file__).resolve().parents[3]/'data/vpp')))
 DEFAULT_MODEL = 'boost'
+SCHEMA_VERSION = '2026-12-js-v2'
 
 
 @contextmanager
@@ -53,13 +54,14 @@ def initialize():
           target_date TEXT NOT NULL,model TEXT NOT NULL,cutoff INTEGER NOT NULL,kind TEXT NOT NULL,created_at TEXT NOT NULL,
           train_days INTEGER NOT NULL,price TEXT NOT NULL,PRIMARY KEY(target_date,model,cutoff));
         -- params 是生成计划时的电厂参数快照，结算沿用它；model 是当时采用的预测模型。
-        -- strategy：fixed 为按预测价排固定计划；bid 为阈值报价（charge/discharge 是预期出清，实际出清按实际日前价算）。
-        -- meta：bid 策略的报价阈值、情景来源和预期收益。
+        -- strategy：fixed 为按预测价排日前计划（含跨日荷电衔接）；bid 为两段式阶梯量价报价；rolling 为日前锁定+日内实时滚动偏差结算。
+        -- meta：保存报价阈值/情景信息或跨日日初日末荷电状态。
         CREATE TABLE IF NOT EXISTS plans(
           plant_id INTEGER NOT NULL,target_date TEXT NOT NULL,strategy TEXT NOT NULL DEFAULT 'fixed',
           kind TEXT NOT NULL,created_at TEXT NOT NULL,
           model TEXT NOT NULL,params TEXT NOT NULL,charge TEXT NOT NULL,discharge TEXT NOT NULL,price TEXT NOT NULL,
           market TEXT NOT NULL DEFAULT 'real_time',meta TEXT NOT NULL DEFAULT '',PRIMARY KEY(plant_id,target_date,strategy));
+        CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
         ''')
         # market：计划按哪种价格预测制定、也按哪种价格结算。早期版本全部按实时价，补列时默认 real_time；
         # 新口径 day_ahead：按日前价预测排计划，严格执行，按实际日前价结算。回放计划可重算，直接清掉。
@@ -79,6 +81,14 @@ def initialize():
               SELECT plant_id,target_date,'fixed',kind,created_at,model,params,charge,discharge,price,market,'' FROM plans_old;
             DROP TABLE plans_old;
             ''')
+        # 升级气象时效（previous_day1）与特征/策略版本时，清理可重算的旧回放缓存，保留所有 live 实盘历史。
+        ver = c.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+        if not ver or ver[0] != SCHEMA_VERSION:
+            c.execute("DELETE FROM weather")
+            c.execute("DELETE FROM forecasts WHERE kind='replay'")
+            c.execute("DELETE FROM rolling WHERE kind='replay'")
+            c.execute("DELETE FROM plans WHERE kind='replay'")
+            c.execute("INSERT OR REPLACE INTO meta VALUES('schema_version',?)", (SCHEMA_VERSION,))
 
 
 def active_model(user_id):

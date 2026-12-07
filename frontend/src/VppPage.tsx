@@ -5,28 +5,34 @@ import './vpp.css';
 import {fetchJson,RequestError} from './net';
 
 type ModelId='naive'|'ridge'|'boost';
-type Params={name:string;power_mw:number;capacity_mwh:number;charge_efficiency:number;discharge_efficiency:number;soc_min:number;soc_max:number;max_cycles:number;degradation_cost:number;capex_per_kwh:number;om_rate:number;capacity_price:number;ancillary_income:number;discharge_subsidy:number;charge_fee:number};
-type Econ={target_years:number;daily_market:number;ancillary_day:number;market_year:number;om_year:number;capacity_year:number;breakeven_capacity:number;capacity_for_target:number;capex_for_target:number};
+type Params={name:string;power_mw:number;capacity_mwh:number;charge_efficiency:number;discharge_efficiency:number;soc_min:number;soc_max:number;max_cycles:number;degradation_cost:number;capex_per_kwh:number;om_rate:number;capacity_price:number;ancillary_income:number;discharge_subsidy:number;charge_fee:number;transmission_fee:number;aux_price:number};
+type Econ={target_years:number;daily_market:number;ancillary_day:number;market_year:number;om_year:number;capacity_year:number;duration_hours:number;coal_benchmark:number;policy_capacity_low:number;policy_capacity_high:number;breakeven_capacity:number;capacity_for_target:number;capex_for_target:number};
 type Summary={days:number;live_days:number;revenue:number;degradation:number;om:number;net:number;optimal:number;capture:number|null;loss_days:number;capex:number;annual_cash:number|null;payback_years:number|null;other:number;fixed_income:number;econ:Econ|null};
-type Strategy='fixed'|'bid';
-type Bid={pc:number|null;pd:number|null;expected:number;scenarios:number;source:'ensemble'|'history'|'point';idle:boolean};
+type Strategy='fixed'|'bid'|'rolling';
+type BidTier={share:number;pc:number|null;pd:number|null;idle:boolean};
+type Bid={pc:number|null;pd:number|null;tiers?:BidTier[];expected:number;scenarios:number;source:'ensemble'|'history'|'point';idle:boolean};
 type Plant={id:number;params:Params;strategies:Record<Strategy,{summary:Summary;compare:Summary;live:Summary}>};
 type Accuracy={days:number;mae:Record<ModelId,number|null>};
 type Overview={active_model:ModelId;plants:Plant[];models:{id:ModelId;name:string}[];accuracy:{day_ahead:Accuracy;real_time:Accuracy};rolling_accuracy:RollingAccuracy;ensemble:{days:number;first:string|null;last:string|null};data:{first:string|null;last:string|null;days:number;missing:string[];incomplete:string[]};status:{last_run_at:string|null;error:string};email:string};
 type RollingAccuracy={days:number;buckets:string[];models:Record<ModelId,Record<string,{mae:number;day_before_mae:number}|null>>};
 type RollingDay={date:string;dates:string[];is_today:boolean;cutoffs:number[];models:Partial<Record<ModelId,Record<string,{kind:'live'|'replay';created_at:string;train_days:number;price:(number|null)[]}>>>;day_ahead:(number|null)[];actual:(number|null)[]};
-type Item={strategy:Strategy;bid:Bid|null;market:'day_ahead'|'real_time';model:ModelId;date:string;kind:'live'|'replay';status:'planned'|'settled'|'missing';preliminary:boolean;charge_mwh:number;discharge_mwh:number;expected:number;profit:number|null;optimal:number|null};
+type Item={strategy:Strategy;bid:Bid|null;market:'day_ahead'|'real_time';model:ModelId;date:string;kind:'live'|'replay';status:'planned'|'settled'|'missing';preliminary:boolean;charge_mwh:number;discharge_mwh:number;expected:number;profit:number|null;optimal:number|null;da_revenue?:number|null;rt_revenue?:number|null};
 type Curves={day_ahead:(number|null)[];real_time:(number|null)[]};
 type ForecastDay={date:string;dates:string[];models:Partial<Record<ModelId,Curves&{kind:'live'|'replay';created_at:string;train_days:number}>>;actual:Curves};
-type DayDetail={strategy:Strategy;bid:Bid|null;cleared:boolean;market:'day_ahead'|'real_time';model:ModelId;date:string;kind:'live'|'replay';created_at:string;params:Params;train_days:number;predicted:Curves;actual:Curves;charge:number[];discharge:number[];soc:number[]};
+type DayDetail={strategy:Strategy;bid:Bid|null;cleared:boolean;market:'day_ahead'|'real_time';model:ModelId;date:string;kind:'live'|'replay';created_at:string;params:Params;init_soc?:number;da_charge?:number[];da_discharge?:number[];train_days:number;predicted:Curves;actual:Curves;charge:number[];discharge:number[];soc:number[]};
 
 const COLORS={predicted:'#27787b',actual:'#c6904c',charge:'#6f9fc4',discharge:'#c0705a'};
-const STRATEGIES:Strategy[]=['fixed','bid'];
-const STRATEGY_NAMES:Record<Strategy,string>={fixed:'固定计划',bid:'阈值报价'};
+const STRATEGIES:Strategy[]=['fixed','bid','rolling'];
+const STRATEGY_NAMES:Record<Strategy,string>={fixed:'固定计划',bid:'阶梯报价',rolling:'双市场滚动'};
 const SOURCE_TEXT={ensemble:'IFS 集合预报 + 历史误差',history:'历史预测误差',point:'仅点预测，历史不足'};
-const bidText=(b:Bid)=>b.idle?'预计价差不够，选择不参与':b.pc==null||b.pd==null?'不设阈值，任何价格都接受，由市场挑最划算的时段':`价格 ≤ ${Math.round(b.pc)} 愿意充，≥ ${Math.round(b.pd)} 愿意放（元/MWh）`;
-const DEFAULTS:Params={name:'',power_mw:1,capacity_mwh:2,charge_efficiency:.92,discharge_efficiency:.92,soc_min:.05,soc_max:.95,max_cycles:1,degradation_cost:50,capex_per_kwh:1000,om_rate:.02,capacity_price:0,ancillary_income:0,discharge_subsidy:0,charge_fee:0};
-// scale：页面按百分数填写，接口按小数保存。
+const bidText=(b:Bid)=>{
+  if(b.idle)return '预计价差不够，选择不参与';
+  const active=(b.tiers??[]).filter(t=>!t.idle&&t.pc!=null&&t.pd!=null);
+  if(active.length>=2)return active.map((t,i)=>`${i===0?'基荷段':'尖峰段'}(${Math.round(t.share*100)}%) ≤${Math.round(t.pc!)} 充 / ≥${Math.round(t.pd!)} 放`).join('；')+'（元/MWh）';
+  return b.pc==null||b.pd==null?'不设阈值，按市场出清':`价格 ≤ ${Math.round(b.pc)} 愿意充，≥ ${Math.round(b.pd)} 愿意放（元/MWh）`;
+};
+const DEFAULTS:Params={name:'',power_mw:1,capacity_mwh:2,charge_efficiency:.92,discharge_efficiency:.92,soc_min:.05,soc_max:.95,max_cycles:1,degradation_cost:50,capex_per_kwh:1000,om_rate:.02,capacity_price:0,ancillary_income:0,discharge_subsidy:0,charge_fee:0,transmission_fee:0,aux_price:0};
+// scale：页面按百分数或元/kWh 填写，接口按小数或元/MWh 保存。
 const FIELDS:{key:Exclude<keyof Params,'name'>;label:string;unit:string;scale?:number;min:number;max:number;group:string}[]=[
   {key:'power_mw',label:'充放电功率',unit:'MW',min:.01,max:1000,group:'储能'},
   {key:'capacity_mwh',label:'额定容量',unit:'MWh',min:.01,max:4000,group:'储能'},
@@ -36,9 +42,11 @@ const FIELDS:{key:Exclude<keyof Params,'name'>;label:string;unit:string;scale?:n
   {key:'soc_max',label:'电量上限',unit:'%',scale:100,min:5,max:100,group:'运行限制'},
   {key:'max_cycles',label:'每天最多循环',unit:'次',min:.1,max:4,group:'运行限制'},
   {key:'capacity_price',label:'容量电价',unit:'元/kW·年',min:0,max:1000,group:'收入与费用'},
-  {key:'ancillary_income',label:'调频等其他收入',unit:'元/kW·年',min:0,max:1000,group:'收入与费用'},
+  {key:'ancillary_income',label:'调频等固定收入',unit:'元/kW·年',min:0,max:1000,group:'收入与费用'},
+  {key:'aux_price',label:'闲置爬坡/调频补偿',unit:'元/MW·h',min:0,max:500,group:'收入与费用'},
   {key:'discharge_subsidy',label:'放电补贴',unit:'元/kWh 放电',scale:.001,min:0,max:2,group:'收入与费用'},
-  {key:'charge_fee',label:'充电附加费',unit:'元/kWh 充电',scale:.001,min:0,max:1,group:'收入与费用'},
+  {key:'charge_fee',label:'线损及系统运行费',unit:'元/kWh 充电',scale:.001,min:0,max:1,group:'收入与费用'},
+  {key:'transmission_fee',label:'输配电价（充缴放退）',unit:'元/kWh',scale:.001,min:0,max:1,group:'收入与费用'},
   {key:'degradation_cost',label:'电池损耗成本',unit:'元/MWh 放电',min:0,max:2000,group:'成本'},
   {key:'capex_per_kwh',label:'投资单价',unit:'元/kWh',min:0,max:10000,group:'成本'},
   {key:'om_rate',label:'年运维费',unit:'% 投资额',scale:100,min:0,max:20,group:'成本'},
@@ -66,6 +74,12 @@ function PlantForm({plant,onDone,onCancel}:{plant:Plant|null;onDone:(id:number|n
   const [error,setError]=useState(''),[busy,setBusy]=useState(false),[confirming,setConfirming]=useState(false);
   const run=async(action:()=>Promise<number|null>)=>{setBusy(true);setError('');
     try{const id=await action();onDone(id);}catch(e){setError((e as Error).message);setBusy(false);}};
+  const applyJiangsuPreset=()=>{
+    const pw=Math.max(.01,Number(values.power_mw)||1),cap=Math.max(.01,Number(values.capacity_mwh)||2);
+    const dur=cap/pw,capPrice=Math.round(165*Math.min(1,dur/5)*10)/10;
+    setValues({...values,capacity_price:String(capPrice),charge_fee:'0.0851',transmission_fee:'0.1351',aux_price:'15',discharge_subsidy:'0'});
+  };
+  const clearPolicyPreset=()=>setValues({...values,capacity_price:'0',ancillary_income:'0',aux_price:'0',discharge_subsidy:'0',charge_fee:'0',transmission_fee:'0'});
   const submit=(event:FormEvent)=>{event.preventDefault();
     const body:any={name};for(const f of FIELDS)body[f.key]=Number(values[f.key])/(f.scale??1);
     run(async()=>(await send(plant?'PUT':'POST',plant?`/api/vpp/plants/${plant.id}`:'/api/vpp/plants',body)).id);};
@@ -74,10 +88,10 @@ function PlantForm({plant,onDone,onCancel}:{plant:Plant|null;onDone:(id:number|n
     <div className="vpp-fields">
       <label className="wide">名称<input required maxLength={30} value={name} onChange={e=>setName(e.target.value)} placeholder="例如：苏州 1MW 储能"/></label>
     </div>
-    {['储能','运行限制','收入与费用','成本'].map(group=><fieldset key={group}><legend>{group}</legend><div className="vpp-fields">
+    {['储能','运行限制','收入与费用','成本'].map(group=><fieldset key={group}><legend>{group}{group==='收入与费用'&&<span className="vpp-preset-bar"><button type="button" className="vpp-link" onClick={applyJiangsuPreset}>填入江苏 2026 政策参考值</button> · <button type="button" className="vpp-link" onClick={clearPolicyPreset}>清零（纯现货）</button></span>}</legend><div className="vpp-fields">
       {FIELDS.filter(f=>f.group===group).map(f=><label key={f.key}><span>{f.label}<small>{f.unit}</small></span><input required type="number" step="any" min={f.min} max={f.max} value={values[f.key]} onChange={e=>setValues({...values,[f.key]:e.target.value})}/></label>)}
     </div></fieldset>)}
-    <p className="price-note">投资单价、运维费和损耗成本的默认值只是假设，收入与费用默认都是 0。江苏现行的容量电价、补贴等标准我没有找到官方文件，请核实后自己填写；充电附加费指充电时的线损费、系统运行费等。</p>
+    <p className="price-note">江苏 2026 参考值依据：发改价格〔2026〕114 号文容量电价（2026 年江苏煤电 165 元/kW·年 × 满功率放电时长÷5h 折算）、第四监管周期 220kV 单一制电度输配电价 0.1351 元/kWh（充电缴纳、放电等电量退减，仅损耗差额不退）、上网线损 0.0117 + 系统运行费 0.0734 = 0.0851 元/kWh，以及《江苏电力爬坡辅助服务市场实施细则（2026版）》闲置时段爬坡/调频容量保守参考 15 元/MW·h。</p>
     {error&&<p className="vpp-error" role="alert">{error}</p>}
     <div className="vpp-actions">
       <button type="submit" className="vpp-primary" disabled={busy}>{plant?'保存':'创建'}</button>
@@ -89,22 +103,24 @@ function PlantForm({plant,onDone,onCancel}:{plant:Plant|null;onDone:(id:number|n
 }
 
 function DayChart({day}:{day:DayDetail}){
-  const [hover,setHover]=useState<number|null>(null),[kind,setKind]=useState<'real_time'|'day_ahead'>(day.market);
-  const predicted=day.predicted[kind],actual=day.actual[kind];
-  const marks:[string,number][]=day.bid&&!day.bid.idle&&day.bid.pc!=null&&day.bid.pd!=null&&kind==='day_ahead'?[['充电阈值',day.bid.pc],['放电阈值',day.bid.pd]]:[];
+  const [hover,setHover]=useState<number|null>(null),[kind,setKind]=useState<'real_time'|'day_ahead'>(day.strategy==='rolling'?'real_time':day.market);
+  const predicted=day.strategy==='rolling'&&kind==='real_time'?day.actual.day_ahead:day.predicted[kind],actual=day.actual[kind];
+  const activeTiers=(day.bid?.tiers??[]).filter(t=>!t.idle&&t.pc!=null&&t.pd!=null);
+  const marks:[string,number][]=day.bid&&!day.bid.idle&&kind==='day_ahead'?(activeTiers.length>=2?activeTiers.flatMap((t,i)=>[[`${i===0?'基荷':'尖峰'}充电阈值`,t.pc!],[`${i===0?'基荷':'尖峰'}放电阈值`,t.pd!]] as [string,number][]):day.bid.pc!=null&&day.bid.pd!=null?[['充电阈值',day.bid.pc],['放电阈值',day.bid.pd]]:[]):[];
   const values=[...predicted,...actual,...marks.map(m=>m[1])].filter((v):v is number=>v!=null);
   const pad=Math.max((Math.max(...values)-Math.min(...values))*.08,5),lo=Math.floor((Math.min(...values)-pad)/50)*50,hi=Math.ceil((Math.max(...values)+pad)/50)*50;
   const x=(i:number)=>(i+.5)/96*100,y=(v:number)=>100-(v-lo)/(hi-lo)*100;
   const path=(list:(number|null)[])=>{let d='',open=false;list.forEach((v,i)=>{if(v==null){open=false;return;}d+=`${open?'L':'M'}${x(i).toFixed(2)},${y(v).toFixed(2)} `;open=true;});return d.trim();};
   const peak=day.params.power_mw*.25;
+  const initSoc=day.init_soc??day.params.soc_min;
   const pick=(e:PointerEvent<HTMLDivElement>)=>{const r=e.currentTarget.getBoundingClientRect();setHover(Math.min(95,Math.max(0,Math.floor((e.clientX-r.left)/r.width*96))));};
   const guide=hover!=null&&<span className="price-guide" style={{left:`${x(hover)}%`}}/>;
   const events={onPointerMove:pick,onPointerDown:pick,onPointerLeave:()=>setHover(null)};
   return <>
     <div className="price-legend">
       <div className="vpp-switch">{([['day_ahead','日前价'],['real_time','实时价']] as const).map(([id,label])=><button key={id} className={kind===id?'active':''} aria-pressed={kind===id} onClick={()=>setKind(id)}>{label}</button>)}</div>
-      <span><i className="vpp-dashed"/>预测</span><span><i style={{background:COLORS.actual}}/>实际</span><span><i style={{background:COLORS.charge}}/>充电</span><span><i style={{background:COLORS.discharge}}/>放电</span>
-      <em>{day.strategy==='bid'&&kind==='day_ahead'?`${bidText(day.bid!)} · 虚线为阈值`:kind===day.market?(day.market==='day_ahead'?'计划按这条日前价预测制定，按实际日前价结算 · 元/MWh':'该计划按实时价预测制定并结算 · 元/MWh'):(day.market==='day_ahead'?'实时价不参与结算，仅供对照 · 元/MWh':'日前价仅供对照 · 元/MWh')}</em>
+      <span><i className="vpp-dashed"/>{day.strategy==='rolling'&&kind==='real_time'?'实际日前价':'预测'}</span><span><i style={{background:COLORS.actual}}/>实际</span><span><i style={{background:COLORS.charge}}/>充电</span><span><i style={{background:COLORS.discharge}}/>放电</span>
+      <em>{day.strategy==='bid'&&kind==='day_ahead'?`${bidText(day.bid!)} · 虚线为阈值`:day.strategy==='rolling'?'日前合约按日前价结算，日内滚动调整偏差按实时价结算 · 元/MWh':kind===day.market?(day.market==='day_ahead'?'计划按这条日前价预测制定（支持跨日蓄电），按实际日前价结算 · 元/MWh':'该计划按实时价预测制定并结算 · 元/MWh'):(day.market==='day_ahead'?'实时价不参与固定计划结算，仅供对照 · 元/MWh':'日前价仅供对照 · 元/MWh')}</em>
     </div>
     <div className="vpp-chart">
       <div className="price-chart-y">{[hi,(hi+lo)/2,lo].map(t=><span key={t} style={{top:`${y(t)}%`}}>{t}</span>)}</div>
@@ -118,7 +134,7 @@ function DayChart({day}:{day:DayDetail}){
         {guide}
         {hover!=null&&<div className="price-tip" style={{left:`${x(hover)}%`,transform:`translateX(${hover>70?'-100%':hover<25?'0':'-50%'})`}}>
           <strong>{slotTime(hover)}–{slotTime(hover+1)}</strong>
-          <span>预测 {predicted[hover]?.toFixed(1)??'—'} · 实际 {actual[hover]?.toFixed(1)??'—'}</span>
+          <span>{day.strategy==='rolling'&&kind==='real_time'?'日前':'预测'} {predicted[hover]?.toFixed(1)??'—'} · 实际 {actual[hover]?.toFixed(1)??'—'}</span>
           <span>{day.charge[hover]?`充电 ${(day.charge[hover]*4).toFixed(2)} MW`:day.discharge[hover]?`放电 ${(day.discharge[hover]*4).toFixed(2)} MW`:'不动作'} · 电量 {percent(day.soc[hover])}</span>
         </div>}
       </div>
@@ -134,12 +150,12 @@ function DayChart({day}:{day:DayDetail}){
       <div className="price-chart-plot vpp-soc" {...events}>
         <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="储能电量">
           <path d="M0 100H100" className="price-grid" vectorEffect="non-scaling-stroke"/>
-          <path d={`M0,${100-day.params.soc_min*100} `+day.soc.map((s,i)=>`L${(i+1)/96*100},${(100-s*100).toFixed(2)}`).join(' ')} stroke={COLORS.predicted} className="price-line" vectorEffect="non-scaling-stroke"/>
+          <path d={`M0,${(100-initSoc*100).toFixed(2)} `+day.soc.map((s,i)=>`L${(i+1)/96*100},${(100-s*100).toFixed(2)}`).join(' ')} stroke={COLORS.predicted} className="price-line" vectorEffect="non-scaling-stroke"/>
         </svg>{guide}
       </div>
       <div className="price-chart-x">{[0,3,6,9,12,15,18,21,24].map(h=><span key={h} className={h%6?'minor':''} style={{left:`${h/24*100}%`}}>{String(h).padStart(2,'0')}:00</span>)}</div>
     </div>
-    {!day.charge.some(v=>v>0)&&<p className="price-note">这一天预测价差覆盖不了效率和损耗成本，计划是不充不放。</p>}
+    {!day.charge.some(v=>v>0)&&!day.discharge.some(v=>v>0)&&<p className="price-note">这一天价差覆盖不了效率、损耗或辅助服务机会成本，电能量保持静默{day.params.aux_price>0?'（全部可用功率留给爬坡/调频辅助服务）':''}。</p>}
   </>;
 }
 
@@ -167,6 +183,7 @@ function Economics({plant,summary,strategy}:{plant:Plant;summary:Summary;strateg
     <ul className="vpp-breakeven">
       <li>年净现金流转正，容量电价至少 <b>{yuan(e.breakeven_capacity)}</b> 元/kW·年{e.breakeven_capacity===0&&'（现货和其他收入已能覆盖运维）'}。</li>
       <li>{e.target_years} 年回本，容量电价至少 <b>{yuan(e.capacity_for_target)}</b> 元/kW·年；或在当前容量电价 {p.capacity_price} 下，投资单价不超过 <b>{yuan(e.capex_for_target)}</b> 元/kWh。</li>
+      <li>按发改价格〔2026〕114 号文与 2026 年江苏煤电标准（<b>{e.coal_benchmark}</b> 元/kW·年），当前 <b>{e.duration_hours}h</b> 储能折算参考容量电价约 <b>{e.policy_capacity_low}–{e.policy_capacity_high}</b> 元/kW·年（对应最长净负荷高峰 4–6h）。</li>
     </ul>
     <div className="price-table-wrap vpp-grid"><table className="price-table">
       <caption>回本年限：投资单价（元/kWh）× 容量电价（元/kW·年）</caption>
@@ -265,7 +282,7 @@ function RollingPanel({data,tick}:{data:Overview;tick:number}){
         const best=v!=null&&v.mae===Math.min(...data.models.map(n=>accuracy.models[n.id]?.[b]?.mae).filter((n):n is number=>n!=null));
         return <td key={b} className={best?'best':''}>{v==null?'—':<>{v.mae.toFixed(1)}{best&&'（最小）'}<small className="vpp-sub">提前一天 {v.day_before_mae.toFixed(1)}</small></>}</td>;})}</tr>)}</tbody>
     </table></div>
-    <p className="price-note">误差为平均绝对误差，元/MWh，统计 {accuracy.days} 个已结束的日子；小字是同一批时段上“提前一天预测”的误差。当天最新的实时价可能含预出清值，之后会被修正。充放电计划仍在前一天锁定，不随滚动预测调整。</p>
+    <p className="price-note">误差为平均绝对误差，元/MWh，统计 {accuracy.days} 个已结束的日子；小字是同一批时段上“提前一天预测”的误差。当天最新的实时价可能含预出清值，之后会被修正。“双市场滚动”策略会结合已公布日前价与日内实时偏差滚动调整剩余时段计划。</p>
   </section>;
 }
 
@@ -363,7 +380,7 @@ function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
       <div>
         <div className="price-eyebrow">江苏 · 研究模拟</div>
         <h1>储能虚拟电厂</h1>
-        <p>先用气象预报和历史电价预测次日价格；你的各个电厂按日前价预测排好次日计划并锁定，严格执行，按实际日前价记账。当天实时价另有滚动预测，随新价格更新，目前只用于观察。</p>
+        <p>先用气象预报（提前一天发布 + 日际差分）和历史电价预测次日价格；对比固定计划（含跨日蓄电）、两段式阶梯报价与“日前合约 + 实时滚动偏差”双市场滚动三种策略，并支持江苏 2026 容量电价、输配退减与爬坡/调频辅助服务协同测算。</p>
       </div>
       <div className="vpp-account">
         <span title={email}>{email}</span>
@@ -380,7 +397,7 @@ function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
 
       {data.plants.length?<section className="price-card">
         <div className="price-section-head"><h2>电厂与策略对比</h2><span>只统计都已结算的 {Math.max(...data.plants.flatMap(p=>STRATEGIES.map(st=>p.strategies[st].compare.days)))} 天，单位元</span></div>
-        <p className="vpp-lead">固定计划：前一天用预测价排好时段，严格执行。阈值报价：申报“价格低于多少愿意充、高于多少愿意放”，由市场按实际日前价出清；阈值在集合预报和历史误差生成的价格情景里，选平均收益最高的一组。净收益 = 现货收益 + 放电补贴 − 充电附加费 + 容量电价等固定收入 − 损耗 − 运维。</p>
+        <p className="vpp-lead">固定计划：用日前预测价排好时段并支持深夜低谷跨日蓄电。阶梯报价：按基荷段(70%) + 尖峰段(30%)申报分段量价阈值，由市场按实际日前价出清。双市场滚动：日前锁定合约按日前价结算，日内根据已出实时价滚动重优化，偏差电量按实时价结算。净收益 = 现货收益 + 补贴及爬坡/调频闲置补偿 − 线损系统运行费 − 损耗输配差额 + 容量电价等固定收入 − 电池损耗 − 运维。</p>
         <div className="price-table-wrap"><table className="price-table vpp-table">
           <thead><tr><th>名称</th><th>策略</th><th>规模</th><th>现货收益</th><th title="现货收益 + 放电补贴 − 充电附加费 + 容量电价等固定收入 − 损耗 − 运维">净收益</th><th>达到理论上限</th><th>亏损天数</th><th>估算回本</th></tr></thead>
           <tbody>{data.plants.flatMap(p=>STRATEGIES.map(st=>{const v=p.strategies[st].compare,on=p.id===plant?.id&&st===strategy;return <tr key={`${p.id}-${st}`} className={on?'selected':''}>
@@ -420,10 +437,11 @@ function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
           <div><dt>理论上限</dt><dd>{money(item.optimal)}<small>元</small></dd></div>
           <div><dt>放电量</dt><dd>{item.discharge_mwh.toFixed(2)}<small>MWh</small></dd></div>
         </dl>
-        {day&&day.date===shown?<><DayChart key={`${day.date}-${day.market}`} day={day}/>
-          <p className="price-note">{day.kind==='live'?`计划生成于 ${day.created_at.slice(0,16).replace('T',' ')}，之后未改动。`:'事后回放：只使用当时应该已知的数据，但不是提前锁定的结果。'}
+        {day&&day.date===shown?<><DayChart key={`${day.date}-${day.strategy}`} day={day}/>
+          <p className="price-note">{day.kind==='live'?`计划生成于 ${day.created_at.slice(0,16).replace('T',' ')}，之后未改动。`:'事后回放：只使用当时应该已知的数据，严格屏蔽未来价格。'}
             {`采用${modelName(day.model)}的预测。`}{day.train_days>0&&`模型训练样本 ${day.train_days} 天。`}
-            {day.bid&&` 阈值报价：${bidText(day.bid)}；情景 ${day.bid.scenarios} 个（${SOURCE_TEXT[day.bid.source]}）。${day.cleared?'充放电为按实际日前价出清的结果。':'充放电为按预测价的预期出清，实际出清要等日前价公布。'}`}</p></>:<div className="price-chart-empty">读取中…</div>}
+            {day.strategy==='rolling'&&` 双市场滚动：日前锁定合约收益 ${money(item.da_revenue)} 元，日内实时偏差调整收益 ${money(item.rt_revenue)} 元。`}
+            {day.bid&&` 阶梯报价：${bidText(day.bid)}；情景 ${day.bid.scenarios} 个（${SOURCE_TEXT[day.bid.source]}）。${day.cleared?'充放电为按实际日前价出清的结果。':'充放电为按预测价的预期出清，实际出清要等日前价公布。'}`}</p></>:<div className="price-chart-empty">读取中…</div>}
       </section>}
 
       {plant&&items.length>0&&<section className="price-card">

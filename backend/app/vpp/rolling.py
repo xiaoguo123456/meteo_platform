@@ -35,21 +35,40 @@ def context(prices, weather, day):
 
 
 def rows(ctx, known, k):
-    """已知前 k 个时段的实时价 known[:k]，返回第 k..95 个时段的特征。"""
+    """已知前 k 个时段的实时价 known[:k]，返回第 k..95 个时段的特征（含随步长指数衰减的近期偏差）。"""
     da, j = ctx['da'], np.arange(k, SLOTS)
     n = len(j)
+    step = j - k + 1
     deviation = np.array(known[:k], dtype=float) - da[:k]
     last, recent, average = (deviation[-1], deviation[-4:].mean(), deviation.mean()) if k else (0.0, 0.0, 0.0)
+    decay_fast = np.exp(-(step - 1) / 3.0)
+    decay_mid = np.exp(-(step - 1) / 8.0)
     angle = j/SLOTS*2*np.pi
     flat = lambda value: np.full(n, float(value))
     cols = [np.sin(angle), np.cos(angle), np.sin(2*angle), np.cos(2*angle), j, flat(ctx['rest']),
             da[j], da[j] - da.mean(), flat(da.mean()), flat(da.min()), flat(da.max()),
             ctx['past'][0][j] - da[j], np.mean(ctx['past'], axis=0)[j] - da[j],
-            flat(k), j - k + 1, flat(last), flat(recent), flat(average)]
+            flat(k), step, flat(last), flat(recent), flat(average),
+            last * decay_fast, recent * decay_mid]
     for name in ('temperature', 'radiation', 'cloud', 'wind'):
         cols.append(np.array(ctx['sky'][name])[j])
     cols.append(np.array(ctx['sky']['wind'])[j]**2)
     return np.column_stack(cols)
+
+
+def expected_realtime(day_ahead, known_rt, cutoff, model_curve=None):
+    """在时刻 cutoff（仅前 cutoff 个时段实时价已知）构造剩余时段 cutoff..95 的实时价期望曲线，供日内双市场滚动重优化使用。"""
+    da = np.asarray(day_ahead, dtype=float)
+    base = da[cutoff:].copy()
+    if model_curve is not None:
+        pred = np.array([da[j] if model_curve[j] is None else float(model_curve[j]) for j in range(cutoff, len(da))], dtype=float)
+        base = 0.7 * base + 0.3 * pred
+    valid = [j for j in range(max(0, cutoff - 3), cutoff) if known_rt[j] is not None]
+    if valid:
+        diffs = [float(known_rt[j]) - da[j] for j in valid]
+        recent_dev = diffs[-1] if len(diffs) == 1 else 0.65 * diffs[-1] + 0.35 * float(np.mean(diffs[:-1]))
+        base = base + 0.6 * recent_dev * np.exp(-np.arange(len(da) - cutoff) / 3.0)
+    return np.clip(base, 0.0, 1500.0)
 
 
 def training_set(prices, weather, day):
@@ -73,8 +92,9 @@ def fit_ridge(x, y):
     mean, scale, center = x.mean(axis=0), x.std(axis=0), y.mean()
     scale[scale == 0] = 1
     z = (x - mean)/scale
+    alpha = max(forecast.RIDGE_ALPHA, 8000.0 / max(1.0, len(x) / SLOTS))
     with np.errstate(all='ignore'):
-        weights = np.linalg.solve(z.T@z + forecast.RIDGE_ALPHA*np.eye(z.shape[1]), z.T@(y - center))
+        weights = np.linalg.solve(z.T@z + alpha*np.eye(z.shape[1]), z.T@(y - center))
     def predict(x_new):
         with np.errstate(all='ignore'):
             result = ((x_new - mean)/scale)@weights + center
