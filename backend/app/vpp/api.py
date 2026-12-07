@@ -5,7 +5,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, model_validator
 
-from . import ensemble, forecast, optimize, prices, service, store
+from . import ensemble, forecast, optimize, prices, rolling, service, store
 from .auth import current_user
 
 
@@ -21,7 +21,7 @@ _background = set()
 
 
 class ModelChoice(BaseModel):
-    model: Literal['naive', 'ridge', 'boost']
+    model: Literal['naive', 'ridge', 'boost', 'blend']
 
 
 class PlantParams(BaseModel):
@@ -140,15 +140,18 @@ def day(plant_id: int, date: str = Query(pattern=r'^\d{4}-\d{2}-\d{2}$'), strate
         charge, discharge = (list(x) for x in service.cleared_schedule(tuple(actual['day_ahead']), params_key, json.dumps(bid_meta, sort_keys=True)))
         cleared = True
     elif strategy == 'rolling' and actual and prices.complete(actual['day_ahead']):
+        all_days = prices.load()
+        prior = tuple(rolling.slot_spread_prior(all_days, date))
         if date < today_iso and prices.complete(actual['real_time']):
             charge, discharge = (list(x) for x in service.rolling_schedule(
-                tuple(actual['day_ahead']), tuple(actual['real_time']), tuple(da_charge), tuple(da_discharge), params_key, init_soc
+                tuple(actual['day_ahead']), tuple(actual['real_time']), tuple(da_charge), tuple(da_discharge), params_key, init_soc, prior
             ))
             cleared = True
         elif date == today_iso:
             k_known = service.known_slots(actual['real_time'], now_dt)
             charge, discharge = optimize.reoptimize_intraday(
-                actual['day_ahead'], actual['real_time'], da_charge, da_discharge, params, initial_soc=init_soc, cutoff_limit=k_known
+                actual['day_ahead'], actual['real_time'], da_charge, da_discharge, params,
+                initial_soc=init_soc, cutoff_limit=k_known, spread_prior=prior
             )
     return {'date': date, 'strategy': strategy, 'bid': bid_meta, 'cleared': cleared, 'kind': plan['kind'], 'created_at': plan['created_at'],
             'model': plan['model'], 'market': plan['market'], 'params': params, 'init_soc': init_soc,

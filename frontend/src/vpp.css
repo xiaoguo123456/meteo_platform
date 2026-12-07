@@ -75,3 +75,20 @@
 .vpp-grid tbody th{text-align:left;font:500 12px 'DM Mono',monospace;color:#36555c;border-bottom:1px solid #edf3f3;padding:8px 10px}
 .vpp-grid td.good{background:#dcefe9;color:#1f5f62;font-weight:500}
 .vpp-grid td.ok{background:#f1f6f4}
+.vpp-benchmark{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0 0 18px;padding:12px 14px;border:1px solid #e1ecec;border-radius:8px;background:#f8fbfb}
+.vpp-benchmark div{display:flex;flex-direction:column;gap:3px;min-width:0}
+.vpp-benchmark span{font-size:11px;color:#7d9397}
+.vpp-benchmark strong{font:600 16px/1.3 'DM Mono',monospace;color:#21434b}
+.vpp-benchmark strong.best{color:#1f5f62}
+.vpp-benchmark strong.negative{color:#a54f43}
+.vpp-benchmark small{font-size:11px;color:#6d858a}
+.vpp-split-grid{display:grid;grid-template-columns:1.25fr 1fr;gap:16px;margin:0 0 16px}
+.vpp-subtable caption{caption-side:top;text-align:left;font-size:12px;font-weight:500;color:#36555c;padding:0 0 8px}
+.vpp-subtable td.vpp-desc{white-space:normal;font-size:11px;color:#6d858a;line-height:1.5}
+.vpp-subtable td.vpp-desc b{font-weight:500;color:#1f5f62}
+.vpp-subtable td.best{color:#1f5f62;font-weight:500}
+.vpp-subtable td.negative{color:#a54f43}
+@media(max-width:920px){
+  .vpp-split-grid{grid-template-columns:1fr}
+  .vpp-benchmark{grid-template-columns:1fr}
+}

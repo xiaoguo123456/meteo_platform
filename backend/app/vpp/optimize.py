@@ -7,9 +7,9 @@ from scipy.optimize import linprog
 from . import rolling
 
 HOURS = 0.25
-# 日内双市场滚动重优化：偏离日前锁定计划的最小价差摩擦门槛（元/MWh），避免微小噪声引发无效充放切换。
+# 日内双市场滚动重优化：偏离日前锁定计划的最小价差摩擦门槛（元/MWh），每 30 分钟（2 时段）滚动更新一次。
 DEVIATION_HURDLE = 10.0
-ROLLING_STEP = 4
+ROLLING_STEP = 2
 
 
 @lru_cache(maxsize=8)
@@ -101,10 +101,22 @@ def clear(price, params, charge_below=None, discharge_above=None):
     return solve(p, params, c_mask, d_mask, degradation=0.0, adjust=False)
 
 
+def classic_schedule(params):
+    """传统固定峰谷时段基线（不依赖任何电价预测）：每日机械在江苏午间光伏低谷（11:00–13:30）充电、晚高峰（17:00–19:30）放电。"""
+    tou = [350.0]*96
+    for i in range(44, 54):
+        tou[i] = 100.0
+    for i in range(68, 78):
+        tou[i] = 600.0
+    # 基线对照只按固定峰谷时段排 1 次标准充放电循环，不因当日微利或外部补贴而停止。
+    base = {**params, 'max_cycles': min(1.0, params['max_cycles']), 'degradation_cost': 0.0}
+    return solve(tou, base, adjust=False)
+
+
 def reoptimize_intraday(day_ahead, real_time, c_da, d_da, params, rolling_models=None, model='ridge',
-                        initial_soc=None, terminal_value=None, cutoff_limit=None):
-    """日前 + 实时双市场日内滚动重优化：日前合约仓位 (c_da, d_da) 已锁定，日内每小时基于已公布日前价、
-    满足 15 分钟发布延迟的已知实时价及滚动预测，动态调整物理执行曲线 (c_rt, d_rt)。严格不读取未来实时价。"""
+                        initial_soc=None, terminal_value=None, cutoff_limit=None, spread_prior=None):
+    """日前 + 实时双市场日内滚动重优化：日前合约仓位 (c_da, d_da) 已锁定，日内每 30 分钟基于已公布日前价、
+    样本外分时段 RT-DA 偏差先验与满足 15 分钟发布延迟的已知实时价动态调整物理执行曲线 (c_rt, d_rt)。严格不读取未来实时价。"""
     da = np.asarray(day_ahead, dtype=float)
     n = len(da)
     limit = params['power_mw']*HOURS
@@ -140,7 +152,7 @@ def reoptimize_intraday(day_ahead, real_time, c_da, d_da, params, rolling_models
         chosen_curve = versions[str(max(avail_keys))] if avail_keys else None
         if isinstance(chosen_curve, dict):
             chosen_curve = chosen_curve.get('price')
-        p_exp = rolling.expected_realtime(da, known_rt, k, chosen_curve)
+        p_exp = rolling.expected_realtime(da, known_rt, k, chosen_curve, spread_prior=spread_prior)
 
         rem = n - k
         net_da = np.asarray(d_da[k:], dtype=float) - np.asarray(c_da[k:], dtype=float)
@@ -189,15 +201,17 @@ def _non_market_terms(charge, discharge, params):
     c_sum, d_sum = sum(charge), sum(discharge)
     degradation = params['degradation_cost']*d_sum
     subsidy = params.get('discharge_subsidy', 0.0)*d_sum
-    fee = params.get('charge_fee', 0.0)*c_sum
-    # 输配电价：充电按用电缴纳，放电等电量退减，净收支为 (放电 - 充电) × 输配电价（通常为负，即损耗电量的输配成本）。
+    fee_cost = params.get('charge_fee', 0.0)*c_sum
+    # 输配电价：充电按用电缴纳，放电等电量退减，净支出为 (充电 - 放电) × 输配电价（即效率损耗差额不退部分）。
     trans_net = params.get('transmission_fee', 0.0)*(d_sum - c_sum)
+    trans_cost = max(0.0, -trans_net)
     # 爬坡 / 调频辅助服务：按未占用的可用充放电功率裕度计收容量补偿。
     aux_price = params.get('aux_price', 0.0)
     limit = params['power_mw']*HOURS
     aux_income = aux_price*sum(max(0.0, limit - c - d) for c, d in zip(charge, discharge)) if aux_price else 0.0
-    other = subsidy - fee + trans_net + aux_income
-    return degradation, other, aux_income
+    other = subsidy - fee_cost + trans_net + aux_income
+    return {'degradation': degradation, 'other': other, 'subsidy': subsidy,
+            'fee_cost': fee_cost, 'trans_cost': trans_cost, 'aux_income': aux_income}
 
 
 def value(price, charge, discharge, params):
@@ -208,8 +222,8 @@ def value(price, charge, discharge, params):
             if p is None:
                 return None
             revenue += p*(d - c)
-    degradation, other, _ = _non_market_terms(charge, discharge, params)
-    return {'revenue': revenue, 'degradation': degradation, 'other': other, 'profit': revenue - degradation + other}
+    terms = _non_market_terms(charge, discharge, params)
+    return {'revenue': revenue, **terms, 'profit': revenue - terms['degradation'] + terms['other']}
 
 
 def value_dual(da_price, rt_price, c_da, d_da, c_rt, d_rt, params):
@@ -228,9 +242,9 @@ def value_dual(da_price, rt_price, c_da, d_da, c_rt, d_rt, params):
                 return None
             rt_rev += p_rt*diff
     revenue = da_rev + rt_rev
-    degradation, other, _ = _non_market_terms(c_rt, d_rt, params)
+    terms = _non_market_terms(c_rt, d_rt, params)
     return {'revenue': revenue, 'da_revenue': da_rev, 'rt_revenue': rt_rev,
-            'degradation': degradation, 'other': other, 'profit': revenue - degradation + other}
+            **terms, 'profit': revenue - terms['degradation'] + terms['other']}
 
 
 def soc_curve(charge, discharge, params, initial_soc=None):

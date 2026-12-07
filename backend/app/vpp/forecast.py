@@ -5,7 +5,7 @@ import numpy as np
 
 from .prices import SLOTS, complete
 
-MODELS = {'naive': '照抄最近一天', 'ridge': '线性回归', 'boost': '梯度提升树'}
+MODELS = {'naive': '照抄最近一天', 'ridge': '线性回归', 'boost': '梯度提升树', 'blend': '融合集成'}
 TARGETS = ('day_ahead', 'real_time')
 # 目标价格相对目标日最近能用到哪一天。
 LAG = {'day_ahead': 1, 'real_time': 2}
@@ -140,8 +140,14 @@ def member_deviations(prices, weather, variants, target, model):
             return None
         rows.append(x)
     x_all, y_all = np.vstack(xs), np.concatenate(ys)
-    fit = {'ridge': ridge, 'boost': boost}[model]
-    delta = fit(x_all, y_all - x_all[:, 6], np.vstack(rows)).reshape(len(rows), SLOTS)
+    x_rows = np.vstack(rows)
+    if model == 'blend':
+        d_r = ridge(x_all, y_all - x_all[:, 6], x_rows).reshape(len(rows), SLOTS)
+        d_b = boost(x_all, y_all - x_all[:, 6], x_rows).reshape(len(rows), SLOTS)
+        delta = 0.5*d_r + 0.5*d_b
+    else:
+        fit = {'ridge': ridge, 'boost': boost}[model]
+        delta = fit(x_all, y_all - x_all[:, 6], x_rows).reshape(len(rows), SLOTS)
     return delta[1:] - delta[0]
 
 
@@ -155,6 +161,15 @@ def predict(prices, weather, target, model):
                 return None
             result[kind] = [round(float(v), 2) for v in last[0]]
         return {**result, 'train_days': 0}
+    if model == 'blend':
+        r = predict(prices, weather, target, 'ridge')
+        b = predict(prices, weather, target, 'boost')
+        if r is None or b is None:
+            return None
+        return {
+            **{k: [round(0.5*x + 0.5*y, 2) for x, y in zip(r[k], b[k])] for k in TARGETS},
+            'train_days': min(r['train_days'], b['train_days']),
+        }
     x_new = features(prices, weather, target)
     if x_new is None:
         return None

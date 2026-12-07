@@ -62,13 +62,29 @@ def make_forecasts(current=None):
         for model in forecast.MODELS:
             if (target, model) in done:
                 continue
-            value = forecast.predict(days, sky, target, model)
-            if value is None:
-                continue
+            if model == 'blend':
+                # 复用同一目标日已生成的 ridge 与 boost，零额外训练开销合成 50/50 融合预测。
+                with store.db() as c:
+                    pair = {r['model']: r for r in c.execute(
+                        "SELECT * FROM forecasts WHERE target_date=? AND model IN ('ridge','boost')", (target,))}
+                if len(pair) < 2:
+                    continue
+                r_da, b_da = json.loads(pair['ridge']['day_ahead']), json.loads(pair['boost']['day_ahead'])
+                r_rt, b_rt = json.loads(pair['ridge']['real_time']), json.loads(pair['boost']['real_time'])
+                value = {
+                    'day_ahead': [round(0.5*x + 0.5*y, 2) for x, y in zip(r_da, b_da)],
+                    'real_time': [round(0.5*x + 0.5*y, 2) for x, y in zip(r_rt, b_rt)],
+                    'train_days': min(pair['ridge']['train_days'], pair['boost']['train_days']),
+                }
+            else:
+                value = forecast.predict(days, sky, target, model)
+                if value is None:
+                    continue
             with store.db() as c:
                 c.execute('INSERT OR IGNORE INTO forecasts VALUES(?,?,?,?,?,?,?)',
                           (target, model, kind, current.isoformat(timespec='seconds'), json.dumps(value['day_ahead']),
                            json.dumps(value['real_time']), value['train_days']))
+            done.add((target, model))
             created += 1
     return created
 
@@ -120,12 +136,17 @@ def make_plans(current=None):
                     prev_date = forecast.shift(target_date, -1)
                     next_date = forecast.shift(target_date, 1)
                     init_soc = carry_socs.get(prev_date, params['soc_min'])
-                    # 若次日日前预测已存在（连续多日衔接），赋予日末电量次日早高峰保守折现估值，允许深夜低谷跨日蓄电；末日/实盘锁定期末回到 soc_min。
+                    # fixed 策略在连续多日衔接时赋予次日早高峰保守折现估值，允许深夜低谷跨日蓄电；
+                    # rolling 策略结合样本外分时段历史 (RT-DA) 偏差先验排定日前申报仓位，捕捉江苏午间实时相对日前的结构性正溢价。
                     tv = None
+                    plan_price = price
                     if strategy == 'fixed' and next_date in all_forecasts:
                         next_price = json.loads(all_forecasts[next_date]['day_ahead'])
                         tv = optimize.terminal_valuation(next_price, params)
-                    charge, discharge = optimize.solve(price, params, initial_soc=init_soc, terminal_value=tv)
+                    elif strategy == 'rolling':
+                        prior = rolling.slot_spread_prior(days, target_date)
+                        plan_price = [max(0.0, p - d) for p, d in zip(price, prior)]
+                    charge, discharge = optimize.solve(plan_price, params, initial_soc=init_soc, terminal_value=tv)
                     end_soc = optimize.ending_soc(charge, discharge, params, initial_soc=init_soc)
                     carry_socs[target_date] = end_soc
                     meta = json.dumps({'init_soc': init_soc, 'end_soc': end_soc})
@@ -267,12 +288,21 @@ def cleared_schedule(price, params_text, meta_text):
 
 
 @lru_cache(maxsize=4096)
-def rolling_schedule(da_price, rt_price, c_da, d_da, params_text, init_soc):
+def rolling_schedule(da_price, rt_price, c_da, d_da, params_text, init_soc, spread_prior=None):
     """日前锁定 + 日内按实时价滚动重优化的实际执行曲线（严格因果屏蔽未来实时价）。"""
     charge, discharge = optimize.reoptimize_intraday(
-        da_price, rt_price, c_da, d_da, json.loads(params_text), initial_soc=init_soc
+        da_price, rt_price, c_da, d_da, json.loads(params_text), initial_soc=init_soc, spread_prior=spread_prior
     )
     return tuple(charge), tuple(discharge)
+
+
+@lru_cache(maxsize=4096)
+def classic_spot_profit(price, params_text):
+    """传统固定时段“午充晚放（11:00–13:30 充，17:00–19:30 放）”基线在给定实际价格下的纯现货扣损耗利润。"""
+    params = json.loads(params_text)
+    charge, discharge = optimize.classic_schedule(params)
+    res = optimize.value(price, charge, discharge, params)
+    return None if res is None else (res['revenue'] - res['degradation'])
 
 
 def settle(row, days, today):
@@ -289,8 +319,10 @@ def settle(row, days, today):
     init_soc = meta.get('init_soc', params['soc_min']) if isinstance(meta, dict) else params['soc_min']
     item = {'date': row['target_date'], 'strategy': strategy, 'kind': row['kind'], 'created_at': row['created_at'], 'model': row['model'],
             'charge_mwh': sum(charge), 'discharge_mwh': sum(discharge), 'expected': expected,
-            'revenue': None, 'da_revenue': None, 'rt_revenue': None, 'degradation': None, 'other': None, 'profit': None,
-            'optimal': None, 'preliminary': False, 'market': row['market'], 'bid': bid_meta, 'init_soc': init_soc}
+            'revenue': None, 'da_revenue': None, 'rt_revenue': None, 'degradation': None, 'other': None,
+            'subsidy': None, 'fee_cost': None, 'trans_cost': None, 'aux_income': None,
+            'profit': None, 'optimal': None, 'classic_profit': None, 'preliminary': False,
+            'market': row['market'], 'bid': bid_meta, 'init_soc': init_soc}
     basis = row['market']
     day = days.get(row['target_date'])
     if row['target_date'] >= today:
@@ -308,7 +340,8 @@ def settle(row, days, today):
         if not (day and prices.complete(day['day_ahead']) and prices.complete(day['real_time'])):
             item['status'] = 'missing'
             return item
-        c_rt, d_rt = rolling_schedule(tuple(day['day_ahead']), tuple(day['real_time']), tuple(charge), tuple(discharge), params_key, init_soc)
+        prior = tuple(rolling.slot_spread_prior(days, row['target_date']))
+        c_rt, d_rt = rolling_schedule(tuple(day['day_ahead']), tuple(day['real_time']), tuple(charge), tuple(discharge), params_key, init_soc, prior)
         item.update(charge_mwh=sum(c_rt), discharge_mwh=sum(d_rt))
         actual = optimize.value_dual(day['day_ahead'], day['real_time'], charge, discharge, c_rt, d_rt, params)
     else:
@@ -320,7 +353,9 @@ def settle(row, days, today):
     uses_rt = basis == 'real_time' or strategy == 'rolling'
     item.update(status='settled', preliminary=uses_rt and prices.preliminary(row['target_date'], day['fetched_at']), **actual)
     if prices.complete(day[basis]):
-        item['optimal'] = best_profit(tuple(day[basis]), params_key)
+        price_tuple = tuple(day[basis])
+        item['optimal'] = best_profit(price_tuple, params_key)
+        item['classic_profit'] = classic_spot_profit(price_tuple, params_key)
     return item
 
 
@@ -335,11 +370,19 @@ def ledger(plant_id, days=None, today=None, strategy='fixed'):
 TARGET_YEARS = 10
 
 
-def economics(daily_market, params, years=TARGET_YEARS):
+# 江苏分区节点电价情景参考系数（当前数据源为全省均价，苏北新能源富集区午间峰谷差更大，苏南负荷中心午谷略浅）。
+JS_ZONES = (
+    ('sunbei', '苏北（新能源富集区）', 1.30, '风电光伏集中，午间易现超低价/零电价，峰谷差按全省 1.30× 估算'),
+    ('province', '全省均价（当前实测）', 1.00, '当前第三方数据源实际结算口径'),
+    ('sunan', '苏南（负荷中心区）', 0.95, '受端负荷中心晚峰稳、午谷略浅，峰谷差按全省 0.95× 估算'),
+)
+
+
+def economics(daily_market, params, years=TARGET_YEARS, breakdown=None):
     """盈亏平衡：daily_market 是日均市场收益（现货收益 + 放电补贴 − 充电附加费 − 损耗输配差额 + 爬坡/调频闲置补偿，不含容量电价和其他固定收入）。
 
-    容量电价、其他收入的单位是元/kW·年。返回年收益、运维费、114 号文江苏容量电价折算参考值，以及
-    年净现金流转正所需的容量电价、target 年回本所需的容量电价，和 target 年回本的投资单价上限。"""
+    返回年收益构成拆解、114 号文江苏容量电价折算参考值、苏北/全省/苏南分区情景测算，以及
+    年净现金流转正与 target 年回本所需门槛。"""
     kw = params['power_mw']*1000
     kwh = params['capacity_mwh']*1000
     capex = params['capex_per_kwh']*kwh
@@ -351,10 +394,44 @@ def economics(daily_market, params, years=TARGET_YEARS):
     duration_hours = round(params['capacity_mwh']/params['power_mw'], 2)
     policy_low = round(JS_COAL_CAPACITY_PRICE*min(1.0, duration_hours/JS_PEAK_HOURS[1]), 1)
     policy_high = round(JS_COAL_CAPACITY_PRICE*min(1.0, duration_hours/JS_PEAK_HOURS[0]), 1)
+    bd = breakdown or {}
+    daily_spot = bd.get('daily_spot', daily_market)
+    daily_other = daily_market - daily_spot
+    annual_breakdown = {
+        'spot': daily_spot*365,
+        'aux': bd.get('daily_aux', 0.0)*365,
+        'subsidy': bd.get('daily_subsidy', 0.0)*365,
+        'capacity': capacity_year,
+        'ancillary_fixed': ancillary_day*365,
+        'fee': bd.get('daily_fee', 0.0)*365,
+        'trans': bd.get('daily_trans', 0.0)*365,
+        'om': om_year,
+    }
+    # 江苏 2026 政策参考底薪对照（即使当前表单全 0 也能直观看到 114 号文容量电价与调频/爬坡辅助服务的增量体量）。
+    ref_cap_mid = round(JS_COAL_CAPACITY_PRICE*min(1.0, duration_hours/5.0), 1)
+    ref_cap_year = ref_cap_mid*kw
+    ref_aux_year = (annual_breakdown['aux'] if params.get('aux_price', 0.0) > 0 else 15.0*params['power_mw']*20.0*365)
+    policy_preview = {
+        'capacity_price_mid': ref_cap_mid,
+        'capacity_year_low': policy_low*kw,
+        'capacity_year_high': policy_high*kw,
+        'capacity_year_mid': ref_cap_year,
+        'capacity_4h_low': round(JS_COAL_CAPACITY_PRICE*min(1.0, 4.0/JS_PEAK_HOURS[1]), 1)*kw,
+        'capacity_4h_high': round(JS_COAL_CAPACITY_PRICE*min(1.0, 4.0/JS_PEAK_HOURS[0]), 1)*kw,
+        'aux_year_ref': ref_aux_year,
+    }
+    zones = []
+    for z_id, z_name, factor, note in JS_ZONES:
+        z_spot_year = daily_spot*factor*365 if daily_spot > 0 else daily_spot*365
+        z_cash = z_spot_year + daily_other*365 + ancillary_day*365 + capacity_year - om_year
+        z_payback = (capex/z_cash) if (capex > 0 and z_cash > 0) else None
+        zones.append({'id': z_id, 'name': z_name, 'factor': factor, 'note': note,
+                      'spot_year': z_spot_year, 'annual_cash': z_cash, 'payback_years': z_payback})
     return {'target_years': years, 'daily_market': daily_market, 'ancillary_day': ancillary_day, 'market_year': market_year,
             'om_year': om_year, 'capacity_year': capacity_year,
             'duration_hours': duration_hours, 'coal_benchmark': JS_COAL_CAPACITY_PRICE,
             'policy_capacity_low': policy_low, 'policy_capacity_high': policy_high,
+            'annual_breakdown': annual_breakdown, 'policy_preview': policy_preview, 'zones': zones,
             'breakeven_capacity': max(0.0, (om_year - market_year)/kw),
             'capacity_for_target': max(0.0, (capex/years + om_year - market_year)/kw),
             'capex_for_target': max(0.0, years*(market_year + capacity_year)/(1 + years*om_rate)/kwh)}
@@ -362,7 +439,7 @@ def economics(daily_market, params, years=TARGET_YEARS):
 
 def summarize(items, params):
     """已结算日期的合计。运维费按天分摊；容量电价和其他收入（元/kW·年）按天计入。
-    回本年限用 现金收益 − 运维（损耗是非现金成本，不重复扣投资）。"""
+    同步统计传统“午充晚放”基线利润与算法超额增收、各项政策收入与费用拆解。"""
     done = [i for i in items if i['status'] == 'settled']
     capex = params['capex_per_kwh']*params['capacity_mwh']*1000
     om_day = capex*params['om_rate']/365
@@ -371,18 +448,31 @@ def summarize(items, params):
     revenue = sum(i['revenue'] for i in done)
     other = sum(i['other'] or 0.0 for i in done)
     degradation = sum(i['degradation'] for i in done)
+    aux_income = sum(i.get('aux_income') or 0.0 for i in done)
+    subsidy = sum(i.get('subsidy') or 0.0 for i in done)
+    fee_cost = sum(i.get('fee_cost') or 0.0 for i in done)
+    trans_cost = sum(i.get('trans_cost') or 0.0 for i in done)
     comparable = [i for i in done if i['optimal'] is not None]
     optimal = sum(i['optimal'] for i in comparable)
+    classic_items = [i for i in done if i.get('classic_profit') is not None]
+    classic_profit = sum(i['classic_profit'] for i in classic_items) if classic_items else None
+    classic_loss_days = sum(i['classic_profit'] < 0 for i in classic_items) if classic_items else 0
+    spot_profit = sum(i['revenue'] - i['degradation'] for i in classic_items) if classic_items else (revenue - degradation)
+    algo_gain = (spot_profit - classic_profit) if classic_profit is not None else None
     result = {'days': n, 'live_days': sum(i['kind'] == 'live' for i in done), 'revenue': revenue, 'other': other,
+              'aux_income': aux_income, 'subsidy': subsidy, 'fee_cost': fee_cost, 'trans_cost': trans_cost,
               'fixed_income': fixed_day*n, 'degradation': degradation,
               'om': om_day*n, 'net': revenue + other + fixed_day*n - degradation - om_day*n, 'optimal': optimal,
               'capture': sum(i['profit'] for i in comparable)/optimal if optimal > 0 else None,
+              'spot_profit': spot_profit, 'classic_profit': classic_profit, 'classic_loss_days': classic_loss_days, 'algo_gain': algo_gain,
               'loss_days': sum(i['profit'] < 0 for i in done), 'capex': capex, 'annual_cash': None, 'payback_years': None, 'econ': None}
     if n:
         result['annual_cash'] = ((revenue + other)/n + fixed_day - om_day)*365
         if result['annual_cash'] > 0:
             result['payback_years'] = capex/result['annual_cash']
-        result['econ'] = economics((revenue + other)/n, params)
+        bd = {'daily_spot': revenue/n, 'daily_aux': aux_income/n, 'daily_subsidy': subsidy/n,
+              'daily_fee': fee_cost/n, 'daily_trans': trans_cost/n}
+        result['econ'] = economics((revenue + other)/n, params, breakdown=bd)
     return result
 
 

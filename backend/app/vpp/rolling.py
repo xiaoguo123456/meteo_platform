@@ -56,16 +56,28 @@ def rows(ctx, known, k):
     return np.column_stack(cols)
 
 
-def expected_realtime(day_ahead, known_rt, cutoff, model_curve=None):
+def slot_spread_prior(prices, target_day, window=14, shrink=0.5):
+    """严格样本外分时段历史 (RT - DA) 偏差先验：只读取 target_day 之前最近 window 个完整日，
+    做相邻 3 时段平滑并向 0 收缩，捕捉江苏午间光伏时段实时价系统性高于日前价的规律。"""
+    past = sorted(d for d, v in prices.items() if d < target_day and complete(v['day_ahead']) and complete(v['real_time']))[-window:]
+    if len(past) < 3:
+        return [0.0]*SLOTS
+    diffs = np.mean([np.array(prices[d]['real_time'], dtype=float) - np.array(prices[d]['day_ahead'], dtype=float) for d in past], axis=0)
+    smoothed = np.convolve(np.pad(diffs, 1, mode='edge'), np.array([0.25, 0.5, 0.25]), mode='valid')
+    return [round(float(v), 2) for v in smoothed * shrink]
+
+
+def expected_realtime(day_ahead, known_rt, cutoff, model_curve=None, spread_prior=None):
     """在时刻 cutoff（仅前 cutoff 个时段实时价已知）构造剩余时段 cutoff..95 的实时价期望曲线，供日内双市场滚动重优化使用。"""
     da = np.asarray(day_ahead, dtype=float)
-    base = da[cutoff:].copy()
+    prior = np.zeros(len(da), dtype=float) if spread_prior is None else np.asarray(spread_prior, dtype=float)
+    base = da[cutoff:] + prior[cutoff:]
     if model_curve is not None:
-        pred = np.array([da[j] if model_curve[j] is None else float(model_curve[j]) for j in range(cutoff, len(da))], dtype=float)
+        pred = np.array([da[j] + prior[j] if model_curve[j] is None else float(model_curve[j]) for j in range(cutoff, len(da))], dtype=float)
         base = 0.7 * base + 0.3 * pred
     valid = [j for j in range(max(0, cutoff - 3), cutoff) if known_rt[j] is not None]
     if valid:
-        diffs = [float(known_rt[j]) - da[j] for j in valid]
+        diffs = [float(known_rt[j]) - (da[j] + prior[j]) for j in valid]
         recent_dev = diffs[-1] if len(diffs) == 1 else 0.65 * diffs[-1] + 0.35 * float(np.mean(diffs[:-1]))
         base = base + 0.6 * recent_dev * np.exp(-np.arange(len(da) - cutoff) / 3.0)
     return np.clip(base, 0.0, 1500.0)
@@ -126,6 +138,8 @@ def predict(prices, weather, day, cutoffs):
     blocks = {k: rows(ctx, known, k) for k in cutoffs}
     result = {}
     for model in forecast.MODELS:
+        if model == 'blend':
+            continue
         if model == 'naive':
             deltas = {k: np.zeros(SLOTS - k) for k in cutoffs}
         elif used >= MIN_TRAIN_DAYS:
@@ -134,4 +148,9 @@ def predict(prices, weather, day, cutoffs):
         else:
             continue
         result[model] = {k: [None]*k + [round(float(v), 2) for v in ctx['da'][k:] + delta] for k, delta in deltas.items()}
+    if 'ridge' in result and 'boost' in result:
+        result['blend'] = {
+            k: [None]*k + [round(0.5*a + 0.5*b, 2) for a, b in zip(result['ridge'][k][k:], result['boost'][k][k:])]
+            for k in cutoffs
+        }
     return {'train_days': used, 'models': result}

@@ -6,8 +6,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(os.getenv('VPP_DATA_DIR', str(Path(__file__).resolve().parents[3]/'data/vpp')))
-DEFAULT_MODEL = 'boost'
-SCHEMA_VERSION = '2026-12-js-v2'
+DEFAULT_MODEL = 'blend'
+SCHEMA_VERSION = '2026-12-js-v3'
 
 
 @contextmanager
@@ -28,10 +28,10 @@ def db():
 def initialize():
     with db() as c:
         c.executescript('''
-        -- model：该用户的充放电计划采用哪个预测模型。
+        -- model：该用户的充放电计划采用哪个预测模型（默认融合集成）。
         CREATE TABLE IF NOT EXISTS users(
           id INTEGER PRIMARY KEY AUTOINCREMENT,email TEXT NOT NULL UNIQUE,password_hash TEXT NOT NULL,
-          model TEXT NOT NULL DEFAULT 'boost',created_at TEXT NOT NULL);
+          model TEXT NOT NULL DEFAULT 'blend',created_at TEXT NOT NULL);
         -- 只保存会话令牌的哈希。
         CREATE TABLE IF NOT EXISTS sessions(
           token_hash TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

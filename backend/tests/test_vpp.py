@@ -72,6 +72,7 @@ class FlowTests(unittest.TestCase):
         service.best_profit.cache_clear()
         service.cleared_schedule.cache_clear()
         service.rolling_schedule.cache_clear()
+        service.classic_spot_profit.cache_clear()
         auth._failures.clear()
         auth._signups.clear()
         with store.db() as c:
@@ -146,7 +147,7 @@ class FlowTests(unittest.TestCase):
     def test_switching_model_rebuilds_replays_but_keeps_live_plans(self):
         for n in range(1, 11):
             self.add_day(f'2026-11-{n:02d}')
-        self.assertEqual(store.active_model(self.uid), 'boost')
+        self.assertEqual(store.active_model(self.uid), 'blend')
         store.set_active_model(self.uid, 'naive')
         plant = store.create_plant(self.uid, PARAMS, 'now')
         service.make_forecasts(at('2026-11-10T10:00:00'))
@@ -299,9 +300,9 @@ class FlowTests(unittest.TestCase):
             first = service.make_rolling(at(f'{today}T10:20:00'))
             again = service.make_rolling(at(f'{today}T10:20:00'))
             later = service.make_rolling(at(f'{today}T14:05:00'))
-        self.assertGreater(first, 3*12)
+        self.assertGreater(first, len(forecast.MODELS)*12)
         self.assertEqual(again, 0)
-        self.assertEqual(later, 3)
+        self.assertEqual(later, len(forecast.MODELS))
         with store.db() as c:
             live = c.execute("SELECT DISTINCT cutoff FROM rolling WHERE kind='live' AND target_date=?", (today,)).fetchall()
             replay_days = {r[0] for r in c.execute("SELECT DISTINCT target_date FROM rolling WHERE kind='replay' AND model='boost'")}
@@ -468,8 +469,12 @@ class FlowTests(unittest.TestCase):
             self.assertEqual(set(econ), {
                 'target_years', 'daily_market', 'ancillary_day', 'market_year', 'om_year', 'capacity_year',
                 'duration_hours', 'coal_benchmark', 'policy_capacity_low', 'policy_capacity_high',
+                'annual_breakdown', 'policy_preview', 'zones',
                 'breakeven_capacity', 'capacity_for_target', 'capex_for_target',
             })
+            self.assertEqual([z['id'] for z in econ['zones']], ['sunbei', 'province', 'sunan'])
+            self.assertIsNotNone(data['plants'][0]['strategies']['fixed']['summary']['classic_profit'])
+            self.assertIsNotNone(data['plants'][0]['strategies']['fixed']['summary']['algo_gain'])
             self.assertEqual((econ['duration_hours'], econ['coal_benchmark']), (2.0, 165.0))
             self.assertEqual((econ['policy_capacity_low'], econ['policy_capacity_high']), (55.0, 82.5))
             self.assertEqual(data['ensemble']['days'], 0)
@@ -533,6 +538,26 @@ class FlowTests(unittest.TestCase):
         # 3. 2027 年节假日识别
         self.assertTrue(forecast.rest_day('2027-02-06'))   # 2027 春节假期
         self.assertFalse(forecast.rest_day('2027-02-13'))  # 2027 春节调休上班日
+
+    def test_blend_model_spread_prior_and_classic_benchmark(self):
+        days = self.wavy(16)
+        sky = self.sky(days)
+        target = days[14]
+        r = forecast.predict(prices.load(), sky, target, 'ridge')
+        b = forecast.predict(prices.load(), sky, target, 'boost')
+        m = forecast.predict(prices.load(), sky, target, 'blend')
+        self.assertAlmostEqual(m['day_ahead'][0], round(0.5*(r['day_ahead'][0] + b['day_ahead'][0]), 2), 2)
+        # 样本外分时段 RT-DA 先验：修改 target 当天和未来日价格不得改变先验结果
+        prior_before = rolling.slot_spread_prior(prices.load(), target)
+        self.add_day(target, [100.0]*96, real_time=[1200.0]*96)
+        self.add_day(days[15], [100.0]*96, real_time=[1200.0]*96)
+        self.assertEqual(prior_before, rolling.slot_spread_prior(prices.load(), target))
+        # 传统午充晚放基线：仅在午间 11:00-13:30 充、晚间 17:00-19:30 放
+        c_cls, d_cls = optimize.classic_schedule(PARAMS)
+        self.assertGreater(sum(c_cls[44:54]), 1.5)
+        self.assertEqual(sum(c_cls[:44]) + sum(c_cls[54:]), 0.0)
+        self.assertGreater(sum(d_cls[68:78]), 1.5)
+        self.assertEqual(sum(d_cls[:68]) + sum(d_cls[78:]), 0.0)
 
     def test_subsidy_and_fee_change_dispatch_but_not_market_clearing(self):
         flat = [400.0]*96
@@ -674,7 +699,7 @@ class AccountTests(unittest.TestCase):
         with patch.object(api, 'recompute', lambda: None):
             self.assertEqual(bob.put('/api/vpp/model', json={'model': 'naive'}).status_code, 200)
         self.assertEqual(bob.get('/api/vpp/overview').json()['active_model'], 'naive')
-        self.assertEqual(alice.get('/api/vpp/overview').json()['active_model'], 'boost')
+        self.assertEqual(alice.get('/api/vpp/overview').json()['active_model'], 'blend')
         self.assertEqual(alice.get('/api/vpp/overview').headers['cache-control'], 'no-store')
 
     def test_plant_limit_per_user(self):
