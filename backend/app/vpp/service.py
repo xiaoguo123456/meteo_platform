@@ -433,7 +433,9 @@ def economics(daily_market, params, years=TARGET_YEARS, breakdown=None):
     # 江苏 2026 政策参考底薪对照（即使当前表单全 0 也能直观看到 114 号文容量电价与调频/爬坡辅助服务的增量体量）。
     ref_cap_mid = round(JS_COAL_CAPACITY_PRICE*min(1.0, duration_hours/5.0), 1)
     ref_cap_year = ref_cap_mid*kw
-    ref_aux_year = (annual_breakdown['aux'] if params.get('aux_price', 0.0) > 0 else 15.0*params['power_mw']*20.0*365)
+    ref_aux_year = (annual_breakdown['aux'] + annual_breakdown['ancillary_fixed']
+                    if (params.get('aux_price', 0.0) > 0 or params.get('ancillary_income', 0.0) > 0)
+                    else 75.0*kw)
     policy_preview = {
         'capacity_price_mid': ref_cap_mid,
         'capacity_year_low': policy_low*kw,

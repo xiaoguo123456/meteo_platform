@@ -107,7 +107,7 @@ function PlantForm({plant,onDone,onCancel}:{plant:Plant|null;onDone:(id:number|n
   const policyOn=hasPolicy(values);
 
   const applyJiangsuPreset=(power=pw,capacity=cap)=>{
-    setValues(v=>({...v,power_mw:String(power),capacity_mwh:String(capacity),capacity_price:String(calcPolicyCap(power,capacity)),charge_fee:'0.0851',transmission_fee:'0.1351',aux_price:'15',discharge_subsidy:'0'}));
+    setValues(v=>({...v,power_mw:String(power),capacity_mwh:String(capacity),capacity_price:String(calcPolicyCap(power,capacity)),ancillary_income:'40',charge_fee:'0.0851',transmission_fee:'0.1351',aux_price:'4',discharge_subsidy:'0'}));
   };
   const clearPolicyPreset=()=>setValues(v=>({...v,capacity_price:'0',ancillary_income:'0',aux_price:'0',discharge_subsidy:'0',charge_fee:'0',transmission_fee:'0'}));
   const updateSize=(key:'power_mw'|'capacity_mwh',val:string)=>{
@@ -153,8 +153,8 @@ function PlantForm({plant,onDone,onCancel}:{plant:Plant|null;onDone:(id:number|n
     <label className="vpp-policy-check">
       <input type="checkbox" checked={policyOn} onChange={e=>e.target.checked?applyJiangsuPreset():clearPolicyPreset()}/>
       <span>
-        <strong>计入江苏 2026 政策收支</strong>（114 号文容量电价 {policyCapPrice} 元/kW·年、闲置爬坡/调频、线损与输配损耗差额）
-        <small>默认不勾选，按纯现货低买高卖测算，最直观检验 AI 模型和每日充放电；勾选则叠加 114 号文容量电价、辅助服务及过网费（秋冬季平盘日系统会自动留出功率拿辅助服务收益），随时可在「修改参数」中切换。</small>
+        <strong>计入江苏 2026 政策收支</strong>（114 号文容量电价 {policyCapPrice} 元/kW·年、调频/爬坡参考、线损与输配损耗差额）
+        <small>默认不勾选，按纯现货低买高卖测算，最直观检验 AI 预测能力；勾选后按 114 号文叠加容量电价、折算中标率后的辅助服务（4 元/MW·h + 40 元/kW·年）与过网费，随时可在「修改参数」中切换。</small>
       </span>
     </label>
 
