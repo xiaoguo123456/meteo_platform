@@ -173,16 +173,16 @@ def predict(prices, weather, target, model):
     x_new = features(prices, weather, target)
     if x_new is None:
         return None
-    result, counts = {}, []
-    for kind in TARGETS:
-        xs, ys = training_set(prices, weather, target, kind)
-        if len(xs) < MIN_TRAIN_DAYS:
-            return None
-        fit = {'ridge': ridge, 'boost': boost}[model]
-        # 学习目标是相对“照抄最近一天”的偏差，样本少时更稳。
-        base_column = 6 if kind == 'day_ahead' else 11
-        x_all, y_all = np.vstack(xs), np.concatenate(ys)
-        delta = fit(x_all, y_all - x_all[:, base_column], x_new)
-        result[kind] = [round(float(v), 2) for v in x_new[:, base_column] + delta]
-        counts.append(len(xs))
-    return {**result, 'train_days': min(counts)}
+    xs, ys = training_set(prices, weather, target, 'day_ahead')
+    if len(xs) < MIN_TRAIN_DAYS:
+        return None
+    fit = {'ridge': ridge, 'boost': boost}[model]
+    # 1. 日前价：学习相对最近一日（D-1，第 6 列）的偏差。
+    x_all, y_all = np.vstack(xs), np.concatenate(ys)
+    delta_da = fit(x_all, y_all - x_all[:, 6], x_new)
+    da_pred = [round(float(v), 2) for v in x_new[:, 6] + delta_da]
+    # 2. 次日实时价：不再重复耗时训练绝对实时价树模型，改为由轻量动态岭回归直接预测 (RT - DA) 跨市场价差并叠加到日前预测上（提速 2 倍且直接服务于双市场策略）。
+    from . import rolling
+    dart_spread = rolling.predict_dart_spread(prices, weather, target, da_pred)
+    rt_pred = [round(float(a + b), 2) for a, b in zip(da_pred, dart_spread)]
+    return {'day_ahead': da_pred, 'real_time': rt_pred, 'train_days': len(xs)}

@@ -547,11 +547,14 @@ class FlowTests(unittest.TestCase):
         b = forecast.predict(prices.load(), sky, target, 'boost')
         m = forecast.predict(prices.load(), sky, target, 'blend')
         self.assertAlmostEqual(m['day_ahead'][0], round(0.5*(r['day_ahead'][0] + b['day_ahead'][0]), 2), 2)
-        # 样本外分时段 RT-DA 先验：修改 target 当天和未来日价格不得改变先验结果
-        prior_before = rolling.slot_spread_prior(prices.load(), target)
+        # 样本外分时段 RT-DA 先验与动态岭回归价差预测：修改 D-1 实时价、target 当天和未来日价格不得改变结果
+        prior_before = rolling.slot_spread_prior(prices.load(), target, lag=2)
+        dart_before = rolling.predict_dart_spread(prices.load(), sky, target, m['day_ahead'])
+        self.add_day(days[13], prices.load()[days[13]]['day_ahead'], real_time=[1200.0]*96)
         self.add_day(target, [100.0]*96, real_time=[1200.0]*96)
         self.add_day(days[15], [100.0]*96, real_time=[1200.0]*96)
-        self.assertEqual(prior_before, rolling.slot_spread_prior(prices.load(), target))
+        self.assertEqual(prior_before, rolling.slot_spread_prior(prices.load(), target, lag=2))
+        self.assertEqual(dart_before, rolling.predict_dart_spread(prices.load(), sky, target, m['day_ahead']))
         # 传统午充晚放基线：仅在午间 11:00-13:30 充、晚间 17:00-19:30 放
         c_cls, d_cls = optimize.classic_schedule(PARAMS)
         self.assertGreater(sum(c_cls[44:54]), 1.5)

@@ -140,8 +140,8 @@ def day(plant_id: int, date: str = Query(pattern=r'^\d{4}-\d{2}-\d{2}$'), strate
         charge, discharge = (list(x) for x in service.cleared_schedule(tuple(actual['day_ahead']), params_key, json.dumps(bid_meta, sort_keys=True)))
         cleared = True
     elif strategy == 'rolling' and actual and prices.complete(actual['day_ahead']):
-        all_days = prices.load()
-        prior = tuple(rolling.slot_spread_prior(all_days, date))
+        saved_spread = raw_meta.get('dart_spread') if isinstance(raw_meta, dict) else None
+        prior = tuple(saved_spread) if saved_spread else tuple(rolling.slot_spread_prior(prices.load(), date, lag=2))
         if date < today_iso and prices.complete(actual['real_time']):
             charge, discharge = (list(x) for x in service.rolling_schedule(
                 tuple(actual['day_ahead']), tuple(actual['real_time']), tuple(da_charge), tuple(da_discharge), params_key, init_soc, prior

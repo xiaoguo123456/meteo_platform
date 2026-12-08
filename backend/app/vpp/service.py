@@ -137,19 +137,26 @@ def make_plans(current=None):
                     next_date = forecast.shift(target_date, 1)
                     init_soc = carry_socs.get(prev_date, params['soc_min'])
                     # fixed 策略在连续多日衔接时赋予次日早高峰保守折现估值，允许深夜低谷跨日蓄电；
-                    # rolling 策略结合样本外分时段历史 (RT-DA) 偏差先验排定日前申报仓位，捕捉江苏午间实时相对日前的结构性正溢价。
+                    # rolling 策略使用 D-1 动态岭回归预测的 (RT - DA) 跨市场价差（严格 <= D-2，已存入 forecasts.real_time - day_ahead）排定日前申报仓位。
                     tv = None
                     plan_price = price
+                    plan_meta = {'init_soc': init_soc}
                     if strategy == 'fixed' and next_date in all_forecasts:
                         next_price = json.loads(all_forecasts[next_date]['day_ahead'])
                         tv = optimize.terminal_valuation(next_price, params)
                     elif strategy == 'rolling':
-                        prior = rolling.slot_spread_prior(days, target_date)
-                        plan_price = [max(0.0, p - d) for p, d in zip(price, prior)]
+                        if model == 'naive':
+                            dart_spread = rolling.slot_spread_prior(days, target_date, lag=2)
+                        else:
+                            rt_pred = json.loads(row['real_time'])
+                            dart_spread = [round(r - d, 2) for r, d in zip(rt_pred, price)]
+                        plan_price = [max(0.0, p - s) for p, s in zip(price, dart_spread)]
+                        plan_meta['dart_spread'] = dart_spread
                     charge, discharge = optimize.solve(plan_price, params, initial_soc=init_soc, terminal_value=tv)
                     end_soc = optimize.ending_soc(charge, discharge, params, initial_soc=init_soc)
                     carry_socs[target_date] = end_soc
-                    meta = json.dumps({'init_soc': init_soc, 'end_soc': end_soc})
+                    plan_meta['end_soc'] = end_soc
+                    meta = json.dumps(plan_meta)
                 else:
                     errors, deviations = scenario_inputs(target_date, model)
                     charge, discharge, info = bid.plan(price, errors, deviations, zlib.crc32(f"{target_date}{model}".encode()), params)
@@ -340,7 +347,8 @@ def settle(row, days, today):
         if not (day and prices.complete(day['day_ahead']) and prices.complete(day['real_time'])):
             item['status'] = 'missing'
             return item
-        prior = tuple(rolling.slot_spread_prior(days, row['target_date']))
+        saved_spread = meta.get('dart_spread') if isinstance(meta, dict) else None
+        prior = tuple(saved_spread) if saved_spread else tuple(rolling.slot_spread_prior(days, row['target_date'], lag=2))
         c_rt, d_rt = rolling_schedule(tuple(day['day_ahead']), tuple(day['real_time']), tuple(charge), tuple(discharge), params_key, init_soc, prior)
         item.update(charge_mwh=sum(c_rt), discharge_mwh=sum(d_rt))
         actual = optimize.value_dual(day['day_ahead'], day['real_time'], charge, discharge, c_rt, d_rt, params)

@@ -56,15 +56,80 @@ def rows(ctx, known, k):
     return np.column_stack(cols)
 
 
-def slot_spread_prior(prices, target_day, window=14, shrink=0.5):
-    """严格样本外分时段历史 (RT - DA) 偏差先验：只读取 target_day 之前最近 window 个完整日，
+def slot_spread_prior(prices, target_day, window=14, shrink=0.5, lag=1):
+    """严格样本外分时段历史 (RT - DA) 偏差先验：只读取 <= target_day - lag 的最近 window 个完整日，
     做相邻 3 时段平滑并向 0 收缩，捕捉江苏午间光伏时段实时价系统性高于日前价的规律。"""
-    past = sorted(d for d, v in prices.items() if d < target_day and complete(v['day_ahead']) and complete(v['real_time']))[-window:]
+    last = forecast.shift(target_day, -lag)
+    past = sorted(d for d, v in prices.items() if d <= last and complete(v['day_ahead']) and complete(v['real_time']))[-window:]
     if len(past) < 3:
         return [0.0]*SLOTS
     diffs = np.mean([np.array(prices[d]['real_time'], dtype=float) - np.array(prices[d]['day_ahead'], dtype=float) for d in past], axis=0)
     smoothed = np.convolve(np.pad(diffs, 1, mode='edge'), np.array([0.25, 0.5, 0.25]), mode='valid')
     return [round(float(v), 2) for v in smoothed * shrink]
+
+
+def _dart_features(prices, weather, target_day, day_ahead_hat=None):
+    """D-1 10:30 申报时点用于直接预测次日 (RT - DA) 跨市场价差的特征（严格仅依赖 <= D-2 实时价与气象预报）。"""
+    sky = weather.get(target_day)
+    if sky is None:
+        return None
+    prev_day = forecast.shift(target_day, -1)
+    sky_prev = weather.get(prev_day) or sky
+    angle = np.arange(SLOTS)/SLOTS*2*np.pi
+    flat = lambda v: np.full(SLOTS, float(v), dtype=float)
+    prior = np.array(slot_spread_prior(prices, target_day, shrink=1.0, lag=2), dtype=float)
+    cloud = np.array(sky['cloud'], dtype=float)
+    # 多云不确定度（50% 云量时最高）：半阴半晴最容易导致光伏出力偏离日前预期，诱发实时反弹。
+    cloud_uncert = cloud*(100.0 - cloud)/2500.0
+    rad = np.array(sky['radiation'], dtype=float)
+    wind = np.array(sky['wind'], dtype=float)
+    temp = np.array(sky['temperature'], dtype=float)
+    if day_ahead_hat is not None:
+        da_shape = np.asarray(day_ahead_hat, dtype=float)
+        da_shape = da_shape - da_shape.mean()
+    else:
+        recent_da = forecast.history(prices, target_day, 'day_ahead', 1)
+        da_shape = (recent_da[0] - recent_da[0].mean()) if recent_da else np.zeros(SLOTS, dtype=float)
+    return np.column_stack([
+        np.sin(angle), np.cos(angle), np.sin(2*angle), np.cos(2*angle),
+        flat(forecast.rest_day(target_day)),
+        prior,
+        cloud, cloud_uncert, rad, rad*cloud_uncert,
+        wind, wind - np.array(sky_prev['wind'], dtype=float),
+        cloud - np.array(sky_prev['cloud'], dtype=float),
+        rad - np.array(sky_prev['radiation'], dtype=float),
+        temp, da_shape,
+    ])
+
+
+def predict_dart_spread(prices, weather, target_day, day_ahead_hat=None):
+    """D-1 动态岭回归直接预测次日 96 点 (RT - DA) 跨市场价差（严格只用 <= D-2 完整日训练，单日耗时 ~10ms）。"""
+    last = forecast.shift(target_day, -2)
+    xs, ys = [], []
+    for d in sorted(prices):
+        if d > last or not (complete(prices[d]['day_ahead']) and complete(prices[d]['real_time'])):
+            continue
+        x = _dart_features(prices, weather, d, prices[d]['day_ahead'])
+        if x is not None:
+            xs.append(x)
+            ys.append(np.array(prices[d]['real_time'], dtype=float) - np.array(prices[d]['day_ahead'], dtype=float))
+    x_new = _dart_features(prices, weather, target_day, day_ahead_hat)
+    if x_new is None or len(xs) < MIN_TRAIN_DAYS:
+        return slot_spread_prior(prices, target_day, shrink=0.5, lag=2)
+    x_all, y_all = np.vstack(xs), np.concatenate(ys)
+    # 锚定在 0.5 × 历史 14 天分时段先验（第 5 列）上学习天气驱动的残差，小样本下稳健防过拟合。
+    anchor_all, anchor_new = x_all[:, 5]*0.5, x_new[:, 5]*0.5
+    mean, scale = x_all.mean(axis=0), x_all.std(axis=0)
+    scale[scale == 0] = 1
+    z, zn = (x_all - mean)/scale, (x_new - mean)/scale
+    y_res = y_all - anchor_all
+    alpha = max(200.0, 4000.0/max(1.0, len(xs)))
+    with np.errstate(all='ignore'):
+        weights = np.linalg.solve(z.T@z + alpha*np.eye(z.shape[1]), z.T@(y_res - y_res.mean()))
+        pred = anchor_new + zn@weights + y_res.mean()
+    if not np.isfinite(pred).all():
+        return slot_spread_prior(prices, target_day, shrink=0.5, lag=2)
+    return [round(float(v), 2) for v in np.clip(pred, -100.0, 150.0)]
 
 
 def expected_realtime(day_ahead, known_rt, cutoff, model_curve=None, spread_prior=None):

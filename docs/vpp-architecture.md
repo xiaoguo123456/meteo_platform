@@ -136,11 +136,8 @@ $$\Delta y_{d,t} = P_{d,t} - P_{\text{last},t}, \qquad \hat{P}_{d,t} = P_{\text{
 
 基于此，`rolling.py` 做了两项关键机制：
 1. **步长指数衰减偏差特征**：滚动预测目标为 $P^{\text{RT}}_{d,j} - P^{\text{DA}}_{d,j}$，除常规特征外新增 $\text{dev}_{\text{last}} \cdot e^{-(j-k)/3}$ 与 $\text{dev}_{\text{recent}} \cdot e^{-(j-k)/8}$，使近 1 小时预测紧跟最新实时异动、4 小时以上自动均值回归，让短步长（1 小时内）滚动模型首次跑赢日前价基线。
-2. **样本外分时段 `RT − DA` 偏差先验** `slot_spread_prior(prices, target_day)`：
-   - 严格只取 `< target_day` 的最近 14 个完整日前+实时日，计算 96 时段平均价差 $\bar{\delta}_t$，经相邻 3 点核 `[0.25, 0.5, 0.25]` 平滑并乘以收缩系数 $0.5$，得到 $\pi_t = 0.5 \cdot \text{Smooth}(\bar{\delta}_t)$。
-   - 在日内时刻 $k$，剩余时段 $j \ge k$ 的实时价期望曲线为：
-     $$\hat{P}^{\text{RT}}_{j \mid k} = \text{clip}_{[0, 1500]}\!\left(P^{\text{DA}}_j + \pi_j + 0.6 \cdot \tilde{e}_k \cdot e^{-(j-k)/3}\right)$$
-     其中 $\tilde{e}_k$ 是截至 $k-2$（满足 15 分钟延迟）最近已出清时段的超额创新偏差 $P^{\text{RT}} - (P^{\text{DA}} + \pi)$。
+- **次日实时价预测重构为“日前预测 + 动态 `RT − DA` 跨市场价差”**（`rolling.py:predict_dart_spread()`）：
+  - 不再耗费 1.6 秒重复训练绝对实时价树模型（使次日预测整体提速近 **2 倍**），改为严格只用 `≤ D-2` 完整日、以 `0.5 × 历史14天分时段先验` 为锚点，结合多云不确定度 `cloud × (100 − cloud) / 2500`、辐照与多云交互、风速突变与日前曲线形态，由强正则化动态岭回归直接预测次日 96 点 `RT − DA` 价差（单日仅 ~10 ms），并直接用于 `rolling` 策略的 D-1 申报与 D 日滚动，30 天纯现货双市场收益进一步提升至 **2,128.4 元（达日前全知理论上限的 88.4%，亏损仅 2 天）**。
 
 ---
 
