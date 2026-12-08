@@ -16,10 +16,10 @@ type BidTier={share:number;pc:number|null;pd:number|null;idle:boolean};
 type Bid={pc:number|null;pd:number|null;tiers?:BidTier[];expected:number;scenarios:number;source:'ensemble'|'history'|'point';idle:boolean};
 type Plant={id:number;params:Params;strategies:Record<Strategy,{summary:Summary;compare:Summary;live:Summary}>};
 type Accuracy={days:number;mae:Record<ModelId,number|null>};
-type Overview={active_model:ModelId;plants:Plant[];models:{id:ModelId;name:string}[];accuracy:{day_ahead:Accuracy;real_time:Accuracy};rolling_accuracy:RollingAccuracy;ensemble:{days:number;first:string|null;last:string|null};data:{first:string|null;last:string|null;days:number;missing:string[];incomplete:string[]};status:{last_run_at:string|null;error:string};email:string};
+type Overview={active_model:ModelId;plants:Plant[];models:{id:ModelId;name:string}[];accuracy:{day_ahead:Accuracy;real_time:Accuracy};rolling_accuracy:RollingAccuracy;ensemble:{days:number;first:string|null;last:string|null};data:{first:string|null;last:string|null;days:number;missing:string[];incomplete:string[]};date_range?:{first:string|null;last:string|null};status:{last_run_at:string|null;error:string};email:string};
 type RollingAccuracy={days:number;buckets:string[];models:Record<ModelId,Record<string,{mae:number;day_before_mae:number}|null>>};
 type RollingDay={date:string;dates:string[];is_today:boolean;cutoffs:number[];models:Partial<Record<ModelId,Record<string,{kind:'live'|'replay';created_at:string;train_days:number;price:(number|null)[]}>>>;day_ahead:(number|null)[];actual:(number|null)[]};
-type Item={strategy:Strategy;bid:Bid|null;market:'day_ahead'|'real_time';model:ModelId;date:string;kind:'live'|'replay';status:'planned'|'settled'|'missing';preliminary:boolean;charge_mwh:number;discharge_mwh:number;expected:number;profit:number|null;optimal:number|null;da_revenue?:number|null;rt_revenue?:number|null};
+type Item={strategy:Strategy;bid:Bid|null;market:'day_ahead'|'real_time';model:ModelId;date:string;kind:'live'|'replay';status:'planned'|'settled'|'missing';preliminary:boolean;charge_mwh:number;discharge_mwh:number;expected:number;profit:number|null;optimal:number|null;classic_profit?:number|null;naive_profit?:number|null;da_revenue?:number|null;rt_revenue?:number|null};
 type Curves={day_ahead:(number|null)[];real_time:(number|null)[]};
 type ForecastDay={date:string;dates:string[];models:Partial<Record<ModelId,Curves&{kind:'live'|'replay';created_at:string;train_days:number}>>;actual:Curves};
 type DayDetail={strategy:Strategy;bid:Bid|null;cleared:boolean;market:'day_ahead'|'real_time';model:ModelId;date:string;kind:'live'|'replay';created_at:string;params:Params;init_soc?:number;da_charge?:number[];da_discharge?:number[];train_days:number;predicted:Curves;actual:Curves;charge:number[];discharge:number[];soc:number[]};
@@ -70,6 +70,7 @@ const signedMoney=(v:number|null|undefined)=>v==null?'—':`${v>0?'+':''}${money
 const percent=(v:number|null|undefined)=>v==null?'—':`${(v*100).toFixed(0)}%`;
 const payback=(s:Summary)=>!s.days?'—':s.payback_years==null?'无法回本':s.payback_years>50?'超过 50 年':`${s.payback_years.toFixed(1)} 年`;
 const shortDate=(s:string)=>`${Number(s.slice(5,7))}月${Number(s.slice(8,10))}日`;
+const shiftIso=(iso:string,delta:number)=>{const d=new Date(`${iso}T00:00:00Z`);d.setUTCDate(d.getUTCDate()+delta);return d.toISOString().slice(0,10);};
 const slotTime=(i:number)=>{const m=i*15;return `${String(Math.floor(m/60)).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`;};
 const statusText=(i:Item)=>i.status==='planned'?'待结算':i.status==='missing'?`缺${i.market==='day_ahead'?'日前':'实时'}价`:i.preliminary?'已结算（价格待确认）':'已结算';
 const Kind=({kind}:{kind:'live'|'replay'})=><span className={`vpp-kind vpp-kind-${kind}`}>{kind==='live'?'实盘':'回放'}</span>;
@@ -86,13 +87,9 @@ function PlantForm({plant,onDone,onCancel}:{plant:Plant|null;onDone:(id:number|n
   const formRef=useRef<HTMLFormElement>(null);
   const nameRef=useRef<HTMLInputElement>(null);
   const [name,setName]=useState(initial.name||'苏州 1MW/2MWh 储能');
-  const [values,setValues]=useState<Record<string,string>>(()=>{
-    const base=Object.fromEntries(FIELDS.map(f=>[f.key,String(+((initial[f.key]??0)*(f.scale??1)).toFixed(4))]));
-    if(!plant){
-      return {...base,capacity_price:'66',charge_fee:'0.0851',transmission_fee:'0.1351',aux_price:'15',discharge_subsidy:'0'};
-    }
-    return base;
-  });
+  const [values,setValues]=useState<Record<string,string>>(()=>
+    Object.fromEntries(FIELDS.map(f=>[f.key,String(+((initial[f.key]??0)*(f.scale??1)).toFixed(4))]))
+  );
   const hasPolicy=(v:Record<string,string>)=>Number(v.capacity_price)>0||Number(v.aux_price)>0||Number(v.transmission_fee)>0||Number(v.charge_fee)>0;
   const [showAdvanced,setShowAdvanced]=useState(!!plant);
   const [error,setError]=useState(''),[busy,setBusy]=useState(false),[confirming,setConfirming]=useState(false);
@@ -157,7 +154,7 @@ function PlantForm({plant,onDone,onCancel}:{plant:Plant|null;onDone:(id:number|n
       <input type="checkbox" checked={policyOn} onChange={e=>e.target.checked?applyJiangsuPreset():clearPolicyPreset()}/>
       <span>
         <strong>计入江苏 2026 政策收支</strong>（114 号文容量电价 {policyCapPrice} 元/kW·年、闲置爬坡/调频、线损与输配损耗差额）
-        <small>系统始终会单独展示「纯现货套利」与基线对比；勾选此项可同时看到贴近现实的综合回本年限，随时可在「修改参数」中切换。</small>
+        <small>默认不勾选，按纯现货低买高卖测算，最直观检验 AI 模型和每日充放电；勾选则叠加 114 号文容量电价、辅助服务及过网费（秋冬季平盘日系统会自动留出功率拿辅助服务收益），随时可在「修改参数」中切换。</small>
       </span>
     </label>
 
@@ -186,7 +183,7 @@ function PlantForm({plant,onDone,onCancel}:{plant:Plant|null;onDone:(id:number|n
 }
 
 // 四级收益阶梯可视化：让普通用户 3 秒看懂“我们的模型比基线多赚多少钱”。
-function ProfitAdvantage({summary,strategy,modelName}:{summary:Summary;strategy:Strategy;modelName:string}){
+function ProfitAdvantage({summary,strategy,modelName,hasPolicy}:{summary:Summary;strategy:Strategy;modelName:string;hasPolicy:boolean}){
   if(!summary.days||summary.classic_profit==null)return null;
   const rows=[
     {label:'1. 传统固定“午充晚放”',sub:'不预测，死板每天 11:00 充 / 17:00 放',value:summary.classic_profit,kind:'base',note:`亏损 ${summary.classic_loss_days} 天`},
@@ -198,7 +195,7 @@ function ProfitAdvantage({summary,strategy,modelName}:{summary:Summary;strategy:
   const maxVal=Math.max(1,...rows.map(r=>Math.abs(r.value)));
   return <div className="vpp-ladder">
     <div className="vpp-ladder-head">
-      <h3>纯现货套利效果对比（同 {summary.days} 天，已扣电池损耗，不含政策补贴）</h3>
+      <h3>{hasPolicy?`同口径市场净收益对比（同 ${summary.days} 天，含辅助服务与过网费）`:`纯现货套利效果对比（同 ${summary.days} 天，已扣电池损耗）`}</h3>
       <div className="vpp-ladder-badges">
         {summary.vs_naive_gain!=null&&<span className={summary.vs_naive_gain>=0?'good':'bad'}>比基线模型多赚 <b>{signedMoney(summary.vs_naive_gain)} 元</b></span>}
         {summary.algo_gain!=null&&<span className={summary.algo_gain>=0?'good':'bad'}>比传统午充晚放多赚 <b>{signedMoney(summary.algo_gain)} 元</b></span>}
@@ -212,6 +209,7 @@ function ProfitAdvantage({summary,strategy,modelName}:{summary:Summary;strategy:
         <div className="vpp-bar-val"><b className={r.value<0?'negative':r.kind==='ours'?'best':''}>{money(r.value)} 元</b><small>{r.note}</small></div>
       </div>;
     })}</div>
+    {hasPolicy&&<p className="vpp-ladder-note">已开启江苏 2026 政策参数：四档均按同一口径计入闲置爬坡/调频、线损与输配损耗差额；秋冬季价差偏小时，算法会自动避开亏钱过网费而留出功率拿辅助服务收益。</p>}
   </div>;
 }
 
@@ -340,25 +338,62 @@ function Economics({plant,summary,strategy,onOpenEdit}:{plant:Plant;summary:Summ
   </section>;
 }
 
-function Cumulative({items}:{items:Item[]}){
-  const done=items.filter(i=>i.status==='settled'&&i.optimal!=null);
+function Cumulative({items,hasAux}:{items:Item[];hasAux:boolean}){
+  const [view,setView]=useState<'compare'|'alpha'>(hasAux?'alpha':'compare');
+  const [hover,setHover]=useState<number|null>(null);
+  useEffect(()=>{setView(hasAux?'alpha':'compare');setHover(null);},[hasAux]);
+  const done=items.filter(i=>i.status==='settled'&&i.profit!=null);
   if(done.length<2)return null;
-  let a=0,b=0;const points=done.map(i=>({date:i.date,actual:a+=i.profit!,best:b+=i.optimal!}));
-  const all=points.flatMap(p=>[p.actual,p.best]),lo=Math.min(0,...all),hi=Math.max(1,...all);
+  let ours=0,naive=0,classic=0,alphaNaive=0,alphaClassic=0;
+  const hasNaive=done.some(i=>i.naive_profit!=null);
+  const hasClassic=done.some(i=>i.classic_profit!=null);
+  const points=done.map(i=>{
+    const p=i.profit!,np=i.naive_profit??p,cp=i.classic_profit??p;
+    ours+=p;naive+=np;classic+=cp;
+    alphaNaive+=p-np;alphaClassic+=p-cp;
+    return {date:i.date,dayOurs:p,dayNaive:i.naive_profit??null,dayClassic:i.classic_profit??null,ours,naive,classic,alphaNaive,alphaClassic};
+  });
+  const series=view==='compare'
+    ?[{k:'ours' as const,label:`当前模型 ${money(ours)} 元`,color:'#1f5f62',dashed:false},
+      ...(hasNaive?[{k:'naive' as const,label:`基线模型 ${money(naive)} 元`,color:'#7d95a6',dashed:false}]:[]),
+      ...(hasClassic?[{k:'classic' as const,label:`午充晚放 ${money(classic)} 元`,color:'#c0705a',dashed:true}]:[])]
+    :[...(hasNaive?[{k:'alphaNaive' as const,label:`比基线模型多赚 ${signedMoney(alphaNaive)} 元`,color:'#1f5f62',dashed:false}]:[]),
+      ...(hasClassic?[{k:'alphaClassic' as const,label:`比午充晚放多赚 ${signedMoney(alphaClassic)} 元`,color:'#c6904c',dashed:true}]:[])];
+  const all=points.flatMap(p=>series.map(s=>p[s.k]));
+  const rawLo=Math.min(0,...all),rawHi=Math.max(0,...all);
+  const span=Math.max(10,rawHi-rawLo);
+  const lo=rawLo-span*.08,hi=rawHi+span*.08;
   const x=(i:number)=>i/(points.length-1)*100,y=(v:number)=>100-(v-lo)/(hi-lo)*100;
-  const path=(k:'actual'|'best')=>points.map((p,i)=>`${i?'L':'M'}${x(i).toFixed(2)},${y(p[k]).toFixed(2)}`).join(' ');
-  return <>
-    <div className="price-legend"><span><i style={{background:COLORS.predicted}}/>实际累计 {money(a)} 元</span><span><i style={{background:'#a9bfc1'}}/>理论上限 {money(b)} 元</span><em>扣电池损耗后，未扣运维</em></div>
-    <div className="vpp-cumulative">
-      <div className="price-chart-y">{[...new Set([hi,0,lo])].map(t=><span key={t} style={{top:`${y(t)}%`}}>{money(t)}</span>)}</div>
-      <div className="price-chart-plot"><svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="累计利润">
-        <path d={`M0 ${y(0)}H100`} className="price-zero" vectorEffect="non-scaling-stroke"/>
-        <path d={path('best')} stroke="#a9bfc1" className="price-line" vectorEffect="non-scaling-stroke"/>
-        <path d={path('actual')} stroke={COLORS.predicted} className="price-line" vectorEffect="non-scaling-stroke"/>
-      </svg></div>
-      <div className="vpp-range"><span>{shortDate(points[0].date)}</span><span>{shortDate(points[points.length-1].date)}</span></div>
+  const path=(k:typeof series[number]['k'])=>points.map((p,i)=>`${i?'L':'M'}${x(i).toFixed(2)},${y(p[k]).toFixed(2)}`).join(' ');
+  const pick=(e:PointerEvent<HTMLDivElement>)=>{const r=e.currentTarget.getBoundingClientRect();const idx=Math.round((e.clientX-r.left)/r.width*(points.length-1));setHover(Math.min(points.length-1,Math.max(0,idx)));};
+  const pt=hover!=null?points[hover]:null;
+  return <div className="vpp-cum-wrap">
+    <div className="price-legend">
+      <div className="vpp-switch">
+        <button type="button" className={view==='compare'?'active':''} onClick={()=>setView('compare')}>累计收益曲线</button>
+        <button type="button" className={view==='alpha'?'active':''} onClick={()=>setView('alpha')}>相对基线多赚（累计）</button>
+      </div>
+      {series.map(s=><span key={s.k}><i style={{background:s.color}}/>{s.label}</span>)}
+      <em>悬停看每日明细</em>
     </div>
-  </>;
+    <div className="vpp-cumulative">
+      <div className="price-chart-y">{[hi,0,lo].filter((v,i,a)=>i===0||Math.abs(v-a[i-1])>span*.15).map((t,idx)=><span key={idx} style={{top:`${y(t)}%`}}>{money(t)}</span>)}</div>
+      <div className="price-chart-plot" onPointerMove={pick} onPointerDown={pick} onPointerLeave={()=>setHover(null)}>
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="累计收益对比">
+          <path d={`M0 ${y(0)}H100`} className="price-zero" vectorEffect="non-scaling-stroke"/>
+          {series.map(s=><path key={s.k} d={path(s.k)} stroke={s.color} className={`price-line${s.dashed?' vpp-predicted':''}${s.k==='ours'||s.k==='alphaNaive'?' vpp-chosen':''}`} vectorEffect="non-scaling-stroke"/>)}
+        </svg>
+        {pt&&hover!=null&&<><span className="price-guide" style={{left:`${x(hover)}%`}}/>
+          <div className="price-tip" style={{left:`${x(hover)}%`,transform:`translateX(${hover>points.length*.65?'-100%':hover<points.length*.25?'0':'-50%'})`}}>
+            <strong>截至 {pt.date}（当日 {signedMoney(pt.dayOurs)} 元）</strong>
+            <span><i style={{background:'#1f5f62'}}/>当前累计 {money(pt.ours)} 元</span>
+            {hasNaive&&<span><i style={{background:'#7d95a6'}}/>基线累计 {money(pt.naive)} 元（多赚 {signedMoney(pt.alphaNaive)}）</span>}
+            {hasClassic&&<span><i style={{background:'#c0705a'}}/>午充晚放 {money(pt.classic)} 元（多赚 {signedMoney(pt.alphaClassic)}）</span>}
+          </div></>}
+      </div>
+      <div className="vpp-range"><span>{shortDate(points[0].date)}</span><span>{points.length} 天</span><span>{shortDate(points[points.length-1].date)}</span></div>
+    </div>
+  </div>;
 }
 
 const MODEL_COLORS:Record<ModelId,string>={naive:'#9aa9ad',ridge:'#6f9fc4',boost:'#27787b',blend:'#12464a'};
@@ -506,18 +541,20 @@ function ForecastPanel({data,tick,onChanged}:{data:Overview;tick:number;onChange
 function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
   const [data,setData]=useState<Overview|null>(null),[error,setError]=useState(''),[tick,setTick]=useState(0);
   const [selected,setSelected]=useState<number|null>(null),[strategy,setStrategy]=useState<Strategy>('rolling'),[items,setItems]=useState<Item[]>([]),[date,setDate]=useState(''),[day,setDay]=useState<DayDetail|null>(null);
+  const [startDate,setStartDate]=useState(''),[endDate,setEndDate]=useState('');
   const [editing,setEditing]=useState<'new'|'edit'|null>(null);
   const plant=data?.plants.find(p=>p.id===selected)??data?.plants[0]??null;
   const cur=plant?.strategies[strategy];
-  const computing=!!data?.plants.some(p=>!p.strategies.fixed.summary.days);
-  useEffect(()=>{const timer=setTimeout(()=>setTick(t=>t+1),computing?8000:5*60000);return()=>clearTimeout(timer);},[tick,computing]);
+  const rangeQs=(startDate||endDate)?`start=${startDate}&end=${endDate}`:'';
+  const computing=!!data?.plants.some(p=>STRATEGIES.some(st=>!p.strategies[st].summary.days)&&!startDate&&!endDate);
+  useEffect(()=>{const timer=setTimeout(()=>setTick(t=>t+1),computing?3000:5*60000);return()=>clearTimeout(timer);},[tick,computing]);
   useEffect(()=>{const abort=new AbortController();
-    fetchJson<Overview>('/api/vpp/overview',{signal:abort.signal,timeout:30000}).then(v=>{setData(v);setError('');}).catch(e=>{if(abort.signal.aborted)return;if(e instanceof RequestError&&e.status===401)onLogout();else setError(e.message);});
-    return()=>abort.abort();},[tick]);
-  useEffect(()=>{setItems([]);setDate('');setDay(null);},[plant?.id,strategy]);
+    fetchJson<Overview>('/api/vpp/overview'+(rangeQs?`?${rangeQs}`:''),{signal:abort.signal,timeout:30000}).then(v=>{setData(v);setError('');}).catch(e=>{if(abort.signal.aborted)return;if(e instanceof RequestError&&e.status===401)onLogout();else setError(e.message);});
+    return()=>abort.abort();},[tick,rangeQs]);
+  useEffect(()=>{setItems([]);setDate('');setDay(null);},[plant?.id,strategy,rangeQs]);
   useEffect(()=>{if(!plant)return;const abort=new AbortController();
-    fetchJson<{items:Item[]}>(`/api/vpp/plants/${plant.id}?strategy=${strategy}`,{signal:abort.signal,timeout:30000}).then(v=>setItems(v.items)).catch(()=>{});
-    return()=>abort.abort();},[plant?.id,strategy,tick]);
+    fetchJson<{items:Item[]}>(`/api/vpp/plants/${plant.id}?strategy=${strategy}${rangeQs?`&${rangeQs}`:''}`,{signal:abort.signal,timeout:30000}).then(v=>setItems(v.items)).catch(()=>{});
+    return()=>abort.abort();},[plant?.id,strategy,tick,rangeQs]);
   const shown=items.some(i=>i.date===date)?date:items[items.length-1]?.date??'';
   useEffect(()=>{if(!plant||!shown){setDay(null);return;}const abort=new AbortController();
     fetchJson<DayDetail>(`/api/vpp/plants/${plant.id}/day?date=${shown}&strategy=${strategy}`,{signal:abort.signal}).then(setDay).catch(()=>{});
@@ -528,6 +565,15 @@ function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
   const toggleNew=()=>setEditing(e=>e==='new'?null:'new');
   const activeMae=data?.accuracy.day_ahead.mae[data.active_model],naiveMae=data?.accuracy.day_ahead.mae.naive;
   const maeDrop=activeMae!=null&&naiveMae!=null&&naiveMae>0?((naiveMae-activeMae)/naiveMae*100):null;
+  const minDate=data?.date_range?.first??data?.data.first??'';
+  const maxDate=data?.date_range?.last??data?.data.last??'';
+  const pickRecent=(n:number|null)=>{
+    if(n==null||!maxDate){setStartDate('');setEndDate('');return;}
+    const s=shiftIso(maxDate,-(n-1));
+    setStartDate(minDate&&s<minDate?minDate:s);
+    setEndDate(maxDate);
+  };
+  const hasPlantPolicy=!!plant&&(plant.params.aux_price>0||plant.params.charge_fee>0||plant.params.transmission_fee>0||plant.params.discharge_subsidy>0);
 
   return <main className="price-page vpp-page">
     <header className="price-heading vpp-heading">
@@ -556,9 +602,9 @@ function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
       {!data.plants.length?!editing&&<section className="price-card vpp-onboarding">
         <div className="price-section-head"><h2>3 秒建立你的第一座虚拟电厂</h2><span>已有 {data.data.days} 天真实江苏现货电价，创建后自动回放每日收益</span></div>
         <ol className="vpp-steps">
-          <li><b>选个规模</b><span>已按江苏典型 1MW / 2MWh 独立储能与 2026 政策预填，可直接一键创建</span></li>
-          <li><b>自动回放</b><span>系统用历史真实电价和气象，同时跑完 3 种交易策略</span></li>
-          <li><b>看清收益</b><span>直接看到比传统午充晚放、比基线模型多赚多少钱及综合回本周期</span></li>
+          <li><b>选个规模</b><span>默认 1MW / 2MWh 典型独立储能，可直接一键创建（可选叠江苏 2026 政策）</span></li>
+          <li><b>秒出回放</b><span>创建即刻用历史真实电价和气象完成收益回放，无需手动刷新</span></li>
+          <li><b>看清收益</b><span>支持任选起止日期，直接对比比基线模型、比传统午充晚放多赚多少钱</span></li>
         </ol>
         <div className="vpp-actions">
           <button className="vpp-primary" onClick={()=>setEditing('new')}>立即新建虚拟电厂</button>
@@ -577,14 +623,27 @@ function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
             </div>
           </div>
 
+          <div className="vpp-range-bar">
+            <span className="vpp-range-label">统计区间</span>
+            <input type="date" aria-label="开始日期" value={startDate} min={minDate||undefined} max={endDate||maxDate||undefined} onChange={e=>setStartDate(e.target.value)}/>
+            <span className="vpp-range-sep">至</span>
+            <input type="date" aria-label="结束日期" value={endDate} min={startDate||minDate||undefined} max={maxDate||undefined} onChange={e=>setEndDate(e.target.value)}/>
+            <div className="vpp-switch">
+              <button type="button" className={!startDate&&!endDate?'active':''} onClick={()=>pickRecent(null)}>全部</button>
+              <button type="button" className={!!maxDate&&endDate===maxDate&&startDate===shiftIso(maxDate,-6)?'active':''} onClick={()=>pickRecent(7)}>近 7 天</button>
+              <button type="button" className={!!maxDate&&endDate===maxDate&&startDate===(minDate&&shiftIso(maxDate,-29)<minDate?minDate:shiftIso(maxDate,-29))?'active':''} onClick={()=>pickRecent(30)}>近 30 天</button>
+            </div>
+            {computing&&<span className="vpp-computing-tip">阶梯报价后台补算中，完成后自动更新…</span>}
+          </div>
+
           <dl className="price-stats vpp-stats vpp-hero-stats">
             <div>
               <dt>比基线模型多赚</dt>
-              <dd className={(cur.summary.vs_naive_gain??0)<0?'negative':'best'}>{cur.summary.days?signedMoney(cur.summary.vs_naive_gain):'计算中'}<small>{cur.summary.days?`元 / ${cur.summary.days} 天（vs 照抄昨天）`:''}</small></dd>
+              <dd className={(cur.summary.vs_naive_gain??0)<0?'negative':'best'}>{cur.summary.days?signedMoney(cur.summary.vs_naive_gain):(startDate||endDate?'无结算日':'计算中')}<small>{cur.summary.days?`元 / ${cur.summary.days} 天（vs 照抄昨天）`:''}</small></dd>
             </div>
             <div>
               <dt>比传统午充晚放多赚</dt>
-              <dd className={(cur.summary.algo_gain??0)<0?'negative':'best'}>{cur.summary.days?signedMoney(cur.summary.algo_gain):'计算中'}<small>{cur.summary.days?`元 / ${cur.summary.days} 天`:''}</small></dd>
+              <dd className={(cur.summary.algo_gain??0)<0?'negative':'best'}>{cur.summary.days?signedMoney(cur.summary.algo_gain):(startDate||endDate?'无结算日':'计算中')}<small>{cur.summary.days?`元 / ${cur.summary.days} 天`:''}</small></dd>
             </div>
             <div>
               <dt title="现货收益 + 补贴及爬坡/调频闲置补偿 − 线损系统运行费 − 损耗输配差额 + 容量电价等固定收入 − 损耗 − 运维">综合净收益</dt>
@@ -600,9 +659,9 @@ function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
             </div>
           </dl>
 
-          <ProfitAdvantage summary={cur.summary} strategy={strategy} modelName={modelName(data.active_model)}/>
-          <Cumulative items={items}/>
-          {!items.length&&<div className="price-chart-empty">正在用历史真实电价回放，通常几秒到一分钟内出结果（页面会自动刷新）。</div>}
+          <ProfitAdvantage summary={cur.summary} strategy={strategy} modelName={modelName(data.active_model)} hasPolicy={hasPlantPolicy}/>
+          <Cumulative items={items} hasAux={plant.params.aux_price>0}/>
+          {!items.length&&<div className="price-chart-empty">{startDate||endDate?'所选时间区间内暂无已结算记录，请放宽日期或点击「全部」。':'正在用历史真实电价回放，通常几秒内出结果（页面会自动刷新）。'}</div>}
         </section>}
 
         {/* 2. 所有电厂与三种策略横向对比 */}

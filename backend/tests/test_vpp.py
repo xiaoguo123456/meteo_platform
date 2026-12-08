@@ -533,6 +533,26 @@ class FlowTests(unittest.TestCase):
             self.assertEqual(client.get(f'/api/vpp/plants/{plant}', params={'strategy': 'bid'}).status_code, 200)
             self.assertEqual(client.get(f'/api/vpp/plants/{plant}', params={'strategy': 'rolling'}).status_code, 200)
             self.assertEqual(client.get(f'/api/vpp/plants/{plant}', params={'strategy': 'x'}).status_code, 422)
+            # 日期区间筛选：overview 与 plants/{id} 应同步裁剪天数并保留完整 date_range
+            self.assertEqual(data['date_range']['first'], days[2])
+            self.assertEqual(data['date_range']['last'], days[-1])
+            ranged = client.get('/api/vpp/overview', params={'start': days[10], 'end': days[12]}).json()
+            self.assertEqual(ranged['plants'][0]['strategies']['fixed']['summary']['days'], 3)
+            self.assertEqual(ranged['date_range']['first'], days[2])
+            ranged_items = client.get(f'/api/vpp/plants/{plant}', params={'strategy': 'rolling', 'start': days[10], 'end': days[12]}).json()['items']
+            self.assertEqual([i['date'] for i in ranged_items], days[10:13])
+            # 开启辅助服务与线损参数时，四档对比必须按同一含辅助服务/过网费口径结算
+            policy_params = {**PARAMS, 'name': '政策站', 'aux_price': 15.0, 'charge_fee': 85.1, 'transmission_fee': 135.1}
+            with patch.object(api, 'recompute', lambda: None):
+                pid2 = client.post('/api/vpp/plants', json=policy_params).json()['id']
+            ov2 = client.get('/api/vpp/overview').json()
+            p2 = next(p for p in ov2['plants'] if p['id'] == pid2)
+            # 新建即刻已有 rolling 与 fixed 计划，无需等后台
+            self.assertGreater(p2['strategies']['rolling']['summary']['days'], 0)
+            self.assertGreater(p2['strategies']['fixed']['summary']['days'], 0)
+            p2_fix = p2['strategies']['fixed']['summary']
+            self.assertAlmostEqual(p2_fix['vs_naive_gain'], 0.0, places=4)
+            self.assertGreaterEqual(p2_fix['optimal'] + 1e-4, p2_fix['spot_profit'])
 
     def test_multiday_soc_carryover_beats_midnight_reset(self):
         # 第 1 天深夜极低价（100 元），第 2 天早高峰高价（800 元）、下午平价（400 元）

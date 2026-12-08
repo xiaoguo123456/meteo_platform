@@ -34,8 +34,15 @@
 .vpp-chart{display:grid;grid-template-columns:44px minmax(0,1fr);grid-template-rows:230px 90px 70px 22px;row-gap:14px}
 .vpp-chart .price-chart-x{margin-top:-10px}
 .vpp-axis-label{font-size:10px;color:#8ea2a6;align-self:center;text-align:right;padding-right:8px}
-.vpp-cumulative{display:grid;grid-template-columns:52px minmax(0,1fr);grid-template-rows:150px 22px;margin-top:4px}
-.vpp-cumulative .price-chart-plot{cursor:default}
+.vpp-cumulative{display:grid;grid-template-columns:56px minmax(0,1fr);grid-template-rows:170px 22px;margin-top:4px}
+.vpp-cumulative .price-chart-plot{cursor:crosshair}
+.vpp-cum-wrap{margin-top:6px}
+.vpp-range-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 16px;padding:8px 12px;border:1px solid #e1ecec;border-radius:8px;background:#f8fbfb;font-size:12px;color:#5f7d82}
+.vpp-range-label{font-weight:500;color:#36555c}
+.vpp-range-sep{color:#8ea2a6}
+.vpp-range-bar input[type="date"]{font:500 12px 'DM Mono',monospace;color:#21434b;border:1px solid #d0e0e0;border-radius:6px;background:#fff;padding:4px 8px}
+.vpp-computing-tip{margin-left:auto;font-size:11px;color:#27787b}
+.vpp-ladder-note{margin:10px 0 0;font-size:11px;color:#6d858a;line-height:1.55}
 .vpp-range{grid-column:2;display:flex;justify-content:space-between;padding-top:7px;font:500 10px 'DM Mono',monospace;color:#8ea2a6}
 .price-stats.vpp-stats{margin-bottom:18px;gap:14px}
 .price-stats.vpp-stats dd small{display:block;margin:4px 0 0;line-height:1.4;font-family:inherit}

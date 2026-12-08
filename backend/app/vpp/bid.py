@@ -125,9 +125,9 @@ def plan(base, errors, deviations, seed, params):
     # 方案 A：整仓统一阈值
     mean_single, pc1, pd1 = _choose_thresholds(scene, params, Q_CHARGE, Q_DISCHARGE)
     # 方案 B：70% 基荷稳健段 + 30% 尖峰博弈段（符合江苏分段量价曲线申报规则）
-    p_base = _scale_params(params, BASE_SHARE)
+    # clear/value 对 (power_mw, capacity_mwh) 严格线性齐次，基荷段直接复用方案 A 避免重复求解 LP。
+    mean_b, pcb, pdb = mean_single * BASE_SHARE, pc1, pd1
     p_peak = _scale_params(params, PEAK_SHARE)
-    mean_b, pcb, pdb = _choose_thresholds(scene, p_base, Q_CHARGE, Q_DISCHARGE)
     mean_k, pck, pdk = _choose_thresholds(scene, p_peak, Q_PEAK_CHARGE, Q_PEAK_DISCHARGE)
     mean_two = mean_b + mean_k
 

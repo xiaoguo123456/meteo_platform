@@ -89,8 +89,8 @@ def make_forecasts(current=None):
     return created
 
 
-def make_plans(current=None):
-    """为每个电厂、每种策略生成还没有的计划。先做完较快的 fixed 与 rolling，再做 bid，页面能更早看到结果。"""
+def make_plans(current=None, plant_id=None, strategies=('rolling', 'fixed', 'bid')):
+    """为每个电厂、每种策略生成还没有的计划。先做完较快的 rolling 与 fixed，再做 bid，页面能立刻看到结果。"""
     current = current or beijing_now()
     created = 0
     models = {}
@@ -108,8 +108,9 @@ def make_plans(current=None):
             memo[(target, model)] = (errors, deviations)
         return memo[(target, model)]
 
-    for strategy in ('fixed', 'rolling', 'bid'):
-        for plant in store.plants():
+    target_plants = [p for p in store.plants() if plant_id is None or p['id'] == plant_id]
+    for strategy in strategies:
+        for plant in target_plants:
             params = plant['params']
             model = models.setdefault(plant['user_id'], store.active_model(plant['user_id']))
             with store.db() as c:
@@ -305,20 +306,20 @@ def rolling_schedule(da_price, rt_price, c_da, d_da, params_text, init_soc, spre
 
 @lru_cache(maxsize=4096)
 def classic_spot_profit(price, params_text):
-    """传统固定时段“午充晚放（11:00–13:30 充，17:00–19:30 放）”基线在给定实际价格下的纯现货扣损耗利润。"""
+    """传统固定时段“午充晚放（11:00–13:30 充，17:00–19:30 放）”基线在给定实际价格与同一电厂参数下的市场净利润（与策略和理论上限同口径）。"""
     params = json.loads(params_text)
     charge, discharge = optimize.classic_schedule(params)
     res = optimize.value(price, charge, discharge, params)
-    return None if res is None else (res['revenue'] - res['degradation'])
+    return None if res is None else res['profit']
 
 
 @lru_cache(maxsize=4096)
 def naive_spot_profit(predicted_naive, actual_price, params_text):
-    """基线预测模型（照抄昨天日前价）按线性规划排固定计划，在实际日前价下的纯现货扣损耗利润。"""
+    """基线预测模型（照抄昨天日前价）按线性规划排固定计划，在实际日前价与同一电厂参数下的市场净利润（与策略和理论上限同口径）。"""
     params = json.loads(params_text)
     charge, discharge = optimize.solve(predicted_naive, params)
     res = optimize.value(actual_price, charge, discharge, params)
-    return None if res is None else (res['revenue'] - res['degradation'])
+    return None if res is None else res['profit']
 
 
 def settle(row, days, today, naive_forecasts=None):
@@ -482,10 +483,11 @@ def summarize(items, params):
     naive_items = [i for i in done if i.get('naive_profit') is not None]
     naive_profit = sum(i['naive_profit'] for i in naive_items) if naive_items else None
     naive_loss_days = sum(i['naive_profit'] < 0 for i in naive_items) if naive_items else 0
-    spot_profit = sum(i['revenue'] - i['degradation'] for i in classic_items) if classic_items else (revenue - degradation)
+    # 统一使用含辅助服务/附加费/输配差额的同一市场净利润口径（纯现货配置下自动退化为 revenue - degradation），与 optimal 严格可比。
+    spot_profit = sum(i['profit'] for i in classic_items) if classic_items else (revenue + other - degradation)
     algo_gain = (spot_profit - classic_profit) if classic_profit is not None else None
-    naive_spot = sum(i['revenue'] - i['degradation'] for i in naive_items) if naive_items else spot_profit
-    vs_naive_gain = (naive_spot - naive_profit) if naive_profit is not None else None
+    naive_ours = sum(i['profit'] for i in naive_items) if naive_items else spot_profit
+    vs_naive_gain = (naive_ours - naive_profit) if naive_profit is not None else None
     result = {'days': n, 'live_days': sum(i['kind'] == 'live' for i in done), 'revenue': revenue, 'other': other,
               'aux_income': aux_income, 'subsidy': subsidy, 'fee_cost': fee_cost, 'trans_cost': trans_cost,
               'fixed_income': fixed_day*n, 'degradation': degradation,

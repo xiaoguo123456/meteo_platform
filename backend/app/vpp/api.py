@@ -69,12 +69,21 @@ def found(plant_id, user):
     return plant
 
 
+def _in_range(day_str, start, end):
+    return (not start or day_str >= start) and (not end or day_str <= end)
+
+
 @router.get('/overview')
-def overview(user=Depends(current_user)):
+def overview(start: str = Query('', pattern=r'^$|^\d{4}-\d{2}-\d{2}$'),
+             end: str = Query('', pattern=r'^$|^\d{4}-\d{2}-\d{2}$'),
+             user=Depends(current_user)):
     store.initialize()
     days = prices.load()
-    ledgers = [(plant, {name: service.ledger(plant['id'], days, strategy=name) for name in service.STRATEGIES}) for plant in store.plants(user['id'])]
-    # 横向对比只统计所有“电厂×策略”都已结算的日期，避免天数不同造成的偏差。
+    raw_ledgers = [(plant, {name: service.ledger(plant['id'], days, strategy=name) for name in service.STRATEGIES}) for plant in store.plants(user['id'])]
+    all_settled = sorted({i['date'] for _, by in raw_ledgers for items in by.values() for i in items if i['status'] == 'settled'})
+    ledgers = [(plant, {name: [i for i in items if _in_range(i['date'], start, end)] for name, items in by.items()})
+               for plant, by in raw_ledgers]
+    # 横向对比只统计所有“电厂×策略”在选定区间内都已结算的日期，避免天数不同造成的偏差。
     # 刚创建、还在回放的不参与取交集，否则整张表会暂时清空。
     dates = [{i['date'] for i in items if i['status'] == 'settled'} for _, by in ledgers for items in by.values()]
     dates = [d for d in dates if d]
@@ -86,7 +95,8 @@ def overview(user=Depends(current_user)):
               for plant, by in ledgers]
     return {'plants': plants, 'models': [{'id': k, 'name': v} for k, v in forecast.MODELS.items()],
             'active_model': store.active_model(user['id']), 'accuracy': service.accuracy(days), 'rolling_accuracy': service.rolling_accuracy(days),
-            'data': service.coverage(days), 'ensemble': ensemble.status(), 'status': service.STATUS, 'email': user['email']}
+            'data': service.coverage(days), 'date_range': {'first': all_settled[0] if all_settled else None, 'last': all_settled[-1] if all_settled else None},
+            'ensemble': ensemble.status(), 'status': service.STATUS, 'email': user['email']}
 
 
 @router.get('/forecast')
@@ -105,14 +115,20 @@ def rolling_forecast(date: str = Query('', pattern=r'^$|^\d{4}-\d{2}-\d{2}$')):
 async def choose_model(payload: ModelChoice, user=Depends(current_user)):
     store.initialize()
     store.set_active_model(user['id'], payload.model)
+    for p in store.plants(user['id']):
+        await asyncio.to_thread(service.make_plans, None, p['id'], ('rolling', 'fixed'))
     recompute()
     return {'model': payload.model}
 
 
 @router.get('/plants/{plant_id}')
-def detail(plant_id: int, strategy: str = Query('fixed', pattern=STRATEGY), user=Depends(current_user)):
+def detail(plant_id: int, strategy: str = Query('fixed', pattern=STRATEGY),
+           start: str = Query('', pattern=r'^$|^\d{4}-\d{2}-\d{2}$'),
+           end: str = Query('', pattern=r'^$|^\d{4}-\d{2}-\d{2}$'),
+           user=Depends(current_user)):
     found(plant_id, user)
-    return {'items': service.ledger(plant_id, strategy=strategy)}
+    items = [i for i in service.ledger(plant_id, strategy=strategy) if _in_range(i['date'], start, end)]
+    return {'items': items}
 
 
 @router.get('/plants/{plant_id}/day')
@@ -168,6 +184,8 @@ async def create(payload: PlantParams, user=Depends(current_user)):
     if len(store.plants(user['id'])) >= MAX_PLANTS:
         raise HTTPException(409, f'每人最多创建 {MAX_PLANTS} 个虚拟电厂')
     plant_id = store.create_plant(user['id'], payload.model_dump(), service.beijing_now().isoformat(timespec='seconds'))
+    # 同步秒级算出 rolling + fixed 计划，创建完立刻出结果无需刷新；耗时较长的 bid 放后台补算。
+    await asyncio.to_thread(service.make_plans, None, plant_id, ('rolling', 'fixed'))
     recompute()
     return {'id': plant_id}
 
@@ -176,6 +194,7 @@ async def create(payload: PlantParams, user=Depends(current_user)):
 async def update(plant_id: int, payload: PlantParams, user=Depends(current_user)):
     found(plant_id, user)
     store.update_plant(user['id'], plant_id, payload.model_dump(), service.beijing_now().isoformat(timespec='seconds'))
+    await asyncio.to_thread(service.make_plans, None, plant_id, ('rolling', 'fixed'))
     recompute()
     return {'id': plant_id}
 
