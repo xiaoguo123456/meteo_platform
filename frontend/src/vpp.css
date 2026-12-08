@@ -88,7 +88,54 @@
 .vpp-subtable td.vpp-desc b{font-weight:500;color:#1f5f62}
 .vpp-subtable td.best{color:#1f5f62;font-weight:500}
 .vpp-subtable td.negative{color:#a54f43}
+.vpp-form-active{border-color:#7da6ab;box-shadow:0 6px 24px rgba(31,95,98,.08)}
+.vpp-templates{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:14px}
+.vpp-tpl-label{font-size:12px;color:#5f7d82;font-weight:500}
+.vpp-templates button{font:inherit;font-size:12px;padding:6px 11px;border:1px solid #d0e0e0;border-radius:6px;background:#f7fbfb;color:#36555c;cursor:pointer}
+.vpp-templates button.active{background:#e3f1ef;border-color:#1f5f62;color:#1f5f62;font-weight:500}
+.vpp-calc-hint{margin:10px 0 14px;font-size:12px;color:#5f7d82}
+.vpp-calc-hint b{font:500 13px 'DM Mono',monospace;color:#1f5f62}
+.vpp-mode-pick{margin:6px 0 12px}
+.vpp-mode-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:8px}
+.vpp-mode-cards button{text-align:left;display:flex;flex-direction:column;gap:4px;padding:11px 13px;border:1px solid #d0e0e0;border-radius:8px;background:#fff;cursor:pointer;font:inherit}
+.vpp-mode-cards button strong{font-size:13px;color:#21434b}
+.vpp-mode-cards button span{font-size:11px;line-height:1.55;color:#6d858a}
+.vpp-mode-cards button.active{background:#eef7f6;border-color:#1f5f62;box-shadow:inset 0 0 0 1px #1f5f62}
+.vpp-mode-cards button.active strong{color:#1f5f62}
+.vpp-adv-toggle{margin-top:6px}
+.vpp-onboarding .vpp-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;list-style:none;margin:0 0 6px;padding:0;counter-reset:vpp-step}
+.vpp-onboarding .vpp-steps li{counter-increment:vpp-step;padding:12px 14px;border:1px solid #e1ecec;border-radius:8px;background:#f8fbfb;display:flex;flex-direction:column;gap:4px}
+.vpp-onboarding .vpp-steps li b{font-size:13px;color:#1f5f62}
+.vpp-onboarding .vpp-steps li b::before{content:counter(vpp-step) " · ";font-family:'DM Mono',monospace}
+.vpp-onboarding .vpp-steps li span{font-size:12px;color:#5f7d82;line-height:1.5}
+.vpp-hero{border-color:#c6dfdf}
+.vpp-strategy-hint{margin:4px 0 0;font-size:12px;color:#6d858a}
+.price-stats.vpp-hero-stats dd.best{color:#1f5f62}
+.vpp-top-tag{display:inline-block;margin-left:6px;padding:2px 5px;border-radius:3px;font-size:10px;background:#dcefe9;color:#1f5f62;font-weight:500;vertical-align:middle}
+.vpp-ladder{margin:0 0 18px;padding:14px 16px;border:1px solid #e1ecec;border-radius:8px;background:#f8fbfb}
+.vpp-ladder-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px}
+.vpp-ladder-head h3{margin:0;font-size:13px;font-weight:600;color:#21434b}
+.vpp-ladder-badges{display:flex;flex-wrap:wrap;gap:8px;font-size:12px}
+.vpp-ladder-badges span{padding:3px 9px;border-radius:999px;background:#e3f1ef;color:#1f5f62}
+.vpp-ladder-badges span.bad{background:#fdf2ee;color:#a54f43}
+.vpp-ladder-badges b{font-family:'DM Mono',monospace}
+.vpp-bars{display:flex;flex-direction:column;gap:10px}
+.vpp-bar-row{display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr) 150px;align-items:center;gap:12px}
+.vpp-bar-meta{display:flex;flex-direction:column;gap:2px;min-width:0}
+.vpp-bar-meta strong{font-size:12px;color:#21434b;font-weight:500}
+.vpp-bar-meta span{font-size:11px;color:#7d9397}
+.vpp-bar-track{height:12px;border-radius:6px;background:#e9f0f0;overflow:hidden}
+.vpp-bar-track i{display:block;height:100%;border-radius:6px;background:#9eb4b8;transition:width .25s ease}
+.vpp-bar-ours .vpp-bar-track i{background:#1f5f62}
+.vpp-bar-oracle .vpp-bar-track i{background:#a9bfc1}
+.vpp-bar-track i.neg{background:#c97a68}
+.vpp-bar-val{text-align:right;display:flex;flex-direction:column;gap:2px}
+.vpp-bar-val b{font:600 13px/1.2 'DM Mono',monospace;color:#21434b}
+.vpp-bar-val b.best{color:#1f5f62}
+.vpp-bar-val b.negative{color:#a54f43}
+.vpp-bar-val small{font-size:10px;color:#6d858a}
 @media(max-width:920px){
-  .vpp-split-grid{grid-template-columns:1fr}
-  .vpp-benchmark{grid-template-columns:1fr}
+  .vpp-split-grid,.vpp-mode-cards,.vpp-onboarding .vpp-steps{grid-template-columns:1fr}
+  .vpp-bar-row{grid-template-columns:1fr;gap:4px}
+  .vpp-bar-val{text-align:left;flex-direction:row;align-items:baseline;gap:8px}
 }

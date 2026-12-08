@@ -73,6 +73,7 @@ class FlowTests(unittest.TestCase):
         service.cleared_schedule.cache_clear()
         service.rolling_schedule.cache_clear()
         service.classic_spot_profit.cache_clear()
+        service.naive_spot_profit.cache_clear()
         auth._failures.clear()
         auth._signups.clear()
         with store.db() as c:
@@ -512,6 +513,13 @@ class FlowTests(unittest.TestCase):
             self.assertEqual([z['id'] for z in econ['zones']], ['sunbei', 'province', 'sunan'])
             self.assertIsNotNone(data['plants'][0]['strategies']['fixed']['summary']['classic_profit'])
             self.assertIsNotNone(data['plants'][0]['strategies']['fixed']['summary']['algo_gain'])
+            fixed_sum = data['plants'][0]['strategies']['fixed']['summary']
+            self.assertIsNotNone(fixed_sum['naive_profit'])
+            self.assertEqual(fixed_sum['naive_loss_days'], fixed_sum['loss_days'])
+            self.assertAlmostEqual(fixed_sum['vs_naive_gain'], 0.0, places=4)
+            rolling_sum = data['plants'][0]['strategies']['rolling']['summary']
+            self.assertIsNotNone(rolling_sum['naive_profit'])
+            self.assertIsNotNone(rolling_sum['vs_naive_gain'])
             self.assertEqual((econ['duration_hours'], econ['coal_benchmark']), (2.0, 165.0))
             self.assertEqual((econ['policy_capacity_low'], econ['policy_capacity_high']), (55.0, 82.5))
             self.assertEqual(data['ensemble']['days'], 0)

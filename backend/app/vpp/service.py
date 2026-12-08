@@ -312,7 +312,16 @@ def classic_spot_profit(price, params_text):
     return None if res is None else (res['revenue'] - res['degradation'])
 
 
-def settle(row, days, today):
+@lru_cache(maxsize=4096)
+def naive_spot_profit(predicted_naive, actual_price, params_text):
+    """基线预测模型（照抄昨天日前价）按线性规划排固定计划，在实际日前价下的纯现货扣损耗利润。"""
+    params = json.loads(params_text)
+    charge, discharge = optimize.solve(predicted_naive, params)
+    res = optimize.value(actual_price, charge, discharge, params)
+    return None if res is None else (res['revenue'] - res['degradation'])
+
+
+def settle(row, days, today, naive_forecasts=None):
     """一天的账。当天及以后只有预计值；过去的日子：
     - fixed：按日前计划严格执行，以实际日前价结算（兼容旧版 real_time 计划）；
     - bid：按两段式阶梯报价和实际日前价出清后结算；
@@ -328,7 +337,7 @@ def settle(row, days, today):
             'charge_mwh': sum(charge), 'discharge_mwh': sum(discharge), 'expected': expected,
             'revenue': None, 'da_revenue': None, 'rt_revenue': None, 'degradation': None, 'other': None,
             'subsidy': None, 'fee_cost': None, 'trans_cost': None, 'aux_income': None,
-            'profit': None, 'optimal': None, 'classic_profit': None, 'preliminary': False,
+            'profit': None, 'optimal': None, 'classic_profit': None, 'naive_profit': None, 'preliminary': False,
             'market': row['market'], 'bid': bid_meta, 'init_soc': init_soc}
     basis = row['market']
     day = days.get(row['target_date'])
@@ -364,6 +373,9 @@ def settle(row, days, today):
         price_tuple = tuple(day[basis])
         item['optimal'] = best_profit(price_tuple, params_key)
         item['classic_profit'] = classic_spot_profit(price_tuple, params_key)
+        naive_curve = (naive_forecasts or {}).get(row['target_date'])
+        if naive_curve is not None:
+            item['naive_profit'] = naive_spot_profit(naive_curve, price_tuple, params_key)
     return item
 
 
@@ -372,7 +384,9 @@ def ledger(plant_id, days=None, today=None, strategy='fixed'):
     today = today or beijing_now().date().isoformat()
     with store.db() as c:
         rows = c.execute('SELECT * FROM plans WHERE plant_id=? AND strategy=? ORDER BY target_date', (plant_id, strategy)).fetchall()
-    return [settle(r, days, today) for r in rows]
+        naive_rows = c.execute("SELECT target_date,day_ahead FROM forecasts WHERE model='naive'").fetchall()
+    naive_map = {r['target_date']: tuple(json.loads(r['day_ahead'])) for r in naive_rows}
+    return [settle(r, days, today, naive_forecasts=naive_map) for r in rows]
 
 
 TARGET_YEARS = 10
@@ -465,14 +479,20 @@ def summarize(items, params):
     classic_items = [i for i in done if i.get('classic_profit') is not None]
     classic_profit = sum(i['classic_profit'] for i in classic_items) if classic_items else None
     classic_loss_days = sum(i['classic_profit'] < 0 for i in classic_items) if classic_items else 0
+    naive_items = [i for i in done if i.get('naive_profit') is not None]
+    naive_profit = sum(i['naive_profit'] for i in naive_items) if naive_items else None
+    naive_loss_days = sum(i['naive_profit'] < 0 for i in naive_items) if naive_items else 0
     spot_profit = sum(i['revenue'] - i['degradation'] for i in classic_items) if classic_items else (revenue - degradation)
     algo_gain = (spot_profit - classic_profit) if classic_profit is not None else None
+    naive_spot = sum(i['revenue'] - i['degradation'] for i in naive_items) if naive_items else spot_profit
+    vs_naive_gain = (naive_spot - naive_profit) if naive_profit is not None else None
     result = {'days': n, 'live_days': sum(i['kind'] == 'live' for i in done), 'revenue': revenue, 'other': other,
               'aux_income': aux_income, 'subsidy': subsidy, 'fee_cost': fee_cost, 'trans_cost': trans_cost,
               'fixed_income': fixed_day*n, 'degradation': degradation,
               'om': om_day*n, 'net': revenue + other + fixed_day*n - degradation - om_day*n, 'optimal': optimal,
               'capture': sum(i['profit'] for i in comparable)/optimal if optimal > 0 else None,
               'spot_profit': spot_profit, 'classic_profit': classic_profit, 'classic_loss_days': classic_loss_days, 'algo_gain': algo_gain,
+              'naive_profit': naive_profit, 'naive_loss_days': naive_loss_days, 'vs_naive_gain': vs_naive_gain,
               'loss_days': sum(i['profit'] < 0 for i in done), 'capex': capex, 'annual_cash': None, 'payback_years': None, 'econ': None}
     if n:
         result['annual_cash'] = ((revenue + other)/n + fixed_day - om_day)*365
