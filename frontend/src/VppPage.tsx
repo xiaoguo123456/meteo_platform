@@ -183,8 +183,12 @@ function PlantForm({plant,onDone,onCancel}:{plant:Plant|null;onDone:(id:number|n
 }
 
 // 四级收益阶梯可视化：让普通用户 3 秒看懂“我们的模型比基线多赚多少钱”。
-function ProfitAdvantage({summary,strategy,modelName,hasPolicy}:{summary:Summary;strategy:Strategy;modelName:string;hasPolicy:boolean}){
+function ProfitAdvantage({summary,strategy,modelName,plant,onSwitchPureSpot,switching}:{summary:Summary;strategy:Strategy;modelName:string;plant:Plant;onSwitchPureSpot:()=>void;switching:boolean}){
   if(!summary.days||summary.classic_profit==null)return null;
+  const p=plant.params;
+  const hasPolicy=p.aux_price>0||p.charge_fee>0||p.transmission_fee>0||p.discharge_subsidy>0;
+  const idleTotal=p.aux_price*p.power_mw*24*summary.days;
+  const optAboveIdle=summary.optimal-idleTotal;
   const rows=[
     {label:'1. 传统固定“午充晚放”',sub:'不预测，死板每天 11:00 充 / 17:00 放',value:summary.classic_profit,kind:'base',note:`亏损 ${summary.classic_loss_days} 天`},
     ...(summary.naive_profit!=null?[{label:'2. 基线预测模型（照抄昨天）',sub:'只用昨天价格 + 线性规划优化',value:summary.naive_profit,kind:'naive',note:`亏损 ${summary.naive_loss_days} 天`}]:[]),
@@ -209,7 +213,10 @@ function ProfitAdvantage({summary,strategy,modelName,hasPolicy}:{summary:Summary
         <div className="vpp-bar-val"><b className={r.value<0?'negative':r.kind==='ours'?'best':''}>{money(r.value)} 元</b><small>{r.note}</small></div>
       </div>;
     })}</div>
-    {hasPolicy&&<p className="vpp-ladder-note">已开启江苏 2026 政策参数：四档均按同一口径计入闲置爬坡/调频、线损与输配损耗差额；秋冬季价差偏小时，算法会自动避开亏钱过网费而留出功率拿辅助服务收益。</p>}
+    {hasPolicy&&<div className="vpp-policy-banner">
+      <span>当前电厂开启了过网费（{p.charge_fee.toFixed(1)} 元/MWh）与闲置辅助服务（{money(idleTotal)} 元/{summary.days} 天），秋冬季价差偏小时连“上帝视角”靠现货套利也只比躺平多赚 <b>{money(Math.max(0,optAboveIdle))} 元</b>，所以各预测模型差距被压扁。想直观检验 AI 现货预测能比基线多赚多少钱？</span>
+      <button type="button" disabled={switching} onClick={onSwitchPureSpot}>{switching?'切换中…':'一键切为纯现货模式'}</button>
+    </div>}
   </div>;
 }
 
@@ -338,60 +345,70 @@ function Economics({plant,summary,strategy,onOpenEdit}:{plant:Plant;summary:Summ
   </section>;
 }
 
-function Cumulative({items,hasAux}:{items:Item[];hasAux:boolean}){
-  const [view,setView]=useState<'compare'|'alpha'>(hasAux?'alpha':'compare');
+function DailyBars({items,selectedDate,onSelectDate,idleDay}:{items:Item[];selectedDate:string;onSelectDate:(d:string)=>void;idleDay:number}){
+  const [mode,setMode]=useState<'vs_naive'|'daily'|'vs_classic'>('vs_naive');
   const [hover,setHover]=useState<number|null>(null);
-  useEffect(()=>{setView(hasAux?'alpha':'compare');setHover(null);},[hasAux]);
   const done=items.filter(i=>i.status==='settled'&&i.profit!=null);
-  if(done.length<2)return null;
-  let ours=0,naive=0,classic=0,alphaNaive=0,alphaClassic=0;
+  if(done.length<1)return null;
   const hasNaive=done.some(i=>i.naive_profit!=null);
-  const hasClassic=done.some(i=>i.classic_profit!=null);
-  const points=done.map(i=>{
-    const p=i.profit!,np=i.naive_profit??p,cp=i.classic_profit??p;
-    ours+=p;naive+=np;classic+=cp;
-    alphaNaive+=p-np;alphaClassic+=p-cp;
-    return {date:i.date,dayOurs:p,dayNaive:i.naive_profit??null,dayClassic:i.classic_profit??null,ours,naive,classic,alphaNaive,alphaClassic};
+  const activeMode=mode==='vs_naive'&&!hasNaive?'daily':mode;
+  const rows=done.map(i=>{
+    const p=i.profit!,np=i.naive_profit,cp=i.classic_profit;
+    const val=activeMode==='vs_naive'?(np!=null?p-np:0):activeMode==='vs_classic'?(cp!=null?p-cp:0):(idleDay>0?p-idleDay:p);
+    return {date:i.date,val,profit:p,naive:np??null,classic:cp??null,optimal:i.optimal??null,diffNaive:np!=null?p-np:null,diffClassic:cp!=null?p-cp:null};
   });
-  const series=view==='compare'
-    ?[{k:'ours' as const,label:`当前模型 ${money(ours)} 元`,color:'#1f5f62',dashed:false},
-      ...(hasNaive?[{k:'naive' as const,label:`基线模型 ${money(naive)} 元`,color:'#7d95a6',dashed:false}]:[]),
-      ...(hasClassic?[{k:'classic' as const,label:`午充晚放 ${money(classic)} 元`,color:'#c0705a',dashed:true}]:[])]
-    :[...(hasNaive?[{k:'alphaNaive' as const,label:`比基线模型多赚 ${signedMoney(alphaNaive)} 元`,color:'#1f5f62',dashed:false}]:[]),
-      ...(hasClassic?[{k:'alphaClassic' as const,label:`比午充晚放多赚 ${signedMoney(alphaClassic)} 元`,color:'#c6904c',dashed:true}]:[])];
-  const all=points.flatMap(p=>series.map(s=>p[s.k]));
-  const rawLo=Math.min(0,...all),rawHi=Math.max(0,...all);
-  const span=Math.max(10,rawHi-rawLo);
-  const lo=rawLo-span*.08,hi=rawHi+span*.08;
-  const x=(i:number)=>i/(points.length-1)*100,y=(v:number)=>100-(v-lo)/(hi-lo)*100;
-  const path=(k:typeof series[number]['k'])=>points.map((p,i)=>`${i?'L':'M'}${x(i).toFixed(2)},${y(p[k]).toFixed(2)}`).join(' ');
-  const pick=(e:PointerEvent<HTMLDivElement>)=>{const r=e.currentTarget.getBoundingClientRect();const idx=Math.round((e.clientX-r.left)/r.width*(points.length-1));setHover(Math.min(points.length-1,Math.max(0,idx)));};
-  const pt=hover!=null?points[hover]:null;
+  const total=rows.reduce((s,r)=>s+r.val,0);
+  const wins=rows.filter(r=>r.val>0.5).length,losses=rows.filter(r=>r.val<-0.5).length,ties=rows.length-wins-losses;
+  const rawLo=Math.min(0,...rows.map(r=>r.val)),rawHi=Math.max(0,...rows.map(r=>r.val));
+  const span=Math.max(20,rawHi-rawLo);
+  const lo=rawLo-span*.1,hi=rawHi+span*.12;
+  const y=(v:number)=>100-(v-lo)/(hi-lo)*100;
+  const y0=y(0);
+  const n=rows.length;
+  const pick=(e:PointerEvent<HTMLDivElement>)=>{const r=e.currentTarget.getBoundingClientRect();const idx=Math.floor((e.clientX-r.left)/r.width*n);setHover(Math.min(n-1,Math.max(0,idx)));};
+  const pt=hover!=null?rows[hover]:null;
+  const xCenter=(i:number)=>(i+.5)/n*100;
+  const summaryLabel=activeMode==='vs_naive'?`胜 ${wins} 天 · 平 ${ties} 天 · 负 ${losses} 天 · 合计 ${signedMoney(total)} 元`
+    :activeMode==='vs_classic'?`胜 ${wins} 天 · 负 ${losses} 天 · 合计 ${signedMoney(total)} 元`
+    :(idleDay>0?`扣每日躺平底薪 ${idleDay.toFixed(0)} 元后的交易增量 · 合计 ${signedMoney(total)} 元`:`盈 ${wins} 天 · 静默 ${ties} 天 · 亏 ${losses} 天 · 合计 ${signedMoney(total)} 元`);
+
   return <div className="vpp-cum-wrap">
     <div className="price-legend">
       <div className="vpp-switch">
-        <button type="button" className={view==='compare'?'active':''} onClick={()=>setView('compare')}>累计收益曲线</button>
-        <button type="button" className={view==='alpha'?'active':''} onClick={()=>setView('alpha')}>相对基线多赚（累计）</button>
+        {hasNaive&&<button type="button" className={activeMode==='vs_naive'?'active':''} onClick={()=>setMode('vs_naive')}>每日比基线多赚</button>}
+        <button type="button" className={activeMode==='daily'?'active':''} onClick={()=>setMode('daily')}>{idleDay>0?'每日交易增量':'每日净收益'}</button>
+        <button type="button" className={activeMode==='vs_classic'?'active':''} onClick={()=>setMode('vs_classic')}>每日比午充晚放多赚</button>
       </div>
-      {series.map(s=><span key={s.k}><i style={{background:s.color}}/>{s.label}</span>)}
-      <em>悬停看每日明细</em>
+      <span><i style={{background:'#1f5f62'}}/>多赚/盈利</span>
+      <span><i style={{background:'#c96b59'}}/>少赚/亏损</span>
+      <em>{summaryLabel} · 点击柱子看当天曲线</em>
     </div>
     <div className="vpp-cumulative">
-      <div className="price-chart-y">{[hi,0,lo].filter((v,i,a)=>i===0||Math.abs(v-a[i-1])>span*.15).map((t,idx)=><span key={idx} style={{top:`${y(t)}%`}}>{money(t)}</span>)}</div>
-      <div className="price-chart-plot" onPointerMove={pick} onPointerDown={pick} onPointerLeave={()=>setHover(null)}>
-        <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="累计收益对比">
-          <path d={`M0 ${y(0)}H100`} className="price-zero" vectorEffect="non-scaling-stroke"/>
-          {series.map(s=><path key={s.k} d={path(s.k)} stroke={s.color} className={`price-line${s.dashed?' vpp-predicted':''}${s.k==='ours'||s.k==='alphaNaive'?' vpp-chosen':''}`} vectorEffect="non-scaling-stroke"/>)}
+      <div className="price-chart-y">{[hi,0,lo].filter((v,i,a)=>i===0||Math.abs(v-a[i-1])>span*.18).map((t,idx)=><span key={idx} style={{top:`${y(t)}%`}}>{money(t)}</span>)}</div>
+      <div className="price-chart-plot" onPointerMove={pick} onPointerDown={pick} onPointerLeave={()=>setHover(null)} onClick={()=>{if(pt)onSelectDate(pt.date);}}>
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="每日收益柱状图">
+          <path d={`M0 ${y0}H100`} className="price-zero" vectorEffect="non-scaling-stroke"/>
+          {rows.map((r,i)=>{
+            const bx=(i+.16)/n*100,bw=.68/n*100;
+            const isSel=r.date===selectedDate,isHov=i===hover;
+            const top=r.val>=0?y(r.val):y0;
+            const h=Math.max(Math.abs(r.val)<0.05?0.6:1.2,Math.abs(y(r.val)-y0));
+            const fill=Math.abs(r.val)<0.05?'#c6d6d7':r.val>0?(isHov?'#134245':'#1f5f62'):(isHov?'#a54f43':'#c96b59');
+            return <g key={r.date}>
+              {(isSel||isHov)&&<rect x={i/n*100} y={0} width={100/n} height={100} fill={isSel?'rgba(31,95,98,.08)':'rgba(31,95,98,.04)'}/>}
+              <rect x={bx} y={Math.abs(r.val)<0.05?y0-0.3:top} width={bw} height={h} fill={fill}/>
+            </g>;
+          })}
         </svg>
-        {pt&&hover!=null&&<><span className="price-guide" style={{left:`${x(hover)}%`}}/>
-          <div className="price-tip" style={{left:`${x(hover)}%`,transform:`translateX(${hover>points.length*.65?'-100%':hover<points.length*.25?'0':'-50%'})`}}>
-            <strong>截至 {pt.date}（当日 {signedMoney(pt.dayOurs)} 元）</strong>
-            <span><i style={{background:'#1f5f62'}}/>当前累计 {money(pt.ours)} 元</span>
-            {hasNaive&&<span><i style={{background:'#7d95a6'}}/>基线累计 {money(pt.naive)} 元（多赚 {signedMoney(pt.alphaNaive)}）</span>}
-            {hasClassic&&<span><i style={{background:'#c0705a'}}/>午充晚放 {money(pt.classic)} 元（多赚 {signedMoney(pt.alphaClassic)}）</span>}
-          </div></>}
+        {pt&&hover!=null&&<div className="price-tip" style={{left:`${xCenter(hover)}%`,transform:`translateX(${hover>n*.65?'-100%':hover<n*.25?'0':'-50%'})`}}>
+          <strong>{pt.date}（点击看当天 96 点计划）</strong>
+          <span><i style={{background:'#1f5f62'}}/>当前模型 {money(pt.profit)} 元</span>
+          {pt.naive!=null&&<span><i style={{background:'#7d95a6'}}/>基线模型 {money(pt.naive)} 元（{signedMoney(pt.diffNaive)}）</span>}
+          {pt.classic!=null&&<span><i style={{background:'#c0705a'}}/>午充晚放 {money(pt.classic)} 元（{signedMoney(pt.diffClassic)}）</span>}
+          {pt.optimal!=null&&<span><i style={{background:'#a9bfc1'}}/>理论上限 {money(pt.optimal)} 元</span>}
+        </div>}
       </div>
-      <div className="vpp-range"><span>{shortDate(points[0].date)}</span><span>{points.length} 天</span><span>{shortDate(points[points.length-1].date)}</span></div>
+      <div className="vpp-range"><span>{shortDate(rows[0].date)}</span><span>共 {rows.length} 天</span><span>{shortDate(rows[rows.length-1].date)}</span></div>
     </div>
   </div>;
 }
@@ -542,7 +559,7 @@ function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
   const [data,setData]=useState<Overview|null>(null),[error,setError]=useState(''),[tick,setTick]=useState(0);
   const [selected,setSelected]=useState<number|null>(null),[strategy,setStrategy]=useState<Strategy>('rolling'),[items,setItems]=useState<Item[]>([]),[date,setDate]=useState(''),[day,setDay]=useState<DayDetail|null>(null);
   const [startDate,setStartDate]=useState(''),[endDate,setEndDate]=useState('');
-  const [editing,setEditing]=useState<'new'|'edit'|null>(null);
+  const [editing,setEditing]=useState<'new'|'edit'|null>(null),[switchingSpot,setSwitchingSpot]=useState(false);
   const plant=data?.plants.find(p=>p.id===selected)??data?.plants[0]??null;
   const cur=plant?.strategies[strategy];
   const rangeQs=(startDate||endDate)?`start=${startDate}&end=${endDate}`:'';
@@ -573,7 +590,15 @@ function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
     setStartDate(minDate&&s<minDate?minDate:s);
     setEndDate(maxDate);
   };
-  const hasPlantPolicy=!!plant&&(plant.params.aux_price>0||plant.params.charge_fee>0||plant.params.transmission_fee>0||plant.params.discharge_subsidy>0);
+  const switchPureSpot=async()=>{
+    if(!plant||switchingSpot)return;
+    setSwitchingSpot(true);
+    try{
+      await send('PUT',`/api/vpp/plants/${plant.id}`,{...plant.params,capacity_price:0,ancillary_income:0,aux_price:0,discharge_subsidy:0,charge_fee:0,transmission_fee:0});
+      setTick(t=>t+1);
+    }catch(e){setError((e as Error).message);}
+    finally{setSwitchingSpot(false);}
+  };
 
   return <main className="price-page vpp-page">
     <header className="price-heading vpp-heading">
@@ -659,8 +684,8 @@ function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
             </div>
           </dl>
 
-          <ProfitAdvantage summary={cur.summary} strategy={strategy} modelName={modelName(data.active_model)} hasPolicy={hasPlantPolicy}/>
-          <Cumulative items={items} hasAux={plant.params.aux_price>0}/>
+          <ProfitAdvantage summary={cur.summary} strategy={strategy} modelName={modelName(data.active_model)} plant={plant} onSwitchPureSpot={switchPureSpot} switching={switchingSpot}/>
+          <DailyBars items={items} selectedDate={shown} onSelectDate={setDate} idleDay={plant.params.aux_price*plant.params.power_mw*24}/>
           {!items.length&&<div className="price-chart-empty">{startDate||endDate?'所选时间区间内暂无已结算记录，请放宽日期或点击「全部」。':'正在用历史真实电价回放，通常几秒内出结果（页面会自动刷新）。'}</div>}
         </section>}
 
