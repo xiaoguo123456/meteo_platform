@@ -66,12 +66,13 @@ async def refresh(day, now, transport=None):
 
 
 def perturbed(sky, members):
-    """确定性气象 + (成员 − 成员平均)，每个成员一份。"""
-    center = {name: np.mean([m[name] for m in members], axis=0) for name in sky}
+    """确定性气象 + (成员 − 成员平均)，每个成员一份。只扰动基础气象要素，物理出力由预测特征层按扰动气象重新折算。"""
+    keys = [name for name, _, _ in weather.FEATURES if name in sky]
+    center = {name: np.mean([m[name] for m in members], axis=0) for name in keys}
     result = []
     for member in members:
         item = {}
-        for name in sky:
+        for name in keys:
             values = np.array(sky[name]) + np.array(member[name]) - center[name]
             if name == 'cloud':
                 values = np.clip(values, 0, 100)

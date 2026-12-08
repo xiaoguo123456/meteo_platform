@@ -244,6 +244,43 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(asyncio.run(weather.refresh(['2026-11-10'], 'now', transport)), 0)
         self.assertEqual(len(calls), 1)
 
+    def test_jiangsu_station_clusters_power_and_self_hosted_routing(self):
+        pts = weather.station_points()
+        self.assertEqual(len(pts), 19)
+        wind_pts = [p for p in pts if p['group'] == 'wind']
+        solar_pts = [p for p in pts if p['group'] == 'solar']
+        self.assertEqual((len(wind_pts), len(solar_pts)), (8, 8))
+        self.assertGreater(sum(p['capacity_mw'] for p in wind_pts), 22000)
+        self.assertGreater(sum(p['capacity_mw'] for p in solar_pts), 15000)
+        self.assertTrue(any(p['lon'] > 121.0 for p in wind_pts))   # 包含江苏海上风电集群
+        self.assertTrue(all(116.0 <= p['lon'] <= 122.8 for p in pts))
+        # 验证 19 点装机加权解析与非线性风电/光伏物理出力（km/h -> m/s 单位正确）
+        times = [f'2026-11-{d:02d}T{h:02d}:00' for d in (10, 11) for h in range(24)]
+        place = {'hourly': {
+            'time': times,
+            'temperature_2m': [20.0]*48,
+            'shortwave_radiation': [425.0]*48,
+            'cloud_cover': [0.0]*48,
+            'wind_speed_100m': [36.0]*48,   # 36 km/h = 10 m/s -> 约 50%-60% 额定风电出力
+        }}
+        parsed = weather.parse([place]*len(pts), suffix='', points=pts)['2026-11-10']
+        self.assertEqual(len(parsed['wind_gw']), 96)
+        self.assertTrue(10.0 < parsed['wind_gw'][0] < 16.0)
+        self.assertTrue(7.0 < parsed['solar_gw'][0] < 9.0)
+        # 验证未来实盘日优先走自部署 Open-Meteo，历史日走云端 Previous Runs API
+        self_calls, cloud_calls = [], []
+        async def fake_self(points, dates, transport=None):
+            self_calls.append(dates)
+            return {d: parsed for d in dates}
+        async def fake_cloud(points, dates, transport=None):
+            cloud_calls.append(dates)
+            return {d: parsed for d in dates}
+        with patch.object(weather, '_fetch_self_hosted', fake_self), patch.object(weather, '_fetch_previous_runs', fake_cloud):
+            added = asyncio.run(weather.refresh(['2026-11-09', '2026-11-10', '2026-11-11'], '2026-11-10T10:00:00+08:00'))
+        self.assertEqual(added, 3)
+        self.assertEqual(self_calls, [['2026-11-11']])
+        self.assertEqual(cloud_calls, [['2026-11-09', '2026-11-10']])
+
     def wavy(self, count=14, start='2026-11-01'):
         """日前价 + 一天内起伏；实时价 = 日前价 + 偏差（偏差随天变化）。"""
         days = [forecast.shift(start, i) for i in range(count)]

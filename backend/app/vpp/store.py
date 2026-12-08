@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(os.getenv('VPP_DATA_DIR', str(Path(__file__).resolve().parents[3]/'data/vpp')))
 DEFAULT_MODEL = 'blend'
-SCHEMA_VERSION = '2026-12-js-v4'
+SCHEMA_VERSION = '2026-12-js-v5'
 
 
 @contextmanager

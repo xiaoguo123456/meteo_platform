@@ -3,6 +3,7 @@ from datetime import date, timedelta
 
 import numpy as np
 
+from . import weather as vpp_weather
 from .prices import SLOTS, complete
 
 MODELS = {'naive': '照抄最近一天', 'ridge': '线性回归', 'boost': '梯度提升树', 'blend': '融合集成'}
@@ -54,8 +55,17 @@ def same_type_mean(prices, target, kind, fallback):
     return np.mean([np.array(prices[d][kind], dtype=float) for d in days], axis=0) if days else fallback
 
 
+def _power_gw(sky):
+    """取全省装机加权风电/光伏估算出力（GW）；旧数据或集合扰动缺省时按同一物理曲线估算。"""
+    if 'wind_gw' in sky and 'solar_gw' in sky:
+        return np.array(sky['wind_gw'], dtype=float), np.array(sky['solar_gw'], dtype=float)
+    w = vpp_weather.wind_cf(sky['wind'])*vpp_weather.JS_WIND_GW_DEFAULT
+    s = vpp_weather.solar_cf(sky['radiation'], sky['cloud'], sky['temperature'])*vpp_weather.JS_SOLAR_GW_DEFAULT
+    return w, s
+
+
 def features(prices, weather, target):
-    """目标日 96 行特征；历史价格或气象不足时返回 None。包含作息切换与日际气象差分，对齐相对前一日的价格偏差目标。"""
+    """目标日 96 行特征（38 维）；包含 1,837 站装机加权气象、非线性物理风光总出力（GW）及日际差分。"""
     sky = weather.get(target)
     recent = {kind: history(prices, target, kind, 7) for kind in TARGETS}
     if sky is None or not all(recent.values()):
@@ -83,6 +93,11 @@ def features(prices, weather, target):
     ]
     for name in ('temperature', 'radiation', 'cloud', 'wind'):
         columns.append(np.array(sky[name], dtype=float) - np.array(sky_prev[name], dtype=float))
+    # 江苏 1,837 站装机加权非线性物理风电/光伏/总新能源出力（GW）及日际变化量。
+    w_gw, s_gw = _power_gw(sky)
+    pw_gw, ps_gw = _power_gw(sky_prev)
+    re_gw, pre_gw = w_gw + s_gw, pw_gw + ps_gw
+    columns += [w_gw, s_gw, re_gw, w_gw - pw_gw, s_gw - ps_gw, re_gw - pre_gw]
     return np.column_stack(columns)
 
 
