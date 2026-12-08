@@ -81,14 +81,14 @@ async function send(method:string,url:string,body?:unknown){
   return value;
 }
 
-function PlantForm({plant,preset,onDone,onCancel}:{plant:Plant|null;preset?:'policy'|null;onDone:(id:number|null)=>void;onCancel:()=>void}){
+function PlantForm({plant,onDone,onCancel}:{plant:Plant|null;onDone:(id:number|null)=>void;onCancel:()=>void}){
   const initial=plant?.params??DEFAULTS;
   const formRef=useRef<HTMLFormElement>(null);
   const nameRef=useRef<HTMLInputElement>(null);
-  const [name,setName]=useState(initial.name||(preset?'苏州 1MW/2MWh 储能':''));
+  const [name,setName]=useState(initial.name||'苏州 1MW/2MWh 储能');
   const [values,setValues]=useState<Record<string,string>>(()=>{
     const base=Object.fromEntries(FIELDS.map(f=>[f.key,String(+((initial[f.key]??0)*(f.scale??1)).toFixed(4))]));
-    if(!plant&&preset==='policy'){
+    if(!plant){
       return {...base,capacity_price:'66',charge_fee:'0.0851',transmission_fee:'0.1351',aux_price:'15',discharge_subsidy:'0'};
     }
     return base;
@@ -105,14 +105,24 @@ function PlantForm({plant,preset,onDone,onCancel}:{plant:Plant|null;preset?:'pol
   const pw=Math.max(.01,Number(values.power_mw)||1),cap=Math.max(.01,Number(values.capacity_mwh)||2);
   const duration=+(cap/pw).toFixed(2);
   const estCapex=cap*1000*(Number(values.capex_per_kwh)||0);
-  const policyCapPrice=Math.round(165*Math.min(1,duration/5)*10)/10;
+  const calcPolicyCap=(power:number,capacity:number)=>Math.round(165*Math.min(1,(capacity/Math.max(.01,power))/5)*10)/10;
+  const policyCapPrice=calcPolicyCap(pw,cap);
   const policyOn=hasPolicy(values);
 
   const applyJiangsuPreset=(power=pw,capacity=cap)=>{
-    const dur=capacity/Math.max(.01,power),capPrice=Math.round(165*Math.min(1,dur/5)*10)/10;
-    setValues(v=>({...v,power_mw:String(power),capacity_mwh:String(capacity),capacity_price:String(capPrice),charge_fee:'0.0851',transmission_fee:'0.1351',aux_price:'15',discharge_subsidy:'0'}));
+    setValues(v=>({...v,power_mw:String(power),capacity_mwh:String(capacity),capacity_price:String(calcPolicyCap(power,capacity)),charge_fee:'0.0851',transmission_fee:'0.1351',aux_price:'15',discharge_subsidy:'0'}));
   };
   const clearPolicyPreset=()=>setValues(v=>({...v,capacity_price:'0',ancillary_income:'0',aux_price:'0',discharge_subsidy:'0',charge_fee:'0',transmission_fee:'0'}));
+  const updateSize=(key:'power_mw'|'capacity_mwh',val:string)=>{
+    setValues(v=>{
+      const next={...v,[key]:val};
+      if(!plant&&hasPolicy(v)){
+        const np=Math.max(.01,Number(next.power_mw)||1),nc=Math.max(.01,Number(next.capacity_mwh)||2);
+        next.capacity_price=String(calcPolicyCap(np,nc));
+      }
+      return next;
+    });
+  };
   const pickTemplate=(t:typeof TEMPLATES[number])=>{
     setName(t.name);
     if(policyOn)applyJiangsuPreset(t.power_mw,t.capacity_mwh);
@@ -127,39 +137,33 @@ function PlantForm({plant,preset,onDone,onCancel}:{plant:Plant|null;preset?:'pol
 
   return <form ref={formRef} className="price-card vpp-form vpp-form-active" onSubmit={submit}>
     <div className="price-section-head">
-      <h2>{plant?`修改电厂参数 · ${plant.params.name}`:'新建储能虚拟电厂（3 步快速开始）'}</h2>
-      <span>{plant?'保存后回放按新参数重算，已锁定实盘不变':'填好名称和规模即可，其余参数已按江苏经验预填'}</span>
+      <h2>{plant?`修改电厂参数 · ${plant.params.name}`:'新建储能虚拟电厂'}</h2>
+      <span>{plant?'保存后回放按新参数重算，已锁定实盘不变':'选好规模就能直接创建，其余技术与政策参数均已按江苏标准预填'}</span>
     </div>
 
     {!plant&&<div className="vpp-templates">
-      <span className="vpp-tpl-label">一键套用常见规模：</span>
+      <span className="vpp-tpl-label">常用规模模板：</span>
       {TEMPLATES.map(t=><button type="button" key={t.name} className={values.power_mw===String(t.power_mw)&&values.capacity_mwh===String(t.capacity_mwh)?'active':''} onClick={()=>pickTemplate(t)}>{t.label}</button>)}
     </div>}
 
     <div className="vpp-fields vpp-basic-fields">
-      <label className="wide">1. 电厂名称<input ref={nameRef} required maxLength={30} value={name} onChange={e=>setName(e.target.value)} placeholder="例如：苏州 1MW/2MWh 储能"/></label>
-      <label><span>2. 充放电功率<small>MW</small></span><input required type="number" step="any" min={.01} max={1000} value={values.power_mw} onChange={e=>setValues({...values,power_mw:e.target.value})}/></label>
-      <label><span>额定容量<small>MWh</small></span><input required type="number" step="any" min={.01} max={4000} value={values.capacity_mwh} onChange={e=>setValues({...values,capacity_mwh:e.target.value})}/></label>
+      <label className="wide">电厂名称<input ref={nameRef} required maxLength={30} value={name} onChange={e=>setName(e.target.value)} placeholder="例如：苏州 1MW/2MWh 储能"/></label>
+      <label><span>充放电功率<small>MW</small></span><input required type="number" step="any" min={.01} max={1000} value={values.power_mw} onChange={e=>updateSize('power_mw',e.target.value)}/></label>
+      <label><span>额定容量<small>MWh</small></span><input required type="number" step="any" min={.01} max={4000} value={values.capacity_mwh} onChange={e=>updateSize('capacity_mwh',e.target.value)}/></label>
     </div>
-    <p className="vpp-calc-hint">当前配置可满功率连续放电 <b>{duration} 小时</b>，按单价 {values.capex_per_kwh} 元/kWh 估算总投资约 <b>{money(estCapex)} 元</b>。</p>
+    <p className="vpp-calc-hint">当前配置可满功率连续放电 <b>{duration} 小时</b>，按 {values.capex_per_kwh} 元/kWh 估算总投资约 <b>{money(estCapex)} 元</b>。</p>
 
-    <div className="vpp-mode-pick">
-      <div className="vpp-tpl-label">3. 选择收益测算口径：</div>
-      <div className="vpp-mode-cards">
-        <button type="button" className={!policyOn?'active':''} onClick={clearPolicyPreset}>
-          <strong>纯现货套利（看算法本身）</strong>
-          <span>不计补贴、容量电价与附加费（全 0），纯粹检验 AI 预测低买高卖能比传统方法多赚多少钱。</span>
-        </button>
-        <button type="button" className={policyOn?'active':''} onClick={()=>applyJiangsuPreset()}>
-          <strong>江苏 2026 政策口径（看综合回本）</strong>
-          <span>自动带入 114 号文容量电价底薪（{policyCapPrice} 元/kW·年）、闲置切爬坡/调频（15 元/MW·h），并如实扣线损与输配损耗差额。</span>
-        </button>
-      </div>
-    </div>
+    <label className="vpp-policy-check">
+      <input type="checkbox" checked={policyOn} onChange={e=>e.target.checked?applyJiangsuPreset():clearPolicyPreset()}/>
+      <span>
+        <strong>计入江苏 2026 政策收支</strong>（114 号文容量电价 {policyCapPrice} 元/kW·年、闲置爬坡/调频、线损与输配损耗差额）
+        <small>系统始终会单独展示「纯现货套利」与基线对比；勾选此项可同时看到贴近现实的综合回本年限，随时可在「修改参数」中切换。</small>
+      </span>
+    </label>
 
     <div className="vpp-adv-toggle">
       <button type="button" className="vpp-link" onClick={()=>setShowAdvanced(v=>!v)}>
-        {showAdvanced?'收起高级技术与财务参数 ▲':'展开高级参数（电池效率、SOC 保护区间、损耗与政策细项，已预填） ▼'}
+        {showAdvanced?'收起高级技术与财务参数 ▲':'展开高级参数（电池效率、SOC 保护区间、损耗与政策细项） ▼'}
       </button>
     </div>
 
@@ -502,7 +506,7 @@ function ForecastPanel({data,tick,onChanged}:{data:Overview;tick:number;onChange
 function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
   const [data,setData]=useState<Overview|null>(null),[error,setError]=useState(''),[tick,setTick]=useState(0);
   const [selected,setSelected]=useState<number|null>(null),[strategy,setStrategy]=useState<Strategy>('rolling'),[items,setItems]=useState<Item[]>([]),[date,setDate]=useState(''),[day,setDay]=useState<DayDetail|null>(null);
-  const [editing,setEditing]=useState<'new'|'edit'|null>(null),[newPreset,setNewPreset]=useState<'policy'|null>(null);
+  const [editing,setEditing]=useState<'new'|'edit'|null>(null);
   const plant=data?.plants.find(p=>p.id===selected)??data?.plants[0]??null;
   const cur=plant?.strategies[strategy];
   const computing=!!data?.plants.some(p=>!p.strategies.fixed.summary.days);
@@ -521,21 +525,23 @@ function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
   const modelName=(id:ModelId)=>data?.models.find(m=>m.id===id)?.name??id;
   const index=items.findIndex(i=>i.date===shown),item=items[index];
 
-  const openNew=(preset:'policy'|null=null)=>{setNewPreset(preset);setEditing(e=>e==='new'&&newPreset===preset?null:'new');};
+  const toggleNew=()=>setEditing(e=>e==='new'?null:'new');
   const activeMae=data?.accuracy.day_ahead.mae[data.active_model],naiveMae=data?.accuracy.day_ahead.mae.naive;
   const maeDrop=activeMae!=null&&naiveMae!=null&&naiveMae>0?((naiveMae-activeMae)/naiveMae*100):null;
 
   return <main className="price-page vpp-page">
-    <header className="price-heading">
-      <div>
+    <header className="price-heading vpp-heading">
+      <div className="vpp-title-block">
         <div className="price-eyebrow">江苏 · 独立储能模拟工作台</div>
         <h1>储能虚拟电厂</h1>
-        <p>用江苏 1,837 座新能源场站气象预测电价，自动优化充放电并按真实现货电价记账——直观检验 AI 模型能比传统“午充晚放”和基线模型多赚多少钱。</p>
+        <p>用江苏 1,837 座新能源场站气象预测电价，自动优化充放电并按真实电价记账，对比 AI 模型与基线多赚多少钱。</p>
       </div>
       <div className="vpp-account">
-        <span title={email}>{email}</span>
-        <button onClick={async()=>{await fetch('/api/auth/logout',{method:'POST'}).catch(()=>{});onLogout();}}>退出</button>
-        {data&&<button className="vpp-primary" onClick={()=>openNew(null)}>{editing==='new'?'收起新建表单':'+ 新建虚拟电厂'}</button>}
+        <div className="vpp-user-chip">
+          <span title={email}>{email}</span>
+          <button onClick={async()=>{await fetch('/api/auth/logout',{method:'POST'}).catch(()=>{});onLogout();}}>退出</button>
+        </div>
+        {data&&<button className="vpp-primary" onClick={toggleNew}>{editing==='new'?'收起新建表单':'+ 新建虚拟电厂'}</button>}
       </div>
     </header>
 
@@ -543,20 +549,19 @@ function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
       {data.status.error&&<p className="vpp-error" role="status">{data.status.error}</p>}
 
       {/* 表单放在页面最顶部，点击“新建虚拟电厂”或“修改参数”立刻在首屏可见，不再藏在预测大图下面。 */}
-      {editing&&<PlantForm key={editing==='edit'?`edit-${plant?.id}`:`new-${newPreset??'plain'}`} plant={editing==='edit'?plant:null} preset={editing==='new'?newPreset:null}
+      {editing&&<PlantForm key={editing==='edit'?`edit-${plant?.id}`:'new'} plant={editing==='edit'?plant:null}
         onCancel={()=>setEditing(null)} onDone={id=>{setEditing(null);setSelected(id);setTick(t=>t+1);}}/>}
 
       {/* 1. 新手零门槛引导卡（尚无电厂时） 或 核心结论总览卡（已有电厂时） */}
       {!data.plants.length?!editing&&<section className="price-card vpp-onboarding">
         <div className="price-section-head"><h2>3 秒建立你的第一座虚拟电厂</h2><span>已有 {data.data.days} 天真实江苏现货电价，创建后自动回放每日收益</span></div>
         <ol className="vpp-steps">
-          <li><b>选个规模</b><span>默认 1MW / 2MWh 典型独立储能，只需起个名字</span></li>
-          <li><b>自动回放</b><span>系统用历史真实电价和气象，同时对比 3 种交易策略</span></li>
-          <li><b>看清收益</b><span>直接看到比传统午充晚放、比基线模型多赚多少钱及回本周期</span></li>
+          <li><b>选个规模</b><span>已按江苏典型 1MW / 2MWh 独立储能与 2026 政策预填，可直接一键创建</span></li>
+          <li><b>自动回放</b><span>系统用历史真实电价和气象，同时跑完 3 种交易策略</span></li>
+          <li><b>看清收益</b><span>直接看到比传统午充晚放、比基线模型多赚多少钱及综合回本周期</span></li>
         </ol>
         <div className="vpp-actions">
-          <button className="vpp-primary" onClick={()=>openNew('policy')}>按江苏 2026 典型配置快速创建</button>
-          <button onClick={()=>openNew(null)}>创建纯现货测试电厂（自定义）</button>
+          <button className="vpp-primary" onClick={()=>setEditing('new')}>立即新建虚拟电厂</button>
         </div>
       </section>:<>
         {/* 首屏重点信息卡片：大字直接展示当前收益与相对基线的超额增收 */}
