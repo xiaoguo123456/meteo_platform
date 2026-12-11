@@ -116,6 +116,150 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
   background: var(--brand);
 }
 
+/* 顶栏右侧全站登录 / 账号区 */
+.topbar-auth {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.topbar-login {
+  height: 32px;
+  padding: 0 16px;
+  border-radius: 6px;
+  background: var(--brand);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color .15s ease;
+}
+.topbar-login:hover { background: var(--brand-hover); }
+.topbar-user {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 10px 0 5px;
+  border: 1px solid var(--border-default);
+  border-radius: 999px;
+  background: var(--bg-surface);
+}
+.topbar-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 24px;
+}
+.topbar-email {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-1);
+  font-weight: 500;
+}
+.topbar-logout {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 12px;
+  transition: color .15s ease, background-color .15s ease;
+}
+.topbar-logout:hover { color: var(--danger); background: var(--danger-soft); }
+
+/* 全站登录 / 注册弹窗 — Arco Modal */
+.auth-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(29, 33, 41, 0.45);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+.auth-modal {
+  width: min(408px, 100%);
+  padding: 24px;
+  border: 1px solid var(--border-default);
+  border-radius: 12px;
+  background: var(--bg-surface);
+  box-shadow: 0 16px 48px rgba(15, 23, 42, 0.18);
+}
+.auth-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.auth-modal-brand { display: flex; align-items: center; gap: 10px; }
+.auth-modal-brand strong { display: block; font-size: 16px; font-weight: 600; color: var(--text-1); }
+.auth-modal-brand small { display: block; margin-top: 2px; font-size: 12px; color: var(--text-3); }
+.auth-modal-close {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 20px;
+  line-height: 1;
+  display: inline-grid;
+  place-items: center;
+}
+.auth-modal-close:hover { background: var(--bg-subtle); color: var(--text-1); }
+.auth-modal-tabs { width: 100%; margin-bottom: 18px; }
+.auth-modal-tabs button { flex: 1; }
+.auth-modal-form { display: flex; flex-direction: column; gap: 14px; }
+.auth-modal-form label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 500; color: var(--text-2); }
+.auth-modal-form label small { margin-left: 6px; font-weight: 400; font-size: 11px; color: var(--text-3); }
+.auth-modal-form input {
+  width: 100%;
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--border-default);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--text-1);
+  font-size: 13px;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.auth-modal-form input:hover { border-color: var(--border-strong); }
+.auth-modal-form input:focus { border-color: var(--brand); outline: none; box-shadow: 0 0 0 2px rgba(22, 93, 255, 0.14); }
+.auth-modal-error {
+  margin: 0;
+  padding: 9px 12px;
+  border: 1px solid #fdcdc5;
+  border-radius: 6px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12px;
+}
+.auth-modal-submit {
+  height: 38px;
+  margin-top: 2px;
+  border-radius: 6px;
+  background: var(--brand);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 500;
+  transition: background-color .15s ease;
+}
+.auth-modal-submit:hover:not(:disabled) { background: var(--brand-hover); }
+.auth-modal-submit:disabled { opacity: .55; }
+.auth-modal-note { margin: 0; font-size: 12px; color: var(--text-3); text-align: center; }
+
 /* 合并模块二级导航栏（功率预测 / 电力交易） */
 .module-subnav {
   position: sticky;
@@ -528,11 +672,13 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .satellite-module p[role="status"] { color: var(--text-3); font-size: 12px; margin: 8px 0; }
 
 @media (max-width: 740px) {
-  .topbar { gap: 14px; padding: 0 16px; }
+  .topbar { gap: 12px; padding: 0 14px; }
   .topbar nav { gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
   .topbar nav::-webkit-scrollbar { display: none; }
   .nav-item { flex: 0 0 auto; padding: 0 10px; font-size: 13px; }
   .nav-item-active::after { left: 10px; right: 10px; }
+  .topbar-email { display: none; }
+  .topbar-login { height: 30px; padding: 0 12px; font-size: 12px; }
   .module-subnav-inner { padding: 8px 16px; }
   .module-subnav-hint { display: none; }
   .control-panel, .control-pill, .satellite-modules { left: 14px; bottom: 16px; width: min(408px, calc(100% - 28px)); max-width: calc(100% - 28px); }

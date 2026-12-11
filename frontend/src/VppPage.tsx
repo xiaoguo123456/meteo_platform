@@ -608,10 +608,6 @@ function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
         <p>用江苏 1,837 座新能源场站气象预测电价，自动优化充放电并按真实电价记账，对比 AI 模型与基线多赚多少钱。</p>
       </div>
       <div className="vpp-account">
-        <div className="vpp-user-chip">
-          <span title={email}>{email}</span>
-          <button onClick={async()=>{await fetch('/api/auth/logout',{method:'POST'}).catch(()=>{});onLogout();}}>退出</button>
-        </div>
         {data&&<button className="vpp-primary" onClick={toggleNew}>{editing==='new'?'收起新建表单':'+ 新建虚拟电厂'}</button>}
       </div>
     </header>
@@ -753,36 +749,29 @@ function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
   </main>;
 }
 
-function AuthForm({onDone}:{onDone:(email:string)=>void}){
-  const [mode,setMode]=useState<'login'|'register'>('login'),[email,setEmail]=useState(''),[password,setPassword]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
-  const register=mode==='register';
-  const submit=async(event:FormEvent)=>{event.preventDefault();setBusy(true);setError('');
-    try{onDone((await send('POST',register?'/api/auth/register':'/api/auth/login',{email,password})).email);}
-    catch(e){setError((e as Error).message);setBusy(false);}};
-  return <main className="price-page vpp-page">
-    <header className="price-heading"><div>
-      <div className="price-eyebrow">江苏 · 独立储能模拟工作台</div><h1>储能虚拟电厂</h1>
-      <p>登录后 3 秒即可创建自己的储能虚拟电厂，用真实江苏现货电价回放收益，对比不同预测模型与策略能多赚多少钱。其他栏目无需登录。</p></div></header>
-    <form className="price-card vpp-auth" onSubmit={submit}>
-      <div className="vpp-switch" role="tablist">{([['login','登录'],['register','注册']] as const).map(([id,label])=><button type="button" role="tab" aria-selected={mode===id} key={id} className={mode===id?'active':''} onClick={()=>{setMode(id);setError('');}}>{label}</button>)}</div>
-      <div className="vpp-fields">
-        <label className="wide">邮箱<input required type="email" autoComplete="email" maxLength={254} value={email} onChange={e=>setEmail(e.target.value)}/></label>
-        <label className="wide">密码{register&&<small>至少 8 位</small>}<input required type="password" autoComplete={register?'new-password':'current-password'} minLength={register?8:undefined} maxLength={128} value={password} onChange={e=>setPassword(e.target.value)}/></label>
-      </div>
-      {error&&<p className="vpp-error" role="alert">{error}</p>}
-      <div className="vpp-actions"><button type="submit" className="vpp-primary" disabled={busy}>{register?'注册并登录':'登录'}</button></div>
-      <p className="price-note">{register?'暂不验证邮箱，请记住密码，目前无法找回。':'还没有账号？切换到“注册”。'}</p>
-    </form>
-  </main>;
-}
-
-export default function VppPage(){
-  // undefined：正在确认登录状态；null：未登录
-  const [email,setEmail]=useState<string|null|undefined>(undefined);
-  useEffect(()=>{const abort=new AbortController();
-    fetchJson<{email:string}>('/api/auth/me',{signal:abort.signal,retries:1}).then(v=>setEmail(v.email)).catch(()=>{if(!abort.signal.aborted)setEmail(null);});
-    return()=>abort.abort();},[]);
+export default function VppPage({email,onRequireLogin,onRequireRegister,onAuthExpired}:{email:string|null|undefined;onRequireLogin:()=>void;onRequireRegister:()=>void;onAuthExpired:()=>void}){
   if(email===undefined)return <main className="price-page vpp-page"><div className="price-empty">读取中…</div></main>;
-  if(email===null)return <AuthForm onDone={setEmail}/>;
-  return <VppApp key={email} email={email} onLogout={()=>setEmail(null)}/>;
+  if(email===null)return <main className="price-page vpp-page">
+    <header className="price-heading"><div>
+      <div className="price-eyebrow">江苏 · 独立储能模拟工作台</div>
+      <h1>储能虚拟电厂</h1>
+      <p>用江苏 1,837 座新能源场站气象预测电价，自动优化充放电并按真实电价记账，对比 AI 模型与基线多赚多少钱。</p>
+    </div></header>
+    <section className="price-card vpp-onboarding vpp-gate">
+      <div className="price-section-head">
+        <h2>登录后使用虚拟电厂工作台</h2>
+        <span>个人电厂参数与模拟账本仅对自己可见 · 其他模块无需登录</span>
+      </div>
+      <ol className="vpp-steps">
+        <li><b>3 秒建厂</b><span>内置 1MW/2MWh 等典型储能模板，可选叠加江苏 2026 政策参数</span></li>
+        <li><b>自动回放</b><span>基于真实江苏现货电价与气象预测，立刻生成每日充放电计划与收益</span></li>
+        <li><b>收益对比</b><span>直观对比 AI 模型、基线模型与传统午充晚放策略的超额增收</span></li>
+      </ol>
+      <div className="vpp-actions">
+        <button type="button" className="vpp-primary" onClick={onRequireLogin}>立即登录</button>
+        <button type="button" onClick={onRequireRegister}>注册新账号</button>
+      </div>
+    </section>
+  </main>;
+  return <VppApp key={email} email={email} onLogout={onAuthExpired}/>;
 }

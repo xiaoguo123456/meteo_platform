@@ -5,6 +5,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState, useRef } fro
 import PointForecast, { type ProvinceOutline } from './PointForecast';
 import PricePage from './PricePage';
 import VppPage from './VppPage';
+import AuthModal from './AuthModal';
 import WeatherGlobe from './WeatherGlobe';
 import type { ProvinceShapes } from './WeatherGlobe';
 import { ESRI_CREDIT } from './basemap';
@@ -217,6 +218,22 @@ export default function App(){
  const [mode,setMode]=useState<PageMode>(getMode),[homeKey,setHomeKey]=useState(0);
  const [lastPower,setLastPower]=useState<'outlook'|'station'>(()=>getMode()==='station'?'station':'outlook');
  const [lastTrading,setLastTrading]=useState<'price'|'vpp'>(()=>getMode()==='vpp'?'vpp':'price');
+ // 全站登录态：undefined 表示检测中，null 表示未登录，string 表示已登录邮箱。
+ const [userEmail,setUserEmail]=useState<string|null|undefined>(undefined);
+ const [authOpen,setAuthOpen]=useState(false);
+ const [authMode,setAuthMode]=useState<'login'|'register'>('login');
+ useEffect(()=>{
+  const abort=new AbortController();
+  fetchJson<{email:string}>('/api/auth/me',{signal:abort.signal,retries:1})
+   .then(v=>setUserEmail(v.email))
+   .catch(()=>{if(!abort.signal.aborted)setUserEmail(null);});
+  return()=>abort.abort();
+ },[]);
+ const openAuth=(nextMode:'login'|'register'='login')=>{setAuthMode(nextMode);setAuthOpen(true);};
+ const handleLogout=async()=>{
+  await fetch('/api/auth/logout',{method:'POST'}).catch(()=>{});
+  setUserEmail(null);
+ };
  const navigate=(next:PageMode)=>{
   if(next==='outlook'||next==='station')setLastPower(next);
   if(next==='price'||next==='vpp')setLastTrading(next);
@@ -249,6 +266,13 @@ export default function App(){
    <nav aria-label="主导航">
     {navItems.map(([id,title,active,onClick])=><button key={id} className={`nav-item ${active?'nav-item-active':''}`} aria-current={active?'page':undefined} onClick={onClick}>{title}</button>)}
    </nav>
+   <div className="topbar-auth">
+    {userEmail?<div className="topbar-user">
+     <span className="topbar-avatar" aria-hidden="true">{userEmail.slice(0,1).toUpperCase()}</span>
+     <span className="topbar-email" title={userEmail}>{userEmail}</span>
+     <button className="topbar-logout" onClick={handleLogout}>退出</button>
+    </div>:userEmail===null&&<button className="topbar-login" onClick={()=>openAuth('login')}>登录</button>}
+   </div>
   </header>
   {isPower&&<div className="module-subnav" role="navigation" aria-label="功率预测子模块">
    <div className="module-subnav-inner">
@@ -268,6 +292,7 @@ export default function App(){
     <span className="module-subnav-hint">{mode==='price'?'各省日前 / 实时出清电价分时曲线与日均价':'储能套利策略回测与预测模型收益对比'}</span>
    </div>
   </div>}
-  {mode==='vpp'?<VppPage/>:mode==='price'?<PricePage/>:mode==='outlook'?<Suspense fallback={<div className="module-loading"><span/>正在加载新能源态势…</div>}><PowerOutlook/></Suspense>:mode==='station'?<StationForecast/>:<WeatherApp key={homeKey} observationMode={mode==='observation'}/>}
+  {mode==='vpp'?<VppPage email={userEmail} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={()=>setUserEmail(null)}/>:mode==='price'?<PricePage/>:mode==='outlook'?<Suspense fallback={<div className="module-loading"><span/>正在加载新能源态势…</div>}><PowerOutlook/></Suspense>:mode==='station'?<StationForecast/>:<WeatherApp key={homeKey} observationMode={mode==='observation'}/>}
+  <AuthModal open={authOpen} initialMode={authMode} onClose={()=>setAuthOpen(false)} onSuccess={setUserEmail}/>
  </>;
 }
