@@ -1,25 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { geoOrthographic, geoPath, geoGraticule10, geoRotation } from 'd3-geo';
+import { geoOrthographic, geoPath, geoGraticule10 } from 'd3-geo';
 import type { Grid } from './windMath';
 import { loadEarthTexture, type EarthTexture } from './basemap';
 import type { Viewport } from './viewTiles';
 export type ProvinceShapes={type:'FeatureCollection';features:{type:'Feature';properties:{code:string;name:string;label:[number,number]};geometry:unknown}[]};
 export type ProvinceFill={shapes:ProvinceShapes;colors:Record<string,string>};
 
-export type SatelliteOverlay = {
- id:string;
- name:string;
- category:string;
- color:string;
- position:{longitude:number;latitude:number};
- track?:{longitude:number;latitude:number}[];
-};
-
-export default function WeatherGlobe({grid,animated,onViewChange,onPoint,satellite,satellites=[],selectedSatelliteId,onSatelliteClick,highlight=null,initialView,colorize=true,provinceFill=null}:{grid:Grid|null;satellite:EarthTexture|null;animated:boolean;onViewChange:(view:Viewport)=>void;onPoint:(point:[number,number])=>void;satellites?:SatelliteOverlay[];selectedSatelliteId?:string;onSatelliteClick?:(id:string)=>void;highlight?:unknown;initialView?:{zoom:number;rotation:[number,number,number]};colorize?:boolean;provinceFill?:ProvinceFill|null}){
+export default function WeatherGlobe({grid,animated,onViewChange,onPoint,satellite,highlight=null,initialView,colorize=true,provinceFill=null}:{grid:Grid|null;satellite:EarthTexture|null;animated:boolean;onViewChange:(view:Viewport)=>void;onPoint:(point:[number,number])=>void;highlight?:unknown;initialView?:{zoom:number;rotation:[number,number,number]};colorize?:boolean;provinceFill?:ProvinceFill|null}){
  const pointCallback=useRef(onPoint);pointCallback.current=onPoint;
- const satelliteCallback=useRef(onSatelliteClick);satelliteCallback.current=onSatelliteClick;
- const satellitesRef=useRef<SatelliteOverlay[]>(satellites);satellitesRef.current=satellites;
- const selectedSatelliteRef=useRef(selectedSatelliteId);selectedSatelliteRef.current=selectedSatelliteId;
  const highlightRef=useRef(highlight);highlightRef.current=highlight;
  const colorizeRef=useRef(colorize);const fillRef=useRef(provinceFill);fillRef.current=provinceFill;const redrawBase=useRef<()=>void>(()=>{});const updateColorize=useRef<(value:boolean)=>void>(()=>{});
  const redraw=useRef<()=>void>(()=>{});
@@ -48,33 +36,6 @@ export default function WeatherGlobe({grid,animated,onViewChange,onPoint,satelli
   const drawMap=()=>{if(!displayed)return;const {rotation,radius,field}=displayed;const projected=geoOrthographic().rotate(rotation).translate([width/2,height/2]).scale(radius).clipAngle(90);mctx.clearRect(0,0,width,height);const path=geoPath(projected,mctx);mctx.beginPath();path(geoGraticule10());mctx.strokeStyle=field&&field!=='wind'?'rgba(47,77,89,.13)':'rgba(174,191,238,.18)';mctx.lineWidth=.55;mctx.stroke();if(coast){mctx.beginPath();path(coast);mctx.strokeStyle=field&&field!=='wind'?'rgba(47,77,89,.5)':'rgba(187,205,255,.8)';mctx.lineWidth=.65;mctx.stroke();}if(provinces){mctx.beginPath();path(provinces);mctx.strokeStyle=field&&field!=='wind'?'rgba(35,61,67,.65)':'rgba(221,233,245,.8)';mctx.lineWidth=.7;mctx.stroke();}
    // 省平均选中的省份：浅色描边打底再叠强调色，只描边不填充，避免面环绕方向影响球面填色。
    if(highlightRef.current){mctx.beginPath();path(highlightRef.current as any);mctx.lineJoin='round';mctx.strokeStyle='rgba(255,255,255,.85)';mctx.lineWidth=4.5;mctx.stroke();mctx.strokeStyle='#165dff';mctx.lineWidth=2.2;mctx.stroke();}
-   // 卫星轨迹绘制在边界之上。轨迹必须经过 d3-geo 的球面裁剪，不能只依赖
-   // projection(point)：后者即使设置了 clipAngle，也仍会返回背面点的坐标。
-   const selectedSatellite=satellitesRef.current.find(item=>item.id===selectedSatelliteRef.current);
-   if(selectedSatellite){
-    const points=selectedSatellite.track||[];
-    if(points.length>1){
-     const trackPath:any={type:'MultiLineString',coordinates:[] as [number,number][][]};
-     let segment:[number,number][]=[];
-     for(let index=0;index<points.length;index++){
-      const point=points[index];
-      const previous=points[index-1];
-      const crossesDateLine=!!previous&&Math.abs(point.longitude-previous.longitude)>120;
-      if(crossesDateLine){if(segment.length>1)trackPath.coordinates.push(segment);segment=[];}
-      segment.push([point.longitude,point.latitude]);
-     }
-     if(segment.length>1)trackPath.coordinates.push(segment);
-     mctx.beginPath();
-     path(trackPath);
-     mctx.strokeStyle=selectedSatellite.color;mctx.lineWidth=1.8;mctx.stroke();
-    }
-    const markerPoint=[selectedSatellite.position.longitude,selectedSatellite.position.latitude] as [number,number];
-    // 判断旋转后的经度是否落在观测者所在半球；这样拖动地球时，背面点不会穿透到前面。
-    const rotated=geoRotation(rotation)(markerPoint);
-    const visible=Math.cos(rotated[0]*Math.PI/180)*Math.cos(rotated[1]*Math.PI/180)>=-1e-6;
-    const marker=visible?projected(markerPoint):null;
-    if(marker){mctx.beginPath();mctx.arc(marker[0],marker[1],5,0,Math.PI*2);mctx.fillStyle=selectedSatellite.color;mctx.fill();mctx.strokeStyle='rgba(255,255,255,.95)';mctx.lineWidth=1.5;mctx.stroke();}
-   }
    mctx.beginPath();mctx.arc(width/2,height/2,radius,0,2*Math.PI);mctx.strokeStyle='#c9cdd4';mctx.stroke();};
   // 底图栅格与按省填色同画在底层，风粒子与边界线仍在上层可见。
   const drawBase=()=>{if(!displayed||!raster.width)return;bctx.clearRect(0,0,width,height);bctx.save();bctx.beginPath();bctx.arc(width/2,height/2,displayed.radius,0,Math.PI*2);bctx.clip();bctx.imageSmoothingEnabled=true;bctx.filter=displayed.coarse?'blur(2px)':'none';bctx.drawImage(raster,0,0,width,height);bctx.filter='none';
@@ -126,7 +87,7 @@ export default function WeatherGlobe({grid,animated,onViewChange,onPoint,satelli
   let drag:{x:number;y:number;r:[number,number,number]}|null=null;
   const down=(e:PointerEvent)=>{container.setPointerCapture(e.pointerId);drag={x:e.clientX,y:e.clientY,r:[...rotation]};};
   const move=(e:PointerEvent)=>{if(!drag)return;rotation=[drag.r[0]+(e.clientX-drag.x)*.3,Math.max(-85,Math.min(85,drag.r[1]-(e.clientY-drag.y)*.3)),0];rebuild();};
-  const up=(e:PointerEvent)=>{if(drag&&e.type==='pointerup'&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<5&&displayed){const rect=container.getBoundingClientRect(),px=e.clientX-rect.left,py=e.clientY-rect.top;if(Math.hypot(px-width/2,py-height/2)<=displayed.radius){const projected=geoOrthographic().rotate(displayed.rotation).translate([width/2,height/2]).scale(displayed.radius).clipAngle(90);let hit:string|undefined;let distance=14;for(const item of satellitesRef.current){const marker=projected([item.position.longitude,item.position.latitude]);if(!marker)continue;const d=Math.hypot(px-marker[0],py-marker[1]);if(d<distance){distance=d;hit=item.id;}}if(hit&&satelliteCallback.current){satelliteCallback.current(hit);}else{const p=projected.invert!([px,py]);if(p)pointCallback.current(p);}}}drag=null;clearTimeout(rebuildTimer);request();};const wheel=(e:WheelEvent)=>{e.preventDefault();zoom=Math.max(.65,Math.min(3,zoom*Math.exp(-e.deltaY*.001)));rebuild();};
+  const up=(e:PointerEvent)=>{if(drag&&e.type==='pointerup'&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<5&&displayed){const rect=container.getBoundingClientRect(),px=e.clientX-rect.left,py=e.clientY-rect.top;if(Math.hypot(px-width/2,py-height/2)<=displayed.radius){const projected=geoOrthographic().rotate(displayed.rotation).translate([width/2,height/2]).scale(displayed.radius).clipAngle(90);const p=projected.invert!([px,py]);if(p)pointCallback.current(p);}}drag=null;clearTimeout(rebuildTimer);request();};const wheel=(e:WheelEvent)=>{e.preventDefault();zoom=Math.max(.65,Math.min(3,zoom*Math.exp(-e.deltaY*.001)));rebuild();};
   const keydown=(e:KeyboardEvent)=>{if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','+','=','-'].includes(e.key)){e.preventDefault();if(e.key==='ArrowLeft')rotation[0]-=8;if(e.key==='ArrowRight')rotation[0]+=8;if(e.key==='ArrowUp')rotation[1]=Math.min(85,rotation[1]+8);if(e.key==='ArrowDown')rotation[1]=Math.max(-85,rotation[1]-8);if(e.key==='+'||e.key==='=')zoom=Math.min(3,zoom*1.15);if(e.key==='-')zoom=Math.max(.65,zoom/1.15);rebuild();}};
   container.addEventListener('keydown',keydown);
   container.addEventListener('pointerdown',down);container.addEventListener('pointermove',move);container.addEventListener('pointerup',up);container.addEventListener('pointercancel',up);container.addEventListener('wheel',wheel,{passive:false});
@@ -143,7 +104,6 @@ export default function WeatherGlobe({grid,animated,onViewChange,onPoint,satelli
  },[]);
  useEffect(()=>{updateGrid.current(grid);},[grid]);
  useEffect(()=>{updateSatellite.current(satellite);},[satellite]);
- useEffect(()=>{satellitesRef.current=satellites;selectedSatelliteRef.current=selectedSatelliteId;redraw.current();},[satellites,selectedSatelliteId]);
  useEffect(()=>{highlightRef.current=highlight;redraw.current();},[highlight]);
  useEffect(()=>{fillRef.current=provinceFill;redrawBase.current();},[provinceFill]);
  useEffect(()=>{colorizeRef.current=colorize;updateColorize.current(colorize);},[colorize]);

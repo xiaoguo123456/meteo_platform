@@ -20,7 +20,6 @@ from .weather_service import WeatherDataError, get_weather_grid, get_weather_par
 from .site_forecast import SiteCreate, _station, create_station, forecast as site_forecast, list_station_points, list_stations, power_outlook, satellite_radiation
 from .price.fetcher import price_loop
 from .vpp.service import vpp_loop
-from .satellite_catalog import categories as satellite_categories, constellation_members, get_satellite, list_satellites, satellite_orbit_loop, track as satellite_track
 
 
 settings = get_settings()
@@ -28,7 +27,6 @@ settings = get_settings()
 async def lifespan(app):
     task = asyncio.create_task(sync_loop())
     satellite_task = asyncio.create_task(satellite_loop())
-    orbit_task = asyncio.create_task(satellite_orbit_loop())
     basemap_task = asyncio.create_task(warm_world_imagery())
     price_task = asyncio.create_task(price_loop())
     vpp_task = asyncio.create_task(vpp_loop())
@@ -36,7 +34,6 @@ async def lifespan(app):
     STOP.set()
     task.cancel()
     satellite_task.cancel()
-    orbit_task.cancel()
     basemap_task.cancel()
     price_task.cancel()
     vpp_task.cancel()
@@ -44,8 +41,6 @@ async def lifespan(app):
         await satellite_task
     with suppress(asyncio.CancelledError):
         await task
-    with suppress(asyncio.CancelledError):
-        await orbit_task
     with suppress(asyncio.CancelledError):
         await basemap_task
     with suppress(asyncio.CancelledError):
@@ -126,47 +121,6 @@ def models() -> list[dict[str, str]]:
 @app.get("/api/variables")
 def variables() -> list[dict[str, str]]:
     return VARIABLE_CATALOG
-
-
-@app.get("/api/satellites")
-def satellites(keyword: str = "", category: str = "", limit: int = Query(default=80, ge=1, le=200)) -> dict[str, object]:
-    """卫星目录摘要。轨道位置由服务端按当前轨道参数生成，前端不接触原始编目文件。"""
-    return list_satellites(keyword=keyword, category=category, limit=limit)
-
-
-@app.get("/api/satellites/categories")
-def satellite_category_list() -> list[dict[str, str]]:
-    return satellite_categories()
-
-
-@app.get("/api/satellites/{satellite_id}/members")
-def satellite_members(satellite_id: str, limit: int = Query(default=80, ge=1, le=200)) -> dict[str, object]:
-    value = constellation_members(satellite_id, limit=limit)
-    if not value:
-        raise HTTPException(status_code=404, detail="该卫星不是可展开的星座条目")
-    return value
-
-
-@app.get("/api/satellites/{satellite_id}")
-def satellite_detail(satellite_id: str, at: Optional[str] = Query(default=None, max_length=40), orbits: int = Query(default=3, ge=1, le=5)) -> dict[str, object]:
-    try:
-        value = get_satellite(satellite_id, at=at, orbits=orbits)
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-    if not value:
-        raise HTTPException(status_code=404, detail="卫星资料不存在")
-    return value
-
-
-@app.get("/api/satellites/{satellite_id}/track")
-def satellite_orbit_track(satellite_id: str, hours: float = Query(default=6, ge=0.5, le=24), step_minutes: int = Query(default=2, ge=1, le=60), at: Optional[str] = Query(default=None, max_length=40), orbits: Optional[int] = Query(default=None, ge=1, le=5)) -> dict[str, object]:
-    try:
-        value = satellite_track(satellite_id, hours=hours, step_minutes=step_minutes, at=at, orbits=orbits)
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-    if not value:
-        raise HTTPException(status_code=404, detail="卫星轨迹不存在")
-    return value
 
 
 @app.get("/api/site-stations")
