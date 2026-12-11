@@ -280,6 +280,9 @@ function DayChart({day}:{day:DayDetail}){
 const CAPEX_GRID=[400,600,800,1000,1200],CAP_GRID=[0,100,200,300,400];
 const yuan=(v:number)=>v.toLocaleString('zh-CN',{maximumFractionDigits:0});
 
+const vppOverviewCache=new Map<string,Overview>();
+const vppItemsCache=new Map<string,Item[]>();
+
 function Economics({plant,summary,strategy,onOpenEdit}:{plant:Plant;summary:Summary;strategy:Strategy;onOpenEdit:()=>void}){
   const e=summary.econ,p=plant.params;
   if(!e||!summary.days)return null;
@@ -291,57 +294,86 @@ function Economics({plant,summary,strategy,onOpenEdit}:{plant:Plant;summary:Summ
   const bd=e.annual_breakdown,pp=e.policy_preview;
   const signed=(v:number)=>v>0?`+${money(v)}`:money(v);
   const policyUnset=!p.capacity_price&&!p.aux_price&&!p.transmission_fee&&!p.charge_fee;
+  const items=[
+    {name:'现货电能量套利',sub:summary.vs_naive_gain!=null?`较基线同期 ${signedMoney(summary.vs_naive_gain)} 元`:'当前策略实测外推',val:signed(bd.spot),cls:bd.spot<0?'negative':'best',ref:''},
+    {name:'调频 / 爬坡辅助服务',sub:'平盘日及闲置功率切 AGC / 爬坡',val:bd.aux>0?signed(bd.aux):'未启用',cls:bd.aux>0?'best':'muted',ref:`参考 ~${money(pp.aux_year_ref)}/年`},
+    {name:'114 号文容量电价',sub:`按 ${e.duration_hours}h 储能时长折算`,val:bd.capacity>0?signed(bd.capacity):'未启用',cls:bd.capacity>0?'best':'muted',ref:`参考 ${money(pp.capacity_year_low)}–${money(pp.capacity_year_high)}/年`},
+    ...(bd.subsidy>0||bd.ancillary_fixed>0?[{name:'补贴与其他固定收入',sub:'放电补贴 + 固定调频收入',val:signed(bd.subsidy+bd.ancillary_fixed),cls:'best',ref:''}]:[]),
+    {name:'线损与输配差额',sub:'充电缴线损与运行费，输配充缴放退',val:bd.fee+bd.trans>0?`-${money(bd.fee+bd.trans)}`:'未计入',cls:bd.fee+bd.trans>0?'negative':'muted',ref:''},
+    {name:`年运维费（${(p.om_rate*100).toFixed(1)}%）`,sub:`按总投资 ${money(summary.capex)} 元折算`,val:`-${money(bd.om)}`,cls:'negative',ref:''},
+  ];
   return <section className="price-card">
     <div className="price-section-head">
-      <h2>盈亏测算与江苏政策收益拆解 · {STRATEGY_NAMES[strategy]}</h2>
-      <span>基于已结算 {summary.days} 天外推全年，单位元/年{policyUnset&&<> · <button className="vpp-link" onClick={onOpenEdit}>一键开启江苏 2026 政策口径</button></>}</span>
+      <h2>盈亏测算与政策拆解 · {STRATEGY_NAMES[strategy]}</h2>
+      <span>基于 {summary.days} 天外推全年{policyUnset&&<> · <button className="vpp-link" onClick={onOpenEdit}>一键套用江苏 2026 政策</button></>}</span>
     </div>
     <dl className="price-stats vpp-stats">
       <div><dt title="现货收益 + 补贴及爬坡/调频闲置补偿 − 线损系统运行费 − 损耗输配差额">日均市场收益</dt><dd>{yuan(e.daily_market)}<small>元/天</small></dd></div>
-      <div><dt>年固定收入</dt><dd>{money(e.capacity_year+e.ancillary_day*365)}<small>容量电价等</small></dd></div>
-      <div><dt>年运维费</dt><dd>{money(e.om_year)}</dd></div>
-      <div><dt title="不扣电池损耗（损耗相当于投资的折旧，不重复计入）">年净现金流</dt><dd className={(nowAnnual??0)<0?'negative':''}>{money(nowAnnual)}</dd></div>
+      <div><dt>年固定收入</dt><dd>{money(e.capacity_year+e.ancillary_day*365)}<small>元/年</small></dd></div>
+      <div><dt>年运维费</dt><dd>{money(e.om_year)}<small>元/年</small></dd></div>
+      <div><dt title="不扣电池损耗（损耗相当于投资的折旧，不重复计入）">年净现金流</dt><dd className={(nowAnnual??0)<0?'negative':''}>{money(nowAnnual)}<small>元/年</small></dd></div>
       <div><dt>静态回本年限</dt><dd>{payback(p.capex_per_kwh,p.capacity_price)>50?'无法回本':`${payback(p.capex_per_kwh,p.capacity_price).toFixed(1)} 年`}</dd></div>
     </dl>
 
-    <div className="vpp-split-grid">
-      <div className="price-table-wrap vpp-subtable"><table className="price-table">
-        <caption>年化收益与政策构成拆解（元/年）</caption>
-        <thead><tr><th>收支项目</th><th>当前配置外推</th><th>江苏 2026 政策参考说明</th></tr></thead>
-        <tbody>
-          <tr><td>现货电能量套利</td><td className={bd.spot<0?'negative':'best'}>{signed(bd.spot)}</td><td className="vpp-desc">当前策略实测外推{summary.vs_naive_gain!=null?`（比基线模型同期 ${signedMoney(summary.vs_naive_gain)} 元）`:''}</td></tr>
-          <tr><td>闲置切调频/爬坡辅助服务</td><td className={bd.aux>0?'best':''}>{bd.aux>0?signed(bd.aux):'0（未启用）'}</td><td className="vpp-desc">平盘日/闲置功率切 AGC 与 2026 爬坡市场，保守参考约 <b>{money(pp.aux_year_ref)}</b>/年（秋冬可达现货 3–5 倍）</td></tr>
-          <tr><td>114 号文容量电价底薪</td><td className={bd.capacity>0?'best':''}>{bd.capacity>0?signed(bd.capacity):'0（未启用）'}</td><td className="vpp-desc">当前 {e.duration_hours}h 折算约 <b>{money(pp.capacity_year_low)}–{money(pp.capacity_year_high)}</b>/年（4h 约 {money(pp.capacity_4h_low)}–{money(pp.capacity_4h_high)}/年）</td></tr>
-          {(bd.subsidy>0||bd.ancillary_fixed>0)&&<tr><td>补贴与其他固定收入</td><td className="best">{signed(bd.subsidy+bd.ancillary_fixed)}</td><td className="vpp-desc">放电补贴 + 固定调频年收入</td></tr>}
-          <tr><td>线损、系统运行费与输配差额</td><td className={bd.fee+bd.trans>0?'negative':''}>{bd.fee+bd.trans>0?`-${money(bd.fee+bd.trans)}`:'0（未计入）'}</td><td className="vpp-desc">114 号文：充电缴线损+系统运行费，输配电价充缴放退（仅损耗差额不退）</td></tr>
-          <tr><td>年运维费（{(p.om_rate*100).toFixed(1)}%）</td><td className="negative">-{money(bd.om)}</td><td className="vpp-desc">按投资额 {money(summary.capex)} 元折算</td></tr>
-        </tbody>
-      </table></div>
-
-      <div className="price-table-wrap vpp-subtable"><table className="price-table">
-        <caption>江苏分区电价情景对照（苏北 vs 全省 vs 苏南）</caption>
-        <thead><tr><th>选址区域情景</th><th>峰谷差系数</th><th>年现货收益</th><th>年净现金流</th><th>回本年限</th></tr></thead>
-        <tbody>{e.zones.map(z=><tr key={z.id} className={z.id==='province'?'selected':''}>
-          <td title={z.note}>{z.name}</td>
-          <td>{z.factor.toFixed(2)}×</td>
-          <td>{money(z.spot_year)}</td>
-          <td className={z.annual_cash<0?'negative':'best'}>{money(z.annual_cash)}</td>
-          <td>{cell(z.payback_years)}</td>
-        </tr>)}</tbody>
-      </table><p className="price-note">注：第三方电价数据源目前只提供全省均价（1.00×）；苏北新能源富集区午间更易出现超低价/零电价，苏南负荷中心晚峰稳、午谷略浅，表中按典型分区峰谷差系数做情景推演。</p></div>
+    <div className="vpp-insight-cards">
+      <div>
+        <span>现金流转正容量电价</span>
+        <strong>{yuan(e.breakeven_capacity)} <small>元/kW·年</small></strong>
+        <em>{e.breakeven_capacity===0?'当前收益已覆盖运维':'低于此值年现金流为负'}</em>
+      </div>
+      <div>
+        <span>{e.target_years} 年回本所需容量电价</span>
+        <strong>{yuan(e.capacity_for_target)} <small>元/kW·年</small></strong>
+        <em>或投资单价 ≤ {yuan(e.capex_for_target)} 元/kWh</em>
+      </div>
+      <div>
+        <span>江苏 114 号文参考区间（{e.duration_hours}h）</span>
+        <strong>{e.policy_capacity_low}–{e.policy_capacity_high} <small>元/kW·年</small></strong>
+        <em>煤电基准 {e.coal_benchmark} 元/kW·年（高峰 4–6h）</em>
+      </div>
     </div>
 
-    <ul className="vpp-breakeven">
-      <li>年净现金流转正，容量电价至少 <b>{yuan(e.breakeven_capacity)}</b> 元/kW·年{e.breakeven_capacity===0&&'（当前市场与辅助服务收入已覆盖运维）'}。</li>
-      <li>{e.target_years} 年回本，容量电价至少 <b>{yuan(e.capacity_for_target)}</b> 元/kW·年；或在当前容量电价 {p.capacity_price} 下，投资单价不超过 <b>{yuan(e.capex_for_target)}</b> 元/kWh。</li>
-      <li>按发改价格〔2026〕114 号文与 2026 年江苏煤电标准（<b>{e.coal_benchmark}</b> 元/kW·年），当前 <b>{e.duration_hours}h</b> 储能折算参考容量电价约 <b>{e.policy_capacity_low}–{e.policy_capacity_high}</b> 元/kW·年（对应最长净负荷高峰 4–6h）。</li>
-    </ul>
+    <div className="vpp-split-grid">
+      <div className="vpp-econ-panel">
+        <div className="vpp-panel-title"><strong>年化收支构成</strong><span>元/年</span></div>
+        <div className="vpp-econ-list">
+          {items.map(it=><div key={it.name} className="vpp-econ-row">
+            <div className="vpp-econ-label">
+              <strong>{it.name}</strong>
+              <span>{it.sub}</span>
+            </div>
+            <div className="vpp-econ-val">
+              <b className={it.cls}>{it.val}</b>
+              {it.ref&&<small>{it.ref}</small>}
+            </div>
+          </div>)}
+        </div>
+      </div>
+
+      <div className="vpp-econ-panel">
+        <div className="vpp-panel-title"><strong>江苏分区情景对照</strong><span>按峰谷差系数推演</span></div>
+        <div className="vpp-zone-list">
+          {e.zones.map(z=><div key={z.id} className={`vpp-zone-card${z.id==='province'?' active':''}`} title={z.note}>
+            <div className="vpp-zone-head">
+              <strong>{z.name}</strong>
+              <span className="vpp-zone-factor">{z.factor.toFixed(2)}×</span>
+            </div>
+            <div className="vpp-zone-metrics">
+              <div><span>年现货</span><b>{money(z.spot_year)}</b></div>
+              <div><span>年净现金流</span><b className={z.annual_cash<0?'negative':'best'}>{money(z.annual_cash)}</b></div>
+              <div><span>静态回本</span><b>{cell(z.payback_years)}</b></div>
+            </div>
+          </div>)}
+        </div>
+      </div>
+    </div>
+
     <div className="price-table-wrap vpp-grid"><table className="price-table">
-      <caption>回本年限：投资单价（元/kWh）× 容量电价（元/kW·年）</caption>
+      <caption>回本年限敏感性：投资单价（元/kWh）× 容量电价（元/kW·年）</caption>
       <thead><tr><th>投资单价＼容量电价</th>{CAP_GRID.map(c=><th key={c}>{c}</th>)}</tr></thead>
       <tbody>{CAPEX_GRID.map(x=><tr key={x}><th>{x}</th>{CAP_GRID.map(c=>{const v=payback(x,c);return <td key={c} className={tier(v)}>{cell(v)}</td>;})}</tr>)}</tbody>
     </table></div>
-    <p className="price-note">绿色表示 {e.target_years} 年内回本，浅色表示 {2*e.target_years} 年内。表里已含你填的放电补贴、线损系统运行费、输配电价差额与爬坡/调频补偿，容量电价按列变化。样本集中在价差偏小的秋冬季，按 365 天外推可能偏低，迎峰度夏与春光季价差通常会更宽。</p>
+    <p className="price-note">蓝色为 {e.target_years} 年内回本，浅灰为 {2*e.target_years} 年内回本。当前基于样本天数外推全年，迎峰度夏与春光季价差通常会更宽。</p>
   </section>;
 }
 
@@ -556,22 +588,24 @@ function ForecastPanel({data,tick,onChanged}:{data:Overview;tick:number;onChange
 }
 
 function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
-  const [data,setData]=useState<Overview|null>(null),[error,setError]=useState(''),[tick,setTick]=useState(0);
-  const [selected,setSelected]=useState<number|null>(null),[strategy,setStrategy]=useState<Strategy>('rolling'),[items,setItems]=useState<Item[]>([]),[date,setDate]=useState(''),[day,setDay]=useState<DayDetail|null>(null);
   const [startDate,setStartDate]=useState(''),[endDate,setEndDate]=useState('');
+  const rangeQs=(startDate||endDate)?`start=${startDate}&end=${endDate}`:'';
+  const overviewKey=`${email}|${rangeQs}`;
+  const [data,setData]=useState<Overview|null>(()=>vppOverviewCache.get(overviewKey)??null),[error,setError]=useState(''),[tick,setTick]=useState(0);
+  const [selected,setSelected]=useState<number|null>(null),[strategy,setStrategy]=useState<Strategy>('rolling'),[items,setItems]=useState<Item[]>([]),[date,setDate]=useState(''),[day,setDay]=useState<DayDetail|null>(null);
   const [editing,setEditing]=useState<'new'|'edit'|null>(null),[switchingSpot,setSwitchingSpot]=useState(false);
   const plant=data?.plants.find(p=>p.id===selected)??data?.plants[0]??null;
   const cur=plant?.strategies[strategy];
-  const rangeQs=(startDate||endDate)?`start=${startDate}&end=${endDate}`:'';
   const computing=!!data?.plants.some(p=>STRATEGIES.some(st=>!p.strategies[st].summary.days)&&!startDate&&!endDate);
   useEffect(()=>{const timer=setTimeout(()=>setTick(t=>t+1),computing?3000:5*60000);return()=>clearTimeout(timer);},[tick,computing]);
-  useEffect(()=>{const abort=new AbortController();
-    fetchJson<Overview>('/api/vpp/overview'+(rangeQs?`?${rangeQs}`:''),{signal:abort.signal,timeout:30000}).then(v=>{setData(v);setError('');}).catch(e=>{if(abort.signal.aborted)return;if(e instanceof RequestError&&e.status===401)onLogout();else setError(e.message);});
-    return()=>abort.abort();},[tick,rangeQs]);
-  useEffect(()=>{setItems([]);setDate('');setDay(null);},[plant?.id,strategy,rangeQs]);
+  useEffect(()=>{const cached=vppOverviewCache.get(overviewKey);if(cached)setData(cached);const abort=new AbortController();
+    fetchJson<Overview>('/api/vpp/overview'+(rangeQs?`?${rangeQs}`:''),{signal:abort.signal,timeout:30000}).then(v=>{vppOverviewCache.set(overviewKey,v);setData(v);setError('');}).catch(e=>{if(abort.signal.aborted)return;if(e instanceof RequestError&&e.status===401)onLogout();else setError(e.message);});
+    return()=>abort.abort();},[tick,rangeQs,overviewKey]);
+  const itemsKey=plant?`${plant.id}|${strategy}|${rangeQs}`:'';
+  useEffect(()=>{const cached=itemsKey?vppItemsCache.get(itemsKey):undefined;setItems(cached??[]);setDate('');setDay(null);},[plant?.id,strategy,rangeQs,itemsKey]);
   useEffect(()=>{if(!plant)return;const abort=new AbortController();
-    fetchJson<{items:Item[]}>(`/api/vpp/plants/${plant.id}?strategy=${strategy}${rangeQs?`&${rangeQs}`:''}`,{signal:abort.signal,timeout:30000}).then(v=>setItems(v.items)).catch(()=>{});
-    return()=>abort.abort();},[plant?.id,strategy,tick,rangeQs]);
+    fetchJson<{items:Item[]}>(`/api/vpp/plants/${plant.id}?strategy=${strategy}${rangeQs?`&${rangeQs}`:''}`,{signal:abort.signal,timeout:30000}).then(v=>{vppItemsCache.set(itemsKey,v.items);setItems(v.items);}).catch(()=>{});
+    return()=>abort.abort();},[plant?.id,strategy,tick,rangeQs,itemsKey]);
   const shown=items.some(i=>i.date===date)?date:items[items.length-1]?.date??'';
   useEffect(()=>{if(!plant||!shown){setDay(null);return;}const abort=new AbortController();
     fetchJson<DayDetail>(`/api/vpp/plants/${plant.id}/day?date=${shown}&strategy=${strategy}`,{signal:abort.signal}).then(setDay).catch(()=>{});

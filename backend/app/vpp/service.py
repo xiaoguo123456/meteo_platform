@@ -380,13 +380,29 @@ def settle(row, days, today, naive_forecasts=None):
     return item
 
 
+_naive_cache = {'stamp': None, 'value': None}
+_accuracy_cache: dict[tuple, dict] = {}
+_rolling_accuracy_cache: dict[tuple, dict] = {}
+
+
+def _naive_map():
+    stamp = store.db_stamp()
+    if _naive_cache['stamp'] == stamp and _naive_cache['value'] is not None:
+        return _naive_cache['value']
+    with store.db() as c:
+        naive_rows = c.execute("SELECT target_date,day_ahead FROM forecasts WHERE model='naive'").fetchall()
+    val = {r['target_date']: tuple(json.loads(r['day_ahead'])) for r in naive_rows}
+    _naive_cache['stamp'] = stamp
+    _naive_cache['value'] = val
+    return val
+
+
 def ledger(plant_id, days=None, today=None, strategy='fixed'):
     days = prices.load() if days is None else days
     today = today or beijing_now().date().isoformat()
     with store.db() as c:
         rows = c.execute('SELECT * FROM plans WHERE plant_id=? AND strategy=? ORDER BY target_date', (plant_id, strategy)).fetchall()
-        naive_rows = c.execute("SELECT target_date,day_ahead FROM forecasts WHERE model='naive'").fetchall()
-    naive_map = {r['target_date']: tuple(json.loads(r['day_ahead'])) for r in naive_rows}
+    naive_map = _naive_map()
     return [settle(r, days, today, naive_forecasts=naive_map) for r in rows]
 
 
@@ -510,8 +526,15 @@ def summarize(items, params):
 
 def accuracy(days=None, today=None):
     """各模型平均绝对误差。只比较所有模型都有预测、且真实价格完整的日期，保证可比。"""
-    days = prices.load() if days is None else days
+    use_cache = days is None
     today = today or beijing_now().date().isoformat()
+    cache_key = None
+    if use_cache:
+        days = prices.load()
+        from ..price import store as price_store
+        cache_key = (store.db_stamp(), price_store.db_stamp(), today)
+        if cache_key in _accuracy_cache:
+            return _accuracy_cache[cache_key]
     with store.db() as c:
         rows = c.execute('SELECT target_date,model,day_ahead,real_time FROM forecasts').fetchall()
     table = {}
@@ -526,6 +549,10 @@ def accuracy(days=None, today=None):
             errors = [abs(p - a) for d in shared for p, a in zip(json.loads(table[d][model][kind]), days[d][kind])]
             scores[model] = sum(errors)/len(errors) if errors else None
         result[kind] = {'days': len(shared), 'mae': scores}
+    if cache_key is not None:
+        if len(_accuracy_cache) > 8:
+            _accuracy_cache.clear()
+        _accuracy_cache[cache_key] = result
     return result
 
 
@@ -565,8 +592,15 @@ def rolling_day(date=''):
 
 def rolling_accuracy(days=None, today=None):
     """各模型滚动预测在不同步长上的平均绝对误差，并与同一批时段上“提前一天预测”对比。只含已结束的日子。"""
-    days = prices.load() if days is None else days
+    use_cache = days is None
     today = today or beijing_now().date().isoformat()
+    cache_key = None
+    if use_cache:
+        days = prices.load()
+        from ..price import store as price_store
+        cache_key = (store.db_stamp(), price_store.db_stamp(), today)
+        if cache_key in _rolling_accuracy_cache:
+            return _rolling_accuracy_cache[cache_key]
     with store.db() as c:
         rows = c.execute('SELECT target_date,model,cutoff,price FROM rolling WHERE target_date<?', (today,)).fetchall()
         day_before = {(r[0], r[1]): json.loads(r[2]) for r in c.execute('SELECT target_date,model,real_time FROM forecasts')}
@@ -586,7 +620,12 @@ def rolling_accuracy(days=None, today=None):
             item[2] += abs(early[j] - actual[j])
     result = {m: {name: ({'mae': sums[(m, name)][1]/sums[(m, name)][0], 'day_before_mae': sums[(m, name)][2]/sums[(m, name)][0]}
                          if (m, name) in sums else None) for _, _, name in rolling.BUCKETS} for m in forecast.MODELS}
-    return {'days': len(dates), 'buckets': [name for _, _, name in rolling.BUCKETS], 'models': result}
+    output = {'days': len(dates), 'buckets': [name for _, _, name in rolling.BUCKETS], 'models': result}
+    if cache_key is not None:
+        if len(_rolling_accuracy_cache) > 8:
+            _rolling_accuracy_cache.clear()
+        _rolling_accuracy_cache[cache_key] = output
+    return output
 
 
 def coverage(days=None, today=None):

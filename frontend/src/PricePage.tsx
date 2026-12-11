@@ -81,50 +81,146 @@ function Stats({province}:{province:Province}){
 const beijingToday=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai'}).format(new Date());
 const dateTags=(d:DateItem,today:string)=>[d.date===today?'今天':d.date>today?'次日':'',!d.has_curve&&d.has_average?'仅均价':''].filter(Boolean);
 const Chevron=({dir}:{dir:'left'|'right'|'down'})=><svg viewBox="0 0 16 16" aria-hidden="true"><path d={dir==='down'?'M4 6l4 4 4-4':dir==='left'?'M10 4L6 8l4 4':'M6 4l4 4-4 4'}/></svg>;
+const CalendarIcon=()=><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="3.2" width="11.6" height="10.6" rx="1.8"/><path d="M5.2 1.8v2.6M10.8 1.8v2.6M2.2 6.5h11.6"/></svg>;
+
+const WEEKDAYS=['一','二','三','四','五','六','日'];
+const ymOf=(iso:string)=>{const [y,m]=iso.split('-').map(Number);return {y:y||2026,m:m||1};};
+const pad2=(n:number)=>String(n).padStart(2,'0');
 
 function DatePicker({options,value,onChange}:{options:DateItem[];value:string;onChange:(date:string)=>void}){
-  const [open,setOpen]=useState(false),[active,setActive]=useState(0);
+  const [open,setOpen]=useState(false);
+  const [view,setView]=useState(()=>ymOf(value||beijingToday()));
   const root=useRef<HTMLDivElement>(null),trigger=useRef<HTMLButtonElement>(null);
   const today=beijingToday(),index=options.findIndex(o=>o.date===value),current=options[index];
-  useEffect(()=>{if(!open)return;setActive(Math.max(0,index));
+  const optionMap=useMemo(()=>new Map(options.map(o=>[o.date,o])),[options]);
+
+  useEffect(()=>{if(value)setView(ymOf(value));},[value]);
+  useEffect(()=>{if(!open)return;
     const close=(event:globalThis.PointerEvent)=>{if(!root.current?.contains(event.target as Node))setOpen(false);};
     addEventListener('pointerdown',close);return()=>removeEventListener('pointerdown',close);},[open]);
-  useEffect(()=>{if(open)root.current?.querySelector('.price-date-option.active')?.scrollIntoView({block:'nearest'});},[open,active]);
-  const pick=(i:number)=>{onChange(options[i].date);setOpen(false);trigger.current?.focus();};
+
+  const shiftMonth=(delta:number)=>setView(({y,m})=>{
+    const d=new Date(y,m-1+delta,1);
+    return {y:d.getFullYear(),m:d.getMonth()+1};
+  });
+
+  const cells=useMemo(()=>{
+    const first=new Date(view.y,view.m-1,1);
+    const startOffset=(first.getDay()+6)%7; // 周一为一周第一天
+    const daysInMonth=new Date(view.y,view.m,0).getDate();
+    const list:{iso:string;day:number;inMonth:boolean}[]=[];
+    for(let i=startOffset-1;i>=0;i--){
+      const d=new Date(view.y,view.m-1,-i);
+      list.push({iso:`${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`,day:d.getDate(),inMonth:false});
+    }
+    for(let day=1;day<=daysInMonth;day++){
+      list.push({iso:`${view.y}-${pad2(view.m)}-${pad2(day)}`,day,inMonth:true});
+    }
+    while(list.length%7!==0){
+      const nextIdx=list.length-startOffset-daysInMonth+1;
+      const d=new Date(view.y,view.m,nextIdx);
+      list.push({iso:`${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`,day:d.getDate(),inMonth:false});
+    }
+    return list;
+  },[view.y,view.m]);
+
+  const pickDate=(iso:string)=>{onChange(iso);setOpen(false);trigger.current?.focus();};
   const keys=(event:KeyboardEvent)=>{
-    if(!open){if(['ArrowDown','ArrowUp'].includes(event.key)){event.preventDefault();setOpen(true);}return;}
-    if(event.key==='Escape'){setOpen(false);trigger.current?.focus();}
-    else if(event.key==='ArrowDown'){event.preventDefault();setActive(i=>Math.min(options.length-1,i+1));}
-    else if(event.key==='ArrowUp'){event.preventDefault();setActive(i=>Math.max(0,i-1));}
-    else if(event.key==='Enter'||event.key===' '){event.preventDefault();pick(active);}
+    if(event.key==='Escape'&&open){setOpen(false);trigger.current?.focus();}
   };
-  // 列表按日期倒序：往前一天是下一项，往后一天是上一项。
+
   return <div className="price-date" ref={root} onKeyDown={keys}>
     <button className="price-date-step" disabled={index<0||index>=options.length-1} onClick={()=>onChange(options[index+1].date)} aria-label="前一天"><Chevron dir="left"/></button>
-    <button ref={trigger} className="price-date-current" aria-haspopup="listbox" aria-expanded={open} aria-label="选择日期" onClick={()=>setOpen(o=>!o)}>
+    <button ref={trigger} className="price-date-current" aria-haspopup="dialog" aria-expanded={open} aria-label="选择日期" onClick={()=>setOpen(o=>!o)}>
+      <CalendarIcon/>
       <strong>{dayName(value)}</strong>
       {current&&dateTags(current,today).map(t=><span key={t} className="price-date-tag">{t}</span>)}
       <Chevron dir="down"/>
     </button>
     <button className="price-date-step" disabled={index<=0} onClick={()=>onChange(options[index-1].date)} aria-label="后一天"><Chevron dir="right"/></button>
-    {open&&<ul className="price-date-menu" role="listbox" aria-label="已保存的日期">
-      {options.map((o,i)=><li key={o.date} role="option" aria-selected={o.date===value} className={`price-date-option${i===active?' active':''}${o.date===value?' selected':''}`} onPointerEnter={()=>setActive(i)} onClick={()=>pick(i)}>
-        <span>{dayName(o.date)}</span>{dateTags(o,today).map(t=><span key={t} className="price-date-tag">{t}</span>)}
-      </li>)}
-    </ul>}
+    {open&&<div className="price-calendar" role="dialog" aria-label="选择交易日期">
+      <div className="price-cal-head">
+        <button type="button" onClick={()=>shiftMonth(-1)} aria-label="上个月"><Chevron dir="left"/></button>
+        <strong>{view.y}年 {view.m}月</strong>
+        <button type="button" onClick={()=>shiftMonth(1)} aria-label="下个月"><Chevron dir="right"/></button>
+      </div>
+      <div className="price-cal-weekdays">{WEEKDAYS.map(w=><span key={w}>{w}</span>)}</div>
+      <div className="price-cal-grid">
+        {cells.map(c=>{
+          const item=optionMap.get(c.iso);
+          const selected=c.iso===value;
+          const isToday=c.iso===today;
+          return <button
+            key={c.iso}
+            type="button"
+            disabled={!item}
+            className={`price-cal-cell${c.inMonth?'':' out'}${selected?' selected':''}${isToday?' today':''}${item?.has_curve?' has-curve':item?.has_average?' has-avg':''}`}
+            onClick={()=>item&&pickDate(c.iso)}
+            title={item?(item.has_curve?`${c.iso}（含分时曲线）`:`${c.iso}（仅日均价）`):`${c.iso}（暂无数据）`}
+          >
+            <span>{c.day}</span>
+            {item&&<i aria-hidden="true"/>}
+          </button>;
+        })}
+      </div>
+      <div className="price-cal-foot">
+        <span className="price-cal-legend"><i className="curve"/>分时曲线</span>
+        <span className="price-cal-legend"><i className="avg"/>仅均价</span>
+        {options[0]&&options[0].date!==value&&<button type="button" className="price-cal-latest" onClick={()=>pickDate(options[0].date)}>最新一天</button>}
+      </div>
+    </div>}
   </div>;
 }
 
+function ProvinceSelect({provinces,value,onChange}:{provinces:Province[];value:string;onChange:(code:string)=>void}){
+  const [open,setOpen]=useState(false),[query,setQuery]=useState('');
+  const root=useRef<HTMLDivElement>(null),inputRef=useRef<HTMLInputElement>(null);
+  const current=provinces.find(p=>p.area_code===value)??provinces[0];
+  const filtered=useMemo(()=>query.trim()?provinces.filter(p=>p.name.includes(query.trim())):provinces,[provinces,query]);
+  useEffect(()=>{if(!open)return;setQuery('');
+    const timer=setTimeout(()=>inputRef.current?.focus(),20);
+    const close=(event:globalThis.PointerEvent)=>{if(!root.current?.contains(event.target as Node))setOpen(false);};
+    addEventListener('pointerdown',close);return()=>{clearTimeout(timer);removeEventListener('pointerdown',close);};},[open]);
+  const currentAvg=current?price(mean(current.slots,'day_ahead')??mean(current.slots,'real_time')):'—';
+  return <div className="price-select" ref={root} onKeyDown={e=>{if(e.key==='Escape')setOpen(false);}}>
+    <button type="button" className="price-select-trigger" aria-haspopup="listbox" aria-expanded={open} onClick={()=>setOpen(o=>!o)}>
+      <span className="price-select-label">省份</span>
+      <strong>{current?.name??'选择省份'}</strong>
+      <small>{currentAvg} 元/MWh</small>
+      <Chevron dir="down"/>
+    </button>
+    {open&&<div className="price-select-menu" role="listbox" aria-label="选择省份">
+      <div className="price-select-search"><input ref={inputRef} type="search" placeholder="搜索省份…" value={query} onChange={e=>setQuery(e.target.value)}/></div>
+      <div className="price-select-list">
+        {filtered.length?filtered.map(p=>{
+          const avg=price(mean(p.slots,'day_ahead')??mean(p.slots,'real_time'));
+          const active=p.area_code===value;
+          return <button key={p.area_code} type="button" role="option" aria-selected={active} className={`price-select-item${active?' selected':''}`} onClick={()=>{onChange(p.area_code);setOpen(false);}}>
+            <strong>{p.name}</strong>
+            <span>{avg}</span>
+          </button>;
+        }):<div className="price-select-empty">无匹配省份</div>}
+      </div>
+    </div>}
+  </div>;
+}
+
+let priceStatusCache:Status|null=null;
+let priceDatesCache:DateItem[]=[];
+const priceDayCache=new Map<string,Day>();
+
 export default function PricePage(){
-  const [status,setStatus]=useState<Status|null>(null),[dates,setDates]=useState<DateItem[]>([]),[date,setDate]=useState(''),[day,setDay]=useState<Day|null>(null);
-  const [area,setArea]=useState(''),[error,setError]=useState(''),[loading,setLoading]=useState(true),[tick,setTick]=useState(0);
+  const [status,setStatus]=useState<Status|null>(()=>priceStatusCache),[dates,setDates]=useState<DateItem[]>(()=>priceDatesCache),[date,setDate]=useState('');
+  const [day,setDay]=useState<Day|null>(()=>priceDayCache.get('')??null);
+  const [area,setArea]=useState(()=>{const cached=priceDayCache.get('');if(!cached)return '';return cached.provinces.some(p=>p.area_code===DEFAULT_AREA)?DEFAULT_AREA:cached.provinces[0]?.area_code??'';});
+  const [error,setError]=useState(''),[loading,setLoading]=useState(()=>!priceDayCache.has('')),[tick,setTick]=useState(0);
   useEffect(()=>{const timer=setInterval(()=>setTick(t=>t+1),5*60000);return()=>clearInterval(timer);},[]);
   useEffect(()=>{const abort=new AbortController();
-    fetchJson<Status>('/api/price/status',{signal:abort.signal}).then(setStatus).catch(()=>{});
-    fetchJson<{items:DateItem[]}>('/api/price/dates',{signal:abort.signal}).then(v=>setDates(v.items)).catch(()=>{});
+    fetchJson<Status>('/api/price/status',{signal:abort.signal}).then(v=>{priceStatusCache=v;setStatus(v);}).catch(()=>{});
+    fetchJson<{items:DateItem[]}>('/api/price/dates',{signal:abort.signal}).then(v=>{priceDatesCache=v.items;setDates(v.items);}).catch(()=>{});
     return()=>abort.abort();},[tick]);
-  useEffect(()=>{const abort=new AbortController();setLoading(true);setError('');
-    fetchJson<Day>('/api/price/day'+(date?`?date=${date}`:''),{signal:abort.signal}).then(v=>{setDay(v);setArea(a=>[a,DEFAULT_AREA].find(c=>v.provinces.some(p=>p.area_code===c))??v.provinces[0]?.area_code??'');})
+  useEffect(()=>{const abort=new AbortController();const cached=priceDayCache.get(date);if(cached){setDay(cached);setLoading(false);}else setLoading(true);setError('');
+    fetchJson<Day>('/api/price/day'+(date?`?date=${date}`:''),{signal:abort.signal}).then(v=>{priceDayCache.set(date,v);priceDayCache.set(v.date,v);setDay(v);setArea(a=>[a,DEFAULT_AREA].find(c=>v.provinces.some(p=>p.area_code===c))??v.provinces[0]?.area_code??'');})
       .catch(e=>{if(!abort.signal.aborted)setError(e.message);}).finally(()=>{if(!abort.signal.aborted)setLoading(false);});
     return()=>abort.abort();},[date,tick]);
   const province=day?.provinces.find(p=>p.area_code===area);
@@ -137,7 +233,6 @@ export default function PricePage(){
       <div>
         <div className="price-eyebrow">电力现货</div>
         <h1>现货出清电价</h1>
-        <p>日前与实时出清价，单位元/MWh。全天定时拉取，按日保存。</p>
       </div>
       <div className="price-heading-side">
         {status&&<div className={`price-token price-token-${status.state}`} title={status.message||undefined}>
@@ -153,12 +248,17 @@ export default function PricePage(){
 
     {error?<div className="price-empty">{error}</div>:!day&&loading?<div className="price-empty">读取中…</div>:day&&<>
       {day.provinces.length?<section className="price-card">
-        <div className="price-tabs" role="tablist">{day.provinces.map(p=><button key={p.area_code} role="tab" aria-selected={p.area_code===area} className={p.area_code===area?'active':''} onClick={()=>setArea(p.area_code)}>
-          <strong>{p.name}</strong><span>{price(mean(p.slots,'day_ahead')??mean(p.slots,'real_time'))}</span></button>)}</div>
+        <div className="price-card-toolbar">
+          <div className="price-card-title">
+            <h2>{province?.name??'分时出清曲线'}</h2>
+            <span>元/MWh</span>
+          </div>
+          <ProvinceSelect provinces={day.provinces} value={area} onChange={setArea}/>
+        </div>
         {province&&<>
           <Stats province={province}/>
           <div className="price-legend"><span><i style={{background:COLORS.day_ahead}}/>日前</span><span><i style={{background:COLORS.real_time}}/>实时</span>
-            <em>{province.points} 点，{province.resolution.join('/')} 分钟一个点 · 原始时刻为时段{province.basis==='start'?'开始，已换算为结束':'结束'} · 拉取于 {clock(province.fetched_at)}</em></div>
+            <em>{province.points} 点 · {province.resolution.join('/')} 分钟间隔 · 拉取于 {clock(province.fetched_at)}</em></div>
           <PriceChart province={province}/>
           {day.is_today&&<p className="price-note">当天实时价可能含预出清值，以晚间最后一次拉取为准。</p>}
         </>}
@@ -167,7 +267,7 @@ export default function PricePage(){
         :<>{dayName(day.date)}没有分时曲线：明细接口只能查当天，这一天没有在当天拉到。{day.averages.length>0&&'下面是各省日均价。'}</>}</div>}
 
       {day.averages.length>0&&<section className="price-card">
-        <div className="price-section-head"><h2>各省日均价</h2><span>{dayName(day.date)} · 按日前均价排序</span></div>
+        <div className="price-section-head"><h2>各省日均价</h2><span>{dayName(day.date)} · 按日前均价排序（元/MWh）</span></div>
         <div className="price-table-wrap"><table className="price-table">
           <thead><tr><th>地区</th><th className="bar-col">日前均价</th><th>实时均价</th><th>光伏机制价</th><th>风电机制价</th></tr></thead>
           <tbody>{day.averages.map(a=><tr key={a.area_code} className={curveCodes.has(a.area_code)?'has-curve':''}>

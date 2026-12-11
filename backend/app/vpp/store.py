@@ -8,6 +8,17 @@ from pathlib import Path
 ROOT = Path(os.getenv('VPP_DATA_DIR', str(Path(__file__).resolve().parents[3]/'data/vpp')))
 DEFAULT_MODEL = 'blend'
 SCHEMA_VERSION = '2026-12-js-v5'
+_initialized: set[Path] = set()
+
+
+def db_stamp():
+    """返回 SQLite 主文件与 WAL 文件的修改戳，用于在数据写入后自动失效内存缓存。"""
+    db_file = ROOT/'vpp.sqlite'
+    wal_file = ROOT/'vpp.sqlite-wal'
+    st1 = db_file.stat() if db_file.exists() else None
+    st2 = wal_file.stat() if wal_file.exists() else None
+    return (str(ROOT), st1.st_mtime_ns if st1 else 0, st1.st_size if st1 else 0,
+            st2.st_mtime_ns if st2 else 0, st2.st_size if st2 else 0)
 
 
 @contextmanager
@@ -15,7 +26,6 @@ def db():
     ROOT.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(ROOT/'vpp.sqlite', timeout=15)
     connection.row_factory = sqlite3.Row
-    connection.execute('PRAGMA journal_mode=WAL')
     connection.execute('PRAGMA busy_timeout=15000')
     connection.execute('PRAGMA foreign_keys=ON')
     try:
@@ -26,7 +36,11 @@ def db():
 
 
 def initialize():
+    target = (ROOT/'vpp.sqlite').resolve()
+    if target in _initialized and target.exists():
+        return
     with db() as c:
+        c.execute('PRAGMA journal_mode=WAL')
         c.executescript('''
         -- model：该用户的充放电计划采用哪个预测模型（默认融合集成）。
         CREATE TABLE IF NOT EXISTS users(
@@ -89,6 +103,7 @@ def initialize():
             c.execute("DELETE FROM rolling WHERE kind='replay'")
             c.execute("DELETE FROM plans WHERE kind='replay'")
             c.execute("INSERT OR REPLACE INTO meta VALUES('schema_version',?)", (SCHEMA_VERSION,))
+    _initialized.add(target)
 
 
 def active_model(user_id):

@@ -18,6 +18,7 @@ router = APIRouter(prefix='/api/vpp', dependencies=[Depends(current_user), Depen
 MAX_PLANTS = 5
 STRATEGY = r'^(fixed|bid|rolling)$'
 _background = set()
+_overview_cache: dict[tuple, dict] = {}
 
 
 class ModelChoice(BaseModel):
@@ -78,8 +79,13 @@ def overview(start: str = Query('', pattern=r'^$|^\d{4}-\d{2}-\d{2}$'),
              end: str = Query('', pattern=r'^$|^\d{4}-\d{2}-\d{2}$'),
              user=Depends(current_user)):
     store.initialize()
+    from ..price import store as price_store
+    today_str = service.beijing_now().date().isoformat()
+    cache_key = (user['id'], start, end, store.db_stamp(), price_store.db_stamp(), today_str, service.STATUS.get('last_run_at'), service.STATUS.get('error'))
+    if cache_key in _overview_cache:
+        return _overview_cache[cache_key]
     days = prices.load()
-    raw_ledgers = [(plant, {name: service.ledger(plant['id'], days, strategy=name) for name in service.STRATEGIES}) for plant in store.plants(user['id'])]
+    raw_ledgers = [(plant, {name: service.ledger(plant['id'], days, today=today_str, strategy=name) for name in service.STRATEGIES}) for plant in store.plants(user['id'])]
     all_settled = sorted({i['date'] for _, by in raw_ledgers for items in by.values() for i in items if i['status'] == 'settled'})
     ledgers = [(plant, {name: [i for i in items if _in_range(i['date'], start, end)] for name, items in by.items()})
                for plant, by in raw_ledgers]
@@ -93,10 +99,14 @@ def overview(start: str = Query('', pattern=r'^$|^\d{4}-\d{2}-\d{2}$'),
                                               'live': service.summarize([i for i in items if i['kind'] == 'live'], plant['params'])}
                                        for name, items in by.items()}}
               for plant, by in ledgers]
-    return {'plants': plants, 'models': [{'id': k, 'name': v} for k, v in forecast.MODELS.items()],
-            'active_model': store.active_model(user['id']), 'accuracy': service.accuracy(days), 'rolling_accuracy': service.rolling_accuracy(days),
-            'data': service.coverage(days), 'date_range': {'first': all_settled[0] if all_settled else None, 'last': all_settled[-1] if all_settled else None},
-            'ensemble': ensemble.status(), 'status': service.STATUS, 'email': user['email']}
+    result = {'plants': plants, 'models': [{'id': k, 'name': v} for k, v in forecast.MODELS.items()],
+              'active_model': store.active_model(user['id']), 'accuracy': service.accuracy(today=today_str), 'rolling_accuracy': service.rolling_accuracy(today=today_str),
+              'data': service.coverage(days, today=today_str), 'date_range': {'first': all_settled[0] if all_settled else None, 'last': all_settled[-1] if all_settled else None},
+              'ensemble': ensemble.status(), 'status': service.STATUS, 'email': user['email']}
+    if len(_overview_cache) > 32:
+        _overview_cache.clear()
+    _overview_cache[cache_key] = result
+    return result
 
 
 @router.get('/forecast')

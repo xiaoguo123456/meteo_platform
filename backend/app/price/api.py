@@ -4,7 +4,7 @@ import os
 import time
 from datetime import datetime
 
-from fastapi import APIRouter, Header, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 from . import store
@@ -16,6 +16,8 @@ DATE = r'^\d{4}-\d{2}-\d{2}$'
 TOKEN_ATTEMPT_GAP = 5
 _last_attempt = None
 _background = set()
+_dates_cache = {'stamp': None, 'value': None}
+_day_cache: dict[tuple, dict] = {}
 
 
 class TokenUpdate(BaseModel):
@@ -84,20 +86,35 @@ async def update_token(payload: TokenUpdate, x_admin_key: str = Header(default='
 
 
 @router.get('/dates')
-def dates():
+def dates(response: Response):
     store.initialize()
+    stamp = store.db_stamp()
+    if _dates_cache['stamp'] == stamp and _dates_cache['value'] is not None:
+        response.headers['Cache-Control'] = 'public, max-age=15'
+        return _dates_cache['value']
     with store.db() as c:
         curve = {r[0] for r in c.execute('SELECT DISTINCT trade_date FROM clear_price_curve')}
         average = {r[0] for r in c.execute('SELECT DISTINCT info_date FROM province_average WHERE average_price IS NOT NULL')}
-    return {'items': [{'date': d, 'has_curve': d in curve, 'has_average': d in average} for d in sorted(curve | average, reverse=True)]}
+    result = {'items': [{'date': d, 'has_curve': d in curve, 'has_average': d in average} for d in sorted(curve | average, reverse=True)]}
+    _dates_cache['stamp'] = stamp
+    _dates_cache['value'] = result
+    response.headers['Cache-Control'] = 'public, max-age=15'
+    return result
 
 
 @router.get('/day')
-def day(date: str = Query('', pattern=r'^$|' + DATE)):
+def day(response: Response, date: str = Query('', pattern=r'^$|' + DATE)):
     store.initialize()
+    stamp = store.db_stamp()
+    today_str = store.today()
+    cache_key = (stamp, date or '__latest__', today_str)
+    if cache_key in _day_cache:
+        cached = _day_cache[cache_key]
+        response.headers['Cache-Control'] = 'public, max-age=300' if cached['date'] < today_str else 'public, max-age=15'
+        return cached
     with store.db() as c:
         if not date:
-            date = c.execute('SELECT max(trade_date) FROM clear_price_curve').fetchone()[0] or store.today()
+            date = c.execute('SELECT max(trade_date) FROM clear_price_curve').fetchone()[0] or today_str
         rows = c.execute('SELECT * FROM clear_price_curve WHERE trade_date=? ORDER BY area_code,slot_end', (date,)).fetchall()
         average_rows = c.execute('SELECT * FROM province_average WHERE info_date=?', (date,)).fetchall()
     curves = {}
@@ -120,4 +137,9 @@ def day(date: str = Query('', pattern=r'^$|' + DATE)):
                                                   'solar_mechanism_price': r['solar_mechanism_price'], 'wind_mechanism_price': r['wind_mechanism_price']})
         item[r['price_type']] = None if r['average_price'] is None else round(r['average_price'], 2)
     averages = sorted(merged.values(), key=lambda v: (v['day_ahead'] is None, -(v['day_ahead'] or 0)))
-    return {'date': date, 'is_today': date == store.today(), 'provinces': provinces, 'averages': averages}
+    result = {'date': date, 'is_today': date == today_str, 'provinces': provinces, 'averages': averages}
+    if len(_day_cache) > 64:
+        _day_cache.clear()
+    _day_cache[cache_key] = result
+    response.headers['Cache-Control'] = 'public, max-age=300' if date < today_str else 'public, max-age=15'
+    return result

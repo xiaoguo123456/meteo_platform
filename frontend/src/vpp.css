@@ -241,7 +241,81 @@
 .vpp-benchmark strong.negative { color: var(--danger); }
 .vpp-benchmark small { font-size: 11px; color: var(--text-3); }
 
-.vpp-split-grid { display: grid; grid-template-columns: 1.25fr 1fr; gap: 16px; margin: 0 0 16px; }
+.vpp-split-grid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 16px; margin: 0 0 20px; }
+.vpp-insight-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0 0 18px;
+}
+.vpp-insight-cards > div {
+  padding: 14px 16px;
+  border: 1px solid var(--brand-border);
+  border-radius: 8px;
+  background: linear-gradient(180deg, #f7faff 0%, #ffffff 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.vpp-insight-cards span { font-size: 12px; color: var(--text-2); font-weight: 500; }
+.vpp-insight-cards strong { font: 600 20px/1.25 var(--font-mono); color: var(--brand); margin-top: 2px; }
+.vpp-insight-cards strong small { font: 400 12px var(--font-sans); color: var(--text-3); }
+.vpp-insight-cards em { font-style: normal; font-size: 11px; color: var(--text-3); }
+
+.vpp-econ-panel {
+  border: 1px solid var(--border-light);
+  border-radius: 10px;
+  background: var(--bg-page);
+  padding: 14px 16px;
+}
+.vpp-panel-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 12px;
+}
+.vpp-panel-title strong { font-size: 13px; font-weight: 600; color: var(--text-1); }
+.vpp-panel-title span { font-size: 11px; color: var(--text-3); }
+
+.vpp-econ-list { display: flex; flex-direction: column; gap: 6px; }
+.vpp-econ-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-light);
+}
+.vpp-econ-label { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.vpp-econ-label strong { font-size: 13px; font-weight: 500; color: var(--text-1); }
+.vpp-econ-label span { font-size: 11px; color: var(--text-3); }
+.vpp-econ-val { text-align: right; flex-shrink: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
+.vpp-econ-val b { font: 600 14px/1.2 var(--font-mono); color: var(--text-1); }
+.vpp-econ-val b.best { color: var(--brand); }
+.vpp-econ-val b.negative { color: var(--danger); }
+.vpp-econ-val b.muted { font-size: 12px; font-weight: 500; color: var(--text-3); padding: 2px 7px; border-radius: 4px; background: var(--bg-subtle); font-family: var(--font-sans); }
+.vpp-econ-val small { font-size: 11px; color: var(--brand); background: var(--brand-soft); padding: 1px 6px; border-radius: 4px; font-weight: 500; }
+
+.vpp-zone-list { display: flex; flex-direction: column; gap: 8px; }
+.vpp-zone-card {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-light);
+}
+.vpp-zone-card.active { border-color: var(--brand-border); background: #f8fbff; }
+.vpp-zone-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.vpp-zone-head strong { font-size: 13px; font-weight: 600; color: var(--text-1); }
+.vpp-zone-factor { font: 600 11px var(--font-mono); color: var(--brand); background: var(--brand-soft); padding: 2px 7px; border-radius: 4px; }
+.vpp-zone-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.vpp-zone-metrics div { display: flex; flex-direction: column; gap: 2px; }
+.vpp-zone-metrics span { font-size: 11px; color: var(--text-3); }
+.vpp-zone-metrics b { font: 600 14px/1.2 var(--font-mono); color: var(--text-1); }
+.vpp-zone-metrics b.best { color: var(--brand); }
+.vpp-zone-metrics b.negative { color: var(--danger); }
+
 .vpp-subtable caption { caption-side: top; text-align: left; font-size: 12px; font-weight: 600; color: var(--text-1); padding: 0 0 8px; }
 .vpp-subtable td.vpp-desc { white-space: normal; font-size: 12px; color: var(--text-2); line-height: 1.5; }
 .vpp-subtable td.vpp-desc b { font-weight: 600; color: var(--brand); }
@@ -340,7 +414,7 @@
 .vpp-bar-val small { font-size: 10px; color: var(--text-3); }
 
 @media (max-width: 920px) {
-  .vpp-split-grid, .vpp-onboarding .vpp-steps { grid-template-columns: 1fr; }
+  .vpp-split-grid, .vpp-insight-cards, .vpp-onboarding .vpp-steps { grid-template-columns: 1fr; }
   .vpp-bar-row { grid-template-columns: 1fr; gap: 4px; }
   .vpp-bar-val { text-align: left; flex-direction: row; align-items: baseline; gap: 8px; }
 }

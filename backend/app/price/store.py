@@ -11,6 +11,17 @@ ROOT = Path(os.getenv('PRICE_DATA_DIR', str(Path(__file__).resolve().parents[3]/
 CST = timezone(timedelta(hours=8))
 # 实测 9:31 签发、20:31 已失效，按 11 小时估算；服务端实际判定以 401 为准。
 TOKEN_LIFETIME = timedelta(hours=11)
+_initialized: set[Path] = set()
+
+
+def db_stamp():
+    """返回 SQLite 主文件与 WAL 文件的修改戳，用于在数据写入后自动失效内存缓存。"""
+    db_file = ROOT/'price.sqlite'
+    wal_file = ROOT/'price.sqlite-wal'
+    st1 = db_file.stat() if db_file.exists() else None
+    st2 = wal_file.stat() if wal_file.exists() else None
+    return (str(ROOT), st1.st_mtime_ns if st1 else 0, st1.st_size if st1 else 0,
+            st2.st_mtime_ns if st2 else 0, st2.st_size if st2 else 0)
 
 
 def now():
@@ -26,7 +37,6 @@ def db():
     ROOT.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(ROOT/'price.sqlite', timeout=15)
     connection.row_factory = sqlite3.Row
-    connection.execute('PRAGMA journal_mode=WAL')
     connection.execute('PRAGMA busy_timeout=15000')
     try:
         yield connection
@@ -36,7 +46,11 @@ def db():
 
 
 def initialize():
+    target = (ROOT/'price.sqlite').resolve()
+    if target in _initialized and target.exists():
+        return
     with db() as c:
+        c.execute('PRAGMA journal_mode=WAL')
         c.executescript('''
         -- 单省单日曲线。slot_end 为时段结束时刻距当日 0 点的分钟数（15..1440），广东已从时段开始换算。
         CREATE TABLE IF NOT EXISTS clear_price_curve(
@@ -54,6 +68,7 @@ def initialize():
           message TEXT NOT NULL DEFAULT '',curves INTEGER NOT NULL DEFAULT 0,averages INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY,value TEXT);
         ''')
+    _initialized.add(target)
 
 
 def get_state(key, default=None):
