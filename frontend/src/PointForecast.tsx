@@ -59,12 +59,12 @@ export default function PointForecast({point,model,run,available,province:select
   {compare?<ModelCompare point={point} province={province} field={field}/>:error?<p className="point-error" role={error.includes('正在后台计算')?'status':'alert'}>{error}<button className="choice" onClick={()=>setRetry(v=>v+1)}>重试</button></p>:!data?<p role="status">{province?'正在读取省平均预报…':'正在读取单点预报…'}</p>:<>
    <div className="run-readout">{province?`${data.level} · ${data.nearest?'面积小于网格，取最近格点':`面积加权平均 · ${data.cells} 个格点（${data.resolution}°）`}`:`${data.level} · 最近网格 ${data.grid_longitude!.toFixed(3)}°, ${data.grid_latitude!.toFixed(3)}°`}</div>
    <svg viewBox="0 0 520 180" role="img" aria-label={`${spec.label}${province?'省平均':''}预报折线图`} onPointerMove={e=>{const rect=e.currentTarget.getBoundingClientRect(),t=start+((e.clientX-rect.left)/rect.width*520-45)/450*(end-start);let nearest=0;data.points.forEach((p,i)=>{if(Math.abs(Date.parse(p.time)-t)<Math.abs(Date.parse(data.points[nearest].time)-t))nearest=i;});setHover(nearest);}}>
-    {[lo,(lo+hi)/2,hi].map((v,i)=><g key={i}><path d={`M45 ${y(v)}H495`} stroke="#dbe4e5"/><text x="1" y={y(v)+4} fontSize="11" fill="#52686c">{v.toFixed(1)}</text></g>)}
-    {band.map((d,i)=><path key={i} d={d} fill="#127e87" fillOpacity=".14" stroke="none"/>)}
-    <path d={path} stroke="#127e87" strokeWidth="2" fill="none"/>
-    <text x="45" y="166" fontSize="11">{time(data.points[0].time)}</text><text x="495" y="166" textAnchor="end" fontSize="11">{time(data.points[data.points.length-1].time)}</text>
-    {selected&&<path d={`M${x(selected.time)} 30V140`} stroke="#9fb4b8" strokeDasharray="3 3"/>}
-    {selected&&selected.value!==null&&<circle cx={x(selected.time)} cy={y(selected.value)} r="4" fill="#127e87"/>}
+    {[lo,(lo+hi)/2,hi].map((v,i)=><g key={i}><path d={`M45 ${y(v)}H495`} stroke="#e5e6eb"/><text x="1" y={y(v)+4} fontSize="11" fill="#86909c">{v.toFixed(1)}</text></g>)}
+    {band.map((d,i)=><path key={i} d={d} fill="#165dff" fillOpacity=".14" stroke="none"/>)}
+    <path d={path} stroke="#165dff" strokeWidth="2" fill="none"/>
+    <text x="45" y="166" fontSize="11" fill="#86909c">{time(data.points[0].time)}</text><text x="495" y="166" textAnchor="end" fontSize="11" fill="#86909c">{time(data.points[data.points.length-1].time)}</text>
+    {selected&&<path d={`M${x(selected.time)} 30V140`} stroke="#94bfff" strokeDasharray="3 3"/>}
+    {selected&&selected.value!==null&&<circle cx={x(selected.time)} cy={y(selected.value)} r="4" fill="#165dff"/>}
    </svg>
    {province&&<div className="point-legend"><span><i className="line"/>省平均</span><span><i className="band"/>省内最低—最高</span></div>}
    <div className="run-readout">{selected?`${time(selected.time)} · ${province?`平均 ${value(selected.value)}（最低 ${value(selected.min)}，最高 ${value(selected.max)}）`:value(selected.value)}${selected.direction!=null?' · 风向 '+selected.direction.toFixed(0)+'°':''}`:`${lo.toFixed(1)}—${hi.toFixed(1)} ${spec.unit}`}</div>

@@ -47,7 +47,7 @@ export default function WeatherGlobe({grid,animated,onViewChange,onPoint,satelli
   let particles:{x:number;y:number;age:number}[]=[];
   const drawMap=()=>{if(!displayed)return;const {rotation,radius,field}=displayed;const projected=geoOrthographic().rotate(rotation).translate([width/2,height/2]).scale(radius).clipAngle(90);mctx.clearRect(0,0,width,height);const path=geoPath(projected,mctx);mctx.beginPath();path(geoGraticule10());mctx.strokeStyle=field&&field!=='wind'?'rgba(47,77,89,.13)':'rgba(174,191,238,.18)';mctx.lineWidth=.55;mctx.stroke();if(coast){mctx.beginPath();path(coast);mctx.strokeStyle=field&&field!=='wind'?'rgba(47,77,89,.5)':'rgba(187,205,255,.8)';mctx.lineWidth=.65;mctx.stroke();}if(provinces){mctx.beginPath();path(provinces);mctx.strokeStyle=field&&field!=='wind'?'rgba(35,61,67,.65)':'rgba(221,233,245,.8)';mctx.lineWidth=.7;mctx.stroke();}
    // 省平均选中的省份：浅色描边打底再叠强调色，只描边不填充，避免面环绕方向影响球面填色。
-   if(highlightRef.current){mctx.beginPath();path(highlightRef.current as any);mctx.lineJoin='round';mctx.strokeStyle='rgba(255,255,255,.75)';mctx.lineWidth=4.5;mctx.stroke();mctx.strokeStyle='#d97745';mctx.lineWidth=2.2;mctx.stroke();}
+   if(highlightRef.current){mctx.beginPath();path(highlightRef.current as any);mctx.lineJoin='round';mctx.strokeStyle='rgba(255,255,255,.85)';mctx.lineWidth=4.5;mctx.stroke();mctx.strokeStyle='#165dff';mctx.lineWidth=2.2;mctx.stroke();}
    // 卫星轨迹绘制在边界之上。轨迹必须经过 d3-geo 的球面裁剪，不能只依赖
    // projection(point)：后者即使设置了 clipAngle，也仍会返回背面点的坐标。
    const selectedSatellite=satellitesRef.current.find(item=>item.id===selectedSatelliteRef.current);
@@ -75,7 +75,7 @@ export default function WeatherGlobe({grid,animated,onViewChange,onPoint,satelli
     const marker=visible?projected(markerPoint):null;
     if(marker){mctx.beginPath();mctx.arc(marker[0],marker[1],5,0,Math.PI*2);mctx.fillStyle=selectedSatellite.color;mctx.fill();mctx.strokeStyle='rgba(255,255,255,.95)';mctx.lineWidth=1.5;mctx.stroke();}
    }
-   mctx.beginPath();mctx.arc(width/2,height/2,radius,0,2*Math.PI);mctx.strokeStyle='#718c92';mctx.stroke();};
+   mctx.beginPath();mctx.arc(width/2,height/2,radius,0,2*Math.PI);mctx.strokeStyle='#c9cdd4';mctx.stroke();};
   // 底图栅格与按省填色同画在底层，风粒子与边界线仍在上层可见。
   const drawBase=()=>{if(!displayed||!raster.width)return;bctx.clearRect(0,0,width,height);bctx.save();bctx.beginPath();bctx.arc(width/2,height/2,displayed.radius,0,Math.PI*2);bctx.clip();bctx.imageSmoothingEnabled=true;bctx.filter=displayed.coarse?'blur(2px)':'none';bctx.drawImage(raster,0,0,width,height);bctx.filter='none';
    const fill=fillRef.current;

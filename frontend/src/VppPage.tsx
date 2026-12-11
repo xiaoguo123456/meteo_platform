@@ -24,7 +24,7 @@ type Curves={day_ahead:(number|null)[];real_time:(number|null)[]};
 type ForecastDay={date:string;dates:string[];models:Partial<Record<ModelId,Curves&{kind:'live'|'replay';created_at:string;train_days:number}>>;actual:Curves};
 type DayDetail={strategy:Strategy;bid:Bid|null;cleared:boolean;market:'day_ahead'|'real_time';model:ModelId;date:string;kind:'live'|'replay';created_at:string;params:Params;init_soc?:number;da_charge?:number[];da_discharge?:number[];train_days:number;predicted:Curves;actual:Curves;charge:number[];discharge:number[];soc:number[]};
 
-const COLORS={predicted:'#27787b',actual:'#c6904c',charge:'#6f9fc4',discharge:'#c0705a'};
+const COLORS={predicted:'#165dff',actual:'#ff7d00',charge:'#14c9c9',discharge:'#f53f3f'};
 const STRATEGIES:Strategy[]=['rolling','fixed','bid'];
 const STRATEGY_NAMES:Record<Strategy,string>={rolling:'双市场滚动',fixed:'固定计划',bid:'阶梯报价'};
 const STRATEGY_HINTS:Record<Strategy,string>={
@@ -379,8 +379,8 @@ function DailyBars({items,selectedDate,onSelectDate,idleDay}:{items:Item[];selec
         <button type="button" className={activeMode==='daily'?'active':''} onClick={()=>setMode('daily')}>{idleDay>0?'每日交易增量':'每日净收益'}</button>
         <button type="button" className={activeMode==='vs_classic'?'active':''} onClick={()=>setMode('vs_classic')}>每日比午充晚放多赚</button>
       </div>
-      <span><i style={{background:'#1f5f62'}}/>多赚/盈利</span>
-      <span><i style={{background:'#c96b59'}}/>少赚/亏损</span>
+      <span><i style={{background:'#165dff'}}/>多赚/盈利</span>
+      <span><i style={{background:'#f53f3f'}}/>少赚/亏损</span>
       <em>{summaryLabel} · 点击柱子看当天曲线</em>
     </div>
     <div className="vpp-cumulative">
@@ -393,19 +393,19 @@ function DailyBars({items,selectedDate,onSelectDate,idleDay}:{items:Item[];selec
             const isSel=r.date===selectedDate,isHov=i===hover;
             const top=r.val>=0?y(r.val):y0;
             const h=Math.max(Math.abs(r.val)<0.05?0.6:1.2,Math.abs(y(r.val)-y0));
-            const fill=Math.abs(r.val)<0.05?'#c6d6d7':r.val>0?(isHov?'#134245':'#1f5f62'):(isHov?'#a54f43':'#c96b59');
+            const fill=Math.abs(r.val)<0.05?'#c9cdd4':r.val>0?(isHov?'#0e42d2':'#165dff'):(isHov?'#cb2634':'#f53f3f');
             return <g key={r.date}>
-              {(isSel||isHov)&&<rect x={i/n*100} y={0} width={100/n} height={100} fill={isSel?'rgba(31,95,98,.08)':'rgba(31,95,98,.04)'}/>}
+              {(isSel||isHov)&&<rect x={i/n*100} y={0} width={100/n} height={100} fill={isSel?'rgba(22,93,255,.08)':'rgba(22,93,255,.04)'}/>}
               <rect x={bx} y={Math.abs(r.val)<0.05?y0-0.3:top} width={bw} height={h} fill={fill}/>
             </g>;
           })}
         </svg>
         {pt&&hover!=null&&<div className="price-tip" style={{left:`${xCenter(hover)}%`,transform:`translateX(${hover>n*.65?'-100%':hover<n*.25?'0':'-50%'})`}}>
           <strong>{pt.date}（点击看当天 96 点计划）</strong>
-          <span><i style={{background:'#1f5f62'}}/>当前模型 {money(pt.profit)} 元</span>
-          {pt.naive!=null&&<span><i style={{background:'#7d95a6'}}/>基线模型 {money(pt.naive)} 元（{signedMoney(pt.diffNaive)}）</span>}
-          {pt.classic!=null&&<span><i style={{background:'#c0705a'}}/>午充晚放 {money(pt.classic)} 元（{signedMoney(pt.diffClassic)}）</span>}
-          {pt.optimal!=null&&<span><i style={{background:'#a9bfc1'}}/>理论上限 {money(pt.optimal)} 元</span>}
+          <span><i style={{background:'#165dff'}}/>当前模型 {money(pt.profit)} 元</span>
+          {pt.naive!=null&&<span><i style={{background:'#86909c'}}/>基线模型 {money(pt.naive)} 元（{signedMoney(pt.diffNaive)}）</span>}
+          {pt.classic!=null&&<span><i style={{background:'#ff7d00'}}/>午充晚放 {money(pt.classic)} 元（{signedMoney(pt.diffClassic)}）</span>}
+          {pt.optimal!=null&&<span><i style={{background:'#94bfff'}}/>理论上限 {money(pt.optimal)} 元</span>}
         </div>}
       </div>
       <div className="vpp-range"><span>{shortDate(rows[0].date)}</span><span>共 {rows.length} 天</span><span>{shortDate(rows[rows.length-1].date)}</span></div>
@@ -413,7 +413,7 @@ function DailyBars({items,selectedDate,onSelectDate,idleDay}:{items:Item[];selec
   </div>;
 }
 
-const MODEL_COLORS:Record<ModelId,string>={naive:'#9aa9ad',ridge:'#6f9fc4',boost:'#27787b',blend:'#12464a'};
+const MODEL_COLORS:Record<ModelId,string>={naive:'#86909c',ridge:'#14c9c9',boost:'#165dff',blend:'#722ed1'};
 const ROLLING_NAMES:Record<ModelId,string>={naive:'日前价（基线）',ridge:'线性回归',boost:'梯度提升树',blend:'融合集成'};
 const clockText=(iso:string)=>iso.slice(11,16);
 

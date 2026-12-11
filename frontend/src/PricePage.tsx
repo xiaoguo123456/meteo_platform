@@ -10,7 +10,7 @@ type Day={date:string;is_today:boolean;provinces:Province[];averages:Average[]};
 type Status={state:'valid'|'expired'|'missing'|'error'|'unchecked';message:string;checked_at:string|null;token_updated_at:string|null;issued_at:string|null;estimated_expire_at:string|null;last_data_at:string|null;next_run_at:string|null};
 type DateItem={date:string;has_curve:boolean;has_average:boolean};
 
-const COLORS={day_ahead:'#27787b',real_time:'#c6904c'};
+const COLORS={day_ahead:'#165dff',real_time:'#ff7d00'};
 const STATE_TEXT:Record<Status['state'],string>={valid:'数据源正常',expired:'token 已失效',missing:'未配置 token',error:'上游请求异常',unchecked:'待检查'};
 const price=(v:number|null|undefined)=>v==null?'—':v.toFixed(1);
 const clock=(iso:string|null|undefined)=>iso?new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false,timeZone:'Asia/Shanghai'}).format(new Date(iso)):'—';

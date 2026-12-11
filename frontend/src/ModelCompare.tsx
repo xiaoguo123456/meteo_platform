@@ -3,7 +3,7 @@ import {fields} from './windMath';
 import {largestSpread,valueAt,type SeriesPoint} from './compareMath';
 import {MODELS} from './share';
 import {fetchJson} from './net';
-const COLORS:Record<string,string>={gfs:'#127e87',grapes:'#c0612b',ifs:'#4f5fb0',aifs:'#9a5d74'};
+const COLORS:Record<string,string>={gfs:'#165dff',grapes:'#00b42a',ifs:'#ff7d00',aifs:'#722ed1'};
 const time=(s:string)=>new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',hour12:false}).format(new Date(s));
 type Result={model:string;state:'loading'|'ok'|'missing'|'empty'|'error';run?:string;level?:string;points:SeriesPoint[];message?:string};
 // 起报清单绕过浏览器缓存（Cloudflare 规则会把浏览器缓存改成 4 小时）；统一限时与重试。
@@ -39,10 +39,10 @@ export default function ModelCompare({point,province,field}:{point:[number,numbe
  return <div className="model-compare">
   {!ok.length?<p role="status">{pending?'正在读取四个模型…':'四个模型都没有该要素的可用预报'}</p>:<>
    <svg viewBox="0 0 520 180" role="img" aria-label={`${spec.label}四模型对比折线图`} onPointerMove={e=>{const rect=e.currentTarget.getBoundingClientRect();setHover(start+((e.clientX-rect.left)/rect.width*520-45)/450*(end-start));}} onPointerLeave={()=>setHover(null)}>
-    {[lo,(lo+hi)/2,hi].map((v,i)=><g key={i}><path d={`M45 ${y(v)}H495`} stroke="#dbe4e5"/><text x="1" y={y(v)+4} fontSize="11" fill="#52686c">{v.toFixed(1)}</text></g>)}
+    {[lo,(lo+hi)/2,hi].map((v,i)=><g key={i}><path d={`M45 ${y(v)}H495`} stroke="#e5e6eb"/><text x="1" y={y(v)+4} fontSize="11" fill="#86909c">{v.toFixed(1)}</text></g>)}
     {ok.map(r=><path key={r.model} d={line(r.points)} stroke={COLORS[r.model]} strokeWidth="1.8" fill="none"/>)}
-    <text x="45" y="166" fontSize="11">{time(new Date(start).toISOString())}</text><text x="495" y="166" textAnchor="end" fontSize="11">{time(new Date(end).toISOString())}</text>
-    {hoverTime!=null&&<path d={`M${x(hoverTime)} 30V140`} stroke="#9fb4b8" strokeDasharray="3 3"/>}
+    <text x="45" y="166" fontSize="11" fill="#86909c">{time(new Date(start).toISOString())}</text><text x="495" y="166" textAnchor="end" fontSize="11" fill="#86909c">{time(new Date(end).toISOString())}</text>
+    {hoverTime!=null&&<path d={`M${x(hoverTime)} 30V140`} stroke="#94bfff" strokeDasharray="3 3"/>}
     {hoverTime!=null&&ok.map(r=>{const v=valueAt(r.points,hoverTime);return v==null?null:<circle key={r.model} cx={x(hoverTime)} cy={y(v)} r="3.5" fill={COLORS[r.model]}/>;})}
    </svg>
    <ul className="compare-legend">{results.map(r=><li key={r.model}><i style={{background:COLORS[r.model]}}/><b>{r.model.toUpperCase()}</b>
