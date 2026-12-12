@@ -1,11 +1,8 @@
-import StationForecast from './StationForecast';
 import {SatelliteObservationPanel, warmSatellite} from './SatellitePanel';
 import type {EarthTexture} from './basemap';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import PointForecast, { type ProvinceOutline } from './PointForecast';
-import PricePage from './PricePage';
-import VppPage from './VppPage';
-import OpenApiPage, { type OpenApiTab } from './OpenApiPage';
+import type { OpenApiTab } from './OpenApiPage';
 import AuthModal from './AuthModal';
 import WeatherGlobe from './WeatherGlobe';
 import type { ProvinceShapes } from './WeatherGlobe';
@@ -15,8 +12,12 @@ import type { Viewport } from './viewTiles';
 import { buildShare, nearestTime, parseShare } from './share';
 import { fetchJson, isNetworkSlow } from './net';
 import { fieldColor, fields, type Grid } from './windMath';
-// 新能源页带地图库（约 1 MB），单独打包，进入该页时才下载。
+// 非首页模块全部按需分包加载，大幅缩小首屏 JS 体积（硅谷跨境线路收益明显）。
 const PowerOutlook=lazy(()=>import('./PowerOutlook'));
+const StationForecast=lazy(()=>import('./StationForecast'));
+const PricePage=lazy(()=>import('./PricePage'));
+const VppPage=lazy(()=>import('./VppPage'));
+const OpenApiPage=lazy(()=>import('./OpenApiPage'));
 
 type Batch={model:string;run_time:string|null;times:string[];field_times?:Record<string,string[]>;total:number;state:string;error:string|null;pending_run_time?:string|null;pending_cached?:number;pending_total?:number;pending_state?:string;pending_error?:string|null};
 const formatTime=(iso:string|null|undefined)=>iso?new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(iso)).replace(/\//g,'-'):'—';
@@ -235,6 +236,13 @@ export default function App(){
  const [userEmail,setUserEmail]=useState<string|null|undefined>(undefined);
  const [authOpen,setAuthOpen]=useState(false);
  const [authMode,setAuthMode]=useState<'login'|'register'>('login');
+ const [openMenu,setOpenMenu]=useState<string|null>(null);
+ useEffect(()=>{
+  if(!openMenu)return;
+  const close=(e:MouseEvent)=>{if(!(e.target as HTMLElement)?.closest('.nav-group'))setOpenMenu(null);};
+  document.addEventListener('click',close);
+  return()=>document.removeEventListener('click',close);
+ },[openMenu]);
  useEffect(()=>{
   const abort=new AbortController();
   fetchJson<{email:string}>('/api/auth/me',{signal:abort.signal,retries:1})
@@ -251,6 +259,7 @@ export default function App(){
   if(next==='api-playground'||next==='api-docs'||next==='api-ai')setLastApi(next);
   if(next==='outlook'||next==='station')setLastPower(next);
   if(next==='price'||next==='vpp')setLastTrading(next);
+  setOpenMenu(null);
   location.hash=next==='home'?'':next;
   setMode(next);
  };
@@ -292,25 +301,43 @@ export default function App(){
     <span>晴川观象</span>
    </button>
    <nav aria-label="主导航">
-    {navItems.map(item=>item.children?(
-     <div key={item.id} className="nav-group">
-      <button className={`nav-item ${item.active?'nav-item-active':''}`} aria-current={item.active?'page':undefined} onClick={item.onClick}>
-       <span>{item.title}</span>
-       <svg className="nav-caret" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-        <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/>
-       </svg>
-      </button>
-      <div className="nav-dropdown" role="menu">
-       {item.children.map(sub=>(
-        <button key={sub.id} role="menuitem" className={`nav-dropdown-item ${mode===sub.id?'active':''}`} onClick={()=>navigate(sub.id)}>
-         <span>{sub.title}</span>
-        </button>
-       ))}
+    {navItems.map(item=>{
+     if(!item.children){
+      return <button key={item.id} className={`nav-item ${item.active?'nav-item-active':''}`} aria-current={item.active?'page':undefined} onClick={item.onClick}>{item.title}</button>;
+     }
+     const activeSub=item.children.find(c=>c.id===mode);
+     const isOpen=openMenu===item.id;
+     return (
+      <div key={item.id} className={`nav-group ${isOpen?'open':''}`}>
+       <button
+        className={`nav-item ${item.active?'nav-item-active':''}`}
+        aria-current={item.active?'page':undefined}
+        aria-expanded={isOpen}
+        onClick={()=>{
+         // 移动端/触屏点击展开或收起子菜单；桌面端直接进入该模块
+         if(window.matchMedia('(max-width: 740px), (hover: none)').matches){
+          setOpenMenu(prev=>prev===item.id?null:item.id);
+         }else{
+          item.onClick();
+         }
+        }}
+       >
+        <span>{item.title}</span>
+        {activeSub&&<span className="nav-sub-label">· {activeSub.title}</span>}
+        <svg className="nav-caret" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+         <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/>
+        </svg>
+       </button>
+       <div className="nav-dropdown" role="menu">
+        {item.children.map(sub=>(
+         <button key={sub.id} role="menuitem" className={`nav-dropdown-item ${mode===sub.id?'active':''}`} onClick={()=>navigate(sub.id)}>
+          <span>{sub.title}</span>
+         </button>
+        ))}
+       </div>
       </div>
-     </div>
-    ):(
-     <button key={item.id} className={`nav-item ${item.active?'nav-item-active':''}`} aria-current={item.active?'page':undefined} onClick={item.onClick}>{item.title}</button>
-    ))}
+     );
+    })}
    </nav>
    <div className="topbar-auth">
     {userEmail?<div className="topbar-user">
@@ -321,7 +348,9 @@ export default function App(){
    </div>
   </header>
   {isGlobe?<WeatherApp key={homeKey} observationMode={mode==='observation'}/>:<div className="page-body">
-   {isApi?<OpenApiPage tab={apiTab} email={userEmail} onNavigateTab={t=>navigate(`api-${t}` as PageMode)} onRequireLogin={()=>openAuth('login')} onAuthExpired={()=>setUserEmail(null)}/>:mode==='vpp'?<VppPage email={userEmail} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={()=>setUserEmail(null)}/>:mode==='price'?<PricePage/>:mode==='outlook'?<Suspense fallback={<div className="module-loading"><span/>正在加载新能源态势…</div>}><PowerOutlook/></Suspense>:<StationForecast/>}
+   <Suspense fallback={<div className="module-loading"><span/>正在加载页面…</div>}>
+    {isApi?<OpenApiPage tab={apiTab} email={userEmail} onNavigateTab={t=>navigate(`api-${t}` as PageMode)} onRequireLogin={()=>openAuth('login')} onAuthExpired={()=>setUserEmail(null)}/>:mode==='vpp'?<VppPage email={userEmail} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={()=>setUserEmail(null)}/>:mode==='price'?<PricePage/>:mode==='outlook'?<PowerOutlook/>:<StationForecast/>}
+   </Suspense>
   </div>}
   <AuthModal open={authOpen} initialMode={authMode} onClose={()=>setAuthOpen(false)} onSuccess={setUserEmail}/>
  </>;

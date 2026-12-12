@@ -118,7 +118,13 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
   opacity: 0.65;
   transition: transform .15s ease;
 }
-.nav-group:hover .nav-caret { transform: rotate(180deg); opacity: 1; }
+.nav-sub-label {
+  font-size: 12px;
+  font-weight: 500;
+  opacity: 0.78;
+}
+.nav-group:hover .nav-caret,
+.nav-group.open .nav-caret { transform: rotate(180deg); opacity: 1; }
 .nav-dropdown {
   position: absolute;
   top: 100%;
@@ -139,7 +145,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
   z-index: 40;
 }
 .nav-group:hover .nav-dropdown,
-.nav-group:focus-within .nav-dropdown {
+.nav-group.open .nav-dropdown {
   opacity: 1;
   visibility: visible;
   transform: translateY(0);
@@ -321,26 +327,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .auth-modal-submit:disabled { opacity: .55; }
 .auth-modal-note { margin: 0; font-size: 12px; color: var(--text-3); text-align: center; }
 
-/* 合并模块二级导航栏（功率预测 / 电力交易） */
-.module-subnav {
-  position: sticky;
-  top: 60px;
-  z-index: 15;
-  margin-top: 60px;
-  background: rgba(255, 255, 255, 0.94);
-  border-bottom: 1px solid var(--border-default);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-}
-.module-subnav-inner {
-  max-width: 1280px;
-  margin: 0 auto;
-  padding: 10px 40px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
+/* 通用分段控件（AuthModal / VPP 等复用） */
 .arco-segmented {
   display: inline-flex;
   align-items: center;
@@ -366,7 +353,6 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
   font-weight: 600;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
 }
-.module-subnav-hint { color: var(--text-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .module-loading {
   max-width: 1280px;
   margin: 0 auto;
@@ -737,16 +723,18 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
   .topbar nav { gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
   .topbar nav::-webkit-scrollbar { display: none; }
   .nav-item { flex: 0 0 auto; padding: 0 10px; font-size: 13px; }
+  .nav-sub-label { display: none; }
   .nav-item-active::after { left: 10px; right: 10px; }
+  /* 移动端用 fixed 浮层弹出子菜单，避免被 overflow-x: auto 裁切 */
+  .nav-dropdown { position: fixed; top: 60px; left: 12px; right: 12px; min-width: auto; }
   .topbar-email { display: none; }
   .topbar-login { height: 30px; padding: 0 12px; font-size: 12px; }
-  .module-subnav-inner { padding: 8px 16px; }
-  .module-subnav-hint { display: none; }
   .control-panel, .control-pill, .satellite-modules { left: 14px; bottom: 16px; width: min(408px, calc(100% - 28px)); max-width: calc(100% - 28px); }
 }
 @media (max-width: 470px) {
   .topbar { height: 56px; }
-  .module-subnav { top: 56px; margin-top: 56px; }
+  .page-body { padding-top: 56px; }
+  .nav-dropdown { top: 56px; }
   .brand-name { font-size: 15px; gap: 7px; }
   .brand-mark { width: 20px; height: 20px; flex-basis: 20px; }
   .control-panel { padding: 14px; }

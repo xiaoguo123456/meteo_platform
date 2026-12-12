@@ -96,6 +96,14 @@ export default function OpenApiChart({ title, unit, times, series, barMode = fal
     return Array.from(new Set(out));
   }, [count]);
 
+  const dayBoundaryIndices = useMemo(() => {
+    const out: number[] = [];
+    for (let i = 1; i < count; i++) {
+      if ((times[i] || '').endsWith('T00:00')) out.push(i);
+    }
+    return out;
+  }, [times, count]);
+
   const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
     if (count === 0) return;
     const rect = e.currentTarget.getBoundingClientRect();
@@ -160,6 +168,20 @@ export default function OpenApiChart({ title, unit, times, series, barMode = fal
               </g>
             );
           })}
+
+          {/* 按日 00:00 垂直淡虚线分隔 */}
+          {dayBoundaryIndices.map((idx) => (
+            <line
+              key={`day-${idx}`}
+              x1={xOf(idx)}
+              y1={padT}
+              x2={xOf(idx)}
+              y2={height - padB}
+              stroke="#E5E6EB"
+              strokeWidth={1}
+              strokeDasharray="2 3"
+            />
+          ))}
 
           {/* X 轴时间刻度 */}
           {xTickIndices.map((idx) => (

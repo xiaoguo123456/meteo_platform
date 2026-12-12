@@ -347,7 +347,7 @@ async def compare_models(
     """横向对比多套数值预报模型在指定坐标上的同一气象要素。"""
     if variable not in ALLOWED_HOURLY:
         raise OpenApiError(400, f"不支持的对比要素：{variable}")
-    model_list = normalize_models(models or ["ecmwf_ifs025", "ecmwf_aifs025", "gfs_global", "cma_grapes_global"])
+    model_list = normalize_models(models or ["ecmwf_ifs025", "gfs_global", "cma_grapes_global"])
 
     raw, cache_hit, summary = await fetch_open_meteo_forecast(
         latitude=latitude,

@@ -16,17 +16,6 @@ MODELS: list[dict[str, Any]] = [
         "description": "全球数值天气预报标杆模型，对中纬度锋面、风电功率与辐照度预报稳定性最佳。",
     },
     {
-        "id": "ecmwf_aifs025",
-        "alias": "aifs",
-        "name": "ECMWF AIFS",
-        "provider": "ECMWF AI 预报系统",
-        "resolution": "0.25° (~25 km)",
-        "max_days": 10,
-        "update_cycle": "每 6 小时",
-        "tag": "AI 大模型",
-        "description": "ECMWF 人工智能气象大模型，对大尺度环流与中长期气温/风速趋势捕捉出色。",
-    },
-    {
         "id": "gfs_global",
         "alias": "gfs",
         "name": "NOAA GFS",
@@ -167,7 +156,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "label": "极端天气",
         "description": "强降水、10m 阵风、降雪、气压与气温突变",
         "hourly": ["precipitation", "wind_gusts_10m", "snowfall", "pressure_msl", "temperature_2m"],
-        "default_models": ["ecmwf_ifs025", "ecmwf_aifs025"],
+        "default_models": ["ecmwf_ifs025", "gfs_global"],
     },
 }
 

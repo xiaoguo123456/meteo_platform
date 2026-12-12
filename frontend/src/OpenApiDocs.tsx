@@ -91,7 +91,7 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
             <div>
               <h3 className="oa-card-title">快速开始</h3>
               <p className="oa-card-sub">
-                通过 REST API 按任意经纬度拉取多套全球数值天气预报模型（ECMWF IFS / AIFS、NOAA GFS、CMA GRAPES）的逐时气象数据。
+                通过 REST API 按任意经纬度拉取全球数值天气预报模型（ECMWF IFS、NOAA GFS、CMA GRAPES）与 ERA5 历史再分析逐时气象数据。
               </p>
             </div>
             <span className="oa-tag oa-tag-blue">Base URL: {origin}/api/v1/meteo</span>
@@ -216,7 +216,7 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
           <div className="oa-card-head">
             <div>
               <h3 className="oa-card-title">模型与要素字典</h3>
-              <p className="oa-card-sub"><code>models</code> 参数支持逗号多选，可用模型全称或简写别名（<code>ifs</code> / <code>aifs</code> / <code>gfs</code> / <code>grapes</code>）。</p>
+              <p className="oa-card-sub"><code>models</code> 参数支持逗号多选，可用模型全称或简写别名（<code>ifs</code> / <code>gfs</code> / <code>grapes</code>）。</p>
             </div>
             <input
               className="oa-input"

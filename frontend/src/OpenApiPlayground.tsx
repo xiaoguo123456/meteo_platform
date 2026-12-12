@@ -68,10 +68,10 @@ export default function OpenApiPlayground({ catalog }: Props) {
     return map;
   }, [catalog]);
 
-  const buildRequestUrl = (mode: QueryMode, vars: string[]) => {
+  const buildRequestUrl = (mode: QueryMode, vars: string[], nextLat = lat, nextLon = lon) => {
     const qs = new URLSearchParams();
-    qs.set('latitude', lat.trim() || '31.98');
-    qs.set('longitude', lon.trim() || '121.09');
+    qs.set('latitude', nextLat.trim() || '31.98');
+    qs.set('longitude', nextLon.trim() || '121.09');
     qs.set('timezone', 'Asia/Shanghai');
 
     if (mode === 'archive') {
@@ -282,8 +282,11 @@ export default function OpenApiPlayground({ catalog }: Props) {
                 type="button"
                 className={`oa-chip ${Number(lat) === loc.latitude && Number(lon) === loc.longitude ? 'active' : ''}`}
                 onClick={() => {
-                  setLat(String(loc.latitude));
-                  setLon(String(loc.longitude));
+                  const nextLat = String(loc.latitude);
+                  const nextLon = String(loc.longitude);
+                  setLat(nextLat);
+                  setLon(nextLon);
+                  void runQuery(buildRequestUrl(queryMode, selectedVars, nextLat, nextLon));
                 }}
               >
                 {loc.name.split(' · ')[0]}
@@ -373,7 +376,10 @@ export default function OpenApiPlayground({ catalog }: Props) {
           </div>
         )}
 
-        <div className="oa-chart-stack">
+        <div
+          className="oa-chart-stack"
+          style={{ opacity: loading ? 0.58 : 1, transition: 'opacity 0.18s ease' }}
+        >
           {chartBlocks.length === 0 && !loading && (
             <div className="oa-card" style={{ textAlign: 'center', color: '#86909C', padding: 48 }}>
               {result ? '当前日期区间或要素暂无有效数据，请调整日期（ERA5 需 5 天前）或要素后重试' : '点击左侧「查询并生成曲线」查看气象曲线'}
