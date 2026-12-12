@@ -268,8 +268,8 @@ export default function App(){
   {id:'home',title:'首页',active:mode==='home',onClick:()=>navigate('home')},
   {id:'api',title:'气象 API',active:isApi,onClick:()=>navigate(lastApi),children:[
    {id:'api-playground',title:'在线调试'},
-   {id:'api-docs',title:'开发文档'},
    {id:'api-ai',title:'AI 接入'},
+   {id:'api-docs',title:'开发文档'},
   ]},
   {id:'observation',title:'葵花卫星',active:mode==='observation',onClick:()=>navigate('observation')},
   {id:'power',title:'功率预测',active:isPower,onClick:()=>navigate(lastPower),children:[
