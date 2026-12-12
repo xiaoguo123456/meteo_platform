@@ -174,14 +174,7 @@ export default function OpenApiPage({
   return (
     <div className="openapi-shell">
       <div className="openapi-container">
-        {tab === 'playground' && (
-          <OpenApiPlayground
-            catalog={catalog}
-            userToken={userToken}
-            onRequireLogin={onRequireLogin}
-            onGoAi={() => onNavigateTab('ai')}
-          />
-        )}
+        {tab === 'playground' && <OpenApiPlayground catalog={catalog} />}
         {tab === 'docs' && (
           <OpenApiDocs
             catalog={catalog}
