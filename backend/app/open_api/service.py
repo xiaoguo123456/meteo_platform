@@ -1,0 +1,337 @@
+"""Open-Meteo 安全代理、参数白名单归一化、内存 TTL 缓存与多模型对比服务。"""
+from __future__ import annotations
+
+import asyncio
+import math
+import time
+from typing import Any
+
+import httpx
+
+from ..config import get_settings
+from .catalog import ALLOWED_DAILY, ALLOWED_HOURLY, MODEL_ALIAS_MAP, PRESETS, VARIABLE_META, normalize_models
+
+CACHE_TTL_SECONDS = 600.0
+MAX_CACHE_ENTRIES = 512
+MAX_POINTS_PER_REQUEST = 10
+MAX_FORECAST_DAYS = 16
+MAX_PAST_DAYS = 7
+
+_CACHE: dict[str, tuple[float, Any]] = {}
+
+
+class OpenApiError(Exception):
+    def __init__(self, status_code: int, message: str):
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
+
+
+def _parse_float_list(raw: str | float | int, name: str, lo: float, hi: float) -> list[float]:
+    if isinstance(raw, (int, float)):
+        vals = [float(raw)]
+    else:
+        parts = [p.strip() for p in str(raw).split(",") if p.strip()]
+        if not parts:
+            raise OpenApiError(400, f"参数 {name} 不能为空")
+        if len(parts) > MAX_POINTS_PER_REQUEST:
+            raise OpenApiError(400, f"单次请求最多支持 {MAX_POINTS_PER_REQUEST} 个坐标点")
+        vals = []
+        for p in parts:
+            try:
+                v = float(p)
+            except ValueError as err:
+                raise OpenApiError(400, f"参数 {name} 包含非法数值：{p}") from err
+            vals.append(v)
+    for v in vals:
+        if math.isnan(v) or math.isinf(v) or v < lo or v > hi:
+            raise OpenApiError(400, f"参数 {name} 超出范围 [{lo}, {hi}]：{v}")
+    return vals
+
+
+def _parse_var_list(raw: str | list[str] | None, allowed: set[str], field_name: str) -> list[str]:
+    if not raw:
+        return []
+    parts = raw.split(",") if isinstance(raw, str) else list(raw)
+    cleaned: list[str] = []
+    invalid: list[str] = []
+    for p in parts:
+        k = p.strip()
+        if not k:
+            continue
+        if k not in allowed:
+            invalid.append(k)
+        elif k not in cleaned:
+            cleaned.append(k)
+    if invalid:
+        raise OpenApiError(400, f"参数 {field_name} 包含不支持的要素：{', '.join(invalid[:6])}")
+    return cleaned
+
+
+def _cache_get(key: str) -> Any | None:
+    item = _CACHE.get(key)
+    if not item:
+        return None
+    ts, data = item
+    if time.monotonic() - ts > CACHE_TTL_SECONDS:
+        _CACHE.pop(key, None)
+        return None
+    return data
+
+
+def _cache_set(key: str, data: Any) -> None:
+    now = time.monotonic()
+    if len(_CACHE) >= MAX_CACHE_ENTRIES:
+        expired = [k for k, (ts, _) in _CACHE.items() if now - ts > CACHE_TTL_SECONDS]
+        for k in expired:
+            _CACHE.pop(k, None)
+        if len(_CACHE) >= MAX_CACHE_ENTRIES:
+            oldest = sorted(_CACHE.items(), key=lambda kv: kv[1][0])[: max(1, MAX_CACHE_ENTRIES // 4)]
+            for k, _ in oldest:
+                _CACHE.pop(k, None)
+    _CACHE[key] = (now, data)
+
+
+async def fetch_open_meteo_forecast(
+    *,
+    latitude: str | float,
+    longitude: str | float,
+    hourly: str | list[str] | None = None,
+    daily: str | list[str] | None = None,
+    current: str | list[str] | None = None,
+    models: str | list[str] | None = None,
+    preset: str | None = None,
+    forecast_days: int = 3,
+    past_days: int = 0,
+    timezone_name: str = "Asia/Shanghai",
+    wind_speed_unit: str = "ms",
+    temperature_unit: str = "celsius",
+    precipitation_unit: str = "mm",
+) -> tuple[Any, bool, str]:
+    """代理请求本机自部署 Open-Meteo，返回 (json_payload, cache_hit, params_summary)。"""
+    lats = _parse_float_list(latitude, "latitude", -90.0, 90.0)
+    lons = _parse_float_list(longitude, "longitude", -180.0, 180.0)
+    if len(lats) != len(lons):
+        raise OpenApiError(400, "latitude 与 longitude 坐标数量必须一致")
+
+    if forecast_days < 1 or forecast_days > MAX_FORECAST_DAYS:
+        raise OpenApiError(400, f"forecast_days 须在 1 到 {MAX_FORECAST_DAYS} 之间")
+    if past_days < 0 or past_days > MAX_PAST_DAYS:
+        raise OpenApiError(400, f"past_days 须在 0 到 {MAX_PAST_DAYS} 之间")
+    if wind_speed_unit not in ("ms", "kmh", "mph", "kn"):
+        raise OpenApiError(400, "wind_speed_unit 仅支持 ms / kmh / mph / kn")
+    if temperature_unit not in ("celsius", "fahrenheit"):
+        raise OpenApiError(400, "temperature_unit 仅支持 celsius / fahrenheit")
+    if precipitation_unit not in ("mm", "inch"):
+        raise OpenApiError(400, "precipitation_unit 仅支持 mm / inch")
+
+    preset_cfg = PRESETS.get(preset.strip().lower()) if preset else None
+    if preset and not preset_cfg:
+        raise OpenApiError(400, f"不支持的 preset：{preset}，可选 {', '.join(PRESETS.keys())}")
+
+    hourly_list = _parse_var_list(hourly, ALLOWED_HOURLY, "hourly")
+    daily_list = _parse_var_list(daily, ALLOWED_DAILY, "daily")
+    current_list = _parse_var_list(current, ALLOWED_HOURLY, "current")
+
+    if preset_cfg and not hourly_list and not daily_list and not current_list:
+        hourly_list = list(preset_cfg["hourly"])
+    if not hourly_list and not daily_list and not current_list:
+        hourly_list = list(PRESETS["basic"]["hourly"])
+
+    model_list = normalize_models(models or (preset_cfg["default_models"] if preset_cfg else None))
+    # 坐标四舍五入到 3 位小数（约 100 米）用于上游请求和缓存归一化，大幅提升命中率
+    norm_lats = [round(v, 3) for v in lats]
+    norm_lons = [round(v, 3) for v in lons]
+
+    upstream_params: dict[str, Any] = {
+        "latitude": ",".join(f"{v:.3f}" for v in norm_lats),
+        "longitude": ",".join(f"{v:.3f}" for v in norm_lons),
+        "models": ",".join(model_list),
+        "forecast_days": forecast_days,
+        "timezone": timezone_name or "Asia/Shanghai",
+        "wind_speed_unit": wind_speed_unit,
+        "temperature_unit": temperature_unit,
+        "precipitation_unit": precipitation_unit,
+    }
+    if past_days > 0:
+        upstream_params["past_days"] = past_days
+    if hourly_list:
+        upstream_params["hourly"] = ",".join(hourly_list)
+    if daily_list:
+        upstream_params["daily"] = ",".join(daily_list)
+    if current_list:
+        upstream_params["current"] = ",".join(current_list)
+
+    cache_key = "|".join(f"{k}={upstream_params[k]}" for k in sorted(upstream_params.keys()))
+    summary = f"({norm_lats[0]},{norm_lons[0]}){f' +{len(norm_lats)-1}' if len(norm_lats)>1 else ''} · {','.join(model_list)} · {forecast_days}d"
+
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return cached, True, summary
+
+    base_url = get_settings().open_meteo_base_url
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.get(base_url, params=upstream_params)
+    except httpx.TimeoutException as err:
+        raise OpenApiError(504, "上游自部署 Open-Meteo 响应超时，请稍后重试") from err
+    except httpx.HTTPError as err:
+        raise OpenApiError(502, f"无法连接自部署 Open-Meteo 服务：{err}") from err
+
+    if resp.status_code >= 400:
+        detail = ""
+        try:
+            err_body = resp.json()
+            detail = err_body.get("reason") or str(err_body)
+        except ValueError:
+            detail = resp.text[:200]
+        raise OpenApiError(400 if resp.status_code == 400 else 502, f"Open-Meteo 返回错误：{detail or resp.status_code}")
+
+    data = resp.json()
+    _cache_set(cache_key, data)
+    return data, False, summary
+
+
+async def compare_models(
+    *,
+    latitude: float,
+    longitude: float,
+    variable: str = "temperature_2m",
+    models: str | list[str] | None = None,
+    forecast_days: int = 3,
+    timezone_name: str = "Asia/Shanghai",
+) -> tuple[dict[str, Any], bool, str]:
+    """横向对比多套数值预报模型在指定坐标上的同一气象要素。"""
+    if variable not in ALLOWED_HOURLY:
+        raise OpenApiError(400, f"不支持的对比要素：{variable}")
+    model_list = normalize_models(models or ["ecmwf_ifs025", "ecmwf_aifs025", "gfs_global", "cma_grapes_global"])
+
+    raw, cache_hit, summary = await fetch_open_meteo_forecast(
+        latitude=latitude,
+        longitude=longitude,
+        hourly=[variable],
+        models=model_list,
+        forecast_days=forecast_days,
+        timezone_name=timezone_name,
+    )
+
+    hourly = raw.get("hourly") or {}
+    times: list[str] = hourly.get("time") or []
+    units = raw.get("hourly_units") or {}
+    unit = units.get(variable) or units.get(f"{variable}_{model_list[0]}") or VARIABLE_META.get(variable, {}).get("unit", "")
+
+    series: dict[str, list[float | None]] = {}
+    for m in model_list:
+        vals = hourly.get(f"{variable}_{m}")
+        if vals is None and len(model_list) == 1:
+            vals = hourly.get(variable)
+        if vals is not None:
+            series[m] = vals
+
+    mean_series: list[float | None] = []
+    spread_series: list[float | None] = []
+    max_spread = 0.0
+    max_spread_time = None
+    for idx, ts in enumerate(times):
+        pts = [vals[idx] for vals in series.values() if idx < len(vals) and vals[idx] is not None]
+        if not pts:
+            mean_series.append(None)
+            spread_series.append(None)
+            continue
+        avg = sum(pts) / len(pts)
+        spread = max(pts) - min(pts)
+        mean_series.append(round(avg, 2))
+        spread_series.append(round(spread, 2))
+        if spread > max_spread:
+            max_spread = spread
+            max_spread_time = ts
+
+    model_stats: dict[str, dict[str, Any]] = {}
+    for m, vals in series.items():
+        clean = [v for v in vals if v is not None]
+        if clean:
+            model_stats[m] = {
+                "min": round(min(clean), 2),
+                "max": round(max(clean), 2),
+                "mean": round(sum(clean) / len(clean), 2),
+                "valid_hours": len(clean),
+            }
+
+    result = {
+        "latitude": raw.get("latitude", latitude),
+        "longitude": raw.get("longitude", longitude),
+        "elevation": raw.get("elevation"),
+        "timezone": raw.get("timezone", timezone_name),
+        "variable": variable,
+        "variable_label": VARIABLE_META.get(variable, {}).get("label", variable),
+        "unit": unit,
+        "models": list(series.keys()),
+        "times": times,
+        "series": series,
+        "ensemble_mean": mean_series,
+        "model_spread": spread_series,
+        "summary": {
+            "max_spread": round(max_spread, 2),
+            "max_spread_time": max_spread_time,
+            "model_stats": model_stats,
+        },
+    }
+    return result, cache_hit, f"compare ({round(latitude,3)},{round(longitude,3)}) · {variable} · {','.join(model_list)}"
+
+
+def build_llm_forecast_digest(raw: dict[str, Any], *, max_points: int = 48) -> dict[str, Any]:
+    """把 Open-Meteo 原始响应压缩成对 LLM 友好的高信息密度摘要，大幅节省上下文 Token。"""
+    hourly = raw.get("hourly") or {}
+    units = raw.get("hourly_units") or {}
+    times: list[str] = hourly.get("time") or []
+    var_keys = [k for k in hourly.keys() if k != "time"]
+
+    # 按天统计各要素极值与均值
+    daily_summary: dict[str, dict[str, Any]] = {}
+    overall: dict[str, dict[str, Any]] = {}
+    for k in var_keys:
+        vals = hourly.get(k) or []
+        valid_pairs = [(times[i], vals[i]) for i in range(min(len(times), len(vals))) if vals[i] is not None]
+        if not valid_pairs:
+            continue
+        nums = [v for _, v in valid_pairs]
+        max_t, max_v = max(valid_pairs, key=lambda x: x[1])
+        min_t, min_v = min(valid_pairs, key=lambda x: x[1])
+        overall[k] = {
+            "unit": units.get(k, ""),
+            "min": round(min_v, 2),
+            "min_time": min_t,
+            "max": round(max_v, 2),
+            "max_time": max_t,
+            "mean": round(sum(nums) / len(nums), 2),
+        }
+        by_day: dict[str, list[float]] = {}
+        for t, v in valid_pairs:
+            d = t[:10]
+            by_day.setdefault(d, []).append(v)
+        for d, dvals in by_day.items():
+            daily_summary.setdefault(d, {})[k] = {
+                "min": round(min(dvals), 2),
+                "max": round(max(dvals), 2),
+                "mean": round(sum(dvals) / len(dvals), 2),
+            }
+
+    # 如果点数过多，按步长抽样返回，避免撑爆 LLM 上下文
+    step = max(1, math.ceil(len(times) / max_points)) if times else 1
+    sampled_times = times[::step]
+    sampled_hourly = {k: (hourly.get(k) or [])[::step] for k in var_keys}
+
+    return {
+        "location": {
+            "latitude": raw.get("latitude"),
+            "longitude": raw.get("longitude"),
+            "elevation_m": raw.get("elevation"),
+            "timezone": raw.get("timezone"),
+        },
+        "total_hours": len(times),
+        "sample_step_hours": step,
+        "overall_stats": overall,
+        "daily_stats": daily_summary,
+        "hourly_units": units,
+        "hourly_sample": {"time": sampled_times, **sampled_hourly},
+    }

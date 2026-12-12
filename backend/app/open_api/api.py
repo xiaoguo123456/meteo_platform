@@ -1,0 +1,301 @@
+"""开放平台 FastAPI 路由：用户密钥管理、Open-Meteo 兼容网关、Playground、CLI/Skill 与 MCP。"""
+from __future__ import annotations
+
+import time
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse, PlainTextResponse
+from pydantic import BaseModel, Field
+
+from ..vpp.auth import client_ip, current_user, private
+from . import store
+from .catalog import catalog_payload
+from .cli_assets import render_cli_script, render_install_sh, render_skill_md
+from .mcp_server import SERVER_INFO, TOOLS, handle_mcp_post
+from .service import OpenApiError, compare_models, fetch_open_meteo_forecast
+
+router = APIRouter()
+
+
+def _public_origin(request: Request) -> str:
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme or "https"
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    return f"{proto}://{host}".rstrip("/")
+
+
+def _extract_api_token(request: Request, apikey: Optional[str] = None) -> str:
+    auth = request.headers.get("authorization") or ""
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return (apikey or request.headers.get("x-api-key") or "").strip()
+
+
+class KeyCreatePayload(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    expires_days: Optional[int] = Field(default=None, ge=1, le=365)
+
+
+class KeyUpdatePayload(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=60)
+    status: Optional[str] = Field(default=None, pattern="^(active|disabled)$")
+
+
+# ── 1. 平台元数据与控制台（需要登录） ─────────────────────────────────────────────
+
+@router.get("/api/v1/meteo/models")
+@router.get("/api/open-api/catalog")
+def open_api_catalog():
+    return JSONResponse(catalog_payload(), headers={"Cache-Control": "public, max-age=300"})
+
+
+@router.get("/api/open-api/keys")
+def list_user_keys(response: Response, user=Depends(current_user)):
+    private(response)
+    return store.user_dashboard(user["id"])
+
+
+@router.post("/api/open-api/keys")
+def create_user_key(payload: KeyCreatePayload, response: Response, user=Depends(current_user)):
+    private(response)
+    try:
+        return store.create_key(user["id"], payload.name, expires_days=payload.expires_days)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from None
+
+
+@router.patch("/api/open-api/keys/{key_id}")
+def update_user_key(key_id: int, payload: KeyUpdatePayload, response: Response, user=Depends(current_user)):
+    private(response)
+    updated = store.update_key(user["id"], key_id, name=payload.name, status=payload.status)
+    if not updated:
+        raise HTTPException(status_code=404, detail="密钥不存在或已吊销")
+    return updated
+
+
+@router.delete("/api/open-api/keys/{key_id}")
+def delete_user_key(key_id: int, response: Response, user=Depends(current_user)):
+    private(response)
+    if not store.revoke_key(user["id"], key_id):
+        raise HTTPException(status_code=404, detail="密钥不存在或已吊销")
+    return {"ok": True}
+
+
+# ── 2. 在线调试 Playground（免登录低频体验，登录更宽松） ─────────────────────────
+
+@router.get("/api/open-api/playground/forecast")
+async def playground_forecast(
+    request: Request,
+    latitude: str = Query(...),
+    longitude: str = Query(...),
+    hourly: Optional[str] = Query(default=None),
+    daily: Optional[str] = Query(default=None),
+    models: Optional[str] = Query(default="ecmwf_ifs025"),
+    preset: Optional[str] = Query(default=None),
+    forecast_days: int = Query(default=3, ge=1, le=14),
+    past_days: int = Query(default=0, ge=0, le=7),
+    timezone: str = Query(default="Asia/Shanghai"),
+    wind_speed_unit: str = Query(default="ms"),
+):
+    logged_in = False
+    client_key = f"ip:{client_ip(request)}"
+    try:
+        user = current_user(request)
+        logged_in = True
+        client_key = f"user:{user['id']}"
+    except HTTPException:
+        pass
+
+    ok, limit_err = store.check_playground_rate_limit(client_key, logged_in=logged_in)
+    if not ok:
+        raise HTTPException(status_code=429, detail=limit_err)
+
+    t0 = time.monotonic()
+    try:
+        data, cache_hit, _ = await fetch_open_meteo_forecast(
+            latitude=latitude,
+            longitude=longitude,
+            hourly=hourly,
+            daily=daily,
+            models=models,
+            preset=preset,
+            forecast_days=forecast_days,
+            past_days=past_days,
+            timezone_name=timezone,
+            wind_speed_unit=wind_speed_unit,
+        )
+    except OpenApiError as err:
+        raise HTTPException(status_code=err.status_code, detail=err.message) from None
+
+    latency_ms = int((time.monotonic() - t0) * 1000)
+    return JSONResponse(
+        data,
+        headers={
+            "Cache-Control": "no-store",
+            "X-Cache": "HIT" if cache_hit else "MISS",
+            "X-Latency-Ms": str(latency_ms),
+        },
+    )
+
+
+# ── 3. 对外商业 API 网关（需要 API Token，100% 兼容 Open-Meteo 参数） ─────────────
+
+@router.get("/api/v1/meteo/forecast")
+async def v1_meteo_forecast(
+    request: Request,
+    latitude: str = Query(...),
+    longitude: str = Query(...),
+    hourly: Optional[str] = Query(default=None),
+    daily: Optional[str] = Query(default=None),
+    current: Optional[str] = Query(default=None),
+    models: Optional[str] = Query(default=None),
+    preset: Optional[str] = Query(default=None),
+    forecast_days: int = Query(default=3, ge=1, le=16),
+    past_days: int = Query(default=0, ge=0, le=7),
+    timezone: str = Query(default="Asia/Shanghai"),
+    wind_speed_unit: str = Query(default="ms"),
+    temperature_unit: str = Query(default="celsius"),
+    precipitation_unit: str = Query(default="mm"),
+    apikey: Optional[str] = Query(default=None),
+):
+    token = _extract_api_token(request, apikey)
+    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    if not key_info:
+        return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
+
+    t0 = time.monotonic()
+    cache_hit = False
+    summary = f"({latitude},{longitude})"
+    http_code = 200
+    try:
+        data, cache_hit, summary = await fetch_open_meteo_forecast(
+            latitude=latitude,
+            longitude=longitude,
+            hourly=hourly,
+            daily=daily,
+            current=current,
+            models=models,
+            preset=preset,
+            forecast_days=forecast_days,
+            past_days=past_days,
+            timezone_name=timezone,
+            wind_speed_unit=wind_speed_unit,
+            temperature_unit=temperature_unit,
+            precipitation_unit=precipitation_unit,
+        )
+        return JSONResponse(
+            data,
+            headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT" if cache_hit else "MISS"},
+        )
+    except OpenApiError as err:
+        http_code = err.status_code
+        return JSONResponse({"error": True, "reason": err.message, "detail": err.message}, status_code=err.status_code, headers=rate_headers)
+    finally:
+        store.record_usage(
+            api_key_id=key_info["id"],
+            user_id=key_info["user_id"],
+            key_name=key_info["name"],
+            endpoint="/api/v1/meteo/forecast",
+            params_summary=summary,
+            status_code=http_code,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            cache_hit=cache_hit,
+            client_type="rest",
+        )
+
+
+@router.get("/api/v1/meteo/compare")
+async def v1_meteo_compare(
+    request: Request,
+    latitude: float = Query(..., ge=-90, le=90),
+    longitude: float = Query(..., ge=-180, le=180),
+    variable: str = Query(default="temperature_2m"),
+    models: Optional[str] = Query(default="ifs,aifs,gfs,grapes"),
+    forecast_days: int = Query(default=3, ge=1, le=10),
+    timezone: str = Query(default="Asia/Shanghai"),
+    apikey: Optional[str] = Query(default=None),
+):
+    token = _extract_api_token(request, apikey)
+    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    if not key_info:
+        return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
+
+    t0 = time.monotonic()
+    cache_hit = False
+    summary = f"compare ({latitude},{longitude})"
+    http_code = 200
+    try:
+        data, cache_hit, summary = await compare_models(
+            latitude=latitude,
+            longitude=longitude,
+            variable=variable,
+            models=models,
+            forecast_days=forecast_days,
+            timezone_name=timezone,
+        )
+        return JSONResponse(
+            data,
+            headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT" if cache_hit else "MISS"},
+        )
+    except OpenApiError as err:
+        http_code = err.status_code
+        return JSONResponse({"error": True, "reason": err.message, "detail": err.message}, status_code=err.status_code, headers=rate_headers)
+    finally:
+        store.record_usage(
+            api_key_id=key_info["id"],
+            user_id=key_info["user_id"],
+            key_name=key_info["name"],
+            endpoint="/api/v1/meteo/compare",
+            params_summary=summary,
+            status_code=http_code,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            cache_hit=cache_hit,
+            client_type="rest",
+        )
+
+
+# ── 4. Agent-Native CLI 与 SKILL.md 分发 ─────────────────────────────────────────
+
+@router.get("/api/v1/cli/install.sh")
+def cli_install_script(request: Request):
+    return PlainTextResponse(render_install_sh(_public_origin(request)), media_type="text/x-shellscript; charset=utf-8")
+
+
+@router.get("/api/v1/cli/qc-meteo")
+def cli_binary_script(request: Request):
+    return PlainTextResponse(
+        render_cli_script(_public_origin(request)),
+        media_type="text/x-python; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="qc-meteo"'},
+    )
+
+
+@router.get("/api/v1/cli/SKILL.md")
+def cli_skill_markdown(request: Request):
+    return PlainTextResponse(
+        render_skill_md(_public_origin(request)),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": 'inline; filename="SKILL.md"'},
+    )
+
+
+# ── 5. Remote MCP Server（同时挂在 /api/mcp 与 /mcp，确保穿过 Nginx /api/ 代理） ───
+
+@router.get("/api/mcp")
+@router.get("/mcp")
+def mcp_info(request: Request):
+    return JSONResponse(
+        {
+            "server": SERVER_INFO,
+            "transport": "streamable-http",
+            "endpoint": f"{_public_origin(request)}/api/mcp",
+            "auth": "Authorization: Bearer <YOUR_API_KEY>",
+            "tools": [t["name"] for t in TOOLS],
+        }
+    )
+
+
+@router.post("/api/mcp")
+@router.post("/mcp")
+async def mcp_post_endpoint(request: Request):
+    return await handle_mcp_post(request)

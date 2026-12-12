@@ -5,6 +5,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState, useRef } fro
 import PointForecast, { type ProvinceOutline } from './PointForecast';
 import PricePage from './PricePage';
 import VppPage from './VppPage';
+import OpenApiPage, { type OpenApiTab } from './OpenApiPage';
 import AuthModal from './AuthModal';
 import WeatherGlobe from './WeatherGlobe';
 import type { ProvinceShapes } from './WeatherGlobe';
@@ -211,11 +212,24 @@ function WeatherApp({observationMode}:{observationMode:boolean}) {
  </main></div>;
 }
 
-type PageMode='home'|'observation'|'outlook'|'station'|'price'|'vpp';
+type PageMode='home'|'api-playground'|'api-keys'|'api-docs'|'api-ai'|'observation'|'outlook'|'station'|'price'|'vpp';
 
 export default function App(){
- const getMode=():PageMode=>location.hash==='#outlook'?'outlook':location.hash==='#price'?'price':location.hash==='#vpp'?'vpp':location.hash==='#station'?'station':location.hash==='#observation'?'observation':'home';
+ const getMode=():PageMode=>{
+  const h=location.hash;
+  if(h==='#api-playground'||h==='#api')return 'api-playground';
+  if(h==='#api-keys')return 'api-keys';
+  if(h==='#api-docs')return 'api-docs';
+  if(h==='#api-ai')return 'api-ai';
+  if(h==='#outlook')return 'outlook';
+  if(h==='#price')return 'price';
+  if(h==='#vpp')return 'vpp';
+  if(h==='#station')return 'station';
+  if(h==='#observation')return 'observation';
+  return 'home';
+ };
  const [mode,setMode]=useState<PageMode>(getMode),[homeKey,setHomeKey]=useState(0);
+ const [lastApi,setLastApi]=useState<'api-playground'|'api-keys'|'api-docs'|'api-ai'>(()=>{const m=getMode();return m.startsWith('api-')?(m as 'api-playground'|'api-keys'|'api-docs'|'api-ai'):'api-playground';});
  const [lastPower,setLastPower]=useState<'outlook'|'station'>(()=>getMode()==='station'?'station':'outlook');
  const [lastTrading,setLastTrading]=useState<'price'|'vpp'>(()=>getMode()==='vpp'?'vpp':'price');
  // 全站登录态：undefined 表示检测中，null 表示未登录，string 表示已登录邮箱。
@@ -235,20 +249,24 @@ export default function App(){
   setUserEmail(null);
  };
  const navigate=(next:PageMode)=>{
+  if(next==='api-playground'||next==='api-keys'||next==='api-docs'||next==='api-ai')setLastApi(next);
   if(next==='outlook'||next==='station')setLastPower(next);
   if(next==='price'||next==='vpp')setLastTrading(next);
   location.hash=next==='home'?'':next;
   setMode(next);
  };
  // 页面自身用 replaceState 写分享链接，不触发 hashchange；收到的 #home? 变化来自粘贴或前进后退，重新挂载首页以读取链接。
- useEffect(()=>{const changed=()=>{if(location.hash.startsWith('#home?'))setHomeKey(k=>k+1);const next=getMode();if(next==='outlook'||next==='station')setLastPower(next);if(next==='price'||next==='vpp')setLastTrading(next);setMode(next);};addEventListener('hashchange',changed);return()=>removeEventListener('hashchange',changed);},[]);
+ useEffect(()=>{const changed=()=>{if(location.hash.startsWith('#home?'))setHomeKey(k=>k+1);const next=getMode();if(next==='api-playground'||next==='api-keys'||next==='api-docs'||next==='api-ai')setLastApi(next);if(next==='outlook'||next==='station')setLastPower(next);if(next==='price'||next==='vpp')setLastTrading(next);setMode(next);};addEventListener('hashchange',changed);return()=>removeEventListener('hashchange',changed);},[]);
  // 窄屏导航横向滚动，当前栏目要滚进可视范围。
  useEffect(()=>{document.querySelector('.topbar .nav-item-active')?.scrollIntoView({block:'nearest',inline:'nearest'});},[mode]);
+ const isApi=mode==='api-playground'||mode==='api-keys'||mode==='api-docs'||mode==='api-ai';
  const isPower=mode==='outlook'||mode==='station';
  const isTrading=mode==='price'||mode==='vpp';
  const isGlobe=mode==='home'||mode==='observation';
+ const apiTab:OpenApiTab=mode==='api-keys'?'keys':mode==='api-docs'?'docs':mode==='api-ai'?'ai':'playground';
  const navItems:[string,string,boolean,()=>void][]=[
   ['home','首页',mode==='home',()=>navigate('home')],
+  ['api','气象 API',isApi,()=>navigate(lastApi)],
   ['observation','葵花卫星',mode==='observation',()=>navigate('observation')],
   ['power','功率预测',isPower,()=>navigate(lastPower)],
   ['trading','电力交易',isTrading,()=>navigate(lastTrading)],
@@ -274,6 +292,17 @@ export default function App(){
     </div>:userEmail===null&&<button className="topbar-login" onClick={()=>openAuth('login')}>登录</button>}
    </div>
   </header>
+  {isApi&&<div className="module-subnav" role="navigation" aria-label="气象 API 子模块">
+   <div className="module-subnav-inner">
+    <div className="arco-segmented" role="tablist" aria-label="气象 API 视图切换">
+     <button role="tab" aria-selected={mode==='api-playground'} className={mode==='api-playground'?'active':''} onClick={()=>navigate('api-playground')}>在线调试</button>
+     <button role="tab" aria-selected={mode==='api-keys'} className={mode==='api-keys'?'active':''} onClick={()=>navigate('api-keys')}>API 密钥与用量</button>
+     <button role="tab" aria-selected={mode==='api-docs'} className={mode==='api-docs'?'active':''} onClick={()=>navigate('api-docs')}>开发文档</button>
+     <button role="tab" aria-selected={mode==='api-ai'} className={mode==='api-ai'?'active':''} onClick={()=>navigate('api-ai')}>AI 接入</button>
+    </div>
+    <span className="module-subnav-hint">{mode==='api-playground'?'输入经纬度实时拉取自部署 Open-Meteo 曲线并生成调用代码':mode==='api-keys'?'管理个人 API Token、配额统计与近期调用日志':mode==='api-docs'?'100% 兼容 Open-Meteo 协议的参数与接口参考':'通过 Remote MCP 或 qc-meteo CLI + SKILL.md 接入 AI 助手'}</span>
+   </div>
+  </div>}
   {isPower&&<div className="module-subnav" role="navigation" aria-label="功率预测子模块">
    <div className="module-subnav-inner">
     <div className="arco-segmented" role="tablist" aria-label="功率预测视图切换">
@@ -292,7 +321,7 @@ export default function App(){
     <span className="module-subnav-hint">{mode==='price'?'各省日前 / 实时出清电价分时曲线与日均价':'储能套利策略回测与预测模型收益对比'}</span>
    </div>
   </div>}
-  {mode==='vpp'?<VppPage email={userEmail} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={()=>setUserEmail(null)}/>:mode==='price'?<PricePage/>:mode==='outlook'?<Suspense fallback={<div className="module-loading"><span/>正在加载新能源态势…</div>}><PowerOutlook/></Suspense>:mode==='station'?<StationForecast/>:<WeatherApp key={homeKey} observationMode={mode==='observation'}/>}
+  {isApi?<OpenApiPage tab={apiTab} email={userEmail} onNavigateTab={t=>navigate(`api-${t}` as PageMode)} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={()=>setUserEmail(null)}/>:mode==='vpp'?<VppPage email={userEmail} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={()=>setUserEmail(null)}/>:mode==='price'?<PricePage/>:mode==='outlook'?<Suspense fallback={<div className="module-loading"><span/>正在加载新能源态势…</div>}><PowerOutlook/></Suspense>:mode==='station'?<StationForecast/>:<WeatherApp key={homeKey} observationMode={mode==='observation'}/>}
   <AuthModal open={authOpen} initialMode={authMode} onClose={()=>setAuthOpen(false)} onSuccess={setUserEmail}/>
  </>;
 }

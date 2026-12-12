@@ -387,5 +387,7 @@ from .price.api import router as price_router
 app.include_router(price_router)
 from .vpp.api import router as vpp_router
 from .vpp.auth import router as auth_router
+from .open_api.api import router as open_api_router
 app.include_router(auth_router)
 app.include_router(vpp_router)
+app.include_router(open_api_router)
