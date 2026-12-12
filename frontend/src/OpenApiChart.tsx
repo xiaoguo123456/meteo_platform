@@ -29,6 +29,18 @@ function fmtShortTime(iso: string): string {
 
 export default function OpenApiChart({ title, unit, times, series, barMode = false }: Props) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [hiddenIds, setHiddenIds] = useState<string[]>([]);
+
+  const visibleSeries = useMemo(
+    () => series.filter((s) => !hiddenIds.includes(s.id)),
+    [series, hiddenIds],
+  );
+
+  const toggleSeries = (id: string) => {
+    setHiddenIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : prev.length < series.length - 1 ? [...prev, id] : prev,
+    );
+  };
 
   const width = 820;
   const height = 220;
@@ -42,7 +54,7 @@ export default function OpenApiChart({ title, unit, times, series, barMode = fal
   const { minVal, maxVal, ticks } = useMemo(() => {
     let mn = Infinity;
     let mx = -Infinity;
-    for (const s of series) {
+    for (const s of visibleSeries) {
       for (const v of s.values) {
         if (v !== null && Number.isFinite(v)) {
           if (v < mn) mn = v;
@@ -68,7 +80,7 @@ export default function OpenApiChart({ title, unit, times, series, barMode = fal
       maxVal: mx,
       ticks: [mn, mn + step, mn + step * 2, mn + step * 3, mx],
     };
-  }, [series, barMode]);
+  }, [visibleSeries, barMode]);
 
   const count = times.length;
   const xOf = (i: number) => (count <= 1 ? padL : padL + (i / (count - 1)) * plotW);
@@ -102,12 +114,30 @@ export default function OpenApiChart({ title, unit, times, series, barMode = fal
           {unit && <span className="oa-chart-unit">单位：{unit}</span>}
         </div>
         <div className="oa-legend">
-          {series.map((s) => (
-            <span key={s.id} className="oa-legend-item">
-              <span className="oa-legend-dot" style={{ background: s.color }} />
-              <span>{s.label}</span>
-            </span>
-          ))}
+          {series.map((s) => {
+            const hidden = hiddenIds.includes(s.id);
+            return (
+              <button
+                key={s.id}
+                type="button"
+                className="oa-legend-item"
+                onClick={() => toggleSeries(s.id)}
+                title={hidden ? '点击显示该模型' : '点击隐藏该模型'}
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  padding: 0,
+                  cursor: 'pointer',
+                  color: hidden ? '#C9CDD4' : '#4E5969',
+                  textDecoration: hidden ? 'line-through' : 'none',
+                  fontSize: 12,
+                }}
+              >
+                <span className="oa-legend-dot" style={{ background: hidden ? '#C9CDD4' : s.color }} />
+                <span>{s.label}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -146,8 +176,8 @@ export default function OpenApiChart({ title, unit, times, series, barMode = fal
           ))}
 
           {/* 数据系列 */}
-          {series.map((s) => {
-            if (barMode && series.length === 1) {
+          {visibleSeries.map((s) => {
+            if (barMode && visibleSeries.length === 1) {
               const barW = Math.max(2, (plotW / Math.max(1, count)) * 0.68);
               const baseY = yOf(0);
               return (
@@ -208,7 +238,7 @@ export default function OpenApiChart({ title, unit, times, series, barMode = fal
                 strokeWidth={1}
                 strokeDasharray="3 3"
               />
-              {series.map((s) => {
+              {visibleSeries.map((s) => {
                 const v = s.values[hoverIdx];
                 if (v === null || v === undefined || !Number.isFinite(v)) return null;
                 return (
@@ -237,7 +267,7 @@ export default function OpenApiChart({ title, unit, times, series, barMode = fal
             }
           >
             <div className="oa-tooltip-time oa-num">{fmtShortTime(times[hoverIdx] || '')}</div>
-            {series.map((s) => {
+            {visibleSeries.map((s) => {
               const v = s.values[hoverIdx];
               return (
                 <div key={s.id} className="oa-tooltip-row">

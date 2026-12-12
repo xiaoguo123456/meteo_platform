@@ -21,7 +21,7 @@ const BAR_VARS = new Set(['precipitation', 'rain', 'snowfall']);
 export default function OpenApiPlayground({ catalog, onGoKeys }: Props) {
   const [lat, setLat] = useState('31.98');
   const [lon, setLon] = useState('121.09');
-  const [selectedModels, setSelectedModels] = useState<string[]>(['ecmwf_ifs025']);
+  const allModels = useMemo(() => catalog.models.map((m) => m.id), [catalog.models]);
   const [selectedVars, setSelectedVars] = useState<string[]>([
     'temperature_2m',
     'wind_speed_100m',
@@ -64,13 +64,13 @@ export default function OpenApiPlayground({ catalog, onGoKeys }: Props) {
     const qs = new URLSearchParams();
     qs.set('latitude', lat.trim() || '31.98');
     qs.set('longitude', lon.trim() || '121.09');
-    if (selectedModels.length) qs.set('models', selectedModels.join(','));
+    if (allModels.length) qs.set('models', allModels.join(','));
     if (selectedVars.length) qs.set('hourly', selectedVars.join(','));
     qs.set('forecast_days', String(days));
     qs.set('timezone', 'Asia/Shanghai');
     if (windUnit !== 'ms') qs.set('wind_speed_unit', windUnit);
     return qs.toString();
-  }, [lat, lon, selectedModels, selectedVars, days, windUnit]);
+  }, [lat, lon, allModels, selectedVars, days, windUnit]);
 
   const publicApiUrl = `${origin}/api/v1/meteo/forecast?${queryParams}`;
 
@@ -125,15 +125,6 @@ export default function OpenApiPlayground({ catalog, onGoKeys }: Props) {
     return false;
   };
 
-  const toggleModel = (id: string) => {
-    setSelectedModels((prev) => {
-      if (prev.includes(id)) {
-        return prev.length > 1 ? prev.filter((x) => x !== id) : prev;
-      }
-      return [...prev, id];
-    });
-  };
-
   const toggleVar = (id: string) => {
     setActivePreset('');
     setSelectedVars((prev) => {
@@ -149,22 +140,20 @@ export default function OpenApiPlayground({ catalog, onGoKeys }: Props) {
     if (!p) return;
     setActivePreset(presetId);
     setSelectedVars(p.hourly);
-    if (p.default_models?.length) setSelectedModels(p.default_models);
   };
 
-  // 将 Open-Meteo 响应拆分为每个要素一张独立子图（支持多模型叠加）
+  // 将 Open-Meteo 响应拆分为每个要素一张独立子图（默认全部模型同屏对比）
   const chartBlocks = useMemo(() => {
     const hourly = result?.hourly;
     const units = result?.hourly_units || {};
     if (!hourly || !Array.isArray(hourly.time)) return [];
-    const times: string[] = hourly.time;
 
     const blocks: { varId: string; title: string; unit: string; barMode: boolean; series: ChartSeries[] }[] = [];
     for (const v of selectedVars) {
       const series: ChartSeries[] = [];
-      selectedModels.forEach((m, mIdx) => {
+      allModels.forEach((m, mIdx) => {
         const keyWithModel = `${v}_${m}`;
-        const rawArr = hourly[keyWithModel] ?? (selectedModels.length === 1 ? hourly[v] : undefined);
+        const rawArr = hourly[keyWithModel] ?? (allModels.length === 1 ? hourly[v] : undefined);
         if (Array.isArray(rawArr)) {
           series.push({
             id: `${v}_${m}`,
@@ -175,7 +164,7 @@ export default function OpenApiPlayground({ catalog, onGoKeys }: Props) {
         }
       });
       if (series.length > 0) {
-        const unit = units[v] || units[`${v}_${selectedModels[0]}`] || varMetaMap[v]?.unit || '';
+        const unit = units[v] || units[`${v}_${allModels[0]}`] || varMetaMap[v]?.unit || '';
         blocks.push({
           varId: v,
           title: varMetaMap[v]?.label || v,
@@ -186,7 +175,7 @@ export default function OpenApiPlayground({ catalog, onGoKeys }: Props) {
       }
     }
     return blocks;
-  }, [result, selectedVars, selectedModels, modelNameMap, varMetaMap]);
+  }, [result, selectedVars, allModels, modelNameMap, varMetaMap]);
 
   // 顶部 KPI：取第一个选中要素的主模型统计
   const primaryKpi = useMemo(() => {
@@ -224,11 +213,11 @@ export default function OpenApiPlayground({ catalog, onGoKeys }: Props) {
 
   const codeSnippets = useMemo(() => {
     const curl = `curl -sS "${publicApiUrl}" \\\n  -H "Authorization: Bearer <YOUR_API_KEY>"`;
-    const python = `import requests\n\nresp = requests.get(\n    "${origin}/api/v1/meteo/forecast",\n    headers={"Authorization": "Bearer <YOUR_API_KEY>"},\n    params={\n        "latitude": ${lat || '31.98'},\n        "longitude": ${lon || '121.09'},\n        "models": "${selectedModels.join(',')}",\n        "hourly": "${selectedVars.join(',')}",\n        "forecast_days": ${days},\n        "timezone": "Asia/Shanghai",\n    },\n    timeout=20,\n)\ndata = resp.json()\nprint(data["hourly"]["time"][:5])`;
+    const python = `import requests\n\nresp = requests.get(\n    "${origin}/api/v1/meteo/forecast",\n    headers={"Authorization": "Bearer <YOUR_API_KEY>"},\n    params={\n        "latitude": ${lat || '31.98'},\n        "longitude": ${lon || '121.09'},\n        "models": "${allModels.join(',')}",\n        "hourly": "${selectedVars.join(',')}",\n        "forecast_days": ${days},\n        "timezone": "Asia/Shanghai",\n    },\n    timeout=20,\n)\ndata = resp.json()\nprint(data["hourly"]["time"][:5])`;
     const js = `const res = await fetch("${publicApiUrl}", {\n  headers: { Authorization: "Bearer <YOUR_API_KEY>" },\n});\nconst data = await res.json();\nconsole.log(data.hourly);`;
-    const cli = `qc-meteo forecast \\\n  --lat ${lat || '31.98'} --lon ${lon || '121.09'} \\\n  --model "${selectedModels.join(',')}" \\\n  --hourly "${selectedVars.join(',')}" \\\n  --days ${days} --format csv --output forecast.csv`;
+    const cli = `qc-meteo forecast \\\n  --lat ${lat || '31.98'} --lon ${lon || '121.09'} \\\n  --model "${allModels.join(',')}" \\\n  --hourly "${selectedVars.join(',')}" \\\n  --days ${days} --format csv --output forecast.csv`;
     return { curl, python, js, cli };
-  }, [publicApiUrl, origin, lat, lon, selectedModels, selectedVars, days]);
+  }, [publicApiUrl, origin, lat, lon, allModels, selectedVars, days]);
 
   const copyText = async (label: string, text: string) => {
     try {
@@ -314,23 +303,6 @@ export default function OpenApiPlayground({ catalog, onGoKeys }: Props) {
                 }}
               >
                 {loc.name.split(' · ')[0]}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="oa-pg-section">
-          <div className="oa-label">数值预报模型（可多选叠加对比）</div>
-          <div className="oa-model-grid">
-            {catalog.models.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                className={`oa-model-item ${selectedModels.includes(m.id) ? 'active' : ''}`}
-                onClick={() => toggleModel(m.id)}
-              >
-                <span className="oa-model-name">{m.name}</span>
-                <span className="oa-model-meta">{m.resolution}</span>
               </button>
             ))}
           </div>
