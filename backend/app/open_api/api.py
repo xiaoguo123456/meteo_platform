@@ -95,6 +95,20 @@ def delete_user_key(key_id: int, response: Response, user=Depends(current_user))
 
 # ── 2. 在线调试 Playground（免登录低频体验，登录更宽松） ─────────────────────────
 
+def _check_playground_quota(request: Request) -> None:
+    logged_in = False
+    client_key = f"ip:{client_ip(request)}"
+    try:
+        user = current_user(request)
+        logged_in = True
+        client_key = f"user:{user['id']}"
+    except HTTPException:
+        pass
+    ok, limit_err = store.check_playground_rate_limit(client_key, logged_in=logged_in)
+    if not ok:
+        raise HTTPException(status_code=429, detail=limit_err)
+
+
 @router.get("/api/open-api/playground/forecast")
 async def playground_forecast(
     request: Request,
@@ -104,24 +118,14 @@ async def playground_forecast(
     daily: Optional[str] = Query(default=None),
     models: Optional[str] = Query(default="ecmwf_ifs025"),
     preset: Optional[str] = Query(default=None),
-    forecast_days: int = Query(default=3, ge=1, le=14),
-    past_days: int = Query(default=0, ge=0, le=7),
+    forecast_days: int = Query(default=14, ge=1, le=16),
+    past_days: int = Query(default=0, ge=0, le=92),
+    start_date: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    end_date: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     timezone: str = Query(default="Asia/Shanghai"),
     wind_speed_unit: str = Query(default="ms"),
 ):
-    logged_in = False
-    client_key = f"ip:{client_ip(request)}"
-    try:
-        user = current_user(request)
-        logged_in = True
-        client_key = f"user:{user['id']}"
-    except HTTPException:
-        pass
-
-    ok, limit_err = store.check_playground_rate_limit(client_key, logged_in=logged_in)
-    if not ok:
-        raise HTTPException(status_code=429, detail=limit_err)
-
+    _check_playground_quota(request)
     t0 = time.monotonic()
     try:
         data, cache_hit, _ = await fetch_open_meteo_forecast(
@@ -148,6 +152,76 @@ async def playground_forecast(
             "Cache-Control": "no-store",
             "X-Cache": "HIT" if cache_hit else "MISS",
             "X-Latency-Ms": str(latency_ms),
+        },
+    )
+
+
+@router.get("/api/open-api/playground/archive")
+async def playground_archive(
+    request: Request,
+    latitude: str = Query(...),
+    longitude: str = Query(...),
+    start_date: str = Query(..., pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    end_date: str = Query(..., pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    hourly: Optional[str] = Query(default=None),
+    models: Optional[str] = Query(default=None),
+    temporal_resolution: Optional[str] = Query(default=None),
+    timezone: str = Query(default="Asia/Shanghai"),
+):
+    _check_playground_quota(request)
+    t0 = time.monotonic()
+    try:
+        data, cache_hit, _ = await fetch_archive(
+            latitude=latitude,
+            longitude=longitude,
+            start_date=start_date,
+            end_date=end_date,
+            hourly=hourly,
+            models=models,
+            temporal_resolution=temporal_resolution,
+            timezone_name=timezone,
+        )
+    except OpenApiError as err:
+        raise HTTPException(status_code=err.status_code, detail=err.message) from None
+    return JSONResponse(
+        data,
+        headers={
+            "Cache-Control": "no-store",
+            "X-Cache": "HIT" if cache_hit else "MISS",
+            "X-Latency-Ms": str(int((time.monotonic() - t0) * 1000)),
+        },
+    )
+
+
+@router.get("/api/open-api/playground/ensemble")
+async def playground_ensemble(
+    request: Request,
+    latitude: str = Query(...),
+    longitude: str = Query(...),
+    hourly: Optional[str] = Query(default=None),
+    models: str = Query(default="ecmwf_ifs025"),
+    forecast_days: int = Query(default=7, ge=1, le=35),
+    timezone: str = Query(default="Asia/Shanghai"),
+):
+    _check_playground_quota(request)
+    t0 = time.monotonic()
+    try:
+        data, cache_hit, _ = await fetch_ensemble(
+            latitude=latitude,
+            longitude=longitude,
+            hourly=hourly,
+            models=models,
+            forecast_days=forecast_days,
+            timezone_name=timezone,
+        )
+    except OpenApiError as err:
+        raise HTTPException(status_code=err.status_code, detail=err.message) from None
+    return JSONResponse(
+        data,
+        headers={
+            "Cache-Control": "no-store",
+            "X-Cache": "HIT" if cache_hit else "MISS",
+            "X-Latency-Ms": str(int((time.monotonic() - t0) * 1000)),
         },
     )
 
