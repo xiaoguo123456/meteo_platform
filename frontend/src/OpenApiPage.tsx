@@ -51,6 +51,7 @@ interface Props {
 const STATIC_CATALOG: OpenApiCatalog = {
   models: [
     { id: 'ecmwf_ifs025', alias: 'ifs', name: 'ECMWF IFS', provider: '欧洲中期天气预报中心', resolution: '0.25° (~25 km)', max_days: 10, update_cycle: '每 6 小时', tag: '推荐', description: '全球数值天气预报标杆模型，对中纬度锋面、风电功率与辐照度预报稳定性最佳。' },
+    { id: 'ecmwf_aifs025_single', alias: 'aifs', name: 'ECMWF AIFS', provider: 'ECMWF AI 预报系统', resolution: '0.25° (~25 km)', max_days: 10, update_cycle: '每 6 小时', tag: 'AI 大模型', description: 'ECMWF 人工智能气象大模型，对大尺度环流与中长期气温/风速趋势捕捉出色。' },
     { id: 'gfs_global', alias: 'gfs', name: 'NOAA GFS', provider: '美国国家海洋和大气管理局', resolution: '0.25° (~25 km)', max_days: 14, update_cycle: '每 6 小时', tag: '14天', description: '覆盖长达 14 天预报时效，变量体系完整，适合中长期趋势与多模型集成对照。' },
     { id: 'cma_grapes_global', alias: 'grapes', name: 'CMA GRAPES', provider: '中国气象局', resolution: '0.125° (~12.5 km)', max_days: 10, update_cycle: '每 6 小时', tag: '0.125°', description: '中国气象局全球同化预报系统，中国区域地形同化精细，分辨率达 0.125°。' },
   ],

@@ -30,7 +30,7 @@ STATIONS: list[dict[str, Any]] = [
 MODEL_PARAMS = {
     "gfs": {"name": "GFS", "models": "gfs_global"},
     "ifs": {"name": "IFS", "models": "ecmwf_ifs025"},
-    "aifs": {"name": "AIFS", "models": "ecmwf_aifs025"},
+    "aifs": {"name": "AIFS", "models": "ecmwf_aifs025_single"},
     "grapes": {"name": "GRAPES", "models": "cma_grapes_global"},
 }
 CATALOG_PATH = Path(__file__).with_name("site_catalog.json.gz")

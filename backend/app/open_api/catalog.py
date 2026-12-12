@@ -16,6 +16,17 @@ MODELS: list[dict[str, Any]] = [
         "description": "全球数值天气预报标杆模型，对中纬度锋面、风电功率与辐照度预报稳定性最佳。",
     },
     {
+        "id": "ecmwf_aifs025_single",
+        "alias": "aifs",
+        "name": "ECMWF AIFS",
+        "provider": "ECMWF AI 预报系统",
+        "resolution": "0.25° (~25 km)",
+        "max_days": 10,
+        "update_cycle": "每 6 小时",
+        "tag": "AI 大模型",
+        "description": "ECMWF 人工智能气象大模型，对大尺度环流与中长期气温/风速趋势捕捉出色。",
+    },
+    {
         "id": "gfs_global",
         "alias": "gfs",
         "name": "NOAA GFS",
@@ -39,7 +50,7 @@ MODELS: list[dict[str, Any]] = [
     },
 ]
 
-MODEL_ALIAS_MAP: dict[str, str] = {}
+MODEL_ALIAS_MAP: dict[str, str] = {"ecmwf_aifs025": "ecmwf_aifs025_single"}
 for _m in MODELS:
     MODEL_ALIAS_MAP[_m["id"]] = _m["id"]
     MODEL_ALIAS_MAP[_m["alias"]] = _m["id"]
