@@ -9,7 +9,7 @@ interface Props {
 }
 
 const SECTIONS = [
-  { id: 'quickstart', label: '快速开始与兼容迁移' },
+  { id: 'quickstart', label: '快速开始' },
   { id: 'auth', label: '身份认证' },
   { id: 'endpoints', label: '接口参考' },
   { id: 'dictionary', label: '模型与要素字典' },
@@ -21,7 +21,7 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
   const [search, setSearch] = useState('');
   const [copied, setCopied] = useState('');
 
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://your-domain.com';
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://meteo.weishenai.cn';
 
   const copy = async (id: string, text: string) => {
     try {
@@ -54,8 +54,9 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
   };
 
   const tokenStr = userToken || 'qc_live_YOUR_TOKEN';
-  const quickCurl = `curl -sS "${origin}/api/v1/meteo/forecast?latitude=31.98&longitude=121.09&models=ecmwf_ifs025&preset=solar_power&forecast_days=3" \\\n  -H "Authorization: Bearer ${tokenStr}"`;
-  const migratePy = `# 原先调用官方 Open-Meteo：\n# url = "https://api.open-meteo.com/v1/forecast"\n\n# 迁移到晴川观象（只需改 URL + 加 Header，参数与返回结构 100% 兼容）：\nimport requests\n\nresp = requests.get(\n    "${origin}/api/v1/meteo/forecast",\n    headers={"Authorization": "Bearer ${tokenStr}"},\n    params={\n        "latitude": 31.98,\n        "longitude": 121.09,\n        "models": "ecmwf_ifs025,gfs_global",\n        "hourly": "temperature_2m,wind_speed_100m,shortwave_radiation",\n        "forecast_days": 3,\n        "timezone": "Asia/Shanghai",\n    },\n)\nprint(resp.json())`;
+  const quickCurl = `curl -sS "${origin}/api/v1/meteo/forecast?latitude=31.98&longitude=121.09&models=ecmwf_ifs025,gfs_global&hourly=temperature_2m,wind_speed_100m,shortwave_radiation&forecast_days=7&timezone=Asia/Shanghai" \\\n  -H "Authorization: Bearer ${tokenStr}"`;
+  const quickPy = `import requests\n\nresp = requests.get(\n    "${origin}/api/v1/meteo/forecast",\n    headers={"Authorization": "Bearer ${tokenStr}"},\n    params={\n        "latitude": 31.98,\n        "longitude": 121.09,\n        "models": "ecmwf_ifs025,gfs_global",\n        "hourly": "temperature_2m,wind_speed_100m,shortwave_radiation",\n        "forecast_days": 7,\n        "timezone": "Asia/Shanghai",\n    },\n    timeout=20,\n)\ndata = resp.json()\nprint(data["hourly_units"])\nprint(data["hourly"]["time"][:5])`;
+  const sampleResponse = `{\n  "latitude": 32.0,\n  "longitude": 121.0,\n  "elevation": 4.0,\n  "timezone": "Asia/Shanghai",\n  "hourly_units": {\n    "time": "iso8601",\n    "temperature_2m_ecmwf_ifs025": "°C",\n    "wind_speed_100m_ecmwf_ifs025": "m/s"\n  },\n  "hourly": {\n    "time": ["2026-12-12T00:00", "2026-12-12T01:00", "..."],\n    "temperature_2m_ecmwf_ifs025": [6.8, 6.5, "..."],\n    "wind_speed_100m_ecmwf_ifs025": [5.2, 5.4, "..."]\n  }\n}`;
 
   return (
     <div className="oa-docs-layout">
@@ -88,16 +89,16 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
         <section id="oa-doc-quickstart" className="oa-card">
           <div className="oa-card-head">
             <div>
-              <h3 className="oa-card-title">快速开始与 Open-Meteo 兼容迁移</h3>
+              <h3 className="oa-card-title">快速开始</h3>
               <p className="oa-card-sub">
-                基于平台自部署 Open-Meteo 引擎提供国内直连、多模型高速缓存与统一鉴权服务，参数与 JSON 响应格式完全兼容 Open-Meteo 官方规范。
+                通过 REST API 按任意经纬度拉取多套全球数值天气预报模型（ECMWF IFS / AIFS、NOAA GFS、CMA GRAPES）的逐时气象数据。
               </p>
             </div>
             <span className="oa-tag oa-tag-blue">Base URL: {origin}/api/v1/meteo</span>
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-            <strong style={{ fontSize: 13 }}>1. 发起第一条请求（支持场景预设 preset）</strong>
+            <strong style={{ fontSize: 13 }}>cURL 示例</strong>
             <button className="oa-btn oa-btn-sm" onClick={() => void copy('q1', quickCurl)}>
               {copied === 'q1' ? '已复制' : '复制'}
             </button>
@@ -105,12 +106,17 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
           <pre className="oa-code-block" style={{ marginBottom: 16 }}>{quickCurl}</pre>
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-            <strong style={{ fontSize: 13 }}>2. 从 Open-Meteo 官方无缝迁移（Python）</strong>
-            <button className="oa-btn oa-btn-sm" onClick={() => void copy('q2', migratePy)}>
+            <strong style={{ fontSize: 13 }}>Python 示例</strong>
+            <button className="oa-btn oa-btn-sm" onClick={() => void copy('q2', quickPy)}>
               {copied === 'q2' ? '已复制' : '复制'}
             </button>
           </div>
-          <pre className="oa-code-block">{migratePy}</pre>
+          <pre className="oa-code-block" style={{ marginBottom: 16 }}>{quickPy}</pre>
+
+          <div style={{ marginBottom: 8 }}>
+            <strong style={{ fontSize: 13 }}>响应结构示例</strong>
+          </div>
+          <pre className="oa-code-block">{sampleResponse}</pre>
         </section>
 
         {/* 2. 身份认证 */}
@@ -118,7 +124,7 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
           <div className="oa-card-head">
             <div>
               <h3 className="oa-card-title">身份认证</h3>
-              <p className="oa-card-sub">登录后自动分配唯一专属 Token，不限日调用次数，REST API、CLI 与 Remote MCP 共用同一 Token。</p>
+              <p className="oa-card-sub">登录账号后自动生成您的唯一专属 Token，不限日调用次数，REST API 与 CLI 共用同一 Token。</p>
             </div>
           </div>
           <div className="oa-table-wrap">
@@ -134,12 +140,12 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
                 <tr>
                   <td><span className="oa-tag oa-tag-blue">推荐</span> Bearer Header</td>
                   <td><code>Authorization: Bearer {tokenStr}</code></td>
-                  <td>最安全，不会出现在 URL 访问日志中</td>
+                  <td>放在 HTTP 请求头中，更安全</td>
                 </tr>
                 <tr>
                   <td>Query 参数</td>
                   <td><code>?apikey={tokenStr}</code></td>
-                  <td>适合浏览器或旧版 Open-Meteo SDK 兼容</td>
+                  <td>方便快速测试或脚本直接拼 URL 调用</td>
                 </tr>
                 <tr>
                   <td>缓存响应头</td>
@@ -155,8 +161,8 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
         <section id="oa-doc-endpoints" className="oa-card">
           <div className="oa-card-head">
             <div>
-              <h3 className="oa-card-title">核心接口参考</h3>
-              <p className="oa-card-sub">所有接口均返回 UTF-8 JSON，坐标会自动按 0.001° 归一化缓存 10 分钟以加速响应。</p>
+              <h3 className="oa-card-title">接口参考</h3>
+              <p className="oa-card-sub">所有接口均返回 UTF-8 JSON，支持单点及批量坐标（单次最多 10 个坐标点，逗号分隔）。</p>
             </div>
           </div>
           <div className="oa-table-wrap">
@@ -165,34 +171,28 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
                 <tr>
                   <th>接口路径</th>
                   <th>鉴权</th>
-                  <th>关键参数</th>
-                  <th>用途</th>
+                  <th>主要参数</th>
+                  <th>说明</th>
                 </tr>
               </thead>
               <tbody>
                 <tr>
                   <td><code>GET /api/v1/meteo/forecast</code></td>
                   <td><span className="oa-tag oa-tag-blue">Token</span></td>
-                  <td><code>latitude</code>, <code>longitude</code>, <code>models</code>, <code>hourly</code>, <code>daily</code>, <code>preset</code>, <code>forecast_days</code>, <code>timezone</code></td>
-                  <td>获取单点或多点（最多 10 点）逐时/逐日气象预报，100% 兼容 Open-Meteo 参数</td>
+                  <td><code>latitude</code>, <code>longitude</code>, <code>models</code>, <code>hourly</code>, <code>daily</code>, <code>forecast_days</code>, <code>timezone</code>, <code>wind_speed_unit</code></td>
+                  <td>获取单点或多点逐时 / 逐日气象预报（最长 14 天）</td>
                 </tr>
                 <tr>
                   <td><code>GET /api/v1/meteo/compare</code></td>
                   <td><span className="oa-tag oa-tag-blue">Token</span></td>
                   <td><code>latitude</code>, <code>longitude</code>, <code>variable</code>, <code>models</code>, <code>forecast_days</code></td>
-                  <td>多模型横向对比，直接返回集合均值、各模型极值与最大分歧时刻</td>
+                  <td>多模型横向对比，返回集合均值、各模型极值与最大分歧时刻</td>
                 </tr>
                 <tr>
                   <td><code>GET /api/v1/meteo/models</code></td>
                   <td><span className="oa-tag oa-tag-green">公开</span></td>
                   <td>无</td>
-                  <td>获取当前平台可用的数值模型、预设包与气象要素字典</td>
-                </tr>
-                <tr>
-                  <td><code>POST /api/mcp</code></td>
-                  <td><span className="oa-tag oa-tag-purple">Bearer Token</span></td>
-                  <td>MCP Streamable HTTP (JSON-RPC 2.0)</td>
-                  <td>面向 AI 客户端的 Remote MCP 服务端点</td>
+                  <td>获取当前平台可用的数值模型与气象要素字典</td>
                 </tr>
               </tbody>
             </table>
@@ -203,8 +203,8 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
         <section id="oa-doc-dictionary" className="oa-card">
           <div className="oa-card-head">
             <div>
-              <h3 className="oa-card-title">可用模型与气象要素字典</h3>
-              <p className="oa-card-sub">支持输入模型全称或简写别名（如 <code>ifs</code> / <code>aifs</code> / <code>gfs</code> / <code>grapes</code>）。</p>
+              <h3 className="oa-card-title">模型与要素字典</h3>
+              <p className="oa-card-sub"><code>models</code> 参数支持逗号多选，可用模型全称或简写别名（<code>ifs</code> / <code>aifs</code> / <code>gfs</code> / <code>grapes</code>）。</p>
             </div>
             <input
               className="oa-input"
@@ -224,7 +224,7 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
                   <th>展示名称</th>
                   <th>空间分辨率</th>
                   <th>最长时效</th>
-                  <th>适用特点</th>
+                  <th>特点说明</th>
                 </tr>
               </thead>
               <tbody>
@@ -250,7 +250,7 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
                   <th>中文名称</th>
                   <th>单位</th>
                   <th>分组</th>
-                  <th>推荐场景</th>
+                  <th>适用场景</th>
                 </tr>
               </thead>
               <tbody>
@@ -268,7 +268,7 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
           </div>
         </section>
 
-        {/* 5. 错误码 */}
+        {/* 5. 常见错误码 */}
         <section id="oa-doc-errors" className="oa-card">
           <div className="oa-card-head">
             <h3 className="oa-card-title">常见错误码</h3>
@@ -291,17 +291,12 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
                 <tr>
                   <td><span className="oa-tag oa-tag-red oa-num">401</span></td>
                   <td>鉴权失败</td>
-                  <td>未传 Token、Token 已被禁用/吊销或已过期，请前往「API 密钥与用量」核对</td>
-                </tr>
-                <tr>
-                  <td><span className="oa-tag oa-tag-red oa-num">429</span></td>
-                  <td>触发限流或日配额上限</td>
-                  <td>参考响应头 <code>Retry-After</code> 退避重试，或合理复用缓存结果</td>
+                  <td>未传 Token 或 Token 已重置，请前往「AI 接入」页面查看最新专属 Token</td>
                 </tr>
                 <tr>
                   <td><span className="oa-tag oa-tag-red oa-num">502 / 504</span></td>
-                  <td>上游引擎短暂异常</td>
-                  <td>自部署 Open-Meteo 正在同步新起报数据时可能短暂超时，建议指数退避重试</td>
+                  <td>数据引擎短暂超时</td>
+                  <td>起报数据同步期间可能出现短暂抖动，建议稍后重试</td>
                 </tr>
               </tbody>
             </table>
