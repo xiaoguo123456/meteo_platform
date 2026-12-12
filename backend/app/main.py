@@ -20,6 +20,7 @@ from .weather_service import WeatherDataError, get_weather_grid, get_weather_par
 from .site_forecast import SiteCreate, _station, create_station, forecast as site_forecast, list_station_points, list_stations, power_outlook, satellite_radiation
 from .price.fetcher import price_loop
 from .vpp.service import vpp_loop
+from .ensemble_china import ensemble_sync_loop
 
 
 settings = get_settings()
@@ -30,6 +31,7 @@ async def lifespan(app):
     basemap_task = asyncio.create_task(warm_world_imagery())
     price_task = asyncio.create_task(price_loop())
     vpp_task = asyncio.create_task(vpp_loop())
+    ensemble_task = asyncio.create_task(ensemble_sync_loop())
     yield
     STOP.set()
     task.cancel()
@@ -37,6 +39,7 @@ async def lifespan(app):
     basemap_task.cancel()
     price_task.cancel()
     vpp_task.cancel()
+    ensemble_task.cancel()
     with suppress(asyncio.CancelledError):
         await satellite_task
     with suppress(asyncio.CancelledError):
@@ -47,6 +50,8 @@ async def lifespan(app):
         await price_task
     with suppress(asyncio.CancelledError):
         await vpp_task
+    with suppress(asyncio.CancelledError):
+        await ensemble_task
 
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)

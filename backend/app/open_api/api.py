@@ -402,6 +402,13 @@ async def v1_meteo_archive(
         )
 
 
+@router.get("/api/v1/meteo/ensemble/status")
+def v1_meteo_ensemble_status():
+    """查看自主商用 ECMWF 51 成员集合预报的最新起报与同步状态。"""
+    from ..ensemble_china import ensemble_status
+    return JSONResponse(ensemble_status(), headers={"Cache-Control": "no-store"})
+
+
 @router.get("/api/v1/meteo/ensemble")
 async def v1_meteo_ensemble(
     request: Request,

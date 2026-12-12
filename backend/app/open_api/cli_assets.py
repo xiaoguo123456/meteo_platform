@@ -458,8 +458,9 @@ qc-meteo archive --lat 31.98 --lon 121.09 --start 2026-12-01 --end 2026-12-05 --
 qc-meteo forecast --lat 31.98 --lon 121.09 --model ifs --past-days 7 --days 7 --format json
 ```
 
-6. **海拔高程查询**
+6. **ECMWF 51 成员集合预报与海拔查询（中国区 0.25° 自主商用）**
 ```bash
+qc-meteo ensemble --lat 31.98 --lon 121.09 --hourly temperature_2m,wind_speed_100m,shortwave_radiation,precipitation --days 7 --format json
 qc-meteo elevation --lat 31.98 --lon 121.09 --format json
 ```
 

@@ -189,6 +189,18 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
                   <td>ERA5 历史气象再分析数据（支持多年历史回溯，约有 5 天发布延迟）</td>
                 </tr>
                 <tr>
+                  <td><code>GET /api/v1/meteo/ensemble</code></td>
+                  <td><span className="oa-tag oa-tag-blue">Token</span></td>
+                  <td><code>latitude</code>, <code>longitude</code>, <code>hourly</code> (<code>temperature_2m</code>, <code>wind_speed_100m</code>, <code>shortwave_radiation</code>, <code>precipitation</code>), <code>forecast_days</code> (1-7)</td>
+                  <td>自主商用 ECMWF IFS 51 成员集合预报（中国区 15°–55°N, 70°–138°E），同时返回 51 路原始成员与 <code>mean / p10 / p50 / p90 / min / max</code> 分位汇总</td>
+                </tr>
+                <tr>
+                  <td><code>GET /api/v1/meteo/ensemble/status</code></td>
+                  <td><span className="oa-tag oa-tag-green">公开</span></td>
+                  <td>无</td>
+                  <td>查询 ECMWF 51 成员集合预报的最新起报时间与后台同步进度</td>
+                </tr>
+                <tr>
                   <td><code>GET /api/v1/meteo/compare</code></td>
                   <td><span className="oa-tag oa-tag-blue">Token</span></td>
                   <td><code>latitude</code>, <code>longitude</code>, <code>variable</code>, <code>models</code>, <code>forecast_days</code></td>

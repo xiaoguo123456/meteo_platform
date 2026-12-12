@@ -286,39 +286,57 @@ async def fetch_ensemble(
     latitude: str | float,
     longitude: str | float,
     hourly: str | list[str] | None = None,
-    models: str = "ecmwf_ifs025",
+    models: str = "ecmwf_ifs025_ensemble",
     forecast_days: int = 7,
     timezone_name: str = "Asia/Shanghai",
     wind_speed_unit: str = "ms",
 ) -> tuple[Any, bool, str]:
-    """查询多成员集合预报（/v1/ensemble），用于评估气象不确定性与极端概率分布。"""
+    """查询全自主商用 ECMWF Open Data 51 成员中国区集合预报（本地缓存直出，零 Open-Meteo 依赖）。"""
+    from ..ensemble_china import SUPPORTED_VARIABLES, query_point_ensemble
+
+    del models, timezone_name, wind_speed_unit
     lats = _parse_float_list(latitude, "latitude", -90.0, 90.0)
     lons = _parse_float_list(longitude, "longitude", -180.0, 180.0)
     if len(lats) != len(lons):
         raise OpenApiError(400, "latitude 与 longitude 坐标数量必须一致")
-    if forecast_days < 1 or forecast_days > 35:
-        raise OpenApiError(400, "forecast_days 须在 1 到 35 之间")
+    if forecast_days < 1 or forecast_days > 7:
+        forecast_days = max(1, min(7, forecast_days))
 
-    hourly_list = _parse_var_list(hourly, ALLOWED_HOURLY, "hourly") or ["temperature_2m", "wind_speed_100m", "shortwave_radiation"]
-    clean_models = [MODEL_ALIAS_MAP.get(m.strip().lower(), m.strip().lower()) for m in (models or "ecmwf_ifs025").split(",") if m.strip()]
-    invalid = [m for m in clean_models if m not in ENSEMBLE_MODELS]
-    if invalid:
-        raise OpenApiError(400, f"不支持的集合预报模型：{', '.join(invalid)}")
+    if hourly:
+        raw_vars = hourly.split(",") if isinstance(hourly, str) else list(hourly)
+        req_vars = [v.strip() for v in raw_vars if v.strip() in SUPPORTED_VARIABLES]
+    else:
+        req_vars = ["temperature_2m", "wind_speed_100m", "shortwave_radiation", "precipitation"]
 
-    norm_lats = [round(v, 3) for v in lats]
-    norm_lons = [round(v, 3) for v in lons]
-    params: dict[str, Any] = {
-        "latitude": ",".join(f"{v:.3f}" for v in norm_lats),
-        "longitude": ",".join(f"{v:.3f}" for v in norm_lons),
-        "models": ",".join(clean_models or ["ecmwf_ifs025"]),
-        "hourly": ",".join(hourly_list),
-        "forecast_days": forecast_days,
-        "timezone": timezone_name or "Asia/Shanghai",
-        "wind_speed_unit": wind_speed_unit,
-    }
-    url = f"{_upstream_origin()}/v1/ensemble"
-    summary = f"ensemble ({norm_lats[0]},{norm_lons[0]}) · {params['models']}"
-    return await _proxy_get(url, params, "ensemble", summary)
+    try:
+        if len(lats) == 1:
+            data = await asyncio.to_thread(
+                query_point_ensemble,
+                latitude=lats[0],
+                longitude=lons[0],
+                variables=req_vars,
+                forecast_days=forecast_days,
+            )
+        else:
+            data = await asyncio.gather(
+                *(
+                    asyncio.to_thread(
+                        query_point_ensemble,
+                        latitude=la,
+                        longitude=lo,
+                        variables=req_vars,
+                        forecast_days=forecast_days,
+                    )
+                    for la, lo in zip(lats, lons)
+                )
+            )
+    except ValueError as err:
+        raise OpenApiError(400, str(err)) from None
+    except LookupError as err:
+        raise OpenApiError(503, str(err)) from None
+
+    summary = f"ensemble-ecmwf51 ({round(lats[0],3)},{round(lons[0],3)})"
+    return data, True, summary
 
 
 async def fetch_elevation(*, latitude: str | float, longitude: str | float) -> tuple[Any, bool, str]:

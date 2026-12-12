@@ -11,11 +11,18 @@ interface ForecastResponse {
   longitude: number;
   elevation?: number;
   timezone?: string;
+  run_time?: string;
+  members?: number;
+  ready_steps?: number;
+  total_steps?: number;
   hourly?: Record<string, any>;
   hourly_units?: Record<string, string>;
+  summary?: Record<string, { mean: (number | null)[]; p10: (number | null)[]; p50: (number | null)[]; p90: (number | null)[]; min: (number | null)[]; max: (number | null)[] }>;
 }
 
-type QueryMode = 'forecast' | 'archive';
+type QueryMode = 'forecast' | 'archive' | 'ensemble';
+
+const ENSEMBLE_VARS = ['temperature_2m', 'wind_speed_100m', 'shortwave_radiation', 'precipitation'];
 
 const BAR_VARS = new Set(['precipitation', 'rain', 'snowfall']);
 const MAX_FORECAST_DAYS = 14;
@@ -81,6 +88,12 @@ export default function OpenApiPlayground({ catalog }: Props) {
       qs.set('hourly', vars.join(','));
       return `/api/open-api/playground/archive?${qs.toString()}`;
     }
+    if (mode === 'ensemble') {
+      const ensVars = vars.filter((v) => ENSEMBLE_VARS.includes(v));
+      qs.set('hourly', (ensVars.length ? ensVars : ENSEMBLE_VARS).join(','));
+      qs.set('forecast_days', '7');
+      return `/api/open-api/playground/ensemble?${qs.toString()}`;
+    }
     if (allModels.length) qs.set('models', allModels.join(','));
     if (vars.length) qs.set('hourly', vars.join(','));
     qs.set('forecast_days', String(MAX_FORECAST_DAYS));
@@ -114,7 +127,13 @@ export default function OpenApiPlayground({ catalog }: Props) {
 
   const switchMode = (next: QueryMode) => {
     setQueryMode(next);
-    void runQuery(buildRequestUrl(next, selectedVars));
+    let nextVars = selectedVars;
+    if (next === 'ensemble') {
+      const valid = selectedVars.filter((v) => ENSEMBLE_VARS.includes(v));
+      nextVars = valid.length ? valid : ['temperature_2m', 'wind_speed_100m', 'shortwave_radiation'];
+      setSelectedVars(nextVars);
+    }
+    void runQuery(buildRequestUrl(next, nextVars));
   };
 
   const handleCoordPaste = (val: string) => {
@@ -152,6 +171,29 @@ export default function OpenApiPlayground({ catalog }: Props) {
     if (!hourly || !Array.isArray(hourly.time)) return [];
 
     const blocks: { varId: string; title: string; unit: string; barMode: boolean; series: ChartSeries[] }[] = [];
+
+    if (queryMode === 'ensemble' && result?.summary) {
+      const memberCount = result.members || 51;
+      for (const v of selectedVars) {
+        const s = result.summary[v];
+        if (!s || !hasAnyValidValue(s.mean)) continue;
+        const unit = units[v] || varMetaMap[v]?.unit || '';
+        blocks.push({
+          varId: v,
+          title: `${varMetaMap[v]?.label || v}（ECMWF ${memberCount} 成员集合）`,
+          unit,
+          barMode: false,
+          series: [
+            { id: `${v}_mean`, label: '集合均值', color: '#165DFF', values: s.mean },
+            { id: `${v}_p90`, label: 'P90 上界', color: '#FF7D00', values: s.p90 },
+            { id: `${v}_p10`, label: 'P10 下界', color: '#00B42A', values: s.p10 },
+            { id: `${v}_max`, label: '极值最大', color: '#F53F3F', values: s.max },
+            { id: `${v}_min`, label: '极值最小', color: '#722ED1', values: s.min },
+          ],
+        });
+      }
+      return blocks;
+    }
 
     if (queryMode === 'archive') {
       for (const v of selectedVars) {
@@ -239,12 +281,15 @@ export default function OpenApiPlayground({ catalog }: Props) {
       {/* 左侧参数面板 */}
       <aside className="oa-card oa-pg-sidebar">
         <div className="oa-pg-section">
-          <div className="oa-tab-group" style={{ width: '100%', display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)' }}>
+          <div className="oa-tab-group" style={{ width: '100%', display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)' }}>
             <button type="button" className={`oa-tab-btn ${queryMode === 'forecast' ? 'active' : ''}`} onClick={() => switchMode('forecast')}>
               数值预报
             </button>
             <button type="button" className={`oa-tab-btn ${queryMode === 'archive' ? 'active' : ''}`} onClick={() => switchMode('archive')}>
-              历史数据 (ERA5)
+              历史数据
+            </button>
+            <button type="button" className={`oa-tab-btn ${queryMode === 'ensemble' ? 'active' : ''}`} onClick={() => switchMode('ensemble')}>
+              集合预报
             </button>
           </div>
         </div>
@@ -311,25 +356,43 @@ export default function OpenApiPlayground({ catalog }: Props) {
           </div>
         )}
 
+        {queryMode === 'ensemble' && (
+          <div className="oa-pg-section">
+            <div className="oa-label">ECMWF IFS 51 成员（中国区 0.25°）</div>
+            <div style={{ fontSize: 12, color: '#4E5969', lineHeight: 1.6 }}>
+              自主直连 ECMWF Open Data（CC-BY-4.0），支持 2m 气温、100m 风速、总短波辐射、降水量。
+              {result?.run_time && (
+                <div className="oa-num" style={{ marginTop: 4, color: '#165DFF' }}>
+                  起报：{result.run_time.replace('T', ' ').slice(0, 16)} UTC · {result.ready_steps}/{result.total_steps} 时次
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         <div className="oa-pg-section">
           <div className="oa-label">逐时气象要素（已选 {selectedVars.length} 项）</div>
-          {catalog.variable_groups.map((grp) => (
-            <div key={grp.id} className="oa-var-group">
-              <div className="oa-var-group-title">{grp.label}</div>
-              <div className="oa-var-list">
-                {grp.items.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`oa-var-pill ${selectedVars.includes(item.id) ? 'active' : ''}`}
-                    onClick={() => toggleVar(item.id)}
-                  >
-                    {item.label}
-                  </button>
-                ))}
+          {catalog.variable_groups.map((grp) => {
+            const items = queryMode === 'ensemble' ? grp.items.filter((it) => ENSEMBLE_VARS.includes(it.id)) : grp.items;
+            if (!items.length) return null;
+            return (
+              <div key={grp.id} className="oa-var-group">
+                <div className="oa-var-group-title">{grp.label}</div>
+                <div className="oa-var-list">
+                  {items.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={`oa-var-pill ${selectedVars.includes(item.id) ? 'active' : ''}`}
+                      onClick={() => toggleVar(item.id)}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         <button className="oa-btn oa-btn-primary" style={{ width: '100%', height: 38 }} disabled={loading} onClick={() => void runQuery()}>

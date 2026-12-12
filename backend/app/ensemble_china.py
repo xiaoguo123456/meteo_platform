@@ -1,0 +1,520 @@
+"""自主商用 ECMWF Open Data 51 成员集合预报引擎（中国区 0.25° 裁剪 + 增量落盘）。
+
+数据源：AWS Open Data 公开 ECMWF IFS 集合预报（CC-BY-4.0 允许商业使用，零 Open-Meteo 依赖）。
+通过 .index 文件精确按字节区间（HTTP Range）拉取核心地面要素，使用 eccodes 内存解码并裁剪至中国及周边区域
+（15°N–55°N, 70°E–138°E），以 float16 压缩存储于本地数据目录，单批次总占用 < 250 MB。
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import math
+import os
+import shutil
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import httpx
+import numpy as np
+
+from .config import get_settings
+
+log = logging.getLogger("ensemble_china")
+
+ECMWF_S3_BASE = "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com"
+SHANGHAI_TZ = timezone(timedelta(hours=8))
+
+# 中国及周边区域 0.25° 裁剪边界（161 × 273 = 43,953 格点）
+LAT_MIN, LAT_MAX = 15.0, 55.0
+LON_MIN, LON_MAX = 70.0, 138.0
+GRID_STEP = 0.25
+N_LAT = int(round((LAT_MAX - LAT_MIN) / GRID_STEP)) + 1  # 161 (55.0 -> 15.0)
+N_LON = int(round((LON_MAX - LON_MIN) / GRID_STEP)) + 1  # 273 (70.0 -> 138.0)
+N_MEMBERS = 51  # 0=cf 控制预报, 1..50=pf 扰动成员
+
+# 覆盖未来 7 天：0–72h 逐 3h（25 步） + 78–168h 逐 6h（16 步）= 41 步
+STEPS: list[int] = list(range(0, 75, 3)) + list(range(78, 174, 6))
+TARGET_PARAMS = {"2t", "100u", "100v", "ssrd", "tp"}
+SUPPORTED_VARIABLES: dict[str, dict[str, str]] = {
+    "temperature_2m": {"label": "2m 气温", "unit": "°C"},
+    "wind_speed_100m": {"label": "100m 风速", "unit": "m/s"},
+    "shortwave_radiation": {"label": "总短波辐射 (GHI)", "unit": "W/m²"},
+    "precipitation": {"label": "降水量", "unit": "mm"},
+}
+
+POLL_SECONDS = int(os.getenv("ENSEMBLE_POLL_SECONDS", "1800"))
+MAX_KEEP_RUNS = 2
+
+SYNC_STATE: dict[str, Any] = {
+    "active_run": None,
+    "ready_steps": 0,
+    "total_steps": len(STEPS),
+    "syncing_run": None,
+    "last_error": None,
+    "updated_at": None,
+}
+
+
+def _root_dir() -> Path:
+    custom = os.getenv("ENSEMBLE_DATA_DIR")
+    if custom:
+        return Path(custom)
+    return get_settings().data_dir / "ensemble"
+
+
+def _status_path() -> Path:
+    return _root_dir() / "status.json"
+
+
+def _load_status() -> dict[str, Any]:
+    p = _status_path()
+    if p.exists():
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+    return {}
+
+
+def _save_status(payload: dict[str, Any]) -> None:
+    root = _root_dir()
+    root.mkdir(parents=True, exist_ok=True)
+    tmp = root / "status.json.tmp"
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(_status_path())
+
+
+def ensemble_status() -> dict[str, Any]:
+    disk = _load_status()
+    return {
+        "source": "ECMWF Open Data (IFS 0.25° Ensemble · CC-BY-4.0)",
+        "domain": {"lat_min": LAT_MIN, "lat_max": LAT_MAX, "lon_min": LON_MIN, "lon_max": LON_MAX, "resolution_deg": GRID_STEP},
+        "members": N_MEMBERS,
+        "variables": SUPPORTED_VARIABLES,
+        "active_run": disk.get("active_run") or SYNC_STATE.get("active_run"),
+        "ready_steps": disk.get("ready_steps", SYNC_STATE.get("ready_steps", 0)),
+        "total_steps": len(STEPS),
+        "syncing_run": SYNC_STATE.get("syncing_run"),
+        "last_error": SYNC_STATE.get("last_error"),
+        "updated_at": disk.get("updated_at") or SYNC_STATE.get("updated_at"),
+    }
+
+
+def _parse_run_time(run_id: str) -> datetime:
+    # run_id 格式：20261212_00z
+    day_part, hh_part = run_id.split("_")
+    return datetime.strptime(f"{day_part}{hh_part[:2]}", "%Y%m%d%H").replace(tzinfo=timezone.utc)
+
+
+def _index_url(day_str: str, hh_str: str, step: int) -> str:
+    return f"{ECMWF_S3_BASE}/{day_str}/{hh_str}/ifs/0p25/enfo/{day_str}{hh_str[:2]}0000-{step}h-enfo-ef.index"
+
+
+def _grib_url(day_str: str, hh_str: str, step: int) -> str:
+    return f"{ECMWF_S3_BASE}/{day_str}/{hh_str}/ifs/0p25/enfo/{day_str}{hh_str[:2]}0000-{step}h-enfo-ef.grib2"
+
+
+async def discover_latest_run(client: httpx.AsyncClient) -> tuple[str, str] | None:
+    """探测 ECMWF AWS S3 上最新可用的 00z / 12z 完整集合预报起报（优先已出到 168h 或 24h 的批次）。"""
+    now_utc = datetime.now(timezone.utc)
+    for delta in (0, 1, 2):
+        day_str = (now_utc - timedelta(days=delta)).strftime("%Y%m%d")
+        for hh_str in ("12z", "00z"):
+            try:
+                r = await client.head(_index_url(day_str, hh_str, 24), timeout=12.0)
+                if r.status_code == 200:
+                    return day_str, hh_str
+            except httpx.HTTPError:
+                continue
+    return None
+
+
+def _merge_byte_ranges(entries: list[dict[str, Any]], max_gap: int = 262_144, max_chunk: int = 12 * 1024 * 1024) -> list[tuple[int, int, list[dict[str, Any]]]]:
+    """将按 offset 排序的 GRIB2 消息合并成少量连续 HTTP Range 请求，大幅减少网络往返。"""
+    sorted_entries = sorted(entries, key=lambda x: int(x["_offset"]))
+    batches: list[tuple[int, int, list[dict[str, Any]]]] = []
+    for item in sorted_entries:
+        off = int(item["_offset"])
+        length = int(item["_length"])
+        end = off + length - 1
+        if not batches:
+            batches.append((off, end, [item]))
+            continue
+        b_start, b_end, b_items = batches[-1]
+        if off <= b_end + max_gap and (end - b_start + 1) <= max_chunk:
+            batches[-1] = (b_start, max(b_end, end), b_items + [item])
+        else:
+            batches.append((off, end, [item]))
+    return batches
+
+
+def _decode_and_crop_grib_message(raw_msg: bytes) -> np.ndarray:
+    """用 eccodes 从内存 bytes 解码单条全球 0.25° GRIB2 消息，并裁剪为中国区 (161, 273) 数组（纬度 55N->15N, 经度 70E->138E）。"""
+    import eccodes
+
+    gid = eccodes.codes_new_from_message(raw_msg)
+    try:
+        ni = int(eccodes.codes_get(gid, "Ni"))
+        nj = int(eccodes.codes_get(gid, "Nj"))
+        lat_first = float(eccodes.codes_get(gid, "latitudeOfFirstGridPointInDegrees"))
+        lon_first = float(eccodes.codes_get(gid, "longitudeOfFirstGridPointInDegrees"))
+        vals = eccodes.codes_get_values(gid).reshape((nj, ni))
+    finally:
+        eccodes.codes_release(gid)
+
+    # 统一纬度从北到南（90 -> -90）
+    if lat_first < 0:
+        vals = vals[::-1, :]
+        lat_first = -lat_first
+
+    # 经度归一化：支持 0..359.75 或 -180..179.75
+    r0 = int(round((lat_first - LAT_MAX) / GRID_STEP))
+    r1 = r0 + N_LAT
+    if lon_first < 0:
+        c0 = int(round((LON_MIN - lon_first) / GRID_STEP))
+    else:
+        c0 = int(round(((LON_MIN - lon_first) % 360.0) / GRID_STEP))
+    c1 = c0 + N_LON
+
+    if c1 <= ni:
+        cropped = vals[r0:r1, c0:c1]
+    else:
+        part1 = vals[r0:r1, c0:ni]
+        part2 = vals[r0:r1, 0 : (c1 - ni)]
+        cropped = np.concatenate([part1, part2], axis=1)
+    return cropped.astype(np.float32, copy=False)
+
+
+async def _sync_one_step(client: httpx.AsyncClient, day_str: str, hh_str: str, step: int, out_file: Path) -> bool:
+    """拉取单个预报时次的 51 成员核心变量并保存为 float16 压缩 .npz。"""
+    if out_file.exists():
+        return True
+
+    idx_resp = await client.get(_index_url(day_str, hh_str, step), timeout=20.0)
+    if idx_resp.status_code != 200:
+        return False
+
+    want: list[dict[str, Any]] = []
+    for line in idx_resp.text.splitlines():
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        if rec.get("levtype") != "sfc":
+            continue
+        if rec.get("param") not in TARGET_PARAMS:
+            continue
+        if rec.get("type") not in ("cf", "pf"):
+            continue
+        want.append(rec)
+
+    if not want:
+        return False
+
+    # 分配 (51, 161, 273) 数组
+    t2m = np.full((N_MEMBERS, N_LAT, N_LON), np.nan, dtype=np.float32)
+    u100 = np.full((N_MEMBERS, N_LAT, N_LON), np.nan, dtype=np.float32)
+    v100 = np.full((N_MEMBERS, N_LAT, N_LON), np.nan, dtype=np.float32)
+    ssrd = np.full((N_MEMBERS, N_LAT, N_LON), np.nan, dtype=np.float32)
+    tp = np.full((N_MEMBERS, N_LAT, N_LON), np.nan, dtype=np.float32)
+
+    grib_url = _grib_url(day_str, hh_str, step)
+    batches = _merge_byte_ranges(want)
+    sem = asyncio.Semaphore(3)
+
+    async def fetch_and_decode(b_start: int, b_end: int, b_items: list[dict[str, Any]]) -> None:
+        async with sem:
+            resp = await client.get(
+                grib_url,
+                headers={"Range": f"bytes={b_start}-{b_end}"},
+                timeout=60.0,
+            )
+            resp.raise_for_status()
+            buf = resp.content
+
+            def _decode_batch() -> None:
+                for item in b_items:
+                    rel_off = int(item["_offset"]) - b_start
+                    length = int(item["_length"])
+                    msg = buf[rel_off : rel_off + length]
+                    m_idx = 0 if item.get("type") == "cf" else int(item.get("number", 0))
+                    if not (0 <= m_idx < N_MEMBERS):
+                        continue
+                    arr = _decode_and_crop_grib_message(msg)
+                    p = item.get("param")
+                    if p == "2t":
+                        t2m[m_idx] = arr - 273.15
+                    elif p == "100u":
+                        u100[m_idx] = arr
+                    elif p == "100v":
+                        v100[m_idx] = arr
+                    elif p == "ssrd":
+                        ssrd[m_idx] = arr
+                    elif p == "tp":
+                        tp[m_idx] = arr
+
+            await asyncio.to_thread(_decode_batch)
+
+    await asyncio.gather(*(fetch_and_decode(s, e, items) for s, e, items in batches))
+
+    wind100 = np.hypot(u100, v100)
+    # ssrd 单位为 J/m²（累计值可达数亿，超出 float16 上限 65504），存为 MJ/m²（除以 1e6）即可安全用 float16 精确表示
+    ssrd_mj = ssrd / 1_000_000.0
+    # tp 单位为 m，存为 mm（乘以 1000）用 float16 精度高
+    tp_mm = tp * 1000.0
+
+    def _write_npz() -> None:
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = out_file.with_suffix(".tmp.npz")
+        np.savez_compressed(
+            tmp_path,
+            temperature_2m=t2m.astype(np.float16),
+            wind_speed_100m=wind100.astype(np.float16),
+            ssrd_mj=ssrd_mj.astype(np.float16),
+            tp_mm=tp_mm.astype(np.float16),
+        )
+        tmp_path.replace(out_file)
+
+    await asyncio.to_thread(_write_npz)
+    return True
+
+
+def _cleanup_old_runs(keep_run_ids: set[str]) -> None:
+    root = _root_dir()
+    if not root.exists():
+        return
+    dirs = sorted([d for d in root.iterdir() if d.is_dir()], key=lambda p: p.name, reverse=True)
+    kept = 0
+    for d in dirs:
+        if d.name in keep_run_ids or kept < MAX_KEEP_RUNS:
+            kept += 1
+            continue
+        shutil.rmtree(d, ignore_errors=True)
+
+
+async def sync_latest_ensemble_once() -> None:
+    """检查并增量同步最新一次 ECMWF 51 成员集合预报起报（中国区裁剪版）。"""
+    try:
+        import eccodes  # noqa: F401
+    except ImportError:
+        SYNC_STATE["last_error"] = "未安装 eccodes 库，集合预报同步暂停"
+        return
+
+    async with httpx.AsyncClient(limits=httpx.Limits(max_connections=6, max_keepalive_connections=4)) as client:
+        found = await discover_latest_run(client)
+        if not found:
+            SYNC_STATE["last_error"] = "暂未探测到最新 ECMWF 集合预报起报"
+            return
+        day_str, hh_str = found
+        run_id = f"{day_str}_{hh_str}"
+        run_dir = _root_dir() / run_id
+        run_dir.mkdir(parents=True, exist_ok=True)
+
+        SYNC_STATE["syncing_run"] = run_id
+        SYNC_STATE["last_error"] = None
+
+        ready_steps = sorted(
+            int(p.stem.split("_")[1])
+            for p in run_dir.glob("step_*.npz")
+            if p.stem.startswith("step_") and p.stem.split("_")[1].isdigit()
+        )
+        for step in STEPS:
+            out_file = run_dir / f"step_{step:03d}.npz"
+            if out_file.exists():
+                continue
+            try:
+                ok = await _sync_one_step(client, day_str, hh_str, step, out_file)
+                if ok:
+                    ready_steps.append(step)
+                    ready_steps = sorted(set(ready_steps))
+                    now_iso = datetime.now(timezone.utc).isoformat()
+                    SYNC_STATE["ready_steps"] = len(ready_steps)
+                    SYNC_STATE["updated_at"] = now_iso
+                    # 只要已有 >= 4 个时次，立即增量对外发布，让用户快速可见
+                    if len(ready_steps) >= 4:
+                        SYNC_STATE["active_run"] = run_id
+                        _save_status(
+                            {
+                                "active_run": run_id,
+                                "ready_steps": len(ready_steps),
+                                "steps": ready_steps,
+                                "updated_at": now_iso,
+                            }
+                        )
+            except Exception as err:
+                log.warning("ECMWF 集合预报 %s step=%sh 同步失败: %s", run_id, step, err)
+                SYNC_STATE["last_error"] = f"step {step}h: {err}"
+                continue
+
+        if ready_steps:
+            now_iso = datetime.now(timezone.utc).isoformat()
+            SYNC_STATE["active_run"] = run_id
+            SYNC_STATE["ready_steps"] = len(ready_steps)
+            SYNC_STATE["updated_at"] = now_iso
+            _save_status(
+                {
+                    "active_run": run_id,
+                    "ready_steps": len(ready_steps),
+                    "steps": ready_steps,
+                    "updated_at": now_iso,
+                }
+            )
+            _cleanup_old_runs({run_id})
+        SYNC_STATE["syncing_run"] = None
+
+
+async def ensemble_sync_loop() -> None:
+    """后台守护协程：定时从 ECMWF Open Data S3 增量拉取 51 成员中国区集合预报。"""
+    # 启动后稍作延迟，让首页主预报缓存先完成预热
+    await asyncio.sleep(15)
+    while True:
+        try:
+            await sync_latest_ensemble_once()
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:
+            log.warning("集合预报后台同步异常: %s", err)
+            SYNC_STATE["last_error"] = str(err)
+            SYNC_STATE["syncing_run"] = None
+        await asyncio.sleep(POLL_SECONDS)
+
+
+def _bilinear_sample(grid: np.ndarray, lat: float, lon: float) -> np.ndarray:
+    """对 (51, 161, 273) 网格在 (lat, lon) 处做双线性插值，返回 (51,) 成员向量。"""
+    fy = (LAT_MAX - lat) / GRID_STEP
+    fx = (lon - LON_MIN) / GRID_STEP
+    y0 = max(0, min(N_LAT - 2, int(math.floor(fy))))
+    x0 = max(0, min(N_LON - 2, int(math.floor(fx))))
+    wy = max(0.0, min(1.0, fy - y0))
+    wx = max(0.0, min(1.0, fx - x0))
+
+    v00 = grid[:, y0, x0].astype(np.float32)
+    v01 = grid[:, y0, x0 + 1].astype(np.float32)
+    v10 = grid[:, y0 + 1, x0].astype(np.float32)
+    v11 = grid[:, y0 + 1, x0 + 1].astype(np.float32)
+    return (
+        v00 * (1 - wy) * (1 - wx)
+        + v01 * (1 - wy) * wx
+        + v10 * wy * (1 - wx)
+        + v11 * wy * wx
+    )
+
+
+def query_point_ensemble(
+    *,
+    latitude: float,
+    longitude: float,
+    variables: list[str] | None = None,
+    forecast_days: int = 7,
+) -> dict[str, Any]:
+    """从本地中国区 ECMWF 51 成员集合缓存毫秒级查询单点集合预报。"""
+    if not (LAT_MIN <= latitude <= LAT_MAX and LON_MIN <= longitude <= LON_MAX):
+        raise ValueError(f"当前自主商用集合预报覆盖中国及周边区域（纬度 {LAT_MIN}°–{LAT_MAX}°，经度 {LON_MIN}°–{LON_MAX}°）")
+
+    disk = _load_status()
+    run_id = disk.get("active_run")
+    if not run_id:
+        st = ensemble_status()
+        syncing = st.get("syncing_run")
+        ready = st.get("ready_steps", 0)
+        raise LookupError(
+            f"ECMWF 51 成员集合预报正在首次后台同步（{syncing or '准备中'}，已就绪 {ready}/{len(STEPS)} 时次），请约 1–2 分钟后刷新重试"
+        )
+
+    run_dir = _root_dir() / run_id
+    steps = sorted(
+        int(p.stem.split("_")[1])
+        for p in run_dir.glob("step_*.npz")
+        if p.stem.startswith("step_") and p.stem.split("_")[1].isdigit()
+    )
+    max_hours = max(1, min(7, forecast_days)) * 24
+    steps = [s for s in steps if s <= max_hours]
+    if not steps:
+        raise LookupError("当前起报批次暂无可用集合预报时次，请稍后重试")
+
+    req_vars = [v for v in (variables or list(SUPPORTED_VARIABLES.keys())) if v in SUPPORTED_VARIABLES]
+    if not req_vars:
+        req_vars = ["temperature_2m", "wind_speed_100m", "shortwave_radiation"]
+
+    run_dt = _parse_run_time(run_id)
+    times_iso: list[str] = []
+
+    raw_t2m: list[np.ndarray] = []
+    raw_w100: list[np.ndarray] = []
+    raw_ssrd: list[np.ndarray] = []
+    raw_tp: list[np.ndarray] = []
+
+    for step in steps:
+        valid_dt = (run_dt + timedelta(hours=step)).astimezone(SHANGHAI_TZ)
+        times_iso.append(valid_dt.strftime("%Y-%m-%dT%H:%M"))
+        with np.load(run_dir / f"step_{step:03d}.npz") as z:
+            if "temperature_2m" in req_vars:
+                raw_t2m.append(_bilinear_sample(z["temperature_2m"], latitude, longitude))
+            if "wind_speed_100m" in req_vars:
+                raw_w100.append(_bilinear_sample(z["wind_speed_100m"], latitude, longitude))
+            if "shortwave_radiation" in req_vars:
+                raw_ssrd.append(_bilinear_sample(z["ssrd_mj"], latitude, longitude))
+            if "precipitation" in req_vars:
+                raw_tp.append(_bilinear_sample(z["tp_mm"], latitude, longitude))
+
+    # 构造 (T, 51) 矩阵并完成累计量差分
+    matrices: dict[str, np.ndarray] = {}
+    if "temperature_2m" in req_vars and raw_t2m:
+        matrices["temperature_2m"] = np.stack(raw_t2m, axis=0)
+    if "wind_speed_100m" in req_vars and raw_w100:
+        matrices["wind_speed_100m"] = np.stack(raw_w100, axis=0)
+    if "shortwave_radiation" in req_vars and raw_ssrd:
+        cum = np.stack(raw_ssrd, axis=0)  # MJ/m²
+        rad = np.zeros_like(cum)
+        for i in range(1, len(steps)):
+            dt_sec = max(1.0, (steps[i] - steps[i - 1]) * 3600.0)
+            rad[i] = np.maximum(0.0, (cum[i] - cum[i - 1]) * 1_000_000.0 / dt_sec)
+        matrices["shortwave_radiation"] = rad
+    if "precipitation" in req_vars and raw_tp:
+        cum_tp = np.stack(raw_tp, axis=0)  # mm
+        pr = np.zeros_like(cum_tp)
+        for i in range(1, len(steps)):
+            pr[i] = np.maximum(0.0, cum_tp[i] - cum_tp[i - 1])
+        matrices["precipitation"] = pr
+
+    hourly: dict[str, Any] = {"time": times_iso}
+    hourly_units: dict[str, str] = {"time": "iso8601"}
+    summary: dict[str, dict[str, list[float | None]]] = {}
+
+    def _clean_list(arr_1d: np.ndarray, decimals: int = 2) -> list[float | None]:
+        return [None if (np.isnan(x) or np.isinf(x)) else round(float(x), decimals) for x in arr_1d]
+
+    for var, mat in matrices.items():
+        unit = SUPPORTED_VARIABLES[var]["unit"]
+        # 51 个成员：member 0 使用 var，member 1..50 使用 {var}_member01..member50
+        for m in range(N_MEMBERS):
+            key = var if m == 0 else f"{var}_member{m:02d}"
+            hourly[key] = _clean_list(mat[:, m], 2)
+            hourly_units[key] = unit
+
+        # 预计算分位数统计（前端和 AI 直接消费，无需自己再算 51 路分位）
+        with np.errstate(all="ignore"):
+            summary[var] = {
+                "mean": _clean_list(np.nanmean(mat, axis=1), 2),
+                "p10": _clean_list(np.nanpercentile(mat, 10, axis=1), 2),
+                "p50": _clean_list(np.nanpercentile(mat, 50, axis=1), 2),
+                "p90": _clean_list(np.nanpercentile(mat, 90, axis=1), 2),
+                "min": _clean_list(np.nanmin(mat, axis=1), 2),
+                "max": _clean_list(np.nanmax(mat, axis=1), 2),
+            }
+
+    return {
+        "latitude": round(latitude, 4),
+        "longitude": round(longitude, 4),
+        "timezone": "Asia/Shanghai",
+        "model": "ecmwf_ifs025_ensemble",
+        "run_time": run_dt.isoformat(),
+        "members": N_MEMBERS,
+        "ready_steps": len(steps),
+        "total_steps": len(STEPS),
+        "source": "ECMWF Open Data (IFS 0.25° Ensemble · CC-BY-4.0)",
+        "hourly_units": hourly_units,
+        "hourly": hourly,
+        "summary": summary,
+    }
