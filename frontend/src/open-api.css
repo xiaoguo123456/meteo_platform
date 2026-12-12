@@ -1,7 +1,7 @@
 /* ── 晴川观象 · 气象 API 开放平台（Volcano Engine / Arco Design 风格） ── */
 
 .openapi-shell {
-  min-height: calc(100vh - 104px);
+  min-height: calc(100vh - 60px);
   background: var(--bg-canvas, #F7F8FA);
   padding: 20px 24px 48px;
 }
@@ -171,7 +171,7 @@
   flex-direction: column;
   gap: 16px;
   position: sticky;
-  top: 112px;
+  top: 76px;
 }
 
 .oa-pg-section {
@@ -663,7 +663,7 @@
 
 .oa-docs-nav {
   position: sticky;
-  top: 112px;
+  top: 76px;
   background: #FFFFFF;
   border: 1px solid #E5E6EB;
   border-radius: 8px;

@@ -212,15 +212,14 @@ function WeatherApp({observationMode}:{observationMode:boolean}) {
  </main></div>;
 }
 
-type PageMode='home'|'api-playground'|'api-keys'|'api-docs'|'api-ai'|'observation'|'outlook'|'station'|'price'|'vpp';
+type PageMode='home'|'api-playground'|'api-docs'|'api-ai'|'observation'|'outlook'|'station'|'price'|'vpp';
 
 export default function App(){
  const getMode=():PageMode=>{
   const h=location.hash;
   if(h==='#api-playground'||h==='#api')return 'api-playground';
-  if(h==='#api-keys')return 'api-keys';
   if(h==='#api-docs')return 'api-docs';
-  if(h==='#api-ai')return 'api-ai';
+  if(h==='#api-ai'||h==='#api-keys')return 'api-ai';
   if(h==='#outlook')return 'outlook';
   if(h==='#price')return 'price';
   if(h==='#vpp')return 'vpp';
@@ -229,7 +228,7 @@ export default function App(){
   return 'home';
  };
  const [mode,setMode]=useState<PageMode>(getMode),[homeKey,setHomeKey]=useState(0);
- const [lastApi,setLastApi]=useState<'api-playground'|'api-keys'|'api-docs'|'api-ai'>(()=>{const m=getMode();return m.startsWith('api-')?(m as 'api-playground'|'api-keys'|'api-docs'|'api-ai'):'api-playground';});
+ const [lastApi,setLastApi]=useState<'api-playground'|'api-docs'|'api-ai'>(()=>{const m=getMode();return m==='api-docs'||m==='api-ai'?m:'api-playground';});
  const [lastPower,setLastPower]=useState<'outlook'|'station'>(()=>getMode()==='station'?'station':'outlook');
  const [lastTrading,setLastTrading]=useState<'price'|'vpp'>(()=>getMode()==='vpp'?'vpp':'price');
  // 全站登录态：undefined 表示检测中，null 表示未登录，string 表示已登录邮箱。
@@ -249,27 +248,38 @@ export default function App(){
   setUserEmail(null);
  };
  const navigate=(next:PageMode)=>{
-  if(next==='api-playground'||next==='api-keys'||next==='api-docs'||next==='api-ai')setLastApi(next);
+  if(next==='api-playground'||next==='api-docs'||next==='api-ai')setLastApi(next);
   if(next==='outlook'||next==='station')setLastPower(next);
   if(next==='price'||next==='vpp')setLastTrading(next);
   location.hash=next==='home'?'':next;
   setMode(next);
  };
  // 页面自身用 replaceState 写分享链接，不触发 hashchange；收到的 #home? 变化来自粘贴或前进后退，重新挂载首页以读取链接。
- useEffect(()=>{const changed=()=>{if(location.hash.startsWith('#home?'))setHomeKey(k=>k+1);const next=getMode();if(next==='api-playground'||next==='api-keys'||next==='api-docs'||next==='api-ai')setLastApi(next);if(next==='outlook'||next==='station')setLastPower(next);if(next==='price'||next==='vpp')setLastTrading(next);setMode(next);};addEventListener('hashchange',changed);return()=>removeEventListener('hashchange',changed);},[]);
+ useEffect(()=>{const changed=()=>{if(location.hash.startsWith('#home?'))setHomeKey(k=>k+1);const next=getMode();if(next==='api-playground'||next==='api-docs'||next==='api-ai')setLastApi(next);if(next==='outlook'||next==='station')setLastPower(next);if(next==='price'||next==='vpp')setLastTrading(next);setMode(next);};addEventListener('hashchange',changed);return()=>removeEventListener('hashchange',changed);},[]);
  // 窄屏导航横向滚动，当前栏目要滚进可视范围。
  useEffect(()=>{document.querySelector('.topbar .nav-item-active')?.scrollIntoView({block:'nearest',inline:'nearest'});},[mode]);
- const isApi=mode==='api-playground'||mode==='api-keys'||mode==='api-docs'||mode==='api-ai';
+ const isApi=mode==='api-playground'||mode==='api-docs'||mode==='api-ai';
  const isPower=mode==='outlook'||mode==='station';
  const isTrading=mode==='price'||mode==='vpp';
  const isGlobe=mode==='home'||mode==='observation';
- const apiTab:OpenApiTab=mode==='api-keys'?'keys':mode==='api-docs'?'docs':mode==='api-ai'?'ai':'playground';
- const navItems:[string,string,boolean,()=>void][]=[
-  ['home','首页',mode==='home',()=>navigate('home')],
-  ['api','气象 API',isApi,()=>navigate(lastApi)],
-  ['observation','葵花卫星',mode==='observation',()=>navigate('observation')],
-  ['power','功率预测',isPower,()=>navigate(lastPower)],
-  ['trading','电力交易',isTrading,()=>navigate(lastTrading)],
+ const apiTab:OpenApiTab=mode==='api-docs'?'docs':mode==='api-ai'?'ai':'playground';
+ type NavEntry={id:string;title:string;active:boolean;onClick:()=>void;children?:{id:PageMode;title:string}[]};
+ const navItems:NavEntry[]=[
+  {id:'home',title:'首页',active:mode==='home',onClick:()=>navigate('home')},
+  {id:'api',title:'气象 API',active:isApi,onClick:()=>navigate(lastApi),children:[
+   {id:'api-playground',title:'在线调试'},
+   {id:'api-docs',title:'开发文档'},
+   {id:'api-ai',title:'AI 接入'},
+  ]},
+  {id:'observation',title:'葵花卫星',active:mode==='observation',onClick:()=>navigate('observation')},
+  {id:'power',title:'功率预测',active:isPower,onClick:()=>navigate(lastPower),children:[
+   {id:'outlook',title:'新能源态势'},
+   {id:'station',title:'站点预测'},
+  ]},
+  {id:'trading',title:'电力交易',active:isTrading,onClick:()=>navigate(lastTrading),children:[
+   {id:'price',title:'现货电价'},
+   {id:'vpp',title:'虚拟电厂'},
+  ]},
  ];
  return <>
   <header className={`topbar ${isGlobe?'topbar-overlay':'topbar-solid'}`}>
@@ -282,7 +292,25 @@ export default function App(){
     <span>晴川观象</span>
    </button>
    <nav aria-label="主导航">
-    {navItems.map(([id,title,active,onClick])=><button key={id} className={`nav-item ${active?'nav-item-active':''}`} aria-current={active?'page':undefined} onClick={onClick}>{title}</button>)}
+    {navItems.map(item=>item.children?(
+     <div key={item.id} className="nav-group">
+      <button className={`nav-item ${item.active?'nav-item-active':''}`} aria-current={item.active?'page':undefined} onClick={item.onClick}>
+       <span>{item.title}</span>
+       <svg className="nav-caret" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+        <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/>
+       </svg>
+      </button>
+      <div className="nav-dropdown" role="menu">
+       {item.children.map(sub=>(
+        <button key={sub.id} role="menuitem" className={`nav-dropdown-item ${mode===sub.id?'active':''}`} onClick={()=>navigate(sub.id)}>
+         <span>{sub.title}</span>
+        </button>
+       ))}
+      </div>
+     </div>
+    ):(
+     <button key={item.id} className={`nav-item ${item.active?'nav-item-active':''}`} aria-current={item.active?'page':undefined} onClick={item.onClick}>{item.title}</button>
+    ))}
    </nav>
    <div className="topbar-auth">
     {userEmail?<div className="topbar-user">
@@ -292,36 +320,9 @@ export default function App(){
     </div>:userEmail===null&&<button className="topbar-login" onClick={()=>openAuth('login')}>登录</button>}
    </div>
   </header>
-  {isApi&&<div className="module-subnav" role="navigation" aria-label="气象 API 子模块">
-   <div className="module-subnav-inner">
-    <div className="arco-segmented" role="tablist" aria-label="气象 API 视图切换">
-     <button role="tab" aria-selected={mode==='api-playground'} className={mode==='api-playground'?'active':''} onClick={()=>navigate('api-playground')}>在线调试</button>
-     <button role="tab" aria-selected={mode==='api-keys'} className={mode==='api-keys'?'active':''} onClick={()=>navigate('api-keys')}>API 密钥与用量</button>
-     <button role="tab" aria-selected={mode==='api-docs'} className={mode==='api-docs'?'active':''} onClick={()=>navigate('api-docs')}>开发文档</button>
-     <button role="tab" aria-selected={mode==='api-ai'} className={mode==='api-ai'?'active':''} onClick={()=>navigate('api-ai')}>AI 接入</button>
-    </div>
-    <span className="module-subnav-hint">{mode==='api-playground'?'输入经纬度实时拉取自部署 Open-Meteo 曲线并生成调用代码':mode==='api-keys'?'管理个人 API Token、配额统计与近期调用日志':mode==='api-docs'?'100% 兼容 Open-Meteo 协议的参数与接口参考':'通过 Remote MCP 或 qc-meteo CLI + SKILL.md 接入 AI 助手'}</span>
-   </div>
+  {isGlobe?<WeatherApp key={homeKey} observationMode={mode==='observation'}/>:<div className="page-body">
+   {isApi?<OpenApiPage tab={apiTab} email={userEmail} onNavigateTab={t=>navigate(`api-${t}` as PageMode)} onRequireLogin={()=>openAuth('login')} onAuthExpired={()=>setUserEmail(null)}/>:mode==='vpp'?<VppPage email={userEmail} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={()=>setUserEmail(null)}/>:mode==='price'?<PricePage/>:mode==='outlook'?<Suspense fallback={<div className="module-loading"><span/>正在加载新能源态势…</div>}><PowerOutlook/></Suspense>:<StationForecast/>}
   </div>}
-  {isPower&&<div className="module-subnav" role="navigation" aria-label="功率预测子模块">
-   <div className="module-subnav-inner">
-    <div className="arco-segmented" role="tablist" aria-label="功率预测视图切换">
-     <button role="tab" aria-selected={mode==='outlook'} className={mode==='outlook'?'active':''} onClick={()=>navigate('outlook')}>新能源态势</button>
-     <button role="tab" aria-selected={mode==='station'} className={mode==='station'?'active':''} onClick={()=>navigate('station')}>站点预测</button>
-    </div>
-    <span className="module-subnav-hint">{mode==='outlook'?'全国风光出力全景监测与爬坡预警':'单站多模型功率与气象要素逐时预测'}</span>
-   </div>
-  </div>}
-  {isTrading&&<div className="module-subnav" role="navigation" aria-label="电力交易子模块">
-   <div className="module-subnav-inner">
-    <div className="arco-segmented" role="tablist" aria-label="电力交易视图切换">
-     <button role="tab" aria-selected={mode==='price'} className={mode==='price'?'active':''} onClick={()=>navigate('price')}>现货电价</button>
-     <button role="tab" aria-selected={mode==='vpp'} className={mode==='vpp'?'active':''} onClick={()=>navigate('vpp')}>虚拟电厂</button>
-    </div>
-    <span className="module-subnav-hint">{mode==='price'?'各省日前 / 实时出清电价分时曲线与日均价':'储能套利策略回测与预测模型收益对比'}</span>
-   </div>
-  </div>}
-  {isApi?<OpenApiPage tab={apiTab} email={userEmail} onNavigateTab={t=>navigate(`api-${t}` as PageMode)} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={()=>setUserEmail(null)}/>:mode==='vpp'?<VppPage email={userEmail} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={()=>setUserEmail(null)}/>:mode==='price'?<PricePage/>:mode==='outlook'?<Suspense fallback={<div className="module-loading"><span/>正在加载新能源态势…</div>}><PowerOutlook/></Suspense>:mode==='station'?<StationForecast/>:<WeatherApp key={homeKey} observationMode={mode==='observation'}/>}
   <AuthModal open={authOpen} initialMode={authMode} onClose={()=>setAuthOpen(false)} onSuccess={setUserEmail}/>
  </>;
 }

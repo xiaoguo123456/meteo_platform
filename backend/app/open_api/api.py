@@ -49,6 +49,18 @@ def open_api_catalog():
     return JSONResponse(catalog_payload(), headers={"Cache-Control": "public, max-age=300"})
 
 
+@router.get("/api/open-api/token")
+def get_my_token(response: Response, user=Depends(current_user)):
+    private(response)
+    return store.get_or_create_user_token(user["id"])
+
+
+@router.post("/api/open-api/token/reset")
+def reset_my_token(response: Response, user=Depends(current_user)):
+    private(response)
+    return store.reset_user_token(user["id"])
+
+
 @router.get("/api/open-api/keys")
 def list_user_keys(response: Response, user=Depends(current_user)):
     private(response)

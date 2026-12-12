@@ -89,8 +89,17 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 }
 .brand-mark { width: 24px; height: 24px; flex: 0 0 24px; display: block; }
 .topbar nav { display: flex; gap: 6px; align-items: center; height: 100%; }
+.nav-group {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+}
 .nav-item {
   position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   height: 36px;
   padding: 0 14px;
   border-radius: 6px;
@@ -103,6 +112,57 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
   transition: color .15s ease, background-color .15s ease;
   white-space: nowrap;
 }
+.nav-caret {
+  width: 12px;
+  height: 12px;
+  opacity: 0.65;
+  transition: transform .15s ease;
+}
+.nav-group:hover .nav-caret { transform: rotate(180deg); opacity: 1; }
+.nav-dropdown {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  min-width: 152px;
+  padding: 6px;
+  border-radius: 8px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  box-shadow: 0 8px 28px rgba(15, 23, 42, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(4px);
+  transition: opacity .15s ease, transform .15s ease, visibility .15s ease;
+  z-index: 40;
+}
+.nav-group:hover .nav-dropdown,
+.nav-group:focus-within .nav-dropdown {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+}
+.nav-dropdown-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color .12s ease, color .12s ease;
+}
+.nav-dropdown-item:hover { background: var(--bg-subtle); color: var(--text-1); }
+.nav-dropdown-item.active { background: var(--brand-soft); color: var(--brand); font-weight: 600; }
+.page-body { padding-top: 60px; min-height: 100vh; }
 .nav-item:hover { color: var(--text-1); background: var(--bg-subtle); }
 .nav-item-active { color: var(--brand); font-weight: 600; background: var(--brand-soft); }
 .nav-item-active:hover { color: var(--brand); background: var(--brand-soft); }

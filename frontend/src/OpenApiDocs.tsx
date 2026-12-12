@@ -3,18 +3,20 @@ import type { OpenApiCatalog } from './OpenApiPage';
 
 interface Props {
   catalog: OpenApiCatalog;
-  onGoKeys: () => void;
+  userToken: string | null;
+  onRequireLogin: () => void;
+  onGoAi: () => void;
 }
 
 const SECTIONS = [
   { id: 'quickstart', label: '快速开始与兼容迁移' },
-  { id: 'auth', label: '身份认证与配额' },
+  { id: 'auth', label: '身份认证' },
   { id: 'endpoints', label: '接口参考' },
   { id: 'dictionary', label: '模型与要素字典' },
-  { id: 'errors', label: '错误码与限流' },
+  { id: 'errors', label: '常见错误码' },
 ] as const;
 
-export default function OpenApiDocs({ catalog, onGoKeys }: Props) {
+export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi }: Props) {
   const [active, setActive] = useState<string>('quickstart');
   const [search, setSearch] = useState('');
   const [copied, setCopied] = useState('');
@@ -51,8 +53,9 @@ export default function OpenApiDocs({ catalog, onGoKeys }: Props) {
     document.getElementById(`oa-doc-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
-  const quickCurl = `curl -sS "${origin}/api/v1/meteo/forecast?latitude=31.98&longitude=121.09&models=ecmwf_ifs025&preset=solar_power&forecast_days=3" \\\n  -H "Authorization: Bearer qc_live_YOUR_TOKEN"`;
-  const migratePy = `# 原先调用官方 Open-Meteo：\n# url = "https://api.open-meteo.com/v1/forecast"\n\n# 迁移到晴川观象（只需改 URL + 加 Header，参数与返回结构 100% 兼容）：\nimport requests\n\nresp = requests.get(\n    "${origin}/api/v1/meteo/forecast",\n    headers={"Authorization": "Bearer qc_live_YOUR_TOKEN"},\n    params={\n        "latitude": 31.98,\n        "longitude": 121.09,\n        "models": "ecmwf_ifs025,gfs_global",\n        "hourly": "temperature_2m,wind_speed_100m,shortwave_radiation",\n        "forecast_days": 3,\n        "timezone": "Asia/Shanghai",\n    },\n)\nprint(resp.json())`;
+  const tokenStr = userToken || 'qc_live_YOUR_TOKEN';
+  const quickCurl = `curl -sS "${origin}/api/v1/meteo/forecast?latitude=31.98&longitude=121.09&models=ecmwf_ifs025&preset=solar_power&forecast_days=3" \\\n  -H "Authorization: Bearer ${tokenStr}"`;
+  const migratePy = `# 原先调用官方 Open-Meteo：\n# url = "https://api.open-meteo.com/v1/forecast"\n\n# 迁移到晴川观象（只需改 URL + 加 Header，参数与返回结构 100% 兼容）：\nimport requests\n\nresp = requests.get(\n    "${origin}/api/v1/meteo/forecast",\n    headers={"Authorization": "Bearer ${tokenStr}"},\n    params={\n        "latitude": 31.98,\n        "longitude": 121.09,\n        "models": "ecmwf_ifs025,gfs_global",\n        "hourly": "temperature_2m,wind_speed_100m,shortwave_radiation",\n        "forecast_days": 3,\n        "timezone": "Asia/Shanghai",\n    },\n)\nprint(resp.json())`;
 
   return (
     <div className="oa-docs-layout">
@@ -68,9 +71,15 @@ export default function OpenApiDocs({ catalog, onGoKeys }: Props) {
           </button>
         ))}
         <div style={{ borderTop: '1px solid #F2F3F5', marginTop: 8, paddingTop: 10 }}>
-          <button className="oa-btn oa-btn-primary oa-btn-sm" style={{ width: '100%' }} onClick={onGoKeys}>
-            去创建 API Key
-          </button>
+          {userToken ? (
+            <button className="oa-btn oa-btn-primary oa-btn-sm" style={{ width: '100%' }} onClick={onGoAi}>
+              查看我的 Token / AI 接入
+            </button>
+          ) : (
+            <button className="oa-btn oa-btn-primary oa-btn-sm" style={{ width: '100%' }} onClick={onRequireLogin}>
+              登录获取专属 Token
+            </button>
+          )}
         </div>
       </nav>
 
@@ -104,12 +113,12 @@ export default function OpenApiDocs({ catalog, onGoKeys }: Props) {
           <pre className="oa-code-block">{migratePy}</pre>
         </section>
 
-        {/* 2. 身份认证与配额 */}
+        {/* 2. 身份认证 */}
         <section id="oa-doc-auth" className="oa-card">
           <div className="oa-card-head">
             <div>
-              <h3 className="oa-card-title">身份认证与配额说明</h3>
-              <p className="oa-card-sub">支持 Header（推荐）或 Query 参数两种传参方式，REST API 与 Remote MCP 共享同一配额池。</p>
+              <h3 className="oa-card-title">身份认证</h3>
+              <p className="oa-card-sub">登录后自动分配唯一专属 Token，不限日调用次数，REST API、CLI 与 Remote MCP 共用同一 Token。</p>
             </div>
           </div>
           <div className="oa-table-wrap">
@@ -124,18 +133,18 @@ export default function OpenApiDocs({ catalog, onGoKeys }: Props) {
               <tbody>
                 <tr>
                   <td><span className="oa-tag oa-tag-blue">推荐</span> Bearer Header</td>
-                  <td><code>Authorization: Bearer qc_live_xxx</code></td>
+                  <td><code>Authorization: Bearer {tokenStr}</code></td>
                   <td>最安全，不会出现在 URL 访问日志中</td>
                 </tr>
                 <tr>
                   <td>Query 参数</td>
-                  <td><code>?apikey=qc_live_xxx</code></td>
+                  <td><code>?apikey={tokenStr}</code></td>
                   <td>适合浏览器或旧版 Open-Meteo SDK 兼容</td>
                 </tr>
                 <tr>
-                  <td>响应头限流信息</td>
-                  <td><code>X-RateLimit-Remaining</code> / <code>X-DailyLimit-Remaining</code> / <code>X-Cache</code></td>
-                  <td>每次请求自动返回剩余分钟额度、当日剩余额度及缓存命中状态（HIT/MISS）</td>
+                  <td>缓存响应头</td>
+                  <td><code>X-Cache: HIT | MISS</code></td>
+                  <td>相同坐标（0.001° 精度）与参数自动命中 10 分钟服务端缓存</td>
                 </tr>
               </tbody>
             </table>

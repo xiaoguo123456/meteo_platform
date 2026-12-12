@@ -1,7 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import './open-api.css';
 import OpenApiPlayground from './OpenApiPlayground';
-import OpenApiKeys from './OpenApiKeys';
 import OpenApiDocs from './OpenApiDocs';
 import OpenApiAi from './OpenApiAi';
 
@@ -38,14 +37,13 @@ export interface OpenApiCatalog {
   }[];
 }
 
-export type OpenApiTab = 'playground' | 'keys' | 'docs' | 'ai';
+export type OpenApiTab = 'playground' | 'docs' | 'ai';
 
 interface Props {
   tab: OpenApiTab;
   email: string | null | undefined;
   onNavigateTab: (tab: OpenApiTab) => void;
   onRequireLogin: () => void;
-  onRequireRegister: () => void;
   onAuthExpired: () => void;
 }
 
@@ -106,10 +104,11 @@ export default function OpenApiPage({
   email,
   onNavigateTab,
   onRequireLogin,
-  onRequireRegister,
   onAuthExpired,
 }: Props) {
   const [catalog, setCatalog] = useState<OpenApiCatalog>(cachedCatalog || FALLBACK_CATALOG);
+  const [userToken, setUserToken] = useState<string | null>(null);
+  const [tokenLoading, setTokenLoading] = useState(false);
 
   useEffect(() => {
     if (cachedCatalog) return;
@@ -122,28 +121,84 @@ export default function OpenApiPage({
           setCatalog(data);
         }
       })
-      .catch(() => {
-        /* 保持内置兜底目录 */
-      });
+      .catch(() => {});
     return () => {
       active = false;
     };
   }, []);
 
+  // 登录后自动获取或创建用户唯一专属 Token
+  useEffect(() => {
+    if (!email) {
+      setUserToken(null);
+      return;
+    }
+    let active = true;
+    setTokenLoading(true);
+    fetch('/api/open-api/token', { cache: 'no-store' })
+      .then(async (r) => {
+        if (r.status === 401) {
+          onAuthExpired();
+          return null;
+        }
+        return r.ok ? r.json() : null;
+      })
+      .then((body) => {
+        if (active && body?.token) setUserToken(body.token);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setTokenLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [email, onAuthExpired]);
+
+  const handleResetToken = useCallback(async () => {
+    if (!window.confirm('重置后原 Token 将立即失效，确定重新生成专属 Token？')) return;
+    setTokenLoading(true);
+    try {
+      const r = await fetch('/api/open-api/token/reset', { method: 'POST' });
+      if (r.status === 401) {
+        onAuthExpired();
+        return;
+      }
+      const body = await r.json().catch(() => null);
+      if (body?.token) setUserToken(body.token);
+    } finally {
+      setTokenLoading(false);
+    }
+  }, [onAuthExpired]);
+
   return (
     <div className="openapi-shell">
       <div className="openapi-container">
-        {tab === 'playground' && <OpenApiPlayground catalog={catalog} onGoKeys={() => onNavigateTab('keys')} />}
-        {tab === 'keys' && (
-          <OpenApiKeys
-            email={email}
+        {tab === 'playground' && (
+          <OpenApiPlayground
+            catalog={catalog}
+            userToken={userToken}
             onRequireLogin={onRequireLogin}
-            onRequireRegister={onRequireRegister}
-            onAuthExpired={onAuthExpired}
+            onGoAi={() => onNavigateTab('ai')}
           />
         )}
-        {tab === 'docs' && <OpenApiDocs catalog={catalog} onGoKeys={() => onNavigateTab('keys')} />}
-        {tab === 'ai' && <OpenApiAi onGoKeys={() => onNavigateTab('keys')} />}
+        {tab === 'docs' && (
+          <OpenApiDocs
+            catalog={catalog}
+            userToken={userToken}
+            onRequireLogin={onRequireLogin}
+            onGoAi={() => onNavigateTab('ai')}
+          />
+        )}
+        {tab === 'ai' && (
+          <OpenApiAi
+            email={email}
+            userToken={userToken}
+            tokenLoading={tokenLoading}
+            onRequireLogin={onRequireLogin}
+            onResetToken={handleResetToken}
+          />
+        )}
       </div>
     </div>
   );

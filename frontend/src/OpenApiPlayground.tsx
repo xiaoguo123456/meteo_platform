@@ -4,7 +4,9 @@ import type { OpenApiCatalog } from './OpenApiPage';
 
 interface Props {
   catalog: OpenApiCatalog;
-  onGoKeys: () => void;
+  userToken: string | null;
+  onRequireLogin: () => void;
+  onGoAi: () => void;
 }
 
 interface ForecastResponse {
@@ -18,7 +20,7 @@ interface ForecastResponse {
 
 const BAR_VARS = new Set(['precipitation', 'rain', 'snowfall']);
 
-export default function OpenApiPlayground({ catalog, onGoKeys }: Props) {
+export default function OpenApiPlayground({ catalog, userToken, onRequireLogin, onGoAi }: Props) {
   const [lat, setLat] = useState('31.98');
   const [lon, setLon] = useState('121.09');
   const allModels = useMemo(() => catalog.models.map((m) => m.id), [catalog.models]);
@@ -211,13 +213,14 @@ export default function OpenApiPlayground({ catalog, onGoKeys }: Props) {
     };
   }, [chartBlocks, result]);
 
+  const tokenPlaceholder = userToken || '<YOUR_API_KEY>';
   const codeSnippets = useMemo(() => {
-    const curl = `curl -sS "${publicApiUrl}" \\\n  -H "Authorization: Bearer <YOUR_API_KEY>"`;
-    const python = `import requests\n\nresp = requests.get(\n    "${origin}/api/v1/meteo/forecast",\n    headers={"Authorization": "Bearer <YOUR_API_KEY>"},\n    params={\n        "latitude": ${lat || '31.98'},\n        "longitude": ${lon || '121.09'},\n        "models": "${allModels.join(',')}",\n        "hourly": "${selectedVars.join(',')}",\n        "forecast_days": ${days},\n        "timezone": "Asia/Shanghai",\n    },\n    timeout=20,\n)\ndata = resp.json()\nprint(data["hourly"]["time"][:5])`;
-    const js = `const res = await fetch("${publicApiUrl}", {\n  headers: { Authorization: "Bearer <YOUR_API_KEY>" },\n});\nconst data = await res.json();\nconsole.log(data.hourly);`;
+    const curl = `curl -sS "${publicApiUrl}" \\\n  -H "Authorization: Bearer ${tokenPlaceholder}"`;
+    const python = `import requests\n\nresp = requests.get(\n    "${origin}/api/v1/meteo/forecast",\n    headers={"Authorization": "Bearer ${tokenPlaceholder}"},\n    params={\n        "latitude": ${lat || '31.98'},\n        "longitude": ${lon || '121.09'},\n        "models": "${allModels.join(',')}",\n        "hourly": "${selectedVars.join(',')}",\n        "forecast_days": ${days},\n        "timezone": "Asia/Shanghai",\n    },\n    timeout=20,\n)\ndata = resp.json()\nprint(data["hourly"]["time"][:5])`;
+    const js = `const res = await fetch("${publicApiUrl}", {\n  headers: { Authorization: "Bearer ${tokenPlaceholder}" },\n});\nconst data = await res.json();\nconsole.log(data.hourly);`;
     const cli = `qc-meteo forecast \\\n  --lat ${lat || '31.98'} --lon ${lon || '121.09'} \\\n  --model "${allModels.join(',')}" \\\n  --hourly "${selectedVars.join(',')}" \\\n  --days ${days} --format csv --output forecast.csv`;
     return { curl, python, js, cli };
-  }, [publicApiUrl, origin, lat, lon, allModels, selectedVars, days]);
+  }, [publicApiUrl, origin, lat, lon, allModels, selectedVars, days, tokenPlaceholder]);
 
   const copyText = async (label: string, text: string) => {
     try {
@@ -392,9 +395,15 @@ export default function OpenApiPlayground({ catalog, onGoKeys }: Props) {
             <button className="oa-btn oa-btn-sm" onClick={() => setShowCode((v) => !v)}>
               {showCode ? '收起代码' : '调用代码'}
             </button>
-            <button className="oa-btn oa-btn-sm oa-btn-primary" onClick={onGoKeys}>
-              获取 API Key
-            </button>
+            {userToken ? (
+              <button className="oa-btn oa-btn-sm oa-btn-primary" onClick={onGoAi}>
+                AI 接入 / Token
+              </button>
+            ) : (
+              <button className="oa-btn oa-btn-sm oa-btn-primary" onClick={onRequireLogin}>
+                登录获取 Token
+              </button>
+            )}
           </div>
         </div>
 

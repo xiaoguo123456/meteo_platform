@@ -97,7 +97,52 @@ def initialize() -> None:
             CREATE INDEX IF NOT EXISTS idx_api_logs_user_id ON api_request_logs(user_id, id DESC);
             """
         )
+        cols = {r[1] for r in c.execute("PRAGMA table_info(api_keys)")}
+        if "key_plain" not in cols:
+            c.execute("ALTER TABLE api_keys ADD COLUMN key_plain TEXT NOT NULL DEFAULT ''")
     _initialized.add(target)
+
+
+def get_or_create_user_token(user_id: int) -> dict[str, Any]:
+    """每个用户默认持有唯一一个专属 Token；首次获取时自动创建。"""
+    initialize()
+    with vpp_store.db() as c:
+        row = c.execute(
+            """
+            SELECT id, name, key_plain, created_at, last_used_at
+            FROM api_keys
+            WHERE user_id=? AND status='active' AND key_plain!=''
+            ORDER BY id DESC LIMIT 1
+            """,
+            (user_id,),
+        ).fetchone()
+        if row:
+            return {
+                "token": row["key_plain"],
+                "created_at": row["created_at"],
+                "last_used_at": row["last_used_at"],
+            }
+        # 清理旧版无明文或失效记录，生成唯一专属 Token
+        c.execute("UPDATE api_keys SET status='revoked' WHERE user_id=? AND status!='revoked'", (user_id,))
+        raw_secret = secrets.token_urlsafe(24).replace("-", "").replace("_", "")[:32]
+        plain = f"{TOKEN_PREFIX}{raw_secret}"
+        now_iso = _utc_now().isoformat()
+        c.execute(
+            """
+            INSERT INTO api_keys(user_id, name, key_prefix, key_suffix, key_hash, key_plain, status, rpm_limit, daily_limit, expires_at, created_at)
+            VALUES (?, '专属 Token', ?, ?, ?, ?, 'active', 0, 0, NULL, ?)
+            """,
+            (user_id, plain[:12], plain[-4:], hash_token(plain), plain, now_iso),
+        )
+    return {"token": plain, "created_at": now_iso, "last_used_at": None}
+
+
+def reset_user_token(user_id: int) -> dict[str, Any]:
+    """吊销旧 Token 并重新生成一把新的专属 Token。"""
+    initialize()
+    with vpp_store.db() as c:
+        c.execute("UPDATE api_keys SET status='revoked' WHERE user_id=? AND status!='revoked'", (user_id,))
+    return get_or_create_user_token(user_id)
 
 
 def create_key(user_id: int, name: str, expires_days: int | None = None) -> dict[str, Any]:
@@ -285,9 +330,7 @@ def user_dashboard(user_id: int) -> dict[str, Any]:
 
 
 def verify_and_consume_token(token: str) -> tuple[dict[str, Any] | None, str | None, int, dict[str, str]]:
-    """校验 API Token 并检查 RPM + 日配额。
-    返回 (key_info, error_msg, http_status, rate_headers)。
-    """
+    """校验 API Token（不设每日调用限额）。"""
     initialize()
     clean = (token or "").strip()
     if not clean:
@@ -296,7 +339,7 @@ def verify_and_consume_token(token: str) -> tuple[dict[str, Any] | None, str | N
     with vpp_store.db() as c:
         row = c.execute(
             """
-            SELECT k.id, k.user_id, k.name, k.status, k.rpm_limit, k.daily_limit, k.expires_at, u.email
+            SELECT k.id, k.user_id, k.name, k.status, k.expires_at, u.email
             FROM api_keys k
             JOIN users u ON u.id = k.user_id
             WHERE k.key_hash=?
@@ -304,71 +347,26 @@ def verify_and_consume_token(token: str) -> tuple[dict[str, Any] | None, str | N
             (hash_token(clean),),
         ).fetchone()
         if not row or row["status"] == "revoked":
-            return None, "API Token 无效或已被吊销", 401, {}
+            return None, "API Token 无效或已重置", 401, {}
         if row["status"] != "active":
-            return None, "API Token 已被禁用，请在控制台重新启用", 401, {}
+            return None, "API Token 未启用", 401, {}
         if row["expires_at"]:
             try:
                 if datetime.fromisoformat(row["expires_at"]) < _utc_now():
-                    return None, "API Token 已过期，请在控制台重新生成", 401, {}
+                    return None, "API Token 已过期", 401, {}
             except ValueError:
                 pass
 
-        today = _today_cn()
-        used_today = int(
-            c.execute(
-                "SELECT COALESCE(SUM(request_count), 0) FROM api_usage_daily WHERE user_id=? AND day=?",
-                (row["user_id"], today),
-            ).fetchone()[0]
-            or 0
-        )
-
-    rpm_limit = int(row["rpm_limit"] or DEFAULT_RPM_LIMIT)
-    daily_limit = int(row["daily_limit"] or DEFAULT_DAILY_LIMIT)
-    remaining_day = max(0, daily_limit - used_today)
-
-    if used_today >= daily_limit:
-        headers = {
-            "X-RateLimit-Limit": str(daily_limit),
-            "X-RateLimit-Remaining": "0",
-        }
-        return None, f"今日调用次数已达上限（{daily_limit} 次/日），次日 00:00（北京时间）自动重置", 429, headers
-
-    now_mono = time.monotonic()
-    bucket_key = f"key:{row['id']}"
-    with _rate_lock:
-        q = _rpm_buckets.setdefault(bucket_key, deque())
-        while q and now_mono - q[0] > 60.0:
-            q.popleft()
-        if len(q) >= rpm_limit:
-            retry_after = max(1, int(60 - (now_mono - q[0])))
-            headers = {
-                "X-RateLimit-Limit": str(rpm_limit),
-                "X-RateLimit-Remaining": "0",
-                "Retry-After": str(retry_after),
-            }
-            return None, f"请求过于频繁，超过每分钟 {rpm_limit} 次限制，请 {retry_after} 秒后重试", 429, headers
-        q.append(now_mono)
-        rpm_remaining = max(0, rpm_limit - len(q))
-
-    headers = {
-        "X-RateLimit-Limit": str(rpm_limit),
-        "X-RateLimit-Remaining": str(rpm_remaining),
-        "X-DailyLimit-Limit": str(daily_limit),
-        "X-DailyLimit-Remaining": str(max(0, remaining_day - 1)),
-    }
     return (
         {
             "id": row["id"],
             "user_id": row["user_id"],
             "name": row["name"],
             "email": row["email"],
-            "rpm_limit": rpm_limit,
-            "daily_limit": daily_limit,
         },
         None,
         200,
-        headers,
+        {},
     )
 
 
