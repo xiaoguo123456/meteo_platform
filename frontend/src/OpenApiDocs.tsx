@@ -185,14 +185,8 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
                 <tr>
                   <td><code>GET /api/v1/meteo/archive</code></td>
                   <td><span className="oa-tag oa-tag-blue">Token</span></td>
-                  <td><code>latitude</code>, <code>longitude</code>, <code>start_date</code>, <code>end_date</code>, <code>models</code> (如 <code>jma_jaxa_himawari</code> / <code>era5_seamless</code>), <code>hourly</code>, <code>temporal_resolution</code></td>
-                  <td>历史气象归档与葵花卫星辐射实况（支持 <code>native</code> 原生 10 分钟分辨率）</td>
-                </tr>
-                <tr>
-                  <td><code>GET /api/v1/meteo/ensemble</code></td>
-                  <td><span className="oa-tag oa-tag-blue">Token</span></td>
-                  <td><code>latitude</code>, <code>longitude</code>, <code>models</code> (如 <code>ecmwf_ifs025</code>), <code>hourly</code>, <code>forecast_days</code></td>
-                  <td>多成员集合预报（Ensemble），用于不确定性区间与极端天气概率评估</td>
+                  <td><code>latitude</code>, <code>longitude</code>, <code>start_date</code>, <code>end_date</code>, <code>models</code> (默认 <code>era5_seamless</code>), <code>hourly</code></td>
+                  <td>ERA5 历史气象再分析数据（支持多年历史回溯，约有 5 天发布延迟）</td>
                 </tr>
                 <tr>
                   <td><code>GET /api/v1/meteo/compare</code></td>

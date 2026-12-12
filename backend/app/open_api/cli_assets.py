@@ -449,18 +449,17 @@ qc-meteo forecast --lat 41.16 --lon 114.70 --model ifs,gfs --preset wind_power -
 qc-meteo compare --lat 31.98 --lon 121.09 --variable shortwave_radiation --models ifs,aifs,gfs,grapes --days 3 --format json
 ```
 
-5. **历史气象与葵花卫星辐射实况**
+5. **ERA5 历史气象再分析数据**
 ```bash
-# 查询近几日葵花卫星实况辐射（支持 native 原生 10 分钟分辨率）
-qc-meteo archive --lat 31.98 --lon 121.09 --start 2026-12-10 --end 2026-12-11 --model jma_jaxa_himawari --hourly shortwave_radiation,direct_radiation,diffuse_radiation --format csv --output himawari.csv
+# 查询历史气象再分析（ERA5 约有 5 天发布延迟）
+qc-meteo archive --lat 31.98 --lon 121.09 --start 2026-12-01 --end 2026-12-05 --model era5_seamless --hourly temperature_2m,wind_speed_100m,shortwave_radiation --format csv --output era5_history.csv
 
-# 查询短期历史分析场（直接用 forecast --past-days）
-qc-meteo forecast --lat 31.98 --lon 121.09 --model ifs --past-days 7 --days 3 --format json
+# 查询近几日短期历史分析场 + 未来预报
+qc-meteo forecast --lat 31.98 --lon 121.09 --model ifs --past-days 7 --days 7 --format json
 ```
 
-6. **多成员集合预报与海拔查询**
+6. **海拔高程查询**
 ```bash
-qc-meteo ensemble --lat 31.98 --lon 121.09 --model ecmwf_ifs025 --hourly wind_speed_100m,shortwave_radiation --days 7 --format json
 qc-meteo elevation --lat 31.98 --lon 121.09 --format json
 ```
 
