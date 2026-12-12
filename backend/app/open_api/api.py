@@ -13,7 +13,7 @@ from . import store
 from .catalog import catalog_payload
 from .cli_assets import render_cli_script, render_install_sh, render_skill_md
 from .mcp_server import SERVER_INFO, TOOLS, handle_mcp_post
-from .service import OpenApiError, compare_models, fetch_open_meteo_forecast
+from .service import OpenApiError, compare_models, fetch_archive, fetch_elevation, fetch_ensemble, fetch_open_meteo_forecast
 
 router = APIRouter()
 
@@ -133,6 +133,8 @@ async def playground_forecast(
             preset=preset,
             forecast_days=forecast_days,
             past_days=past_days,
+            start_date=start_date,
+            end_date=end_date,
             timezone_name=timezone,
             wind_speed_unit=wind_speed_unit,
         )
@@ -163,7 +165,9 @@ async def v1_meteo_forecast(
     models: Optional[str] = Query(default=None),
     preset: Optional[str] = Query(default=None),
     forecast_days: int = Query(default=3, ge=1, le=16),
-    past_days: int = Query(default=0, ge=0, le=7),
+    past_days: int = Query(default=0, ge=0, le=92),
+    start_date: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    end_date: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     timezone: str = Query(default="Asia/Shanghai"),
     wind_speed_unit: str = Query(default="ms"),
     temperature_unit: str = Query(default="celsius"),
@@ -190,6 +194,8 @@ async def v1_meteo_forecast(
             preset=preset,
             forecast_days=forecast_days,
             past_days=past_days,
+            start_date=start_date,
+            end_date=end_date,
             timezone_name=timezone,
             wind_speed_unit=wind_speed_unit,
             temperature_unit=temperature_unit,
@@ -258,6 +264,149 @@ async def v1_meteo_compare(
             user_id=key_info["user_id"],
             key_name=key_info["name"],
             endpoint="/api/v1/meteo/compare",
+            params_summary=summary,
+            status_code=http_code,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            cache_hit=cache_hit,
+            client_type="rest",
+        )
+
+
+@router.get("/api/v1/meteo/archive")
+async def v1_meteo_archive(
+    request: Request,
+    latitude: str = Query(...),
+    longitude: str = Query(...),
+    start_date: str = Query(..., pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    end_date: str = Query(..., pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    hourly: Optional[str] = Query(default=None),
+    daily: Optional[str] = Query(default=None),
+    models: Optional[str] = Query(default=None),
+    temporal_resolution: Optional[str] = Query(default=None),
+    timezone: str = Query(default="Asia/Shanghai"),
+    wind_speed_unit: str = Query(default="ms"),
+    apikey: Optional[str] = Query(default=None),
+):
+    """历史气象再分析数据与葵花卫星辐射实况（jma_jaxa_himawari）。"""
+    token = _extract_api_token(request, apikey)
+    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    if not key_info:
+        return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
+
+    t0 = time.monotonic()
+    cache_hit = False
+    summary = f"archive ({latitude},{longitude})"
+    http_code = 200
+    try:
+        data, cache_hit, summary = await fetch_archive(
+            latitude=latitude,
+            longitude=longitude,
+            start_date=start_date,
+            end_date=end_date,
+            hourly=hourly,
+            daily=daily,
+            models=models,
+            temporal_resolution=temporal_resolution,
+            timezone_name=timezone,
+            wind_speed_unit=wind_speed_unit,
+        )
+        return JSONResponse(data, headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT" if cache_hit else "MISS"})
+    except OpenApiError as err:
+        http_code = err.status_code
+        return JSONResponse({"error": True, "reason": err.message, "detail": err.message}, status_code=err.status_code, headers=rate_headers)
+    finally:
+        store.record_usage(
+            api_key_id=key_info["id"],
+            user_id=key_info["user_id"],
+            key_name=key_info["name"],
+            endpoint="/api/v1/meteo/archive",
+            params_summary=summary,
+            status_code=http_code,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            cache_hit=cache_hit,
+            client_type="rest",
+        )
+
+
+@router.get("/api/v1/meteo/ensemble")
+async def v1_meteo_ensemble(
+    request: Request,
+    latitude: str = Query(...),
+    longitude: str = Query(...),
+    hourly: Optional[str] = Query(default=None),
+    models: str = Query(default="ecmwf_ifs025"),
+    forecast_days: int = Query(default=7, ge=1, le=35),
+    timezone: str = Query(default="Asia/Shanghai"),
+    wind_speed_unit: str = Query(default="ms"),
+    apikey: Optional[str] = Query(default=None),
+):
+    """多成员集合预报（Ensemble Forecast）。"""
+    token = _extract_api_token(request, apikey)
+    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    if not key_info:
+        return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
+
+    t0 = time.monotonic()
+    cache_hit = False
+    summary = f"ensemble ({latitude},{longitude})"
+    http_code = 200
+    try:
+        data, cache_hit, summary = await fetch_ensemble(
+            latitude=latitude,
+            longitude=longitude,
+            hourly=hourly,
+            models=models,
+            forecast_days=forecast_days,
+            timezone_name=timezone,
+            wind_speed_unit=wind_speed_unit,
+        )
+        return JSONResponse(data, headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT" if cache_hit else "MISS"})
+    except OpenApiError as err:
+        http_code = err.status_code
+        return JSONResponse({"error": True, "reason": err.message, "detail": err.message}, status_code=err.status_code, headers=rate_headers)
+    finally:
+        store.record_usage(
+            api_key_id=key_info["id"],
+            user_id=key_info["user_id"],
+            key_name=key_info["name"],
+            endpoint="/api/v1/meteo/ensemble",
+            params_summary=summary,
+            status_code=http_code,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            cache_hit=cache_hit,
+            client_type="rest",
+        )
+
+
+@router.get("/api/v1/meteo/elevation")
+async def v1_meteo_elevation(
+    request: Request,
+    latitude: str = Query(...),
+    longitude: str = Query(...),
+    apikey: Optional[str] = Query(default=None),
+):
+    """查询指定坐标的海拔高程（米）。"""
+    token = _extract_api_token(request, apikey)
+    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    if not key_info:
+        return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
+
+    t0 = time.monotonic()
+    cache_hit = False
+    summary = f"elevation ({latitude},{longitude})"
+    http_code = 200
+    try:
+        data, cache_hit, summary = await fetch_elevation(latitude=latitude, longitude=longitude)
+        return JSONResponse(data, headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT" if cache_hit else "MISS"})
+    except OpenApiError as err:
+        http_code = err.status_code
+        return JSONResponse({"error": True, "reason": err.message, "detail": err.message}, status_code=err.status_code, headers=rate_headers)
+    finally:
+        store.record_usage(
+            api_key_id=key_info["id"],
+            user_id=key_info["user_id"],
+            key_name=key_info["name"],
+            endpoint="/api/v1/meteo/elevation",
             params_summary=summary,
             status_code=http_code,
             latency_ms=int((time.monotonic() - t0) * 1000),

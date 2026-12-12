@@ -144,7 +144,10 @@ def cmd_schema(args) -> None:
             "auth login": "qc-meteo auth login --token qc_live_xxx [--base-url URL]",
             "auth status": "qc-meteo auth status --format json",
             "models": "qc-meteo models --format json",
-            "forecast": "qc-meteo forecast --lat 31.98 --lon 121.09 [--model ecmwf_ifs025] [--preset basic|wind_power|solar_power|extreme] [--hourly temperature_2m,wind_speed_100m] [--days 3] [--format json|csv|table] [--output file.csv]",
+            "forecast": "qc-meteo forecast --lat 31.98 --lon 121.09 [--model ecmwf_ifs025] [--preset basic|wind_power|solar_power|extreme] [--hourly temperature_2m,wind_speed_100m] [--days 7] [--past-days 0] [--format json|csv|table] [--output file.csv]",
+            "archive": "qc-meteo archive --lat 31.98 --lon 121.09 --start 2026-12-01 --end 2026-12-10 [--model jma_jaxa_himawari|era5_seamless] [--hourly shortwave_radiation,temperature_2m] [--format json|csv] [--output hist.csv]",
+            "ensemble": "qc-meteo ensemble --lat 31.98 --lon 121.09 [--model ecmwf_ifs025] [--hourly temperature_2m,wind_speed_100m] [--days 7] [--format json] [--output ens.json]",
+            "elevation": "qc-meteo elevation --lat 31.98 --lon 121.09 [--format json]",
             "compare": "qc-meteo compare --lat 31.98 --lon 121.09 --variable wind_speed_100m [--models ifs,aifs,gfs,grapes] [--days 3] [--format json]",
         },
     }
@@ -161,6 +164,8 @@ def cmd_forecast(args) -> None:
         "forecast_days": str(args.days),
         "timezone": args.timezone,
     }
+    if args.past_days:
+        params["past_days"] = str(args.past_days)
     if args.model:
         params["models"] = args.model
     if args.preset:
@@ -185,6 +190,72 @@ def cmd_forecast(args) -> None:
         print(_hourly_to_table(data))
     else:
         _emit(True, data, fmt="json")
+
+
+def cmd_archive(args) -> None:
+    base, token = _resolve_auth(args)
+    if not token:
+        _emit(False, error="未配置 API Token，请先执行: qc-meteo auth login --token <YOUR_TOKEN>", fmt=args.format, exit_code=2)
+    params = {
+        "latitude": str(args.lat),
+        "longitude": str(args.lon),
+        "start_date": args.start,
+        "end_date": args.end,
+        "timezone": args.timezone,
+    }
+    if args.model:
+        params["models"] = args.model
+    if args.hourly:
+        params["hourly"] = args.hourly
+    if args.temporal_resolution:
+        params["temporal_resolution"] = args.temporal_resolution
+    url = f"{base}/api/v1/meteo/archive?{urllib.parse.urlencode(params)}"
+    data = _http_get(url, token)
+    if args.output:
+        out_path = Path(args.output)
+        if args.format == "csv" or out_path.suffix.lower() == ".csv":
+            out_path.write_text(_hourly_to_csv(data), encoding="utf-8")
+        else:
+            out_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        _emit(True, {"saved": str(out_path.resolve()), "hours": len((data.get("hourly") or {}).get("time") or [])}, fmt="json")
+        return
+    if args.format == "csv":
+        print(_hourly_to_csv(data), end="")
+    elif args.format == "table":
+        print(_hourly_to_table(data))
+    else:
+        _emit(True, data, fmt="json")
+
+
+def cmd_ensemble(args) -> None:
+    base, token = _resolve_auth(args)
+    if not token:
+        _emit(False, error="未配置 API Token，请先执行: qc-meteo auth login --token <YOUR_TOKEN>", fmt=args.format, exit_code=2)
+    params = {
+        "latitude": str(args.lat),
+        "longitude": str(args.lon),
+        "models": args.model,
+        "forecast_days": str(args.days),
+        "timezone": args.timezone,
+    }
+    if args.hourly:
+        params["hourly"] = args.hourly
+    url = f"{base}/api/v1/meteo/ensemble?{urllib.parse.urlencode(params)}"
+    data = _http_get(url, token)
+    if args.output:
+        Path(args.output).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        _emit(True, {"saved": str(Path(args.output).resolve())}, fmt="json")
+        return
+    _emit(True, data, fmt=args.format)
+
+
+def cmd_elevation(args) -> None:
+    base, token = _resolve_auth(args)
+    if not token:
+        _emit(False, error="未配置 API Token，请先执行: qc-meteo auth login --token <YOUR_TOKEN>", fmt=args.format, exit_code=2)
+    url = f"{base}/api/v1/meteo/elevation?{urllib.parse.urlencode({'latitude': str(args.lat), 'longitude': str(args.lon)})}"
+    data = _http_get(url, token)
+    _emit(True, data, fmt=args.format)
 
 
 def cmd_compare(args) -> None:
@@ -246,10 +317,41 @@ def main() -> None:
     p_fc.add_argument("--preset", choices=["basic", "wind_power", "solar_power", "extreme"], help="场景预设要素包")
     p_fc.add_argument("--hourly", help="自定义逐时要素，逗号分隔")
     p_fc.add_argument("--days", type=int, default=3, help="预报天数 (1-16)")
+    p_fc.add_argument("--past-days", type=int, default=0, help="回溯历史天数 (0-92)")
     p_fc.add_argument("--timezone", default="Asia/Shanghai", help="时区")
     p_fc.add_argument("--format", choices=["json", "csv", "table"], default="json")
     p_fc.add_argument("--output", "-o", help="导出到本地文件路径（支持 .csv / .json）")
     p_fc.set_defaults(func=cmd_forecast)
+
+    p_arc = sub.add_parser("archive", help="拉取历史气象再分析或葵花卫星辐射实况")
+    p_arc.add_argument("--lat", type=float, required=True)
+    p_arc.add_argument("--lon", type=float, required=True)
+    p_arc.add_argument("--start", required=True, help="开始日期 YYYY-MM-DD")
+    p_arc.add_argument("--end", required=True, help="结束日期 YYYY-MM-DD")
+    p_arc.add_argument("--model", help="历史模型，如 jma_jaxa_himawari 或 era5_seamless")
+    p_arc.add_argument("--hourly", help="逐时要素，逗号分隔")
+    p_arc.add_argument("--temporal-resolution", choices=["hourly", "native", "hourly_3", "hourly_6"])
+    p_arc.add_argument("--timezone", default="Asia/Shanghai")
+    p_arc.add_argument("--format", choices=["json", "csv", "table"], default="json")
+    p_arc.add_argument("--output", "-o", help="导出到本地文件路径")
+    p_arc.set_defaults(func=cmd_archive)
+
+    p_ens = sub.add_parser("ensemble", help="拉取多成员集合预报（评估预报不确定性）")
+    p_ens.add_argument("--lat", type=float, required=True)
+    p_ens.add_argument("--lon", type=float, required=True)
+    p_ens.add_argument("--model", default="ecmwf_ifs025", help="集合预报模型")
+    p_ens.add_argument("--hourly", default="temperature_2m,wind_speed_100m,shortwave_radiation")
+    p_ens.add_argument("--days", type=int, default=7)
+    p_ens.add_argument("--timezone", default="Asia/Shanghai")
+    p_ens.add_argument("--format", choices=["json", "text"], default="json")
+    p_ens.add_argument("--output", "-o", help="保存 JSON 文件路径")
+    p_ens.set_defaults(func=cmd_ensemble)
+
+    p_elv = sub.add_parser("elevation", help="查询坐标海拔高程（米）")
+    p_elv.add_argument("--lat", type=float, required=True)
+    p_elv.add_argument("--lon", type=float, required=True)
+    p_elv.add_argument("--format", choices=["json", "text"], default="json")
+    p_elv.set_defaults(func=cmd_elevation)
 
     p_cmp = sub.add_parser("compare", help="横向对比多个数值天气预报模型")
     p_cmp.add_argument("--lat", type=float, required=True)
@@ -345,6 +447,21 @@ qc-meteo forecast --lat 41.16 --lon 114.70 --model ifs,gfs --preset wind_power -
 4. **多模型横向对比（评估预报不确定性与分歧度）**
 ```bash
 qc-meteo compare --lat 31.98 --lon 121.09 --variable shortwave_radiation --models ifs,aifs,gfs,grapes --days 3 --format json
+```
+
+5. **历史气象与葵花卫星辐射实况**
+```bash
+# 查询近几日葵花卫星实况辐射（支持 native 原生 10 分钟分辨率）
+qc-meteo archive --lat 31.98 --lon 121.09 --start 2026-12-10 --end 2026-12-11 --model jma_jaxa_himawari --hourly shortwave_radiation,direct_radiation,diffuse_radiation --format csv --output himawari.csv
+
+# 查询短期历史分析场（直接用 forecast --past-days）
+qc-meteo forecast --lat 31.98 --lon 121.09 --model ifs --past-days 7 --days 3 --format json
+```
+
+6. **多成员集合预报与海拔查询**
+```bash
+qc-meteo ensemble --lat 31.98 --lon 121.09 --model ecmwf_ifs025 --hourly wind_speed_100m,shortwave_radiation --days 7 --format json
+qc-meteo elevation --lat 31.98 --lon 121.09 --format json
 ```
 
 ## 最佳实践

@@ -15,7 +15,28 @@ CACHE_TTL_SECONDS = 600.0
 MAX_CACHE_ENTRIES = 512
 MAX_POINTS_PER_REQUEST = 10
 MAX_FORECAST_DAYS = 16
-MAX_PAST_DAYS = 7
+MAX_PAST_DAYS = 92
+
+ENSEMBLE_MODELS: set[str] = {
+    "ecmwf_ifs025",
+    "ecmwf_aifs025",
+    "gfs_seamless",
+    "gfs025",
+    "gfs05",
+    "icon_seamless",
+    "icon_global",
+    "gem_global",
+}
+
+ARCHIVE_MODELS: set[str] = {
+    "best_match",
+    "era5",
+    "era5_seamless",
+    "era5_land",
+    "ecmwf_ifs",
+    "cerra",
+    "jma_jaxa_himawari",
+}
 
 _CACHE: dict[str, tuple[float, Any]] = {}
 
@@ -92,6 +113,41 @@ def _cache_set(key: str, data: Any) -> None:
     _CACHE[key] = (now, data)
 
 
+def _upstream_origin() -> str:
+    base = get_settings().open_meteo_base_url.rstrip("/")
+    for suffix in ("/v1/forecast", "/v1/archive", "/v1/ensemble", "/v1/elevation"):
+        if base.endswith(suffix):
+            return base[: -len(suffix)]
+    return base
+
+
+async def _proxy_get(url: str, params: dict[str, Any], cache_prefix: str, summary: str) -> tuple[Any, bool, str]:
+    cache_key = cache_prefix + "|" + "|".join(f"{k}={params[k]}" for k in sorted(params.keys()))
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return cached, True, summary
+    try:
+        async with httpx.AsyncClient(timeout=25.0) as client:
+            resp = await client.get(url, params=params)
+    except httpx.TimeoutException as err:
+        raise OpenApiError(504, "气象数据引擎响应超时，请稍后重试") from err
+    except httpx.HTTPError as err:
+        raise OpenApiError(502, f"无法连接气象数据引擎：{err}") from err
+
+    if resp.status_code >= 400:
+        detail = ""
+        try:
+            err_body = resp.json()
+            detail = err_body.get("reason") or err_body.get("detail") or str(err_body)
+        except ValueError:
+            detail = resp.text[:200]
+        raise OpenApiError(400 if resp.status_code == 400 else 502, f"数据引擎返回错误：{detail or resp.status_code}")
+
+    data = resp.json()
+    _cache_set(cache_key, data)
+    return data, False, summary
+
+
 async def fetch_open_meteo_forecast(
     *,
     latitude: str | float,
@@ -103,12 +159,14 @@ async def fetch_open_meteo_forecast(
     preset: str | None = None,
     forecast_days: int = 3,
     past_days: int = 0,
+    start_date: str | None = None,
+    end_date: str | None = None,
     timezone_name: str = "Asia/Shanghai",
     wind_speed_unit: str = "ms",
     temperature_unit: str = "celsius",
     precipitation_unit: str = "mm",
 ) -> tuple[Any, bool, str]:
-    """代理请求本机自部署 Open-Meteo，返回 (json_payload, cache_hit, params_summary)。"""
+    """代理请求气象预报数据（支持未来最长 16 天 + past_days 历史回溯或 start_date/end_date）。"""
     lats = _parse_float_list(latitude, "latitude", -90.0, 90.0)
     lons = _parse_float_list(longitude, "longitude", -180.0, 180.0)
     if len(lats) != len(lons):
@@ -139,7 +197,6 @@ async def fetch_open_meteo_forecast(
         hourly_list = list(PRESETS["basic"]["hourly"])
 
     model_list = normalize_models(models or (preset_cfg["default_models"] if preset_cfg else None))
-    # 坐标四舍五入到 3 位小数（约 100 米）用于上游请求和缓存归一化，大幅提升命中率
     norm_lats = [round(v, 3) for v in lats]
     norm_lons = [round(v, 3) for v in lons]
 
@@ -147,14 +204,18 @@ async def fetch_open_meteo_forecast(
         "latitude": ",".join(f"{v:.3f}" for v in norm_lats),
         "longitude": ",".join(f"{v:.3f}" for v in norm_lons),
         "models": ",".join(model_list),
-        "forecast_days": forecast_days,
         "timezone": timezone_name or "Asia/Shanghai",
         "wind_speed_unit": wind_speed_unit,
         "temperature_unit": temperature_unit,
         "precipitation_unit": precipitation_unit,
     }
-    if past_days > 0:
-        upstream_params["past_days"] = past_days
+    if start_date and end_date:
+        upstream_params["start_date"] = start_date
+        upstream_params["end_date"] = end_date
+    else:
+        upstream_params["forecast_days"] = forecast_days
+        if past_days > 0:
+            upstream_params["past_days"] = past_days
     if hourly_list:
         upstream_params["hourly"] = ",".join(hourly_list)
     if daily_list:
@@ -162,34 +223,116 @@ async def fetch_open_meteo_forecast(
     if current_list:
         upstream_params["current"] = ",".join(current_list)
 
-    cache_key = "|".join(f"{k}={upstream_params[k]}" for k in sorted(upstream_params.keys()))
-    summary = f"({norm_lats[0]},{norm_lons[0]}){f' +{len(norm_lats)-1}' if len(norm_lats)>1 else ''} · {','.join(model_list)} · {forecast_days}d"
+    summary = f"({norm_lats[0]},{norm_lons[0]}){f' +{len(norm_lats)-1}' if len(norm_lats)>1 else ''} · {','.join(model_list)}"
+    return await _proxy_get(get_settings().open_meteo_base_url, upstream_params, "forecast", summary)
 
-    cached = _cache_get(cache_key)
-    if cached is not None:
-        return cached, True, summary
 
-    base_url = get_settings().open_meteo_base_url
-    try:
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            resp = await client.get(base_url, params=upstream_params)
-    except httpx.TimeoutException as err:
-        raise OpenApiError(504, "上游自部署 Open-Meteo 响应超时，请稍后重试") from err
-    except httpx.HTTPError as err:
-        raise OpenApiError(502, f"无法连接自部署 Open-Meteo 服务：{err}") from err
+async def fetch_archive(
+    *,
+    latitude: str | float,
+    longitude: str | float,
+    start_date: str,
+    end_date: str,
+    hourly: str | list[str] | None = None,
+    daily: str | list[str] | None = None,
+    models: str | None = None,
+    temporal_resolution: str | None = None,
+    timezone_name: str = "Asia/Shanghai",
+    wind_speed_unit: str = "ms",
+) -> tuple[Any, bool, str]:
+    """查询历史再分析气象数据或葵花卫星辐射实况（/v1/archive）。"""
+    lats = _parse_float_list(latitude, "latitude", -90.0, 90.0)
+    lons = _parse_float_list(longitude, "longitude", -180.0, 180.0)
+    if len(lats) != len(lons):
+        raise OpenApiError(400, "latitude 与 longitude 坐标数量必须一致")
+    hourly_list = _parse_var_list(hourly, ALLOWED_HOURLY, "hourly")
+    daily_list = _parse_var_list(daily, ALLOWED_DAILY, "daily")
+    if not hourly_list and not daily_list:
+        hourly_list = ["temperature_2m", "wind_speed_100m", "shortwave_radiation", "precipitation"]
 
-    if resp.status_code >= 400:
-        detail = ""
-        try:
-            err_body = resp.json()
-            detail = err_body.get("reason") or str(err_body)
-        except ValueError:
-            detail = resp.text[:200]
-        raise OpenApiError(400 if resp.status_code == 400 else 502, f"Open-Meteo 返回错误：{detail or resp.status_code}")
+    norm_lats = [round(v, 3) for v in lats]
+    norm_lons = [round(v, 3) for v in lons]
+    params: dict[str, Any] = {
+        "latitude": ",".join(f"{v:.3f}" for v in norm_lats),
+        "longitude": ",".join(f"{v:.3f}" for v in norm_lons),
+        "start_date": start_date,
+        "end_date": end_date,
+        "timezone": timezone_name or "Asia/Shanghai",
+        "wind_speed_unit": wind_speed_unit,
+    }
+    if hourly_list:
+        params["hourly"] = ",".join(hourly_list)
+    if daily_list:
+        params["daily"] = ",".join(daily_list)
+    if models:
+        clean_models = [m.strip() for m in models.split(",") if m.strip()]
+        invalid = [m for m in clean_models if m not in ARCHIVE_MODELS]
+        if invalid:
+            raise OpenApiError(400, f"不支持的历史模型：{', '.join(invalid)}")
+        if clean_models:
+            params["models"] = ",".join(clean_models)
+    if temporal_resolution:
+        if temporal_resolution not in ("hourly", "native", "hourly_3", "hourly_6"):
+            raise OpenApiError(400, "temporal_resolution 仅支持 hourly / native / hourly_3 / hourly_6")
+        params["temporal_resolution"] = temporal_resolution
 
-    data = resp.json()
-    _cache_set(cache_key, data)
-    return data, False, summary
+    url = get_settings().open_meteo_satellite_base_url or f"{_upstream_origin()}/v1/archive"
+    summary = f"archive ({norm_lats[0]},{norm_lons[0]}) · {start_date}~{end_date}"
+    return await _proxy_get(url, params, "archive", summary)
+
+
+async def fetch_ensemble(
+    *,
+    latitude: str | float,
+    longitude: str | float,
+    hourly: str | list[str] | None = None,
+    models: str = "ecmwf_ifs025",
+    forecast_days: int = 7,
+    timezone_name: str = "Asia/Shanghai",
+    wind_speed_unit: str = "ms",
+) -> tuple[Any, bool, str]:
+    """查询多成员集合预报（/v1/ensemble），用于评估气象不确定性与极端概率分布。"""
+    lats = _parse_float_list(latitude, "latitude", -90.0, 90.0)
+    lons = _parse_float_list(longitude, "longitude", -180.0, 180.0)
+    if len(lats) != len(lons):
+        raise OpenApiError(400, "latitude 与 longitude 坐标数量必须一致")
+    if forecast_days < 1 or forecast_days > 35:
+        raise OpenApiError(400, "forecast_days 须在 1 到 35 之间")
+
+    hourly_list = _parse_var_list(hourly, ALLOWED_HOURLY, "hourly") or ["temperature_2m", "wind_speed_100m", "shortwave_radiation"]
+    clean_models = [MODEL_ALIAS_MAP.get(m.strip().lower(), m.strip().lower()) for m in (models or "ecmwf_ifs025").split(",") if m.strip()]
+    invalid = [m for m in clean_models if m not in ENSEMBLE_MODELS]
+    if invalid:
+        raise OpenApiError(400, f"不支持的集合预报模型：{', '.join(invalid)}")
+
+    norm_lats = [round(v, 3) for v in lats]
+    norm_lons = [round(v, 3) for v in lons]
+    params: dict[str, Any] = {
+        "latitude": ",".join(f"{v:.3f}" for v in norm_lats),
+        "longitude": ",".join(f"{v:.3f}" for v in norm_lons),
+        "models": ",".join(clean_models or ["ecmwf_ifs025"]),
+        "hourly": ",".join(hourly_list),
+        "forecast_days": forecast_days,
+        "timezone": timezone_name or "Asia/Shanghai",
+        "wind_speed_unit": wind_speed_unit,
+    }
+    url = f"{_upstream_origin()}/v1/ensemble"
+    summary = f"ensemble ({norm_lats[0]},{norm_lons[0]}) · {params['models']}"
+    return await _proxy_get(url, params, "ensemble", summary)
+
+
+async def fetch_elevation(*, latitude: str | float, longitude: str | float) -> tuple[Any, bool, str]:
+    """查询指定坐标的海拔高程（米，90m DEM）。"""
+    lats = _parse_float_list(latitude, "latitude", -90.0, 90.0)
+    lons = _parse_float_list(longitude, "longitude", -180.0, 180.0)
+    if len(lats) != len(lons):
+        raise OpenApiError(400, "latitude 与 longitude 坐标数量必须一致")
+    params = {
+        "latitude": ",".join(f"{round(v, 4):.4f}" for v in lats),
+        "longitude": ",".join(f"{round(v, 4):.4f}" for v in lons),
+    }
+    url = f"{_upstream_origin()}/v1/elevation"
+    return await _proxy_get(url, params, "elevation", f"elevation ({round(lats[0],3)},{round(lons[0],3)})")
 
 
 async def compare_models(
