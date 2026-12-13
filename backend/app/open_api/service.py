@@ -9,13 +9,22 @@ from typing import Any
 import httpx
 
 from ..config import get_settings
-from .catalog import ALLOWED_DAILY, ALLOWED_HOURLY, MODEL_ALIAS_MAP, PRESETS, VARIABLE_META, normalize_models
+from .catalog import ALLOWED_DAILY, ALLOWED_HOURLY, MODEL_ALIAS_MAP, MODELS, PRESETS, QUICK_LOCATIONS, VARIABLE_META, normalize_models
 
-CACHE_TTL_SECONDS = 600.0
-MAX_CACHE_ENTRIES = 512
+CACHE_TTL_SECONDS = 1800.0
+MAX_CACHE_ENTRIES = 2048
 MAX_POINTS_PER_REQUEST = 10
 MAX_FORECAST_DAYS = 16
 MAX_PAST_DAYS = 92
+
+# 按数据特性分级 TTL：(soft_ttl_s, hard_ttl_s)
+# 超过 soft_ttl 且未超 hard_ttl 时：瞬间返回旧缓存 + 后台无感刷新（Stale-While-Revalidate）
+CACHE_POLICY: dict[str, tuple[float, float]] = {
+    "forecast": (1800.0, 7200.0),      # 数值预报：30 分钟软过期，2 小时硬过期
+    "archive": (86400.0, 86400.0 * 7), # ERA5 历史定稿数据：24 小时软过期，7 天硬过期
+    "elevation": (86400.0 * 30, 86400.0 * 30),
+    "ensemble": (1800.0, 3600.0),
+}
 
 ENSEMBLE_MODELS: set[str] = {
     "ecmwf_ifs025",
@@ -38,7 +47,28 @@ ARCHIVE_MODELS: set[str] = {
     "jma_jaxa_himawari",
 }
 
-_CACHE: dict[str, tuple[float, Any]] = {}
+# _CACHE[key] = (written_ts, soft_ttl, hard_ttl, data)
+_CACHE: dict[str, tuple[float, float, float, Any]] = {}
+_INFLIGHT: dict[str, asyncio.Task[Any]] = {}
+_HTTP_CLIENT: httpx.AsyncClient | None = None
+
+
+def _http_client() -> httpx.AsyncClient:
+    """全局共享 HTTP Keep-Alive 长连接池，省去跨机重复 TCP 握手。"""
+    global _HTTP_CLIENT
+    if _HTTP_CLIENT is None or _HTTP_CLIENT.is_closed:
+        _HTTP_CLIENT = httpx.AsyncClient(
+            timeout=25.0,
+            limits=httpx.Limits(max_connections=24, max_keepalive_connections=12, keepalive_expiry=60.0),
+        )
+    return _HTTP_CLIENT
+
+
+async def close_http_client() -> None:
+    global _HTTP_CLIENT
+    if _HTTP_CLIENT is not None and not _HTTP_CLIENT.is_closed:
+        await _HTTP_CLIENT.aclose()
+    _HTTP_CLIENT = None
 
 
 class OpenApiError(Exception):
@@ -93,24 +123,38 @@ def _cache_get(key: str) -> Any | None:
     item = _CACHE.get(key)
     if not item:
         return None
-    ts, data = item
-    if time.monotonic() - ts > CACHE_TTL_SECONDS:
+    ts, _soft, hard, data = item
+    if time.monotonic() - ts > hard:
         _CACHE.pop(key, None)
         return None
     return data
 
 
-def _cache_set(key: str, data: Any) -> None:
+def _cache_get_swr(key: str) -> tuple[Any | None, bool]:
+    """返回 (data, is_stale)。未命中或超硬过期返回 (None, False)。"""
+    item = _CACHE.get(key)
+    if not item:
+        return None, False
+    ts, soft, hard, data = item
+    age = time.monotonic() - ts
+    if age > hard:
+        _CACHE.pop(key, None)
+        return None, False
+    return data, age > soft
+
+
+def _cache_set(key: str, data: Any, policy_name: str = "forecast") -> None:
     now = time.monotonic()
+    soft, hard = CACHE_POLICY.get(policy_name, (CACHE_TTL_SECONDS, CACHE_TTL_SECONDS * 2))
     if len(_CACHE) >= MAX_CACHE_ENTRIES:
-        expired = [k for k, (ts, _) in _CACHE.items() if now - ts > CACHE_TTL_SECONDS]
+        expired = [k for k, (ts, _, h, _) in _CACHE.items() if now - ts > h]
         for k in expired:
             _CACHE.pop(k, None)
         if len(_CACHE) >= MAX_CACHE_ENTRIES:
             oldest = sorted(_CACHE.items(), key=lambda kv: kv[1][0])[: max(1, MAX_CACHE_ENTRIES // 4)]
             for k, _ in oldest:
                 _CACHE.pop(k, None)
-    _CACHE[key] = (now, data)
+    _CACHE[key] = (now, soft, hard, data)
 
 
 def _upstream_origin() -> str:
@@ -121,14 +165,9 @@ def _upstream_origin() -> str:
     return base
 
 
-async def _proxy_get(url: str, params: dict[str, Any], cache_prefix: str, summary: str) -> tuple[Any, bool, str]:
-    cache_key = cache_prefix + "|" + "|".join(f"{k}={params[k]}" for k in sorted(params.keys()))
-    cached = _cache_get(cache_key)
-    if cached is not None:
-        return cached, True, summary
+async def _fetch_upstream_and_store(url: str, params: dict[str, Any], cache_key: str, cache_prefix: str) -> Any:
     try:
-        async with httpx.AsyncClient(timeout=25.0) as client:
-            resp = await client.get(url, params=params)
+        resp = await _http_client().get(url, params=params)
     except httpx.TimeoutException as err:
         raise OpenApiError(504, "气象数据引擎响应超时，请稍后重试") from err
     except httpx.HTTPError as err:
@@ -144,8 +183,63 @@ async def _proxy_get(url: str, params: dict[str, Any], cache_prefix: str, summar
         raise OpenApiError(400 if resp.status_code == 400 else 502, f"数据引擎返回错误：{detail or resp.status_code}")
 
     data = resp.json()
-    _cache_set(cache_key, data)
+    _cache_set(cache_key, data, cache_prefix)
+    return data
+
+
+def _singleflight_task(cache_key: str, url: str, params: dict[str, Any], cache_prefix: str) -> asyncio.Task[Any]:
+    task = _INFLIGHT.get(cache_key)
+    if task is not None and not task.done():
+        return task
+    task = asyncio.create_task(_fetch_upstream_and_store(url, params, cache_key, cache_prefix))
+    _INFLIGHT[cache_key] = task
+
+    def _cleanup(_t: asyncio.Task[Any]) -> None:
+        if _INFLIGHT.get(cache_key) is _t:
+            _INFLIGHT.pop(cache_key, None)
+
+    task.add_done_callback(_cleanup)
+    return task
+
+
+async def _proxy_get(url: str, params: dict[str, Any], cache_prefix: str, summary: str) -> tuple[Any, bool, str]:
+    cache_key = cache_prefix + "|" + "|".join(f"{k}={params[k]}" for k in sorted(params.keys()))
+    cached, is_stale = _cache_get_swr(cache_key)
+    if cached is not None:
+        if is_stale:
+            # 软过期：先瞬间返回旧数据，同时后台静默刷新，用户零感知
+            bg = _singleflight_task(cache_key, url, params, cache_prefix)
+            bg.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+        return cached, True, summary
+
+    # Singleflight：并发冷请求共享同一上游查询，防止缓存击穿
+    task = _singleflight_task(cache_key, url, params, cache_prefix)
+    data = await asyncio.shield(task)
     return data, False, summary
+
+
+async def open_api_warmup_loop() -> None:
+    """后台定时预热在线调试页的 8 个热门快捷城市/示范站，保证访客打开即命中热缓存。"""
+    default_models = [m["id"] for m in MODELS]
+    default_hourly = ["temperature_2m", "wind_speed_100m", "shortwave_radiation", "precipitation"]
+    await asyncio.sleep(20)
+    while True:
+        for loc in QUICK_LOCATIONS:
+            try:
+                await fetch_open_meteo_forecast(
+                    latitude=loc["latitude"],
+                    longitude=loc["longitude"],
+                    models=default_models,
+                    hourly=default_hourly,
+                    forecast_days=14,
+                    timezone_name="Asia/Shanghai",
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
+            await asyncio.sleep(1.5)
+        await asyncio.sleep(1500)
 
 
 async def fetch_open_meteo_forecast(
@@ -348,7 +442,7 @@ async def fetch_ensemble(
     except LookupError as err:
         raise OpenApiError(503, str(err)) from None
 
-    _cache_set(cache_key, data)
+    _cache_set(cache_key, data, "ensemble")
     return data, False, summary
 
 

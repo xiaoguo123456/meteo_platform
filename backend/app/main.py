@@ -21,6 +21,7 @@ from .site_forecast import SiteCreate, _station, create_station, forecast as sit
 from .price.fetcher import price_loop
 from .vpp.service import vpp_loop
 from .ensemble_china import ensemble_sync_loop
+from .open_api.service import close_http_client, open_api_warmup_loop
 
 
 settings = get_settings()
@@ -32,6 +33,7 @@ async def lifespan(app):
     price_task = asyncio.create_task(price_loop())
     vpp_task = asyncio.create_task(vpp_loop())
     ensemble_task = asyncio.create_task(ensemble_sync_loop())
+    warmup_task = asyncio.create_task(open_api_warmup_loop())
     yield
     STOP.set()
     task.cancel()
@@ -40,6 +42,7 @@ async def lifespan(app):
     price_task.cancel()
     vpp_task.cancel()
     ensemble_task.cancel()
+    warmup_task.cancel()
     with suppress(asyncio.CancelledError):
         await satellite_task
     with suppress(asyncio.CancelledError):
@@ -52,6 +55,9 @@ async def lifespan(app):
         await vpp_task
     with suppress(asyncio.CancelledError):
         await ensemble_task
+    with suppress(asyncio.CancelledError):
+        await warmup_task
+    await close_http_client()
 
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
