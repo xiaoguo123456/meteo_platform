@@ -292,7 +292,7 @@ async def fetch_ensemble(
     wind_speed_unit: str = "ms",
 ) -> tuple[Any, bool, str]:
     """查询全自主商用 ECMWF Open Data 51 成员中国区集合预报（本地缓存直出，零 Open-Meteo 依赖）。"""
-    from ..ensemble_china import SUPPORTED_VARIABLES, query_point_ensemble
+    from ..ensemble_china import SUPPORTED_VARIABLES, ensemble_status, query_point_ensemble
 
     del models, timezone_name, wind_speed_unit
     lats = _parse_float_list(latitude, "latitude", -90.0, 90.0)
@@ -308,12 +308,25 @@ async def fetch_ensemble(
     else:
         req_vars = ["temperature_2m", "wind_speed_100m", "shortwave_radiation", "precipitation"]
 
+    norm_lats = [round(v, 3) for v in lats]
+    norm_lons = [round(v, 3) for v in lons]
+    st = ensemble_status()
+    cache_key = (
+        f"ensemble|{st.get('active_run')}|{st.get('ready_steps')}|"
+        f"{','.join(f'{v:.3f}' for v in norm_lats)}|{','.join(f'{v:.3f}' for v in norm_lons)}|"
+        f"{','.join(sorted(req_vars))}|{forecast_days}"
+    )
+    summary = f"ensemble-ecmwf51 ({norm_lats[0]},{norm_lons[0]})"
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return cached, True, summary
+
     try:
-        if len(lats) == 1:
+        if len(norm_lats) == 1:
             data = await asyncio.to_thread(
                 query_point_ensemble,
-                latitude=lats[0],
-                longitude=lons[0],
+                latitude=norm_lats[0],
+                longitude=norm_lons[0],
                 variables=req_vars,
                 forecast_days=forecast_days,
             )
@@ -327,7 +340,7 @@ async def fetch_ensemble(
                         variables=req_vars,
                         forecast_days=forecast_days,
                     )
-                    for la, lo in zip(lats, lons)
+                    for la, lo in zip(norm_lats, norm_lons)
                 )
             )
     except ValueError as err:
@@ -335,8 +348,8 @@ async def fetch_ensemble(
     except LookupError as err:
         raise OpenApiError(503, str(err)) from None
 
-    summary = f"ensemble-ecmwf51 ({round(lats[0],3)},{round(lons[0],3)})"
-    return data, True, summary
+    _cache_set(cache_key, data)
+    return data, False, summary
 
 
 async def fetch_elevation(*, latitude: str | float, longitude: str | float) -> tuple[Any, bool, str]:

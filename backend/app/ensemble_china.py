@@ -44,8 +44,11 @@ SUPPORTED_VARIABLES: dict[str, dict[str, str]] = {
     "precipitation": {"label": "降水量", "unit": "mm"},
 }
 
+VAR_ORDER = ("temperature_2m", "wind_speed_100m", "ssrd_mj", "tp_mm")
+VAR_INDEX = {name: idx for idx, name in enumerate(VAR_ORDER)}
+
 POLL_SECONDS = int(os.getenv("ENSEMBLE_POLL_SECONDS", "1800"))
-MAX_KEEP_RUNS = 2
+MAX_KEEP_RUNS = 1
 
 SYNC_STATE: dict[str, Any] = {
     "active_run": None,
@@ -188,8 +191,20 @@ def _decode_and_crop_grib_message(raw_msg: bytes) -> np.ndarray:
 
 
 async def _sync_one_step(client: httpx.AsyncClient, day_str: str, hh_str: str, step: int, out_file: Path) -> bool:
-    """拉取单个预报时次的 51 成员核心变量并保存为 float16 压缩 .npz。"""
+    """拉取单个预报时次的 51 成员核心变量并保存为未压缩 float16 .npy（支持 mmap 零拷贝随机读）。"""
     if out_file.exists():
+        return True
+    # 兼容迁移：如果旧版 .npz 存在，直接转为 .npy 后删除 .npz
+    legacy_npz = out_file.with_suffix(".npz")
+    if legacy_npz.exists():
+        def _convert_legacy() -> None:
+            with np.load(legacy_npz) as z:
+                cube = np.stack([z[k].astype(np.float16) for k in VAR_ORDER], axis=0)
+            tmp_path = out_file.with_suffix(".tmp.npy")
+            np.save(tmp_path, cube)
+            tmp_path.replace(out_file)
+            legacy_npz.unlink(missing_ok=True)
+        await asyncio.to_thread(_convert_legacy)
         return True
 
     idx_resp = await client.get(_index_url(day_str, hh_str, step), timeout=20.0)
@@ -264,19 +279,22 @@ async def _sync_one_step(client: httpx.AsyncClient, day_str: str, hh_str: str, s
     # tp 单位为 m，存为 mm（乘以 1000）用 float16 精度高
     tp_mm = tp * 1000.0
 
-    def _write_npz() -> None:
+    def _write_npy() -> None:
         out_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = out_file.with_suffix(".tmp.npz")
-        np.savez_compressed(
-            tmp_path,
-            temperature_2m=t2m.astype(np.float16),
-            wind_speed_100m=wind100.astype(np.float16),
-            ssrd_mj=ssrd_mj.astype(np.float16),
-            tp_mm=tp_mm.astype(np.float16),
+        cube = np.stack(
+            [
+                t2m.astype(np.float16),
+                wind100.astype(np.float16),
+                ssrd_mj.astype(np.float16),
+                tp_mm.astype(np.float16),
+            ],
+            axis=0,
         )
+        tmp_path = out_file.with_suffix(".tmp.npy")
+        np.save(tmp_path, cube)
         tmp_path.replace(out_file)
 
-    await asyncio.to_thread(_write_npz)
+    await asyncio.to_thread(_write_npy)
     return True
 
 
@@ -291,6 +309,17 @@ def _cleanup_old_runs(keep_run_ids: set[str]) -> None:
             kept += 1
             continue
         shutil.rmtree(d, ignore_errors=True)
+
+
+def _list_step_files(run_dir: Path) -> dict[int, Path]:
+    found: dict[int, Path] = {}
+    for pattern in ("step_*.npz", "step_*.npy"):
+        for p in run_dir.glob(pattern):
+            parts = p.stem.split("_")
+            if len(parts) == 2 and parts[0] == "step" and parts[1].isdigit():
+                # .npy 优先覆盖旧 .npz
+                found[int(parts[1])] = p
+    return found
 
 
 async def sync_latest_ensemble_once() -> None:
@@ -314,13 +343,9 @@ async def sync_latest_ensemble_once() -> None:
         SYNC_STATE["syncing_run"] = run_id
         SYNC_STATE["last_error"] = None
 
-        ready_steps = sorted(
-            int(p.stem.split("_")[1])
-            for p in run_dir.glob("step_*.npz")
-            if p.stem.startswith("step_") and p.stem.split("_")[1].isdigit()
-        )
+        ready_steps = sorted(_list_step_files(run_dir).keys())
         for step in STEPS:
-            out_file = run_dir / f"step_{step:03d}.npz"
+            out_file = run_dir / f"step_{step:03d}.npy"
             if out_file.exists():
                 continue
             try:
@@ -423,13 +448,9 @@ def query_point_ensemble(
         )
 
     run_dir = _root_dir() / run_id
-    steps = sorted(
-        int(p.stem.split("_")[1])
-        for p in run_dir.glob("step_*.npz")
-        if p.stem.startswith("step_") and p.stem.split("_")[1].isdigit()
-    )
+    step_files = _list_step_files(run_dir)
     max_hours = max(1, min(7, forecast_days)) * 24
-    steps = [s for s in steps if s <= max_hours]
+    steps = sorted(s for s in step_files.keys() if s <= max_hours)
     if not steps:
         raise LookupError("当前起报批次暂无可用集合预报时次，请稍后重试")
 
@@ -448,15 +469,27 @@ def query_point_ensemble(
     for step in steps:
         valid_dt = (run_dt + timedelta(hours=step)).astimezone(SHANGHAI_TZ)
         times_iso.append(valid_dt.strftime("%Y-%m-%dT%H:%M"))
-        with np.load(run_dir / f"step_{step:03d}.npz") as z:
+        fpath = step_files[step]
+        if fpath.suffix == ".npy":
+            cube = np.load(fpath, mmap_mode="r")
             if "temperature_2m" in req_vars:
-                raw_t2m.append(_bilinear_sample(z["temperature_2m"], latitude, longitude))
+                raw_t2m.append(_bilinear_sample(cube[VAR_INDEX["temperature_2m"]], latitude, longitude))
             if "wind_speed_100m" in req_vars:
-                raw_w100.append(_bilinear_sample(z["wind_speed_100m"], latitude, longitude))
+                raw_w100.append(_bilinear_sample(cube[VAR_INDEX["wind_speed_100m"]], latitude, longitude))
             if "shortwave_radiation" in req_vars:
-                raw_ssrd.append(_bilinear_sample(z["ssrd_mj"], latitude, longitude))
+                raw_ssrd.append(_bilinear_sample(cube[VAR_INDEX["ssrd_mj"]], latitude, longitude))
             if "precipitation" in req_vars:
-                raw_tp.append(_bilinear_sample(z["tp_mm"], latitude, longitude))
+                raw_tp.append(_bilinear_sample(cube[VAR_INDEX["tp_mm"]], latitude, longitude))
+        else:
+            with np.load(fpath) as z:
+                if "temperature_2m" in req_vars:
+                    raw_t2m.append(_bilinear_sample(z["temperature_2m"], latitude, longitude))
+                if "wind_speed_100m" in req_vars:
+                    raw_w100.append(_bilinear_sample(z["wind_speed_100m"], latitude, longitude))
+                if "shortwave_radiation" in req_vars:
+                    raw_ssrd.append(_bilinear_sample(z["ssrd_mj"], latitude, longitude))
+                if "precipitation" in req_vars:
+                    raw_tp.append(_bilinear_sample(z["tp_mm"], latitude, longitude))
 
     # 构造 (T, 51) 矩阵并完成累计量差分
     matrices: dict[str, np.ndarray] = {}
