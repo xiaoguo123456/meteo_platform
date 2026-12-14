@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchJson } from './net';
 import './admin.css';
 
@@ -154,17 +154,33 @@ function TrendChart({
   series: OverviewData['series'];
   metric: MetricKey;
 }) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(960);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const meta = METRICS.find((m) => m.key === metric) ?? METRICS[0];
   const values = useMemo(() => series.map((s) => s[metric]), [series, metric]);
   const maxVal = Math.max(4, ...values);
 
-  const W = 900;
-  const H = 220;
-  const padL = 44;
-  const padR = 16;
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const update = () => {
+      const w = Math.round(el.clientWidth);
+      if (w > 100) setWidth(w);
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const W = width;
+  const H = 230;
+  const padL = 42;
+  const padR = 18;
   const padT = 18;
-  const padB = 28;
+  const padB = 30;
   const innerW = W - padL - padR;
   const innerH = H - padT - padB;
 
@@ -184,12 +200,13 @@ function TrendChart({
     y: padT + innerH - r * innerH,
   }));
 
-  const stepLabel = Math.max(1, Math.ceil(series.length / 8));
+  const stepLabel = Math.max(1, Math.ceil(series.length / Math.max(4, Math.floor(innerW / 72))));
   const hovered = hoverIdx !== null ? pts[hoverIdx] : null;
+  const tipOnLeft = hovered ? hovered.x > W * 0.55 : false;
 
   return (
-    <div className="admin-chart-wrap" onMouseLeave={() => setHoverIdx(null)}>
-      <svg className="admin-chart-svg" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
+    <div ref={wrapRef} className="admin-chart-wrap" onMouseLeave={() => setHoverIdx(null)}>
+      <svg className="admin-chart-svg" viewBox={`0 0 ${W} ${H}`}>
         {yTicks.map((t, i) => (
           <g key={i}>
             <line x1={padL} y1={t.y} x2={W - padR} y2={t.y} stroke="#F2F3F5" strokeWidth="1" />
@@ -212,7 +229,7 @@ function TrendChart({
             <circle
               cx={p.x}
               cy={p.y}
-              r={hoverIdx === i ? 5 : 3}
+              r={hoverIdx === i ? 5 : 3.2}
               fill={hoverIdx === i ? '#FFFFFF' : meta.color}
               stroke={meta.color}
               strokeWidth="2"
@@ -242,7 +259,10 @@ function TrendChart({
       </svg>
 
       {hovered && (
-        <div className="admin-chart-tip">
+        <div
+          className="admin-chart-tip"
+          style={tipOnLeft ? { left: padL + 8, right: 'auto' } : { right: padR + 4, left: 'auto' }}
+        >
           <span>{hovered.item.day}</span>
           <span>PV {hovered.item.pv}</span>
           <span>UV {hovered.item.uv}</span>
