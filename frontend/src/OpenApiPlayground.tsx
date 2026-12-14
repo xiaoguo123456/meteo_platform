@@ -399,23 +399,6 @@ export default function OpenApiPlayground({ catalog }: Props) {
       {/* 左侧参数面板 */}
       <aside className="oa-card oa-pg-sidebar">
         <div className="oa-pg-section">
-          <div className="oa-tab-group" style={{ width: '100%', display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 4 }}>
-            <button type="button" className={`oa-tab-btn ${queryMode === 'forecast' ? 'active' : ''}`} onClick={() => switchMode('forecast')}>
-              数值预报
-            </button>
-            <button type="button" className={`oa-tab-btn ${queryMode === 'weather' ? 'active' : ''}`} onClick={() => switchMode('weather')}>
-              城市天气
-            </button>
-            <button type="button" className={`oa-tab-btn ${queryMode === 'archive' ? 'active' : ''}`} onClick={() => switchMode('archive')}>
-              历史数据
-            </button>
-            <button type="button" className={`oa-tab-btn ${queryMode === 'ensemble' ? 'active' : ''}`} onClick={() => switchMode('ensemble')}>
-              集合预报
-            </button>
-          </div>
-        </div>
-
-        <div className="oa-pg-section">
           <div className="oa-label">
             城市搜索 / 经纬度
             {selectedCity && (
@@ -551,8 +534,35 @@ export default function OpenApiPlayground({ catalog }: Props) {
         </button>
       </aside>
 
-      {/* 右侧可视化曲线区 */}
+      {/* 右侧可视化区 */}
       <section className="oa-pg-main">
+        <div className="oa-pg-modebar">
+          <div className="oa-pg-tabs" role="tablist" aria-label="接口类型">
+            {(
+              [
+                ['forecast', '数值预报'],
+                ['weather', '城市天气'],
+                ['archive', '历史数据'],
+                ['ensemble', '集合预报'],
+              ] as [QueryMode, string][]
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={queryMode === id}
+                className={`oa-pg-tab ${queryMode === id ? 'active' : ''}`}
+                onClick={() => switchMode(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <span className="oa-pg-endpoint-badge">
+            GET /api/v1/meteo/{queryMode}
+          </span>
+        </div>
+
         {error && <div className="oa-alert-err">{error}</div>}
 
         {queryMode === 'weather' ? (

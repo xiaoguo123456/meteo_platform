@@ -1031,3 +1031,83 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* ── 右侧顶部单行接口切换 Tab 栏（Arco / 火山引擎风格） ── */
+.oa-pg-modebar {
+  background: #ffffff;
+  border: 1px solid #e5e6eb;
+  border-radius: 8px;
+  padding: 0 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.oa-pg-tabs {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.oa-pg-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.oa-pg-tab {
+  position: relative;
+  border: none;
+  background: transparent;
+  padding: 13px 2px;
+  font-size: 14px;
+  font-weight: 500;
+  color: #4e5969;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.15s ease;
+}
+
+.oa-pg-tab:hover {
+  color: #1d2129;
+}
+
+.oa-pg-tab.active {
+  color: #165dff;
+  font-weight: 600;
+}
+
+.oa-pg-tab.active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: #165dff;
+  border-radius: 2px 2px 0 0;
+}
+
+.oa-pg-endpoint-badge {
+  font-size: 12px;
+  color: #86909c;
+  background: #f7f8fa;
+  border: 1px solid #e5e6eb;
+  border-radius: 5px;
+  padding: 3px 9px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 720px) {
+  .oa-pg-modebar {
+    padding: 0 12px;
+  }
+  .oa-pg-tabs {
+    gap: 18px;
+  }
+  .oa-pg-endpoint-badge {
+    display: none;
+  }
+}
