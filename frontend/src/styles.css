@@ -243,6 +243,24 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
   transition: color .15s ease, background-color .15s ease;
 }
 .topbar-logout:hover { color: var(--danger); background: var(--danger-soft); }
+.topbar-admin-btn {
+  border: 1px solid #c9d8ff;
+  background: #e8f3ff;
+  color: #165dff;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all .15s ease;
+}
+.topbar-admin-btn:hover,
+.topbar-admin-btn.active {
+  background: #165dff;
+  border-color: #165dff;
+  color: #ffffff;
+}
 
 /* 全站登录 / 注册弹窗 — Arco Modal */
 .auth-modal-backdrop {

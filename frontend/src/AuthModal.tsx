@@ -15,7 +15,7 @@ async function postAuth(url: string, body: { email: string; password: string }) 
     /* ignore */
   }
   if (!response.ok) throw new Error(data?.detail || `请求失败（${response.status}）`);
-  return data as { email: string };
+  return data as { email: string; is_admin?: boolean };
 }
 
 export default function AuthModal({
@@ -27,7 +27,7 @@ export default function AuthModal({
   open: boolean;
   initialMode?: 'login' | 'register';
   onClose: () => void;
-  onSuccess: (email: string) => void;
+  onSuccess: (email: string, isAdmin?: boolean) => void;
 }) {
   const [mode, setMode] = useState<'login' | 'register'>(initialMode);
   const [email, setEmail] = useState('');
@@ -62,7 +62,7 @@ export default function AuthModal({
     try {
       const res = await postAuth(isRegister ? '/api/auth/register' : '/api/auth/login', { email, password });
       setPassword('');
-      onSuccess(res.email);
+      onSuccess(res.email, Boolean(res.is_admin));
       onClose();
     } catch (e) {
       setError((e as Error).message);

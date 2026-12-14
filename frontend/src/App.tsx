@@ -18,6 +18,7 @@ const StationForecast=lazy(()=>import('./StationForecast'));
 const PricePage=lazy(()=>import('./PricePage'));
 const VppPage=lazy(()=>import('./VppPage'));
 const OpenApiPage=lazy(()=>import('./OpenApiPage'));
+const AdminPage=lazy(()=>import('./AdminPage'));
 
 type Batch={model:string;run_time:string|null;times:string[];field_times?:Record<string,string[]>;total:number;state:string;error:string|null;pending_run_time?:string|null;pending_cached?:number;pending_total?:number;pending_state?:string;pending_error?:string|null};
 const formatTime=(iso:string|null|undefined)=>iso?new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(iso)).replace(/\//g,'-'):'—';
@@ -213,11 +214,12 @@ function WeatherApp({observationMode}:{observationMode:boolean}) {
  </main></div>;
 }
 
-type PageMode='home'|'api-playground'|'api-docs'|'api-ai'|'observation'|'outlook'|'station'|'price'|'vpp';
+type PageMode='home'|'api-playground'|'api-docs'|'api-ai'|'observation'|'outlook'|'station'|'price'|'vpp'|'admin';
 
 export default function App(){
  const getMode=():PageMode=>{
   const h=location.hash;
+  if(h==='#admin')return 'admin';
   if(h==='#api-playground'||h==='#api')return 'api-playground';
   if(h==='#api-docs')return 'api-docs';
   if(h==='#api-ai'||h==='#api-keys')return 'api-ai';
@@ -234,6 +236,7 @@ export default function App(){
  const [lastTrading,setLastTrading]=useState<'price'|'vpp'>(()=>getMode()==='vpp'?'vpp':'price');
  // 全站登录态：undefined 表示检测中，null 表示未登录，string 表示已登录邮箱。
  const [userEmail,setUserEmail]=useState<string|null|undefined>(undefined);
+ const [isAdmin,setIsAdmin]=useState(false);
  const [authOpen,setAuthOpen]=useState(false);
  const [authMode,setAuthMode]=useState<'login'|'register'>('login');
  const [openMenu,setOpenMenu]=useState<string|null>(null);
@@ -245,15 +248,28 @@ export default function App(){
  },[openMenu]);
  useEffect(()=>{
   const abort=new AbortController();
-  fetchJson<{email:string}>('/api/auth/me',{signal:abort.signal,retries:1})
-   .then(v=>setUserEmail(v.email))
-   .catch(()=>{if(!abort.signal.aborted)setUserEmail(null);});
+  fetchJson<{email:string;is_admin?:boolean}>('/api/auth/me',{signal:abort.signal,retries:1})
+   .then(v=>{setUserEmail(v.email);setIsAdmin(Boolean(v.is_admin));})
+   .catch(()=>{if(!abort.signal.aborted){setUserEmail(null);setIsAdmin(false);}});
   return()=>abort.abort();
  },[]);
+ // 无阻塞轻量访问埋点（仅记录模块 PV/UV 与来源，不采集后台页面）。
+ useEffect(()=>{
+  if(mode==='admin')return;
+  const body=JSON.stringify({page:mode,referrer:document.referrer||'',screen_width:window.innerWidth});
+  try{
+   if(navigator.sendBeacon){
+    navigator.sendBeacon('/api/analytics/pv',new Blob([body],{type:'text/plain;charset=UTF-8'}));
+   }else{
+    void fetch('/api/analytics/pv',{method:'POST',body,keepalive:true}).catch(()=>{});
+   }
+  }catch{/* 忽略埋点异常 */}
+ },[mode]);
  const openAuth=(nextMode:'login'|'register'='login')=>{setAuthMode(nextMode);setAuthOpen(true);};
  const handleLogout=async()=>{
   await fetch('/api/auth/logout',{method:'POST'}).catch(()=>{});
   setUserEmail(null);
+  setIsAdmin(false);
  };
  const navigate=(next:PageMode)=>{
   if(next==='api-playground'||next==='api-docs'||next==='api-ai')setLastApi(next);
@@ -341,6 +357,7 @@ export default function App(){
    </nav>
    <div className="topbar-auth">
     {userEmail?<div className="topbar-user">
+     {isAdmin&&<button className={`topbar-admin-btn ${mode==='admin'?'active':''}`} onClick={()=>navigate('admin')}>后台</button>}
      <span className="topbar-avatar" aria-hidden="true">{userEmail.slice(0,1).toUpperCase()}</span>
      <span className="topbar-email" title={userEmail}>{userEmail}</span>
      <button className="topbar-logout" onClick={handleLogout}>退出</button>
@@ -349,9 +366,9 @@ export default function App(){
   </header>
   {isGlobe?<WeatherApp key={homeKey} observationMode={mode==='observation'}/>:<div className="page-body">
    <Suspense fallback={<div className="module-loading"><span/>正在加载页面…</div>}>
-    {isApi?<OpenApiPage tab={apiTab} email={userEmail} onNavigateTab={t=>navigate(`api-${t}` as PageMode)} onRequireLogin={()=>openAuth('login')} onAuthExpired={()=>setUserEmail(null)}/>:mode==='vpp'?<VppPage email={userEmail} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={()=>setUserEmail(null)}/>:mode==='price'?<PricePage/>:mode==='outlook'?<PowerOutlook/>:<StationForecast/>}
+    {mode==='admin'?<AdminPage email={userEmail} isAdmin={isAdmin} onRequireLogin={()=>openAuth('login')} onBackHome={()=>navigate('home')}/>:isApi?<OpenApiPage tab={apiTab} email={userEmail} onNavigateTab={t=>navigate(`api-${t}` as PageMode)} onRequireLogin={()=>openAuth('login')} onAuthExpired={()=>{setUserEmail(null);setIsAdmin(false);}}/>:mode==='vpp'?<VppPage email={userEmail} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={()=>{setUserEmail(null);setIsAdmin(false);}}/>:mode==='price'?<PricePage/>:mode==='outlook'?<PowerOutlook/>:<StationForecast/>}
    </Suspense>
   </div>}
-  <AuthModal open={authOpen} initialMode={authMode} onClose={()=>setAuthOpen(false)} onSuccess={setUserEmail}/>
+  <AuthModal open={authOpen} initialMode={authMode} onClose={()=>setAuthOpen(false)} onSuccess={(em,adm)=>{setUserEmail(em);setIsAdmin(Boolean(adm));}}/>
  </>;
 }

@@ -1,6 +1,7 @@
 """邮箱 + 密码注册登录。初期不验证邮箱，只检查格式。会话令牌放在 HttpOnly Cookie 里，库里只存哈希。"""
 import hashlib
 import hmac
+import os
 import re
 import secrets
 import sqlite3
@@ -16,6 +17,16 @@ router = APIRouter(prefix='/api/auth')
 COOKIE = 'vpp_session'
 SESSION_DAYS = 30
 EMAIL = re.compile(r'^[^\s@]{1,64}@[^\s@.]+(\.[^\s@.]+)+$')
+DEFAULT_ADMIN_EMAILS = '2312582607@qq.com'
+
+
+def admin_emails() -> set[str]:
+    raw = os.getenv('ADMIN_EMAILS', DEFAULT_ADMIN_EMAILS)
+    return {e.strip().lower() for e in raw.split(',') if e.strip()}
+
+
+def is_admin_email(email: str) -> bool:
+    return email.strip().lower() in admin_emails()
 # PBKDF2 在所有 Python 构建里都可用；60 万次迭代是 OWASP 对 SHA-256 的推荐值。
 ITERATIONS = 600_000
 # 内存里的失败计数，重启清零：同一邮箱 15 分钟内最多失败 8 次；同一 IP 每小时最多注册 10 个账号。
@@ -89,8 +100,15 @@ def current_user(request: Request):
             row = c.execute('''SELECT u.id,u.email FROM sessions s JOIN users u ON u.id=s.user_id
               WHERE s.token_hash=? AND s.expires_at>?''', (digest(token), now().isoformat())).fetchone()
         if row:
-            return {'id': row['id'], 'email': row['email']}
+            return {'id': row['id'], 'email': row['email'], 'is_admin': is_admin_email(row['email'])}
     raise HTTPException(401, '请先登录')
+
+
+def require_admin(user=Depends(current_user)):
+    """依赖：仅允许管理员邮箱访问。"""
+    if not user.get('is_admin'):
+        raise HTTPException(403, '无管理员权限')
+    return user
 
 
 def private(response: Response):
@@ -115,7 +133,7 @@ def register(payload: Credentials, request: Request, response: Response):
         raise HTTPException(409, '这个邮箱已经注册，请直接登录') from None
     _signups.setdefault(ip, []).append(time.monotonic())
     open_session(response, request, user_id)
-    return {'email': email}
+    return {'email': email, 'is_admin': is_admin_email(email)}
 
 
 @router.post('/login')
@@ -134,7 +152,7 @@ def login(payload: Credentials, request: Request, response: Response):
         raise HTTPException(401, '邮箱或密码不正确')
     _failures.pop(email, None)
     open_session(response, request, row['id'])
-    return {'email': email}
+    return {'email': email, 'is_admin': is_admin_email(email)}
 
 
 @router.post('/logout')
@@ -151,4 +169,4 @@ def logout(request: Request, response: Response):
 @router.get('/me')
 def me(response: Response, user=Depends(current_user)):
     private(response)
-    return {'email': user['email']}
+    return {'email': user['email'], 'is_admin': bool(user.get('is_admin'))}
