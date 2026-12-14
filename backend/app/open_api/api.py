@@ -11,9 +11,11 @@ from pydantic import BaseModel, Field
 from ..vpp.auth import client_ip, current_user, private
 from . import store
 from .catalog import catalog_payload
+from .cities import resolve_location, search_cities
 from .cli_assets import render_cli_script, render_install_sh, render_skill_md
 from .mcp_server import SERVER_INFO, TOOLS, handle_mcp_post
 from .service import OpenApiError, compare_models, fetch_archive, fetch_elevation, fetch_ensemble, fetch_open_meteo_forecast
+from .weather import fetch_city_weather
 
 router = APIRouter()
 
@@ -29,6 +31,13 @@ def _extract_api_token(request: Request, apikey: Optional[str] = None) -> str:
     if auth.lower().startswith("bearer "):
         return auth[7:].strip()
     return (apikey or request.headers.get("x-api-key") or "").strip()
+
+
+def _detect_client_type(request: Request) -> str:
+    ua = (request.headers.get("user-agent") or "").lower()
+    if ua.startswith("qc-meteo/"):
+        return "cli"
+    return "rest"
 
 
 class KeyCreatePayload(BaseModel):
@@ -226,13 +235,129 @@ async def playground_ensemble(
     )
 
 
-# ── 3. 对外商业 API 网关（需要 API Token，100% 兼容 Open-Meteo 参数） ─────────────
+@router.get("/api/open-api/playground/cities")
+def playground_cities(
+    q: str = Query(..., min_length=1, max_length=60),
+    limit: int = Query(default=10, ge=1, le=30),
+):
+    items = search_cities(q, limit=limit)
+    return JSONResponse({"query": q, "count": len(items), "cities": items}, headers={"Cache-Control": "public, max-age=3600"})
+
+
+@router.get("/api/open-api/playground/weather")
+async def playground_weather(
+    request: Request,
+    city: Optional[str] = Query(default=None, max_length=60),
+    adcode: Optional[str] = Query(default=None, max_length=16),
+    latitude: Optional[str] = Query(default=None),
+    longitude: Optional[str] = Query(default=None),
+    days: int = Query(default=7, ge=1, le=14),
+    hours: int = Query(default=24, ge=1, le=72),
+    model: str = Query(default="ecmwf_ifs025"),
+    timezone: str = Query(default="Asia/Shanghai"),
+):
+    _check_playground_quota(request)
+    t0 = time.monotonic()
+    try:
+        data, cache_hit, _ = await fetch_city_weather(
+            city=city,
+            adcode=adcode,
+            latitude=latitude,
+            longitude=longitude,
+            days=days,
+            hours=hours,
+            model=model,
+            timezone_name=timezone,
+        )
+    except OpenApiError as err:
+        raise HTTPException(status_code=err.status_code, detail=err.message) from None
+    return JSONResponse(
+        data,
+        headers={
+            "Cache-Control": "no-store",
+            "X-Cache": "HIT" if cache_hit else "MISS",
+            "X-Latency-Ms": str(int((time.monotonic() - t0) * 1000)),
+        },
+    )
+
+
+# ── 3. 对外商业 API 网关（商业城市天气 + 数值天气预报，支持 city/adcode/经纬度） ──
+
+@router.get("/api/v1/meteo/cities")
+def v1_meteo_cities(
+    q: str = Query(..., min_length=1, max_length=60, description="城市/区县名称、省市组合、拼音或行政区划码"),
+    limit: int = Query(default=10, ge=1, le=50),
+):
+    """商业级城市模糊搜索（GeoAPI）：覆盖全国 3,500+ 省/市/区县，支持简称、省市组合、拼音与 adcode。"""
+    items = search_cities(q, limit=limit)
+    return JSONResponse(
+        {"query": q, "count": len(items), "cities": items},
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
+@router.get("/api/v1/meteo/weather")
+async def v1_meteo_weather(
+    request: Request,
+    city: Optional[str] = Query(default=None, max_length=60, description="城市/区县名，支持模糊匹配，如 北京、江苏南通、朝阳区"),
+    adcode: Optional[str] = Query(default=None, max_length=16, description="6 位国标行政区划码或 9 位城市 ID"),
+    latitude: Optional[str] = Query(default=None),
+    longitude: Optional[str] = Query(default=None),
+    days: int = Query(default=7, ge=1, le=14, description="未来逐日预报天数 (1–14)"),
+    hours: int = Query(default=24, ge=1, le=72, description="未来逐时预报小时数 (1–72)"),
+    model: str = Query(default="ecmwf_ifs025"),
+    timezone: str = Query(default="Asia/Shanghai"),
+    apikey: Optional[str] = Query(default=None),
+):
+    """商业级城市天气接口（实况 + 未来 7–14 天 + 未来 24–72 小时 + 生活指数），支持 city / adcode / 经纬度。"""
+    token = _extract_api_token(request, apikey)
+    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    if not key_info:
+        return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
+
+    t0 = time.monotonic()
+    cache_hit = False
+    summary = city or adcode or f"({latitude},{longitude})"
+    http_code = 200
+    try:
+        data, cache_hit, summary = await fetch_city_weather(
+            city=city,
+            adcode=adcode,
+            latitude=latitude,
+            longitude=longitude,
+            days=days,
+            hours=hours,
+            model=model,
+            timezone_name=timezone,
+        )
+        return JSONResponse(
+            data,
+            headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT" if cache_hit else "MISS"},
+        )
+    except OpenApiError as err:
+        http_code = err.status_code
+        return JSONResponse({"error": True, "reason": err.message, "detail": err.message}, status_code=err.status_code, headers=rate_headers)
+    finally:
+        store.record_usage(
+            api_key_id=key_info["id"],
+            user_id=key_info["user_id"],
+            key_name=key_info["name"],
+            endpoint="/api/v1/meteo/weather",
+            params_summary=summary,
+            status_code=http_code,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            cache_hit=cache_hit,
+            client_type=_detect_client_type(request),
+        )
+
 
 @router.get("/api/v1/meteo/forecast")
 async def v1_meteo_forecast(
     request: Request,
-    latitude: str = Query(...),
-    longitude: str = Query(...),
+    latitude: Optional[str] = Query(default=None),
+    longitude: Optional[str] = Query(default=None),
+    city: Optional[str] = Query(default=None, max_length=60),
+    adcode: Optional[str] = Query(default=None, max_length=16),
     hourly: Optional[str] = Query(default=None),
     daily: Optional[str] = Query(default=None),
     current: Optional[str] = Query(default=None),
@@ -255,12 +380,13 @@ async def v1_meteo_forecast(
 
     t0 = time.monotonic()
     cache_hit = False
-    summary = f"({latitude},{longitude})"
+    summary = city or adcode or f"({latitude},{longitude})"
     http_code = 200
     try:
+        lat_s, lon_s, matched_city = resolve_location(latitude=latitude, longitude=longitude, city=city, adcode=adcode)
         data, cache_hit, summary = await fetch_open_meteo_forecast(
-            latitude=latitude,
-            longitude=longitude,
+            latitude=lat_s,
+            longitude=lon_s,
             hourly=hourly,
             daily=daily,
             current=current,
@@ -275,6 +401,9 @@ async def v1_meteo_forecast(
             temperature_unit=temperature_unit,
             precipitation_unit=precipitation_unit,
         )
+        if matched_city and isinstance(data, dict):
+            data = {**data, "location": matched_city}
+            summary = f"{matched_city['name']} {summary}"
         return JSONResponse(
             data,
             headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT" if cache_hit else "MISS"},
@@ -292,15 +421,17 @@ async def v1_meteo_forecast(
             status_code=http_code,
             latency_ms=int((time.monotonic() - t0) * 1000),
             cache_hit=cache_hit,
-            client_type="rest",
+            client_type=_detect_client_type(request),
         )
 
 
 @router.get("/api/v1/meteo/compare")
 async def v1_meteo_compare(
     request: Request,
-    latitude: float = Query(..., ge=-90, le=90),
-    longitude: float = Query(..., ge=-180, le=180),
+    latitude: Optional[float] = Query(default=None, ge=-90, le=90),
+    longitude: Optional[float] = Query(default=None, ge=-180, le=180),
+    city: Optional[str] = Query(default=None, max_length=60),
+    adcode: Optional[str] = Query(default=None, max_length=16),
     variable: str = Query(default="temperature_2m"),
     models: Optional[str] = Query(default="ifs,aifs,gfs,grapes"),
     forecast_days: int = Query(default=3, ge=1, le=10),
@@ -314,17 +445,25 @@ async def v1_meteo_compare(
 
     t0 = time.monotonic()
     cache_hit = False
-    summary = f"compare ({latitude},{longitude})"
+    summary = f"compare {city or adcode or f'({latitude},{longitude})'}"
     http_code = 200
     try:
+        lat_s, lon_s, matched_city = resolve_location(
+            latitude=str(latitude) if latitude is not None else None,
+            longitude=str(longitude) if longitude is not None else None,
+            city=city,
+            adcode=adcode,
+        )
         data, cache_hit, summary = await compare_models(
-            latitude=latitude,
-            longitude=longitude,
+            latitude=float(lat_s),
+            longitude=float(lon_s),
             variable=variable,
             models=models,
             forecast_days=forecast_days,
             timezone_name=timezone,
         )
+        if matched_city and isinstance(data, dict):
+            data = {**data, "location": matched_city}
         return JSONResponse(
             data,
             headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT" if cache_hit else "MISS"},
@@ -342,15 +481,17 @@ async def v1_meteo_compare(
             status_code=http_code,
             latency_ms=int((time.monotonic() - t0) * 1000),
             cache_hit=cache_hit,
-            client_type="rest",
+            client_type=_detect_client_type(request),
         )
 
 
 @router.get("/api/v1/meteo/archive")
 async def v1_meteo_archive(
     request: Request,
-    latitude: str = Query(...),
-    longitude: str = Query(...),
+    latitude: Optional[str] = Query(default=None),
+    longitude: Optional[str] = Query(default=None),
+    city: Optional[str] = Query(default=None, max_length=60),
+    adcode: Optional[str] = Query(default=None, max_length=16),
     start_date: str = Query(..., pattern=r"^\d{4}-\d{2}-\d{2}$"),
     end_date: str = Query(..., pattern=r"^\d{4}-\d{2}-\d{2}$"),
     hourly: Optional[str] = Query(default=None),
@@ -369,12 +510,13 @@ async def v1_meteo_archive(
 
     t0 = time.monotonic()
     cache_hit = False
-    summary = f"archive ({latitude},{longitude})"
+    summary = f"archive {city or adcode or f'({latitude},{longitude})'}"
     http_code = 200
     try:
+        lat_s, lon_s, matched_city = resolve_location(latitude=latitude, longitude=longitude, city=city, adcode=adcode)
         data, cache_hit, summary = await fetch_archive(
-            latitude=latitude,
-            longitude=longitude,
+            latitude=lat_s,
+            longitude=lon_s,
             start_date=start_date,
             end_date=end_date,
             hourly=hourly,
@@ -384,6 +526,8 @@ async def v1_meteo_archive(
             timezone_name=timezone,
             wind_speed_unit=wind_speed_unit,
         )
+        if matched_city and isinstance(data, dict):
+            data = {**data, "location": matched_city}
         return JSONResponse(data, headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT" if cache_hit else "MISS"})
     except OpenApiError as err:
         http_code = err.status_code
@@ -398,7 +542,7 @@ async def v1_meteo_archive(
             status_code=http_code,
             latency_ms=int((time.monotonic() - t0) * 1000),
             cache_hit=cache_hit,
-            client_type="rest",
+            client_type=_detect_client_type(request),
         )
 
 
@@ -412,8 +556,10 @@ def v1_meteo_ensemble_status():
 @router.get("/api/v1/meteo/ensemble")
 async def v1_meteo_ensemble(
     request: Request,
-    latitude: str = Query(...),
-    longitude: str = Query(...),
+    latitude: Optional[str] = Query(default=None),
+    longitude: Optional[str] = Query(default=None),
+    city: Optional[str] = Query(default=None, max_length=60),
+    adcode: Optional[str] = Query(default=None, max_length=16),
     hourly: Optional[str] = Query(default=None),
     models: str = Query(default="ecmwf_ifs025"),
     forecast_days: int = Query(default=7, ge=1, le=35),
@@ -429,18 +575,21 @@ async def v1_meteo_ensemble(
 
     t0 = time.monotonic()
     cache_hit = False
-    summary = f"ensemble ({latitude},{longitude})"
+    summary = f"ensemble {city or adcode or f'({latitude},{longitude})'}"
     http_code = 200
     try:
+        lat_s, lon_s, matched_city = resolve_location(latitude=latitude, longitude=longitude, city=city, adcode=adcode)
         data, cache_hit, summary = await fetch_ensemble(
-            latitude=latitude,
-            longitude=longitude,
+            latitude=lat_s,
+            longitude=lon_s,
             hourly=hourly,
             models=models,
             forecast_days=forecast_days,
             timezone_name=timezone,
             wind_speed_unit=wind_speed_unit,
         )
+        if matched_city and isinstance(data, dict):
+            data = {**data, "location": matched_city}
         return JSONResponse(data, headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT" if cache_hit else "MISS"})
     except OpenApiError as err:
         http_code = err.status_code
@@ -455,18 +604,20 @@ async def v1_meteo_ensemble(
             status_code=http_code,
             latency_ms=int((time.monotonic() - t0) * 1000),
             cache_hit=cache_hit,
-            client_type="rest",
+            client_type=_detect_client_type(request),
         )
 
 
 @router.get("/api/v1/meteo/elevation")
 async def v1_meteo_elevation(
     request: Request,
-    latitude: str = Query(...),
-    longitude: str = Query(...),
+    latitude: Optional[str] = Query(default=None),
+    longitude: Optional[str] = Query(default=None),
+    city: Optional[str] = Query(default=None, max_length=60),
+    adcode: Optional[str] = Query(default=None, max_length=16),
     apikey: Optional[str] = Query(default=None),
 ):
-    """查询指定坐标的海拔高程（米）。"""
+    """查询指定坐标或城市的海拔高程（米）。"""
     token = _extract_api_token(request, apikey)
     key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
     if not key_info:
@@ -474,10 +625,13 @@ async def v1_meteo_elevation(
 
     t0 = time.monotonic()
     cache_hit = False
-    summary = f"elevation ({latitude},{longitude})"
+    summary = f"elevation {city or adcode or f'({latitude},{longitude})'}"
     http_code = 200
     try:
-        data, cache_hit, summary = await fetch_elevation(latitude=latitude, longitude=longitude)
+        lat_s, lon_s, matched_city = resolve_location(latitude=latitude, longitude=longitude, city=city, adcode=adcode)
+        data, cache_hit, summary = await fetch_elevation(latitude=lat_s, longitude=lon_s)
+        if matched_city and isinstance(data, dict):
+            data = {**data, "location": matched_city}
         return JSONResponse(data, headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT" if cache_hit else "MISS"})
     except OpenApiError as err:
         http_code = err.status_code
@@ -492,7 +646,7 @@ async def v1_meteo_elevation(
             status_code=http_code,
             latency_ms=int((time.monotonic() - t0) * 1000),
             cache_hit=cache_hit,
-            client_type="rest",
+            client_type=_detect_client_type(request),
         )
 
 

@@ -54,9 +54,10 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
   };
 
   const tokenStr = userToken || 'qc_live_YOUR_TOKEN';
-  const quickCurl = `curl -sS "${origin}/api/v1/meteo/forecast?latitude=31.98&longitude=121.09&models=ecmwf_ifs025,gfs_global&hourly=temperature_2m,wind_speed_100m,shortwave_radiation&forecast_days=7&timezone=Asia/Shanghai" \\\n  -H "Authorization: Bearer ${tokenStr}"`;
-  const quickPy = `import requests\n\nresp = requests.get(\n    "${origin}/api/v1/meteo/forecast",\n    headers={"Authorization": "Bearer ${tokenStr}"},\n    params={\n        "latitude": 31.98,\n        "longitude": 121.09,\n        "models": "ecmwf_ifs025,gfs_global",\n        "hourly": "temperature_2m,wind_speed_100m,shortwave_radiation",\n        "forecast_days": 7,\n        "timezone": "Asia/Shanghai",\n    },\n    timeout=20,\n)\ndata = resp.json()\nprint(data["hourly_units"])\nprint(data["hourly"]["time"][:5])`;
-  const sampleResponse = `{\n  "latitude": 32.0,\n  "longitude": 121.0,\n  "elevation": 4.0,\n  "timezone": "Asia/Shanghai",\n  "hourly_units": {\n    "time": "iso8601",\n    "temperature_2m_ecmwf_ifs025": "°C",\n    "wind_speed_100m_ecmwf_ifs025": "m/s"\n  },\n  "hourly": {\n    "time": ["2026-12-12T00:00", "2026-12-12T01:00", "..."],\n    "temperature_2m_ecmwf_ifs025": [6.8, 6.5, "..."],\n    "wind_speed_100m_ecmwf_ifs025": [5.2, 5.4, "..."]\n  }\n}`;
+  const weatherCurl = `# 1. 城市模糊搜索（免 Token，覆盖全国 3,500+ 省市区县，支持重名消歧与拼音）\ncurl -sS "${origin}/api/v1/meteo/cities?q=%E6%9C%9D%E9%98%B3"\n\n# 2. 商业级城市天气（支持 city 模糊名 / adcode / 经纬度，返回实况+7~14天+逐时+生活指数）\ncurl -sS "${origin}/api/v1/meteo/weather?city=%E5%8C%97%E4%BA%AC&days=7&hours=24" \\\n  -H "Authorization: Bearer ${tokenStr}"`;
+  const quickCurl = `curl -sS "${origin}/api/v1/meteo/forecast?city=%E6%B1%9F%E8%8B%8F%E5%8D%97%E9%80%9A&models=ecmwf_ifs025,gfs_global&hourly=temperature_2m,wind_speed_100m,shortwave_radiation&forecast_days=7&timezone=Asia/Shanghai" \\\n  -H "Authorization: Bearer ${tokenStr}"`;
+  const quickPy = `import requests\n\nresp = requests.get(\n    "${origin}/api/v1/meteo/weather",\n    headers={"Authorization": "Bearer ${tokenStr}"},\n    params={"city": "北京", "days": 7, "hours": 24},\n    timeout=20,\n)\ndata = resp.json()\nprint(data["location"]["display_name"], data["now"]["text"], data["now"]["temp"])\nprint(data["daily"][:3])`;
+  const sampleResponse = `{\n  "location": {\n    "adcode": "110000",\n    "name": "北京",\n    "display_name": "北京市",\n    "latitude": 39.905,\n    "longitude": 116.4053\n  },\n  "now": {\n    "temp": -4.2,\n    "feels_like": -8.1,\n    "text": "晴",\n    "icon": "sunny",\n    "humidity": 42,\n    "wind_dir": "西北风",\n    "wind_scale": "2级",\n    "pressure": 1034.5\n  },\n  "daily": [\n    { "date": "2026-12-14", "text": "晴", "temp_min": -10.2, "temp_max": -3.5, "sunrise": "07:27", "sunset": "16:49" }\n  ],\n  "indices": [\n    { "id": "dressing", "name": "穿衣", "level": "寒冷", "advice": "天气寒冷，建议穿厚羽绒服..." }\n  ]\n}`;
 
   return (
     <div className="oa-docs-layout">
@@ -91,14 +92,22 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
             <div>
               <h3 className="oa-card-title">快速开始</h3>
               <p className="oa-card-sub">
-                通过 REST API 按任意经纬度拉取全球数值天气预报模型（ECMWF IFS / AIFS、NOAA GFS、CMA GRAPES）与 ERA5 历史再分析逐时气象数据。
+                支持按全国 3,500+ 省市区县名（模糊匹配 / adcode）或任意经纬度查询商业级城市天气、4 大数值天气预报模型、ERA5 历史与 51 成员集合预报。
               </p>
             </div>
             <span className="oa-tag oa-tag-blue">Base URL: {origin}/api/v1/meteo</span>
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-            <strong style={{ fontSize: 13 }}>cURL 示例</strong>
+            <strong style={{ fontSize: 13 }}>商业城市天气 & 城市搜索（cURL）</strong>
+            <button className="oa-btn oa-btn-sm" onClick={() => void copy('q0', weatherCurl)}>
+              {copied === 'q0' ? '已复制' : '复制'}
+            </button>
+          </div>
+          <pre className="oa-code-block" style={{ marginBottom: 16 }}>{weatherCurl}</pre>
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+            <strong style={{ fontSize: 13 }}>多模型数值天气预报（cURL，同样支持 city / 经纬度）</strong>
             <button className="oa-btn oa-btn-sm" onClick={() => void copy('q1', quickCurl)}>
               {copied === 'q1' ? '已复制' : '复制'}
             </button>
@@ -177,21 +186,33 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
               </thead>
               <tbody>
                 <tr>
+                  <td><code>GET /api/v1/meteo/cities</code></td>
+                  <td><span className="oa-tag oa-tag-green">公开</span></td>
+                  <td><code>q</code> (名称/省市/拼音/adcode), <code>limit</code> (1-50)</td>
+                  <td>全国 3,500+ 省/市/区县商业级模糊搜索（GeoAPI），支持重名消歧（如 <code>朝阳市</code> vs <code>朝阳区</code>）与 <code>adcode</code> 精准查找</td>
+                </tr>
+                <tr>
+                  <td><code>GET /api/v1/meteo/weather</code></td>
+                  <td><span className="oa-tag oa-tag-blue">Token</span></td>
+                  <td><code>city</code> / <code>adcode</code> / <code>latitude</code>+<code>longitude</code>, <code>days</code> (1-14), <code>hours</code> (1-72)</td>
+                  <td>商业级生活天气预报：一次返回 <code>now</code> 实况（中文天气、体感、中文风向与蒲福风级）、未来 7–14 天逐日（含日出日落）、逐小时预报与 5 项生活指数</td>
+                </tr>
+                <tr>
                   <td><code>GET /api/v1/meteo/forecast</code></td>
                   <td><span className="oa-tag oa-tag-blue">Token</span></td>
-                  <td><code>latitude</code>, <code>longitude</code>, <code>models</code>, <code>hourly</code>, <code>daily</code>, <code>forecast_days</code>, <code>past_days</code> (0-92), <code>start_date</code>, <code>end_date</code>, <code>timezone</code></td>
+                  <td><code>city</code> / <code>adcode</code> / <code>latitude</code>+<code>longitude</code>, <code>models</code>, <code>hourly</code>, <code>daily</code>, <code>forecast_days</code>, <code>past_days</code> (0-92)</td>
                   <td>单点或多点逐时 / 逐日数值预报（最长 14 天），并支持 <code>past_days</code> 短期历史回溯</td>
                 </tr>
                 <tr>
                   <td><code>GET /api/v1/meteo/archive</code></td>
                   <td><span className="oa-tag oa-tag-blue">Token</span></td>
-                  <td><code>latitude</code>, <code>longitude</code>, <code>start_date</code>, <code>end_date</code>, <code>models</code> (默认 <code>era5_seamless</code>), <code>hourly</code></td>
-                  <td>ERA5 历史气象再分析数据（支持多年历史回溯，约有 5 天发布延迟）</td>
+                  <td><code>city</code> / <code>adcode</code> / <code>latitude</code>+<code>longitude</code>, <code>start_date</code>, <code>end_date</code>, <code>models</code> (默认 <code>era5_seamless</code>), <code>hourly</code></td>
+                  <td>ERA5 历史气象再分析数据（1940 年至今，约有 5 天发布延迟）</td>
                 </tr>
                 <tr>
                   <td><code>GET /api/v1/meteo/ensemble</code></td>
                   <td><span className="oa-tag oa-tag-blue">Token</span></td>
-                  <td><code>latitude</code>, <code>longitude</code>, <code>hourly</code> (<code>temperature_2m</code>, <code>wind_speed_100m</code>, <code>shortwave_radiation</code>, <code>precipitation</code>), <code>forecast_days</code> (1-7)</td>
+                  <td><code>city</code> / <code>adcode</code> / <code>latitude</code>+<code>longitude</code>, <code>hourly</code> (<code>temperature_2m</code>, <code>wind_speed_100m</code>, <code>shortwave_radiation</code>, <code>precipitation</code>), <code>forecast_days</code> (1-7)</td>
                   <td>自主商用 ECMWF IFS 51 成员集合预报（中国区 15°–55°N, 70°–138°E），同时返回 51 路原始成员与 <code>mean / p10 / p50 / p90 / min / max</code> 分位汇总</td>
                 </tr>
                 <tr>

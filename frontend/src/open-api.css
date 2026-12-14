@@ -810,3 +810,224 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ── 城市模糊搜索下拉 & 商业城市天气卡片 ── */
+.oa-city-search {
+  position: relative;
+  margin-bottom: 10px;
+}
+
+.oa-city-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 30;
+  background: #ffffff;
+  border: 1px solid #e5e6eb;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 4px;
+}
+
+.oa-city-opt {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 8px 10px;
+  border-radius: 6px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: #1d2129;
+}
+
+.oa-city-opt:hover {
+  background: #f2f3f5;
+  color: #165dff;
+}
+
+.oa-city-opt-sub {
+  font-size: 11px;
+  color: #86909c;
+}
+
+.oa-weather-hero {
+  background: linear-gradient(135deg, #ffffff 0%, #f4f8ff 100%);
+  border: 1px solid #e5e6eb;
+  border-radius: 10px;
+  padding: 20px 22px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+.oa-weather-now-left {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.oa-weather-city {
+  font-size: 16px;
+  font-weight: 600;
+  color: #1d2129;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.oa-weather-temp-row {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.oa-weather-temp {
+  font-family: 'DIN Alternate', 'SF Pro Display', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 46px;
+  font-weight: 700;
+  line-height: 1.05;
+  color: #1d2129;
+  font-variant-numeric: tabular-nums;
+}
+
+.oa-weather-cond {
+  font-size: 18px;
+  font-weight: 600;
+  color: #165dff;
+}
+
+.oa-weather-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(90px, 1fr));
+  gap: 10px 18px;
+}
+
+.oa-weather-meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.oa-weather-meta-item span {
+  font-size: 12px;
+  color: #86909c;
+}
+
+.oa-weather-meta-item strong {
+  font-size: 14px;
+  color: #1d2129;
+  font-variant-numeric: tabular-nums;
+}
+
+.oa-weather-daily-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.oa-weather-day-card {
+  background: #ffffff;
+  border: 1px solid #e5e6eb;
+  border-radius: 8px;
+  padding: 12px 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+}
+
+.oa-weather-day-card.today {
+  border-color: #165dff;
+  background: #f5f9ff;
+}
+
+.oa-weather-day-date {
+  font-size: 12px;
+  color: #4e5969;
+  font-weight: 600;
+}
+
+.oa-weather-day-text {
+  font-size: 13px;
+  font-weight: 600;
+  color: #165dff;
+}
+
+.oa-weather-day-temp {
+  font-size: 14px;
+  font-weight: 700;
+  color: #1d2129;
+  font-variant-numeric: tabular-nums;
+}
+
+.oa-weather-day-sub {
+  font-size: 11px;
+  color: #86909c;
+  font-variant-numeric: tabular-nums;
+}
+
+.oa-weather-indices {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.oa-weather-idx-card {
+  background: #ffffff;
+  border: 1px solid #e5e6eb;
+  border-radius: 8px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.oa-weather-idx-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #86909c;
+}
+
+.oa-weather-idx-level {
+  font-size: 13px;
+  font-weight: 600;
+  color: #165dff;
+}
+
+.oa-weather-idx-advice {
+  font-size: 12px;
+  color: #4e5969;
+  line-height: 1.5;
+}
+
+@media (max-width: 1100px) {
+  .oa-weather-daily-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .oa-weather-indices {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .oa-weather-meta-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .oa-weather-daily-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

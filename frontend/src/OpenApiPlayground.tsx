@@ -20,7 +20,65 @@ interface ForecastResponse {
   summary?: Record<string, { mean: (number | null)[]; p10: (number | null)[]; p50: (number | null)[]; p90: (number | null)[]; min: (number | null)[]; max: (number | null)[] }>;
 }
 
-type QueryMode = 'forecast' | 'archive' | 'ensemble';
+interface CityMatch {
+  id: string;
+  adcode: string;
+  name: string;
+  city: string;
+  province: string;
+  pinyin: string;
+  latitude: number;
+  longitude: number;
+  display_name: string;
+}
+
+interface CityWeatherResponse {
+  location: {
+    name: string;
+    display_name: string;
+    adcode?: string | null;
+    latitude: number;
+    longitude: number;
+    elevation?: number | null;
+    timezone?: string;
+  };
+  model: string;
+  updated_at: string;
+  now: {
+    time: string;
+    temp: number | null;
+    feels_like: number | null;
+    text: string;
+    humidity: number | null;
+    wind_speed: number | null;
+    wind_dir: string;
+    wind_scale: string;
+    pressure: number | null;
+    cloud: number | null;
+    precipitation: number | null;
+  };
+  daily: {
+    date: string;
+    text: string;
+    temp_max: number | null;
+    temp_min: number | null;
+    precipitation: number | null;
+    wind_dir: string;
+    wind_scale: string;
+    sunrise?: string | null;
+    sunset?: string | null;
+  }[];
+  hourly: {
+    time: string;
+    temp: number | null;
+    text: string;
+    wind_speed: number | null;
+    precipitation: number | null;
+  }[];
+  indices: { id: string; name: string; level: string; advice: string }[];
+}
+
+type QueryMode = 'weather' | 'forecast' | 'archive' | 'ensemble';
 
 const ENSEMBLE_VARS = ['temperature_2m', 'wind_speed_100m', 'shortwave_radiation', 'precipitation'];
 
@@ -43,6 +101,9 @@ export default function OpenApiPlayground({ catalog }: Props) {
   const [queryMode, setQueryMode] = useState<QueryMode>('forecast');
   const [lat, setLat] = useState('31.98');
   const [lon, setLon] = useState('121.09');
+  const [cityQuery, setCityQuery] = useState('');
+  const [cityHits, setCityHits] = useState<CityMatch[]>([]);
+  const [selectedCity, setSelectedCity] = useState<CityMatch | null>(null);
   const allModels = useMemo(() => catalog.models.map((m) => m.id), [catalog.models]);
   const [selectedVars, setSelectedVars] = useState<string[]>([
     'temperature_2m',
@@ -58,6 +119,27 @@ export default function OpenApiPlayground({ catalog }: Props) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<ForecastResponse | null>(null);
+  const [weatherResult, setWeatherResult] = useState<CityWeatherResponse | null>(null);
+
+  useEffect(() => {
+    const q = cityQuery.trim();
+    if (!q) {
+      setCityHits([]);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      try {
+        const resp = await fetch(`/api/open-api/playground/cities?q=${encodeURIComponent(q)}&limit=8`);
+        if (resp.ok) {
+          const data = await resp.json();
+          setCityHits(data.cities || []);
+        }
+      } catch {
+        /* ignore */
+      }
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [cityQuery]);
 
   const varMetaMap = useMemo(() => {
     const map: Record<string, { label: string; unit: string }> = {};
@@ -75,11 +157,30 @@ export default function OpenApiPlayground({ catalog }: Props) {
     return map;
   }, [catalog]);
 
-  const buildRequestUrl = (mode: QueryMode, vars: string[], nextLat = lat, nextLon = lon) => {
+  const buildRequestUrl = (
+    mode: QueryMode,
+    vars: string[],
+    nextLat = lat,
+    nextLon = lon,
+    cityOverride: CityMatch | null | undefined = selectedCity,
+  ) => {
     const qs = new URLSearchParams();
+    qs.set('timezone', 'Asia/Shanghai');
+
+    if (mode === 'weather') {
+      if (cityOverride?.adcode) {
+        qs.set('adcode', cityOverride.adcode);
+      } else {
+        qs.set('latitude', nextLat.trim() || '31.98');
+        qs.set('longitude', nextLon.trim() || '121.09');
+      }
+      qs.set('days', '7');
+      qs.set('hours', '24');
+      return `/api/open-api/playground/weather?${qs.toString()}`;
+    }
+
     qs.set('latitude', nextLat.trim() || '31.98');
     qs.set('longitude', nextLon.trim() || '121.09');
-    qs.set('timezone', 'Asia/Shanghai');
 
     if (mode === 'archive') {
       qs.set('start_date', startDate);
@@ -100,8 +201,9 @@ export default function OpenApiPlayground({ catalog }: Props) {
     return `/api/open-api/playground/forecast?${qs.toString()}`;
   };
 
-  const runQuery = async (overrideUrl?: string) => {
-    const url = overrideUrl ?? buildRequestUrl(queryMode, selectedVars);
+  const runQuery = async (overrideUrl?: string, modeForReq?: QueryMode) => {
+    const activeMode = modeForReq ?? queryMode;
+    const url = overrideUrl ?? buildRequestUrl(activeMode, selectedVars);
     setLoading(true);
     setError('');
     try {
@@ -109,10 +211,15 @@ export default function OpenApiPlayground({ catalog }: Props) {
       const body = await resp.json().catch(() => ({}));
       if (!resp.ok) {
         setError(body.detail || body.reason || `请求失败 (${resp.status})`);
-        setResult(null);
+        if (activeMode === 'weather') setWeatherResult(null);
+        else setResult(null);
         return;
       }
-      setResult(body);
+      if (activeMode === 'weather') {
+        setWeatherResult(body);
+      } else {
+        setResult(body);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : '网络请求失败');
     } finally {
@@ -133,7 +240,18 @@ export default function OpenApiPlayground({ catalog }: Props) {
       nextVars = valid.length ? valid : ['temperature_2m', 'wind_speed_100m', 'shortwave_radiation'];
       setSelectedVars(nextVars);
     }
-    void runQuery(buildRequestUrl(next, nextVars));
+    void runQuery(buildRequestUrl(next, nextVars), next);
+  };
+
+  const pickCity = (c: CityMatch) => {
+    setSelectedCity(c);
+    setCityQuery('');
+    setCityHits([]);
+    const nextLat = String(c.latitude);
+    const nextLon = String(c.longitude);
+    setLat(nextLat);
+    setLon(nextLon);
+    void runQuery(buildRequestUrl(queryMode, selectedVars, nextLat, nextLon, c), queryMode);
   };
 
   const handleCoordPaste = (val: string) => {
@@ -281,9 +399,12 @@ export default function OpenApiPlayground({ catalog }: Props) {
       {/* 左侧参数面板 */}
       <aside className="oa-card oa-pg-sidebar">
         <div className="oa-pg-section">
-          <div className="oa-tab-group" style={{ width: '100%', display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)' }}>
+          <div className="oa-tab-group" style={{ width: '100%', display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 4 }}>
             <button type="button" className={`oa-tab-btn ${queryMode === 'forecast' ? 'active' : ''}`} onClick={() => switchMode('forecast')}>
               数值预报
+            </button>
+            <button type="button" className={`oa-tab-btn ${queryMode === 'weather' ? 'active' : ''}`} onClick={() => switchMode('weather')}>
+              城市天气
             </button>
             <button type="button" className={`oa-tab-btn ${queryMode === 'archive' ? 'active' : ''}`} onClick={() => switchMode('archive')}>
               历史数据
@@ -295,7 +416,32 @@ export default function OpenApiPlayground({ catalog }: Props) {
         </div>
 
         <div className="oa-pg-section">
-          <div className="oa-label">经纬度</div>
+          <div className="oa-label">
+            城市搜索 / 经纬度
+            {selectedCity && (
+              <span style={{ fontWeight: 500, color: '#165DFF', marginLeft: 6, fontSize: 12 }}>
+                {selectedCity.display_name}
+              </span>
+            )}
+          </div>
+          <div className="oa-city-search">
+            <input
+              className="oa-input"
+              value={cityQuery}
+              onChange={(e) => setCityQuery(e.target.value)}
+              placeholder="搜全国 3,500+ 省市区县，如 朝阳、南京、酒泉…"
+            />
+            {cityHits.length > 0 && (
+              <div className="oa-city-dropdown">
+                {cityHits.map((c) => (
+                  <button key={c.id} type="button" className="oa-city-opt" onClick={() => pickCity(c)}>
+                    <span>{c.display_name}</span>
+                    <span className="oa-city-opt-sub oa-num">{c.adcode}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           <div className="oa-coord-grid">
             <div>
               <span className="oa-model-meta">纬度</span>
@@ -303,6 +449,7 @@ export default function OpenApiPlayground({ catalog }: Props) {
                 className="oa-input oa-num"
                 value={lat}
                 onChange={(e) => {
+                  setSelectedCity(null);
                   if (!handleCoordPaste(e.target.value)) setLat(e.target.value);
                 }}
                 placeholder="31.98"
@@ -314,6 +461,7 @@ export default function OpenApiPlayground({ catalog }: Props) {
                 className="oa-input oa-num"
                 value={lon}
                 onChange={(e) => {
+                  setSelectedCity(null);
                   if (!handleCoordPaste(e.target.value)) setLon(e.target.value);
                 }}
                 placeholder="121.09"
@@ -327,11 +475,12 @@ export default function OpenApiPlayground({ catalog }: Props) {
                 type="button"
                 className={`oa-chip ${Number(lat) === loc.latitude && Number(lon) === loc.longitude ? 'active' : ''}`}
                 onClick={() => {
+                  setSelectedCity(null);
                   const nextLat = String(loc.latitude);
                   const nextLon = String(loc.longitude);
                   setLat(nextLat);
                   setLon(nextLon);
-                  void runQuery(buildRequestUrl(queryMode, selectedVars, nextLat, nextLon));
+                  void runQuery(buildRequestUrl(queryMode, selectedVars, nextLat, nextLon, null), queryMode);
                 }}
               >
                 {loc.name.split(' · ')[0]}
@@ -370,33 +519,35 @@ export default function OpenApiPlayground({ catalog }: Props) {
           </div>
         )}
 
-        <div className="oa-pg-section">
-          <div className="oa-label">逐时气象要素（已选 {selectedVars.length} 项）</div>
-          {catalog.variable_groups.map((grp) => {
-            const items = queryMode === 'ensemble' ? grp.items.filter((it) => ENSEMBLE_VARS.includes(it.id)) : grp.items;
-            if (!items.length) return null;
-            return (
-              <div key={grp.id} className="oa-var-group">
-                <div className="oa-var-group-title">{grp.label}</div>
-                <div className="oa-var-list">
-                  {items.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className={`oa-var-pill ${selectedVars.includes(item.id) ? 'active' : ''}`}
-                      onClick={() => toggleVar(item.id)}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
+        {queryMode !== 'weather' && (
+          <div className="oa-pg-section">
+            <div className="oa-label">逐时气象要素（已选 {selectedVars.length} 项）</div>
+            {catalog.variable_groups.map((grp) => {
+              const items = queryMode === 'ensemble' ? grp.items.filter((it) => ENSEMBLE_VARS.includes(it.id)) : grp.items;
+              if (!items.length) return null;
+              return (
+                <div key={grp.id} className="oa-var-group">
+                  <div className="oa-var-group-title">{grp.label}</div>
+                  <div className="oa-var-list">
+                    {items.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className={`oa-var-pill ${selectedVars.includes(item.id) ? 'active' : ''}`}
+                        onClick={() => toggleVar(item.id)}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
 
         <button className="oa-btn oa-btn-primary" style={{ width: '100%', height: 38 }} disabled={loading} onClick={() => void runQuery()}>
-          {loading ? '正在查询…' : '查询并生成曲线'}
+          {loading ? '正在查询…' : queryMode === 'weather' ? '查询城市天气' : '查询并生成曲线'}
         </button>
       </aside>
 
@@ -404,61 +555,163 @@ export default function OpenApiPlayground({ catalog }: Props) {
       <section className="oa-pg-main">
         {error && <div className="oa-alert-err">{error}</div>}
 
-        {primaryKpi && (
-          <div className="oa-kpi-grid">
-            <div className="oa-kpi-card">
-              <span className="oa-kpi-label">{primaryKpi.label} · 峰值</span>
-              <span className="oa-kpi-val oa-num">
-                {primaryKpi.max.toFixed(1)} <small style={{ fontSize: 13, fontWeight: 500, color: '#86909C' }}>{primaryKpi.unit}</small>
-              </span>
-              <span className="oa-kpi-sub oa-num">出现于 {primaryKpi.mxTime}</span>
-            </div>
-            <div className="oa-kpi-card">
-              <span className="oa-kpi-label">{primaryKpi.label} · 谷值</span>
-              <span className="oa-kpi-val oa-num">
-                {primaryKpi.min.toFixed(1)} <small style={{ fontSize: 13, fontWeight: 500, color: '#86909C' }}>{primaryKpi.unit}</small>
-              </span>
-              <span className="oa-kpi-sub">区间最低</span>
-            </div>
-            <div className="oa-kpi-card">
-              <span className="oa-kpi-label">{primaryKpi.label} · 均值</span>
-              <span className="oa-kpi-val oa-num">
-                {primaryKpi.mean.toFixed(1)} <small style={{ fontSize: 13, fontWeight: 500, color: '#86909C' }}>{primaryKpi.unit}</small>
-              </span>
-              <span className="oa-kpi-sub oa-num">共 {primaryKpi.hours} 个逐时点</span>
-            </div>
-            <div className="oa-kpi-card">
-              <span className="oa-kpi-label">匹配网格点 / 海拔</span>
-              <span className="oa-kpi-val oa-num" style={{ fontSize: 18 }}>
-                {result?.latitude?.toFixed(2)}°N, {result?.longitude?.toFixed(2)}°E
-              </span>
-              <span className="oa-kpi-sub oa-num">
-                海拔 {result?.elevation !== undefined ? `${Math.round(result.elevation)} m` : '—'} · {result?.timezone || 'Asia/Shanghai'}
-              </span>
-            </div>
-          </div>
-        )}
+        {queryMode === 'weather' ? (
+          <div className="oa-chart-stack" style={{ opacity: loading ? 0.58 : 1, transition: 'opacity 0.18s ease' }}>
+            {weatherResult ? (
+              <>
+                <div className="oa-weather-hero">
+                  <div className="oa-weather-now-left">
+                    <div className="oa-weather-city">
+                      <span>{weatherResult.location.display_name}</span>
+                      {weatherResult.location.adcode && (
+                        <span className="oa-tag oa-tag-blue oa-num">adcode {weatherResult.location.adcode}</span>
+                      )}
+                    </div>
+                    <div className="oa-weather-temp-row">
+                      <span className="oa-weather-temp">
+                        {weatherResult.now.temp !== null ? `${weatherResult.now.temp}°` : '—'}
+                      </span>
+                      <span className="oa-weather-cond">{weatherResult.now.text}</span>
+                    </div>
+                  </div>
+                  <div className="oa-weather-meta-grid">
+                    <div className="oa-weather-meta-item">
+                      <span>体感温度</span>
+                      <strong>{weatherResult.now.feels_like !== null ? `${weatherResult.now.feels_like} °C` : '—'}</strong>
+                    </div>
+                    <div className="oa-weather-meta-item">
+                      <span>风向风力</span>
+                      <strong>
+                        {weatherResult.now.wind_dir} {weatherResult.now.wind_scale}
+                      </strong>
+                    </div>
+                    <div className="oa-weather-meta-item">
+                      <span>相对湿度</span>
+                      <strong>{weatherResult.now.humidity !== null ? `${weatherResult.now.humidity}%` : '—'}</strong>
+                    </div>
+                    <div className="oa-weather-meta-item">
+                      <span>气压 / 云量</span>
+                      <strong>
+                        {weatherResult.now.pressure !== null ? `${Math.round(weatherResult.now.pressure)} hPa` : '—'} ·{' '}
+                        {weatherResult.now.cloud !== null ? `${weatherResult.now.cloud}%` : '—'}
+                      </strong>
+                    </div>
+                  </div>
+                </div>
 
-        <div
-          className="oa-chart-stack"
-          style={{ opacity: loading ? 0.58 : 1, transition: 'opacity 0.18s ease' }}
-        >
-          {chartBlocks.length === 0 && !loading && (
-            <div className="oa-card" style={{ textAlign: 'center', color: '#86909C', padding: 48 }}>
-              {result ? '当前日期区间或要素暂无有效数据，请调整日期（ERA5 需 5 天前）或要素后重试' : '点击左侧「查询并生成曲线」查看气象曲线'}
+                <div className="oa-weather-daily-grid">
+                  {weatherResult.daily.map((d, idx) => (
+                    <div key={d.date} className={`oa-weather-day-card ${idx === 0 ? 'today' : ''}`}>
+                      <span className="oa-weather-day-date">{idx === 0 ? '今天' : d.date.slice(5)}</span>
+                      <span className="oa-weather-day-text">{d.text}</span>
+                      <span className="oa-weather-day-temp">
+                        {d.temp_min ?? '—'}° / {d.temp_max ?? '—'}°
+                      </span>
+                      <span className="oa-weather-day-sub">
+                        {d.wind_dir} {d.wind_scale}
+                      </span>
+                      <span className="oa-weather-day-sub">
+                        {d.sunrise || '—'} - {d.sunset || '—'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                {weatherResult.hourly.length > 1 && (
+                  <OpenApiChart
+                    title="未来 24 小时气温趋势"
+                    unit="°C"
+                    times={weatherResult.hourly.map((h) => h.time)}
+                    series={[
+                      {
+                        id: 'temp',
+                        label: '气温',
+                        color: '#165DFF',
+                        values: weatherResult.hourly.map((h) => h.temp),
+                      },
+                    ]}
+                  />
+                )}
+
+                <div className="oa-weather-indices">
+                  {weatherResult.indices.map((idx) => (
+                    <div key={idx.id} className="oa-weather-idx-card">
+                      <div className="oa-weather-idx-head">
+                        <span>{idx.name}指数</span>
+                        <span className="oa-weather-idx-level">{idx.level}</span>
+                      </div>
+                      <div className="oa-weather-idx-advice">{idx.advice}</div>
+                    </div>
+                  ))}
+                </div>
+              </>
+            ) : (
+              !loading && (
+                <div className="oa-card" style={{ textAlign: 'center', color: '#86909C', padding: 48 }}>
+                  搜索城市或输入经纬度后点击「查询城市天气」
+                </div>
+              )
+            )}
+          </div>
+        ) : (
+          <>
+            {primaryKpi && (
+              <div className="oa-kpi-grid">
+                <div className="oa-kpi-card">
+                  <span className="oa-kpi-label">{primaryKpi.label} · 峰值</span>
+                  <span className="oa-kpi-val oa-num">
+                    {primaryKpi.max.toFixed(1)} <small style={{ fontSize: 13, fontWeight: 500, color: '#86909C' }}>{primaryKpi.unit}</small>
+                  </span>
+                  <span className="oa-kpi-sub oa-num">出现于 {primaryKpi.mxTime}</span>
+                </div>
+                <div className="oa-kpi-card">
+                  <span className="oa-kpi-label">{primaryKpi.label} · 谷值</span>
+                  <span className="oa-kpi-val oa-num">
+                    {primaryKpi.min.toFixed(1)} <small style={{ fontSize: 13, fontWeight: 500, color: '#86909C' }}>{primaryKpi.unit}</small>
+                  </span>
+                  <span className="oa-kpi-sub">区间最低</span>
+                </div>
+                <div className="oa-kpi-card">
+                  <span className="oa-kpi-label">{primaryKpi.label} · 均值</span>
+                  <span className="oa-kpi-val oa-num">
+                    {primaryKpi.mean.toFixed(1)} <small style={{ fontSize: 13, fontWeight: 500, color: '#86909C' }}>{primaryKpi.unit}</small>
+                  </span>
+                  <span className="oa-kpi-sub oa-num">共 {primaryKpi.hours} 个逐时点</span>
+                </div>
+                <div className="oa-kpi-card">
+                  <span className="oa-kpi-label">匹配网格点 / 海拔</span>
+                  <span className="oa-kpi-val oa-num" style={{ fontSize: 18 }}>
+                    {result?.latitude?.toFixed(2)}°N, {result?.longitude?.toFixed(2)}°E
+                  </span>
+                  <span className="oa-kpi-sub oa-num">
+                    海拔 {result?.elevation !== undefined ? `${Math.round(result.elevation)} m` : '—'} · {result?.timezone || 'Asia/Shanghai'}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <div
+              className="oa-chart-stack"
+              style={{ opacity: loading ? 0.58 : 1, transition: 'opacity 0.18s ease' }}
+            >
+              {chartBlocks.length === 0 && !loading && (
+                <div className="oa-card" style={{ textAlign: 'center', color: '#86909C', padding: 48 }}>
+                  {result ? '当前日期区间或要素暂无有效数据，请调整日期（ERA5 需 5 天前）或要素后重试' : '点击左侧「查询并生成曲线」查看气象曲线'}
+                </div>
+              )}
+              {chartBlocks.map((blk) => (
+                <OpenApiChart
+                  key={blk.varId}
+                  title={blk.title}
+                  unit={blk.unit}
+                  times={hourlyTimes}
+                  series={blk.series}
+                  barMode={blk.barMode}
+                />
+              ))}
             </div>
-          )}
-          {chartBlocks.map((blk) => (
-            <OpenApiChart
-              key={blk.varId}
-              title={blk.title}
-              unit={blk.unit}
-              times={hourlyTimes}
-              series={blk.series}
-              barMode={blk.barMode}
-            />
-          ))}
-        </div>
+          </>
+        )}
       </section>
     </div>
   );
