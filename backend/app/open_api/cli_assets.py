@@ -146,6 +146,7 @@ def cmd_schema(args) -> None:
             "models": "qc-meteo models --format json",
             "cities": "qc-meteo cities --q 朝阳 [--limit 10] [--format json]",
             "weather": "qc-meteo weather (--city 北京 | --adcode 110000 | --lat 39.9 --lon 116.4) [--days 7] [--hours 24] [--format json|text]",
+            "warnings": "qc-meteo warnings [--city 南京 | --adcode 320100 | --province 江苏] [--level 红|橙|黄|蓝] [--type 暴雪|大风] [--limit 30] [--format json|text]",
             "forecast": "qc-meteo forecast (--city 南通 | --lat 31.98 --lon 121.09) [--model ecmwf_ifs025] [--preset basic|wind_power|solar_power|extreme] [--hourly temperature_2m,wind_speed_100m] [--days 7] [--past-days 0] [--format json|csv|table] [--output file.csv]",
             "archive": "qc-meteo archive (--city 南通 | --lat 31.98 --lon 121.09) --start 2026-12-01 --end 2026-12-10 [--model era5_seamless] [--hourly shortwave_radiation,temperature_2m] [--format json|csv] [--output hist.csv]",
             "ensemble": "qc-meteo ensemble (--city 南通 | --lat 31.98 --lon 121.09) [--model ecmwf_ifs025] [--hourly temperature_2m,wind_speed_100m] [--days 7] [--format json] [--output ens.json]",
@@ -199,6 +200,36 @@ def cmd_weather(args) -> None:
         for d in (data.get("daily") or []):
             lines.append(f"  {d.get('date')}  {d.get('text')}  {d.get('temp_min')}~{d.get('temp_max')}°C  {d.get('wind_dir')} {d.get('wind_scale_max') or d.get('wind_scale')}  降水 {d.get('precipitation')}mm")
         print("\n".join(lines))
+        return
+    _emit(True, data, fmt=args.format)
+
+
+def cmd_warnings(args) -> None:
+    base, token = _resolve_auth(args)
+    if not token:
+        _emit(False, error="未配置 API Token，请先执行: qc-meteo auth login --token <YOUR_TOKEN>", fmt=args.format, exit_code=2)
+    params: dict[str, str] = {"limit": str(args.limit)}
+    if args.lat is not None and args.lon is not None:
+        params["latitude"] = str(args.lat)
+        params["longitude"] = str(args.lon)
+    elif args.adcode:
+        params["adcode"] = str(args.adcode)
+    elif args.city:
+        params["city"] = str(args.city)
+    if args.province:
+        params["province"] = args.province
+    if args.level:
+        params["level"] = args.level
+    if args.type:
+        params["type"] = args.type
+    url = f"{base}/api/v1/meteo/warnings?{urllib.parse.urlencode(params)}"
+    data = _http_get(url, token)
+    if args.format == "text":
+        print(f"全国生效预警: {data.get('total_active')} 条 | 匹配: {data.get('matched')} 条 | 来源: {data.get('source')}")
+        for w in (data.get("warnings") or []):
+            print(f"  [{w.get('level')}·{w.get('type')}] {w.get('title')} ({w.get('issue_time')})")
+            if w.get("description"):
+                print(f"    {w.get('description')[:140]}")
         return
     _emit(True, data, fmt=args.format)
 
@@ -373,6 +404,18 @@ def main() -> None:
     p_weather.add_argument("--format", choices=["json", "text"], default="json")
     p_weather.set_defaults(func=cmd_weather)
 
+    p_warn = sub.add_parser("warnings", help="查询全国实时气象灾害预警（红/橙/黄/蓝）")
+    p_warn.add_argument("--city", help="按城市/区县名筛选，如 南京、句容")
+    p_warn.add_argument("--adcode", help="按 6 位国标行政区划码筛选")
+    p_warn.add_argument("--lat", type=float)
+    p_warn.add_argument("--lon", type=float)
+    p_warn.add_argument("--province", help="按省份筛选，如 江苏、陕西")
+    p_warn.add_argument("--level", help="按等级筛选：红/橙/黄/蓝 或 red/orange/yellow/blue")
+    p_warn.add_argument("--type", help="按灾种筛选，如 暴雪、大风、道路结冰、寒潮")
+    p_warn.add_argument("--limit", type=int, default=30)
+    p_warn.add_argument("--format", choices=["json", "text"], default="json")
+    p_warn.set_defaults(func=cmd_warnings)
+
     p_fc = sub.add_parser("forecast", help="拉取指定城市或坐标逐时气象预报")
     p_fc.add_argument("--city", help="城市/区县名，如 江苏南通")
     p_fc.add_argument("--adcode", help="6 位国标行政区划码")
@@ -503,9 +546,13 @@ qc-meteo auth login --token "<YOUR_API_KEY>"
 # 搜索全国 3,500+ 省/市/区县（支持简称、省市组合、拼音、adcode）
 qc-meteo cities --q 朝阳 --format json
 
-# 一键查实况 + 未来 7–14 天 + 逐时 + 生活指数（穿衣/带伞/防晒/运动/洗车）
+# 一键查实况 + 生效预警 + 未来 7–14 天 + 逐时 + 生活指数（穿衣/带伞/防晒/运动/洗车）
 qc-meteo weather --city 北京 --days 7 --hours 24 --format json
 qc-meteo weather --city 江苏南通 --format text
+
+# 查询全国或指定城市/省份的实时气象灾害预警（红/橙/黄/蓝）
+qc-meteo warnings --city 南京 --format text
+qc-meteo warnings --province 陕西 --level 橙 --format json
 ```
 
 2. **查看可用模型与要素目录**

@@ -15,6 +15,7 @@ from .cities import resolve_location, search_cities
 from .cli_assets import render_cli_script, render_install_sh, render_skill_md
 from .mcp_server import SERVER_INFO, TOOLS, handle_mcp_post
 from .service import OpenApiError, compare_models, fetch_archive, fetch_elevation, fetch_ensemble, fetch_open_meteo_forecast
+from .warnings import query_warnings
 from .weather import fetch_city_weather
 
 router = APIRouter()
@@ -281,7 +282,95 @@ async def playground_weather(
     )
 
 
+@router.get("/api/open-api/playground/warnings")
+async def playground_warnings(
+    request: Request,
+    city: Optional[str] = Query(default=None, max_length=60),
+    adcode: Optional[str] = Query(default=None, max_length=16),
+    latitude: Optional[str] = Query(default=None),
+    longitude: Optional[str] = Query(default=None),
+    province: Optional[str] = Query(default=None, max_length=32),
+    level: Optional[str] = Query(default=None, max_length=16),
+    type: Optional[str] = Query(default=None, max_length=32),
+    limit: int = Query(default=50, ge=1, le=200),
+):
+    _check_playground_quota(request)
+    t0 = time.monotonic()
+    try:
+        data = await query_warnings(
+            city=city,
+            adcode=adcode,
+            latitude=latitude,
+            longitude=longitude,
+            province=province,
+            level=level,
+            signal_type=type,
+            limit=limit,
+        )
+    except OpenApiError as err:
+        raise HTTPException(status_code=err.status_code, detail=err.message) from None
+    return JSONResponse(
+        data,
+        headers={
+            "Cache-Control": "no-store",
+            "X-Latency-Ms": str(int((time.monotonic() - t0) * 1000)),
+        },
+    )
+
+
 # ── 3. 对外商业 API 网关（商业城市天气 + 数值天气预报，支持 city/adcode/经纬度） ──
+
+@router.get("/api/v1/meteo/warnings")
+async def v1_meteo_warnings(
+    request: Request,
+    city: Optional[str] = Query(default=None, max_length=60, description="城市/区县名（模糊匹配），如 句容、南京"),
+    adcode: Optional[str] = Query(default=None, max_length=16, description="6 位国标行政区划码，自动三级匹配区县+市+省"),
+    latitude: Optional[str] = Query(default=None),
+    longitude: Optional[str] = Query(default=None),
+    province: Optional[str] = Query(default=None, max_length=32, description="按省份筛选，如 江苏、陕西"),
+    level: Optional[str] = Query(default=None, max_length=16, description="按等级筛选：红/橙/黄/蓝 或 red/orange/yellow/blue"),
+    type: Optional[str] = Query(default=None, max_length=32, description="按灾种筛选，如 暴雪、大风、道路结冰、寒潮、暴雨"),
+    include_detail: Optional[bool] = Query(default=None, description="是否附带预警正文与防御指南（查具体城市默认开启）"),
+    limit: int = Query(default=50, ge=1, le=200),
+    apikey: Optional[str] = Query(default=None),
+):
+    """全国实时气象灾害预警接口（中央气象台主源 + WMO CMA CAP 自动兜底，每 5 分钟同步）。"""
+    token = _extract_api_token(request, apikey)
+    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    if not key_info:
+        return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
+
+    t0 = time.monotonic()
+    summary = city or adcode or province or level or type or "nationwide"
+    http_code = 200
+    try:
+        data = await query_warnings(
+            city=city,
+            adcode=adcode,
+            latitude=latitude,
+            longitude=longitude,
+            province=province,
+            level=level,
+            signal_type=type,
+            include_detail=include_detail,
+            limit=limit,
+        )
+        return JSONResponse(data, headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT"})
+    except OpenApiError as err:
+        http_code = err.status_code
+        return JSONResponse({"error": True, "reason": err.message, "detail": err.message}, status_code=err.status_code, headers=rate_headers)
+    finally:
+        store.record_usage(
+            api_key_id=key_info["id"],
+            user_id=key_info["user_id"],
+            key_name=key_info["name"],
+            endpoint="/api/v1/meteo/warnings",
+            params_summary=f"warnings {summary}",
+            status_code=http_code,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            cache_hit=True,
+            client_type=_detect_client_type(request),
+        )
 
 @router.get("/api/v1/meteo/cities")
 def v1_meteo_cities(

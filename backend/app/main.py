@@ -22,6 +22,7 @@ from .price.fetcher import price_loop
 from .vpp.service import vpp_loop
 from .ensemble_china import ensemble_sync_loop
 from .open_api.service import close_http_client, open_api_warmup_loop
+from .open_api.warnings import warnings_sync_loop
 
 
 settings = get_settings()
@@ -34,6 +35,7 @@ async def lifespan(app):
     vpp_task = asyncio.create_task(vpp_loop())
     ensemble_task = asyncio.create_task(ensemble_sync_loop())
     warmup_task = asyncio.create_task(open_api_warmup_loop())
+    warnings_task = asyncio.create_task(warnings_sync_loop())
     yield
     STOP.set()
     task.cancel()
@@ -43,6 +45,7 @@ async def lifespan(app):
     vpp_task.cancel()
     ensemble_task.cancel()
     warmup_task.cancel()
+    warnings_task.cancel()
     with suppress(asyncio.CancelledError):
         await satellite_task
     with suppress(asyncio.CancelledError):
@@ -57,6 +60,8 @@ async def lifespan(app):
         await ensemble_task
     with suppress(asyncio.CancelledError):
         await warmup_task
+    with suppress(asyncio.CancelledError):
+        await warnings_task
     await close_http_client()
 
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)

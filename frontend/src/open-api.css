@@ -1111,3 +1111,113 @@
     display: none;
   }
 }
+
+/* ── 气象预警条与预警卡片 ── */
+.oa-warn-strip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.oa-warn-card {
+  background: #ffffff;
+  border: 1px solid #e5e6eb;
+  border-left-width: 4px;
+  border-radius: 8px;
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.oa-warn-card.lv-red {
+  border-left-color: #f53f3f;
+  background: #fffafa;
+}
+
+.oa-warn-card.lv-orange {
+  border-left-color: #ff7d00;
+  background: #fffcf5;
+}
+
+.oa-warn-card.lv-yellow {
+  border-left-color: #f7ba1e;
+  background: #fffdf5;
+}
+
+.oa-warn-card.lv-blue {
+  border-left-color: #165dff;
+  background: #f7faff;
+}
+
+.oa-warn-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.oa-warn-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.oa-warn-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.oa-warn-badge.lv-red {
+  background: #ffece8;
+  color: #cb2634;
+}
+
+.oa-warn-badge.lv-orange {
+  background: #fff3e8;
+  color: #d25f00;
+}
+
+.oa-warn-badge.lv-yellow {
+  background: #fffce8;
+  color: #b27b00;
+}
+
+.oa-warn-badge.lv-blue {
+  background: #e8f3ff;
+  color: #165dff;
+}
+
+.oa-warn-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #1d2129;
+}
+
+.oa-warn-meta {
+  font-size: 12px;
+  color: #86909c;
+  font-variant-numeric: tabular-nums;
+}
+
+.oa-warn-desc {
+  font-size: 12.5px;
+  color: #4e5969;
+  line-height: 1.6;
+}
+
+.oa-warn-guide {
+  font-size: 12px;
+  color: #86909c;
+  line-height: 1.55;
+  white-space: pre-line;
+  padding-top: 6px;
+  border-top: 1px dashed #e5e6eb;
+}

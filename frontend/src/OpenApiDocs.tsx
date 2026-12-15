@@ -54,7 +54,7 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
   };
 
   const tokenStr = userToken || 'qc_live_YOUR_TOKEN';
-  const weatherCurl = `# 1. 城市模糊搜索（免 Token，覆盖全国 3,500+ 省市区县，支持重名消歧与拼音）\ncurl -sS "${origin}/api/v1/meteo/cities?q=%E6%9C%9D%E9%98%B3"\n\n# 2. 商业级城市天气（支持 city 模糊名 / adcode / 经纬度，返回实况+7~14天+逐时+生活指数）\ncurl -sS "${origin}/api/v1/meteo/weather?city=%E5%8C%97%E4%BA%AC&days=7&hours=24" \\\n  -H "Authorization: Bearer ${tokenStr}"`;
+  const weatherCurl = `# 1. 城市模糊搜索（免 Token，覆盖全国 3,500+ 省市区县，支持重名消歧与拼音）\ncurl -sS "${origin}/api/v1/meteo/cities?q=%E6%9C%9D%E9%98%B3"\n\n# 2. 商业级城市天气（自动附带当地生效预警 + 实况 + 7~14天 + 逐时 + 生活指数）\ncurl -sS "${origin}/api/v1/meteo/weather?city=%E5%8C%97%E4%BA%AC&days=7&hours=24" \\\n  -H "Authorization: Bearer ${tokenStr}"\n\n# 3. 全国实时气象灾害预警（支持按城市/adcode/省份/等级/灾种筛选）\ncurl -sS "${origin}/api/v1/meteo/warnings?province=%E6%B1%9F%E8%8B%8F&level=%E9%BB%84" \\\n  -H "Authorization: Bearer ${tokenStr}"`;
   const quickCurl = `curl -sS "${origin}/api/v1/meteo/forecast?city=%E6%B1%9F%E8%8B%8F%E5%8D%97%E9%80%9A&models=ecmwf_ifs025,gfs_global&hourly=temperature_2m,wind_speed_100m,shortwave_radiation&forecast_days=7&timezone=Asia/Shanghai" \\\n  -H "Authorization: Bearer ${tokenStr}"`;
   const quickPy = `import requests\n\nresp = requests.get(\n    "${origin}/api/v1/meteo/weather",\n    headers={"Authorization": "Bearer ${tokenStr}"},\n    params={"city": "北京", "days": 7, "hours": 24},\n    timeout=20,\n)\ndata = resp.json()\nprint(data["location"]["display_name"], data["now"]["text"], data["now"]["temp"])\nprint(data["daily"][:3])`;
   const sampleResponse = `{\n  "location": {\n    "adcode": "110000",\n    "name": "北京",\n    "display_name": "北京市",\n    "latitude": 39.905,\n    "longitude": 116.4053\n  },\n  "now": {\n    "temp": -4.2,\n    "feels_like": -8.1,\n    "text": "晴",\n    "icon": "sunny",\n    "humidity": 42,\n    "wind_dir": "西北风",\n    "wind_scale": "2级",\n    "pressure": 1034.5\n  },\n  "daily": [\n    { "date": "2026-12-14", "text": "晴", "temp_min": -10.2, "temp_max": -3.5, "sunrise": "07:27", "sunset": "16:49" }\n  ],\n  "indices": [\n    { "id": "dressing", "name": "穿衣", "level": "寒冷", "advice": "天气寒冷，建议穿厚羽绒服..." }\n  ]\n}`;
@@ -195,7 +195,13 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
                   <td><code>GET /api/v1/meteo/weather</code></td>
                   <td><span className="oa-tag oa-tag-blue">Token</span></td>
                   <td><code>city</code> / <code>adcode</code> / <code>latitude</code>+<code>longitude</code>, <code>days</code> (1-14), <code>hours</code> (1-72)</td>
-                  <td>商业级生活天气预报：一次返回 <code>now</code> 实况（中文天气、体感、中文风向与蒲福风级）、未来 7–14 天逐日（含日出日落）、逐小时预报与 5 项生活指数</td>
+                  <td>商业级生活天气预报：一次返回 <code>now</code> 实况、<code>warnings</code> 当地生效预警、未来 7–14 天逐日（含日出日落）、逐小时预报与 5 项生活指数</td>
+                </tr>
+                <tr>
+                  <td><code>GET /api/v1/meteo/warnings</code></td>
+                  <td><span className="oa-tag oa-tag-blue">Token</span></td>
+                  <td><code>city</code> / <code>adcode</code> / <code>latitude</code>+<code>longitude</code>, <code>province</code>, <code>level</code> (红/橙/黄/蓝), <code>type</code> (暴雪/大风/寒潮...), <code>limit</code></td>
+                  <td>全国实时气象灾害预警（每 5 分钟同步中央气象台主源 + WMO CMA CAP 自动兜底），支持区县/市/省三级自动匹配、正文与防御指南</td>
                 </tr>
                 <tr>
                   <td><code>GET /api/v1/meteo/forecast</code></td>

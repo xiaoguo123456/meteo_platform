@@ -32,6 +32,36 @@ interface CityMatch {
   display_name: string;
 }
 
+interface WarningItem {
+  id: string;
+  adcode: string;
+  province: string;
+  issuer: string;
+  title: string;
+  type: string;
+  level: string;
+  level_en: string;
+  severity: number;
+  issue_time: string;
+  description?: string;
+  defense_guide?: string;
+  source_url?: string;
+}
+
+interface WarningsResponse {
+  source: string;
+  updated_at: string | null;
+  total_active: number;
+  matched: number;
+  location?: CityMatch | null;
+  summary: {
+    by_level: { red: number; orange: number; yellow: number; blue: number };
+    top_provinces: { province: string; count: number }[];
+    top_types: { type: string; count: number }[];
+  };
+  warnings: WarningItem[];
+}
+
 interface CityWeatherResponse {
   location: {
     name: string;
@@ -44,6 +74,7 @@ interface CityWeatherResponse {
   };
   model: string;
   updated_at: string;
+  warnings?: WarningItem[];
   now: {
     time: string;
     temp: number | null;
@@ -78,7 +109,7 @@ interface CityWeatherResponse {
   indices: { id: string; name: string; level: string; advice: string }[];
 }
 
-type QueryMode = 'weather' | 'forecast' | 'archive' | 'ensemble';
+type QueryMode = 'weather' | 'warnings' | 'forecast' | 'archive' | 'ensemble';
 
 const ENSEMBLE_VARS = ['temperature_2m', 'wind_speed_100m', 'shortwave_radiation', 'precipitation'];
 
@@ -120,6 +151,10 @@ export default function OpenApiPlayground({ catalog }: Props) {
   const [error, setError] = useState('');
   const [result, setResult] = useState<ForecastResponse | null>(null);
   const [weatherResult, setWeatherResult] = useState<CityWeatherResponse | null>(null);
+  const [warningsResult, setWarningsResult] = useState<WarningsResponse | null>(null);
+  const [warnLevel, setWarnLevel] = useState<string>('');
+  const [warnType, setWarnType] = useState<string>('');
+  const [warnScopeAll, setWarnScopeAll] = useState<boolean>(true);
 
   useEffect(() => {
     const q = cityQuery.trim();
@@ -163,8 +198,28 @@ export default function OpenApiPlayground({ catalog }: Props) {
     nextLat = lat,
     nextLon = lon,
     cityOverride: CityMatch | null | undefined = selectedCity,
+    warnOpts?: { level?: string; type?: string; all?: boolean },
   ) => {
     const qs = new URLSearchParams();
+
+    if (mode === 'warnings') {
+      const useAll = warnOpts?.all ?? warnScopeAll;
+      const lv = warnOpts?.level ?? warnLevel;
+      const tp = warnOpts?.type ?? warnType;
+      if (!useAll) {
+        if (cityOverride?.adcode) {
+          qs.set('adcode', cityOverride.adcode);
+        } else {
+          qs.set('latitude', nextLat.trim() || '31.98');
+          qs.set('longitude', nextLon.trim() || '121.09');
+        }
+      }
+      if (lv) qs.set('level', lv);
+      if (tp) qs.set('type', tp);
+      qs.set('limit', '60');
+      return `/api/open-api/playground/warnings?${qs.toString()}`;
+    }
+
     qs.set('timezone', 'Asia/Shanghai');
 
     if (mode === 'weather') {
@@ -212,11 +267,14 @@ export default function OpenApiPlayground({ catalog }: Props) {
       if (!resp.ok) {
         setError(body.detail || body.reason || `请求失败 (${resp.status})`);
         if (activeMode === 'weather') setWeatherResult(null);
+        else if (activeMode === 'warnings') setWarningsResult(null);
         else setResult(null);
         return;
       }
       if (activeMode === 'weather') {
         setWeatherResult(body);
+      } else if (activeMode === 'warnings') {
+        setWarningsResult(body);
       } else {
         setResult(body);
       }
@@ -251,7 +309,12 @@ export default function OpenApiPlayground({ catalog }: Props) {
     const nextLon = String(c.longitude);
     setLat(nextLat);
     setLon(nextLon);
-    void runQuery(buildRequestUrl(queryMode, selectedVars, nextLat, nextLon, c), queryMode);
+    if (queryMode === 'warnings') {
+      setWarnScopeAll(false);
+      void runQuery(buildRequestUrl('warnings', selectedVars, nextLat, nextLon, c, { all: false }), 'warnings');
+    } else {
+      void runQuery(buildRequestUrl(queryMode, selectedVars, nextLat, nextLon, c), queryMode);
+    }
   };
 
   const handleCoordPaste = (val: string) => {
@@ -502,7 +565,89 @@ export default function OpenApiPlayground({ catalog }: Props) {
           </div>
         )}
 
-        {queryMode !== 'weather' && (
+        {queryMode === 'warnings' && (
+          <div className="oa-pg-section">
+            <div className="oa-label">预警筛选</div>
+            <div className="oa-chip-row" style={{ marginBottom: 10 }}>
+              <button
+                type="button"
+                className={`oa-chip ${warnScopeAll ? 'active' : ''}`}
+                onClick={() => {
+                  setWarnScopeAll(true);
+                  void runQuery(buildRequestUrl('warnings', selectedVars, lat, lon, selectedCity, { all: true }), 'warnings');
+                }}
+              >
+                全国全部
+              </button>
+              <button
+                type="button"
+                className={`oa-chip ${!warnScopeAll ? 'active' : ''}`}
+                onClick={() => {
+                  setWarnScopeAll(false);
+                  void runQuery(buildRequestUrl('warnings', selectedVars, lat, lon, selectedCity, { all: false }), 'warnings');
+                }}
+              >
+                仅当前城市/坐标
+              </button>
+            </div>
+            <div className="oa-var-group">
+              <div className="oa-var-group-title">预警等级</div>
+              <div className="oa-var-list">
+                {[
+                  ['', '全部'],
+                  ['red', '红色'],
+                  ['orange', '橙色'],
+                  ['yellow', '黄色'],
+                  ['blue', '蓝色'],
+                ].map(([code, label]) => (
+                  <button
+                    key={code || 'all'}
+                    type="button"
+                    className={`oa-var-pill ${warnLevel === code ? 'active' : ''}`}
+                    onClick={() => {
+                      setWarnLevel(code);
+                      void runQuery(buildRequestUrl('warnings', selectedVars, lat, lon, selectedCity, { level: code }), 'warnings');
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {warningsResult?.summary?.top_types?.length ? (
+              <div className="oa-var-group" style={{ marginTop: 10 }}>
+                <div className="oa-var-group-title">高频灾种</div>
+                <div className="oa-var-list">
+                  <button
+                    type="button"
+                    className={`oa-var-pill ${warnType === '' ? 'active' : ''}`}
+                    onClick={() => {
+                      setWarnType('');
+                      void runQuery(buildRequestUrl('warnings', selectedVars, lat, lon, selectedCity, { type: '' }), 'warnings');
+                    }}
+                  >
+                    全部
+                  </button>
+                  {warningsResult.summary.top_types.slice(0, 8).map((t) => (
+                    <button
+                      key={t.type}
+                      type="button"
+                      className={`oa-var-pill ${warnType === t.type ? 'active' : ''}`}
+                      onClick={() => {
+                        setWarnType(t.type);
+                        void runQuery(buildRequestUrl('warnings', selectedVars, lat, lon, selectedCity, { type: t.type }), 'warnings');
+                      }}
+                    >
+                      {t.type} ({t.count})
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        )}
+
+        {queryMode !== 'weather' && queryMode !== 'warnings' && (
           <div className="oa-pg-section">
             <div className="oa-label">逐时气象要素（已选 {selectedVars.length} 项）</div>
             {catalog.variable_groups.map((grp) => {
@@ -530,7 +675,7 @@ export default function OpenApiPlayground({ catalog }: Props) {
         )}
 
         <button className="oa-btn oa-btn-primary" style={{ width: '100%', height: 38 }} disabled={loading} onClick={() => void runQuery()}>
-          {loading ? '正在查询…' : queryMode === 'weather' ? '查询城市天气' : '查询并生成曲线'}
+          {loading ? '正在查询…' : queryMode === 'weather' ? '查询城市天气' : queryMode === 'warnings' ? '刷新气象预警' : '查询并生成曲线'}
         </button>
       </aside>
 
@@ -542,6 +687,7 @@ export default function OpenApiPlayground({ catalog }: Props) {
               [
                 ['forecast', '数值预报'],
                 ['weather', '城市天气'],
+                ['warnings', '气象预警'],
                 ['archive', '历史数据'],
                 ['ensemble', '集合预报'],
               ] as [QueryMode, string][]
@@ -565,10 +711,97 @@ export default function OpenApiPlayground({ catalog }: Props) {
 
         {error && <div className="oa-alert-err">{error}</div>}
 
-        {queryMode === 'weather' ? (
+        {queryMode === 'warnings' ? (
+          <div className="oa-chart-stack" style={{ opacity: loading ? 0.58 : 1, transition: 'opacity 0.18s ease' }}>
+            {warningsResult ? (
+              <>
+                <div className="oa-kpi-grid">
+                  <div className="oa-kpi-card">
+                    <span className="oa-kpi-label">全国当前生效</span>
+                    <span className="oa-kpi-val oa-num">{warningsResult.total_active}</span>
+                    <span className="oa-kpi-sub">匹配结果 {warningsResult.matched} 条</span>
+                  </div>
+                  <div className="oa-kpi-card">
+                    <span className="oa-kpi-label">红色 / 橙色高危</span>
+                    <span className="oa-kpi-val oa-num" style={{ color: '#CB2634' }}>
+                      {warningsResult.summary.by_level.red} / {warningsResult.summary.by_level.orange}
+                    </span>
+                    <span className="oa-kpi-sub">红 {warningsResult.summary.by_level.red} · 橙 {warningsResult.summary.by_level.orange}</span>
+                  </div>
+                  <div className="oa-kpi-card">
+                    <span className="oa-kpi-label">黄色预警</span>
+                    <span className="oa-kpi-val oa-num" style={{ color: '#B27B00' }}>
+                      {warningsResult.summary.by_level.yellow}
+                    </span>
+                    <span className="oa-kpi-sub">全国生效黄色信号</span>
+                  </div>
+                  <div className="oa-kpi-card">
+                    <span className="oa-kpi-label">蓝色预警</span>
+                    <span className="oa-kpi-val oa-num" style={{ color: '#165DFF' }}>
+                      {warningsResult.summary.by_level.blue}
+                    </span>
+                    <span className="oa-kpi-sub">来源：{warningsResult.source}</span>
+                  </div>
+                </div>
+
+                {warningsResult.warnings.length > 0 ? (
+                  <div className="oa-warn-strip-list">
+                    {warningsResult.warnings.map((w) => (
+                      <div key={w.id} className={`oa-warn-card lv-${w.level_en || 'blue'}`}>
+                        <div className="oa-warn-head">
+                          <div className="oa-warn-title-row">
+                            <span className={`oa-warn-badge lv-${w.level_en || 'blue'}`}>
+                              {w.type} · {w.level}
+                            </span>
+                            <span className="oa-warn-title">{w.title}</span>
+                          </div>
+                          <span className="oa-warn-meta">
+                            {w.issue_time.replace('T', ' ').slice(0, 16)}
+                            {w.adcode ? ` · adcode ${w.adcode}` : ''}
+                          </span>
+                        </div>
+                        {w.description && <div className="oa-warn-desc">{w.description}</div>}
+                        {w.defense_guide && <div className="oa-warn-guide">防御指南：{w.defense_guide}</div>}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="oa-card" style={{ textAlign: 'center', color: '#86909C', padding: 48 }}>
+                    当前筛选条件下暂无生效气象预警
+                  </div>
+                )}
+              </>
+            ) : (
+              !loading && (
+                <div className="oa-card" style={{ textAlign: 'center', color: '#86909C', padding: 48 }}>
+                  点击左侧「刷新气象预警」查看全国实时气象预警
+                </div>
+              )
+            )}
+          </div>
+        ) : queryMode === 'weather' ? (
           <div className="oa-chart-stack" style={{ opacity: loading ? 0.58 : 1, transition: 'opacity 0.18s ease' }}>
             {weatherResult ? (
               <>
+                {weatherResult.warnings && weatherResult.warnings.length > 0 && (
+                  <div className="oa-warn-strip-list">
+                    {weatherResult.warnings.map((w) => (
+                      <div key={w.id} className={`oa-warn-card lv-${w.level_en || 'blue'}`}>
+                        <div className="oa-warn-head">
+                          <div className="oa-warn-title-row">
+                            <span className={`oa-warn-badge lv-${w.level_en || 'blue'}`}>
+                              {w.type} · {w.level}预警
+                            </span>
+                            <span className="oa-warn-title">{w.title}</span>
+                          </div>
+                          <span className="oa-warn-meta">{w.issue_time.replace('T', ' ').slice(0, 16)}</span>
+                        </div>
+                        {w.description && <div className="oa-warn-desc">{w.description}</div>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 <div className="oa-weather-hero">
                   <div className="oa-weather-now-left">
                     <div className="oa-weather-city">

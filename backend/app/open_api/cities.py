@@ -168,6 +168,21 @@ def lookup_city_by_code(code: str) -> dict[str, Any] | None:
     return _format_city(hit) if hit else None
 
 
+def nearest_city(lat: float, lon: float, max_deg: float = 0.8) -> dict[str, Any] | None:
+    """根据经纬度查找最近的中国省/市/区县（用于坐标查询自动匹配当地气象预警）。"""
+    items, _, _ = _load_index()
+    best: dict[str, Any] | None = None
+    best_d2 = max_deg * max_deg
+    for it in items:
+        dlat = it["lat"] - lat
+        dlon = (it["lon"] - lon) * 0.82
+        d2 = dlat * dlat + dlon * dlon
+        if d2 < best_d2:
+            best_d2 = d2
+            best = it
+    return _format_city(best) if best else None
+
+
 def search_cities(query: str, limit: int = 10) -> list[dict[str, Any]]:
     """
     商业级中文/拼音/行政区划模糊匹配：

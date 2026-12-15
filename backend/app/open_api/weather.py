@@ -6,6 +6,7 @@ from typing import Any
 
 from .cities import resolve_location
 from .service import OpenApiError, fetch_open_meteo_forecast
+from .warnings import get_warnings_for_location
 
 SHANGHAI_TZ = timezone(timedelta(hours=8))
 
@@ -380,11 +381,23 @@ async def fetch_city_weather(
         }
     )
 
+    try:
+        active_warnings = await get_warnings_for_location(
+            matched_city=matched_city,
+            latitude=float(lat_s),
+            longitude=float(lon_s),
+            include_detail=True,
+            max_items=5,
+        )
+    except Exception:
+        active_warnings = []
+
     result = {
         "location": location,
         "model": effective_model,
         "updated_at": now_item.get("time") or now_hour_key,
         "now": now_item,
+        "warnings": active_warnings,
         "daily": daily_out,
         "hourly": hourly_out,
         "indices": _compute_indices(today_daily, tmr_daily, now_item, peak_rad),
