@@ -7,7 +7,7 @@
 - API Documentation: https://meteo.weishenai.cn/#api-docs
 - AI Integration (CLI / Skill / Remote MCP): https://meteo.weishenai.cn/#api-ai
 - Open-Source CLI & Agent Skill Repo: https://github.com/xiaoguo123456/qc-meteo
-- Machine-readable SKILL.md: https://meteo.weishenai.cn/api/open-api/skill.md
+- Machine-readable SKILL.md: https://meteo.weishenai.cn/api/v1/cli/SKILL.md
 - Remote MCP Endpoint (Streamable HTTP / JSON-RPC 2.0): https://meteo.weishenai.cn/api/mcp
 
 ## Core Capabilities
@@ -28,7 +28,7 @@
    - `GET /api/v1/meteo/elevation` — High-resolution terrain elevation lookup.
 
 4. **AI Agent Integration: CLI, SKILL.md & Remote MCP** (https://meteo.weishenai.cn/ai-skill/)
-   - Zero-dependency Python 3 CLI (`qc-meteo`): `curl -fsSL https://meteo.weishenai.cn/api/open-api/install.sh | bash`
+   - Zero-dependency Python 3 CLI (`qc-meteo`): `curl -fsSL https://meteo.weishenai.cn/api/v1/cli/install.sh | sh`
    - Subcommands: `cities`, `weather`, `warnings`, `forecast`, `compare`, `archive`, `ensemble`, `models`, `auth`.
    - Remote MCP Server (`https://meteo.weishenai.cn/api/mcp`) with 7 tools: `search_china_cities`, `get_city_weather`, `get_weather_warnings`, `get_weather_forecast`, `compare_nwp_models`, `search_station`, `list_meteo_catalog`.
 

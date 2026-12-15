@@ -63,7 +63,7 @@
       <div class="seo-actions">
         <a class="btn-primary" href="/#api-ai">复制一句话接入提示词</a>
         <a class="btn-secondary" href="https://github.com/xiaoguo123456/qc-meteo" target="_blank" rel="noopener">GitHub 开源仓库</a>
-        <a class="btn-secondary" href="/api/open-api/skill.md" target="_blank" rel="noopener">直接查看 SKILL.md</a>
+        <a class="btn-secondary" href="/api/v1/cli/SKILL.md" target="_blank" rel="noopener">直接查看 SKILL.md</a>
       </div>
     </section>
 
@@ -71,8 +71,8 @@
       <h2>方式一：CLI + SKILL.md（适合 Claude Code / OpenClaw / 终端 Agent）</h2>
       <p>直接把下面这段话发给你的 AI 助手，它会自动安装 <code>qc-meteo</code> 并配置好 Token：</p>
       <pre><code>请安装晴川观象气象 CLI 与 Skill，执行：
-curl -fsSL https://meteo.weishenai.cn/api/open-api/install.sh | bash
-然后运行 qc-meteo auth login --token qc_live_YOUR_TOKEN 完成授权，并读取 ~/.config/qc-meteo/SKILL.md 了解用法。</code></pre>
+curl -fsSL https://meteo.weishenai.cn/api/v1/cli/install.sh | sh
+然后运行 qc-meteo auth login --token qc_live_YOUR_TOKEN 完成授权，并读取 ~/.agents/skills/qingchuan-meteo/SKILL.md 了解用法。</code></pre>
       <p>安装完成后即可直接对话提问，例如：“查一下杭州未来 7 天天气和当前有没有预警”、“对比 ECMWF IFS、AIFS、GFS 和 GRAPES 对张北明天 100m 风速的预报分歧”。</p>
     </section>
 

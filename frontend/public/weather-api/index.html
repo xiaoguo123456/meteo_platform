@@ -147,7 +147,7 @@ for w in r.get("warnings", []):
     print(f"[预警] {w['title']} ({w['level']})")</code></pre>
 
       <h3>3. 终端 CLI / AI Agent 一句话查询</h3>
-      <pre><code>curl -fsSL https://meteo.weishenai.cn/api/open-api/install.sh | bash
+      <pre><code>curl -fsSL https://meteo.weishenai.cn/api/v1/cli/install.sh | sh
 qc-meteo auth login --token qc_live_YOUR_TOKEN
 qc-meteo weather --city 杭州</code></pre>
     </section>
