@@ -213,7 +213,7 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
                   <td><code>GET /api/v1/meteo/archive</code></td>
                   <td><span className="oa-tag oa-tag-blue">Token</span></td>
                   <td><code>city</code> / <code>adcode</code> / <code>latitude</code>+<code>longitude</code>, <code>start_date</code>, <code>end_date</code>, <code>models</code> (默认 <code>era5_seamless</code>), <code>hourly</code></td>
-                  <td>ERA5 历史气象再分析数据（1940 年至今，约有 5 天发布延迟）</td>
+                  <td>ERA5 历史气象再分析数据（1940 年至今，约有 5 天发布延迟；单次查询跨度上限 366 天）</td>
                 </tr>
                 <tr>
                   <td><code>GET /api/v1/meteo/ensemble</code></td>

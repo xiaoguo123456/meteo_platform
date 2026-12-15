@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import date
+import logging
 import math
 import time
 from typing import Any
@@ -11,11 +13,23 @@ import httpx
 from ..config import get_settings
 from .catalog import ALLOWED_DAILY, ALLOWED_HOURLY, MODEL_ALIAS_MAP, MODELS, PRESETS, QUICK_LOCATIONS, VARIABLE_META, normalize_models
 
+logger = logging.getLogger(__name__)
+
 CACHE_TTL_SECONDS = 1800.0
 MAX_CACHE_ENTRIES = 2048
 MAX_POINTS_PER_REQUEST = 10
 MAX_FORECAST_DAYS = 16
 MAX_PAST_DAYS = 92
+MAX_ARCHIVE_DAYS = 366
+
+UPSTREAM_CONNECT_TIMEOUT = 8.0
+UPSTREAM_DEFAULT_TIMEOUT = 25.0
+UPSTREAM_ARCHIVE_TIMEOUT = 60.0
+UPSTREAM_TIMEOUTS: dict[str, float] = {
+    "forecast": UPSTREAM_DEFAULT_TIMEOUT,
+    "archive": UPSTREAM_ARCHIVE_TIMEOUT,
+    "elevation": 15.0,
+}
 
 # 按数据特性分级 TTL：(soft_ttl_s, hard_ttl_s)
 # 超过 soft_ttl 且未超 hard_ttl 时：瞬间返回旧缓存 + 后台无感刷新（Stale-While-Revalidate）
@@ -58,7 +72,7 @@ def _http_client() -> httpx.AsyncClient:
     global _HTTP_CLIENT
     if _HTTP_CLIENT is None or _HTTP_CLIENT.is_closed:
         _HTTP_CLIENT = httpx.AsyncClient(
-            timeout=25.0,
+            timeout=httpx.Timeout(UPSTREAM_DEFAULT_TIMEOUT, connect=UPSTREAM_CONNECT_TIMEOUT),
             limits=httpx.Limits(max_connections=24, max_keepalive_connections=12, keepalive_expiry=60.0),
         )
     return _HTTP_CLIENT
@@ -165,14 +179,68 @@ def _upstream_origin() -> str:
     return base
 
 
-async def _fetch_upstream_and_store(url: str, params: dict[str, Any], cache_key: str, cache_prefix: str) -> Any:
+def _parse_date_range(start_date: str, end_date: str, *, max_days: int | None = None) -> tuple[date, date, int]:
     try:
-        resp = await _http_client().get(url, params=params)
-    except httpx.TimeoutException as err:
-        raise OpenApiError(504, "气象数据引擎响应超时，请稍后重试") from err
-    except httpx.HTTPError as err:
-        raise OpenApiError(502, f"无法连接气象数据引擎：{err}") from err
+        start_d = date.fromisoformat(start_date)
+    except ValueError as err:
+        raise OpenApiError(400, f"start_date 非法日期：{start_date}") from err
+    try:
+        end_d = date.fromisoformat(end_date)
+    except ValueError as err:
+        raise OpenApiError(400, f"end_date 非法日期：{end_date}") from err
+    if end_d < start_d:
+        raise OpenApiError(400, f"end_date ({end_date}) 不能早于 start_date ({start_date})")
+    span_days = (end_d - start_d).days + 1
+    if max_days is not None and span_days > max_days:
+        raise OpenApiError(400, f"单次历史数据查询跨度不能超过 {max_days} 天（当前 {span_days} 天），请按年份分段请求")
+    return start_d, end_d, span_days
 
+
+async def _fetch_upstream_and_store(url: str, params: dict[str, Any], cache_key: str, cache_prefix: str) -> Any:
+    read_timeout = UPSTREAM_TIMEOUTS.get(cache_prefix, UPSTREAM_DEFAULT_TIMEOUT)
+    req_timeout = httpx.Timeout(read_timeout, connect=UPSTREAM_CONNECT_TIMEOUT)
+    t0 = time.monotonic()
+    resp: httpx.Response | None = None
+    for attempt in range(2):
+        try:
+            resp = await _http_client().get(url, params=params, timeout=req_timeout)
+            break
+        except httpx.RemoteProtocolError as err:
+            if attempt == 0:
+                logger.info(
+                    "open_api upstream keep-alive reset, retrying once prefix=%s url=%s err=%s",
+                    cache_prefix,
+                    url,
+                    err,
+                )
+                continue
+            logger.warning("open_api upstream protocol error prefix=%s url=%s err=%s", cache_prefix, url, err)
+            raise OpenApiError(502, f"无法连接气象数据引擎：{err}") from err
+        except httpx.TimeoutException as err:
+            elapsed_ms = int((time.monotonic() - t0) * 1000)
+            logger.warning(
+                "open_api upstream timeout prefix=%s url=%s timeout=%.1fs elapsed_ms=%d lat=%s lon=%s start=%s end=%s models=%s",
+                cache_prefix,
+                url,
+                read_timeout,
+                elapsed_ms,
+                params.get("latitude"),
+                params.get("longitude"),
+                params.get("start_date"),
+                params.get("end_date"),
+                params.get("models"),
+            )
+            msg = (
+                "气象数据引擎响应超时，请稍后重试（历史数据建议缩小日期跨度）"
+                if cache_prefix == "archive"
+                else "气象数据引擎响应超时，请稍后重试"
+            )
+            raise OpenApiError(504, msg) from err
+        except httpx.HTTPError as err:
+            logger.warning("open_api upstream http error prefix=%s url=%s err=%s", cache_prefix, url, err)
+            raise OpenApiError(502, f"无法连接气象数据引擎：{err}") from err
+
+    assert resp is not None
     if resp.status_code >= 400:
         detail = ""
         try:
@@ -180,6 +248,8 @@ async def _fetch_upstream_and_store(url: str, params: dict[str, Any], cache_key:
             detail = err_body.get("reason") or err_body.get("detail") or str(err_body)
         except ValueError:
             detail = resp.text[:200]
+        if resp.status_code >= 500:
+            logger.warning("open_api upstream status=%d prefix=%s url=%s detail=%s", resp.status_code, cache_prefix, url, detail)
         raise OpenApiError(400 if resp.status_code == 400 else 502, f"数据引擎返回错误：{detail or resp.status_code}")
 
     data = resp.json()
@@ -304,6 +374,7 @@ async def fetch_open_meteo_forecast(
         "precipitation_unit": precipitation_unit,
     }
     if start_date and end_date:
+        _parse_date_range(start_date, end_date)
         upstream_params["start_date"] = start_date
         upstream_params["end_date"] = end_date
     else:
@@ -339,6 +410,7 @@ async def fetch_archive(
     lons = _parse_float_list(longitude, "longitude", -180.0, 180.0)
     if len(lats) != len(lons):
         raise OpenApiError(400, "latitude 与 longitude 坐标数量必须一致")
+    _parse_date_range(start_date, end_date, max_days=MAX_ARCHIVE_DAYS)
     hourly_list = _parse_var_list(hourly, ALLOWED_HOURLY, "hourly")
     daily_list = _parse_var_list(daily, ALLOWED_DAILY, "daily")
     if not hourly_list and not daily_list:
@@ -358,6 +430,7 @@ async def fetch_archive(
         params["hourly"] = ",".join(hourly_list)
     if daily_list:
         params["daily"] = ",".join(daily_list)
+    clean_models: list[str] = []
     if models:
         clean_models = [m.strip() for m in models.split(",") if m.strip()]
         invalid = [m for m in clean_models if m not in ARCHIVE_MODELS]
@@ -371,7 +444,8 @@ async def fetch_archive(
         params["temporal_resolution"] = temporal_resolution
 
     url = get_settings().open_meteo_satellite_base_url or f"{_upstream_origin()}/v1/archive"
-    summary = f"archive ({norm_lats[0]},{norm_lons[0]}) · {start_date}~{end_date}"
+    model_suffix = f" · {','.join(clean_models)}" if clean_models else ""
+    summary = f"archive ({norm_lats[0]},{norm_lons[0]}) · {start_date}~{end_date}{model_suffix}"
     return await _proxy_get(url, params, "archive", summary)
 
 

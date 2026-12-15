@@ -10,6 +10,7 @@ import csv
 import io
 import json
 import os
+import socket
 import sys
 import urllib.error
 import urllib.parse
@@ -61,13 +62,13 @@ def _emit(ok: bool, data=None, error: str | None = None, fmt: str = "json", exit
         sys.exit(exit_code)
 
 
-def _http_get(url: str, token: str) -> dict:
+def _http_get(url: str, token: str, *, timeout: int = 30) -> dict:
     headers = {"Accept": "application/json", "User-Agent": "qc-meteo/1.0"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers, method="GET")
     try:
-        with urllib.request.urlopen(req, timeout=25) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as err:
         raw = err.read().decode("utf-8", errors="replace")
@@ -76,7 +77,11 @@ def _http_get(url: str, token: str) -> dict:
         except ValueError:
             detail = raw
         raise RuntimeError(f"HTTP {err.code}: {detail}") from None
+    except (TimeoutError, socket.timeout):
+        raise RuntimeError(f"请求超时（>{timeout}s），请稍后重试或缩小查询日期跨度") from None
     except urllib.error.URLError as err:
+        if isinstance(err.reason, (TimeoutError, socket.timeout)):
+            raise RuntimeError(f"请求超时（>{timeout}s），请稍后重试或缩小查询日期跨度") from None
         raise RuntimeError(f"网络错误：{err.reason}") from None
 
 
@@ -288,7 +293,7 @@ def cmd_archive(args) -> None:
     if args.temporal_resolution:
         params["temporal_resolution"] = args.temporal_resolution
     url = f"{base}/api/v1/meteo/archive?{urllib.parse.urlencode(params)}"
-    data = _http_get(url, token)
+    data = _http_get(url, token, timeout=70)
     if args.output:
         out_path = Path(args.output)
         if args.format == "csv" or out_path.suffix.lower() == ".csv":
@@ -579,7 +584,7 @@ qc-meteo compare --lat 31.98 --lon 121.09 --variable shortwave_radiation --model
 
 5. **ERA5 历史气象再分析数据**
 ```bash
-# 查询历史气象再分析（ERA5 约有 5 天发布延迟）
+# 查询历史气象再分析（ERA5 约有 5 天发布延迟，单次跨度上限 366 天，多年请按年分段拉取）
 qc-meteo archive --lat 31.98 --lon 121.09 --start 2026-12-01 --end 2026-12-05 --model era5_seamless --hourly temperature_2m,wind_speed_100m,shortwave_radiation --format csv --output era5_history.csv
 
 # 查询近几日短期历史分析场 + 未来预报

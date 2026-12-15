@@ -1,0 +1,186 @@
+from __future__ import annotations
+
+import ast
+import asyncio
+import unittest
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.open_api import api as open_api_routes
+from app.open_api import cli_assets
+from app.open_api import service as open_api_service
+
+
+class OpenApiArchiveOptimizationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        open_api_service._CACHE.clear()
+        open_api_service._INFLIGHT.clear()
+
+    def tearDown(self) -> None:
+        open_api_service._CACHE.clear()
+        open_api_service._INFLIGHT.clear()
+
+    def test_archive_date_validation_and_span_limit(self) -> None:
+        with self.assertRaises(open_api_service.OpenApiError) as ctx_bad:
+            asyncio.run(
+                open_api_service.fetch_archive(
+                    latitude=38.128,
+                    longitude=116.515,
+                    start_date="2026-02-30",
+                    end_date="2026-03-01",
+                )
+            )
+        self.assertEqual(ctx_bad.exception.status_code, 400)
+
+        with self.assertRaises(open_api_service.OpenApiError) as ctx_order:
+            asyncio.run(
+                open_api_service.fetch_archive(
+                    latitude=38.128,
+                    longitude=116.515,
+                    start_date="2026-12-10",
+                    end_date="2026-12-01",
+                )
+            )
+        self.assertEqual(ctx_order.exception.status_code, 400)
+
+        with self.assertRaises(open_api_service.OpenApiError) as ctx_span:
+            asyncio.run(
+                open_api_service.fetch_archive(
+                    latitude=38.128,
+                    longitude=116.515,
+                    start_date="2024-01-01",
+                    end_date="2025-01-01",
+                )
+            )
+        self.assertEqual(ctx_span.exception.status_code, 400)
+        self.assertIn("366", ctx_span.exception.message)
+
+    def test_archive_uses_60s_read_timeout_and_allows_leap_year(self) -> None:
+        captured: dict[str, object] = {}
+
+        async def fake_get(url: str, params: dict, timeout: httpx.Timeout):
+            captured["url"] = url
+            captured["params"] = params
+            captured["timeout"] = timeout
+            return httpx.Response(200, json={"hourly": {"time": ["2024-01-01T00:00"]}})
+
+        fake_client = MagicMock()
+        fake_client.get = AsyncMock(side_effect=fake_get)
+        with patch.object(open_api_service, "_http_client", return_value=fake_client):
+            data, cache_hit, summary = asyncio.run(
+                open_api_service.fetch_archive(
+                    latitude=38.127908,
+                    longitude=116.514971,
+                    start_date="2024-01-01",
+                    end_date="2024-12-31",
+                    models="era5_seamless",
+                )
+            )
+
+        self.assertFalse(cache_hit)
+        self.assertIn("hourly", data)
+        self.assertIn("2024-01-01~2024-12-31", summary)
+        self.assertIn("era5_seamless", summary)
+        timeout = captured["timeout"]
+        self.assertIsInstance(timeout, httpx.Timeout)
+        self.assertEqual(timeout.read, 60.0)
+        self.assertEqual(timeout.connect, 8.0)
+
+    def test_remote_protocol_error_retries_once(self) -> None:
+        calls = 0
+
+        async def fake_get(url: str, params: dict, timeout: httpx.Timeout):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+            return httpx.Response(200, json={"hourly": {"time": []}})
+
+        fake_client = MagicMock()
+        fake_client.get = AsyncMock(side_effect=fake_get)
+        with patch.object(open_api_service, "_http_client", return_value=fake_client):
+            data, cache_hit, _ = asyncio.run(
+                open_api_service.fetch_archive(
+                    latitude=38.128,
+                    longitude=116.515,
+                    start_date="2026-12-01",
+                    end_date="2026-12-05",
+                )
+            )
+
+        self.assertEqual(calls, 2)
+        self.assertFalse(cache_hit)
+        self.assertEqual(data, {"hourly": {"time": []}})
+
+    def test_archive_timeout_logs_warning_and_returns_504(self) -> None:
+        fake_client = MagicMock()
+        fake_client.get = AsyncMock(side_effect=httpx.ReadTimeout("timed out"))
+
+        with patch.object(open_api_service, "_http_client", return_value=fake_client):
+            with self.assertLogs(open_api_service.logger, level="WARNING") as logs:
+                with self.assertRaises(open_api_service.OpenApiError) as ctx:
+                    asyncio.run(
+                        open_api_service.fetch_archive(
+                            latitude=38.128,
+                            longitude=116.515,
+                            start_date="2026-01-01",
+                            end_date="2026-06-30",
+                            models="era5_seamless",
+                        )
+                    )
+
+        self.assertEqual(ctx.exception.status_code, 504)
+        self.assertIn("缩小日期跨度", ctx.exception.message)
+        self.assertTrue(any("2026-01-01" in line and "2026-06-30" in line for line in logs.output))
+
+    def test_v1_archive_timeout_preserves_date_range_and_model_in_usage_log(self) -> None:
+        recorded: dict[str, object] = {}
+        key_info = {"id": 1, "user_id": 7, "name": "default"}
+
+        def fake_record_usage(**kwargs):
+            recorded.update(kwargs)
+
+        with patch.object(
+            open_api_routes.store,
+            "verify_and_consume_token",
+            return_value=(key_info, "", 200, {}),
+        ), patch.object(
+            open_api_routes.store, "record_usage", side_effect=fake_record_usage
+        ), patch.object(
+            open_api_routes,
+            "fetch_archive",
+            new=AsyncMock(side_effect=open_api_service.OpenApiError(504, "气象数据引擎响应超时")),
+        ):
+            client = TestClient(app)
+            resp = client.get(
+                "/api/v1/meteo/archive",
+                params={
+                    "latitude": "38.127908",
+                    "longitude": "116.514971",
+                    "start_date": "2025-01-01",
+                    "end_date": "2025-12-31",
+                    "models": "era5_seamless",
+                },
+                headers={"Authorization": "Bearer qc_live_test", "User-Agent": "qc-meteo/1.0"},
+            )
+
+        self.assertEqual(resp.status_code, 504)
+        self.assertEqual(recorded.get("status_code"), 504)
+        self.assertEqual(recorded.get("client_type"), "cli")
+        summary = str(recorded.get("params_summary") or "")
+        self.assertIn("38.127908,116.514971", summary)
+        self.assertIn("2025-01-01~2025-12-31", summary)
+        self.assertIn("era5_seamless", summary)
+
+    def test_rendered_cli_script_is_valid_python_with_archive_timeout(self) -> None:
+        script = cli_assets.render_cli_script("https://meteo.weishenai.cn")
+        ast.parse(script)
+        self.assertIn("timeout=70", script)
+        self.assertIn("socket.timeout", script)
+
+
+if __name__ == "__main__":
+    unittest.main()

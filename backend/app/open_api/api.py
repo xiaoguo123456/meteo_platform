@@ -406,7 +406,10 @@ async def v1_meteo_weather(
 
     t0 = time.monotonic()
     cache_hit = False
-    summary = city or adcode or f"({latitude},{longitude})"
+    loc_label = city or adcode or f"({latitude},{longitude})"
+    span_label = f"{start_date}~{end_date}" if (start_date and end_date) else f"{forecast_days}d" + (f"+past{past_days}d" if past_days else "")
+    model_label = models or preset or "default"
+    summary = f"{loc_label} · {model_label} · {span_label}"
     http_code = 200
     try:
         data, cache_hit, summary = await fetch_city_weather(
@@ -469,7 +472,10 @@ async def v1_meteo_forecast(
 
     t0 = time.monotonic()
     cache_hit = False
-    summary = city or adcode or f"({latitude},{longitude})"
+    loc_label = city or adcode or f"({latitude},{longitude})"
+    span_label = f"{start_date}~{end_date}" if (start_date and end_date) else f"{forecast_days}d" + (f"+past{past_days}d" if past_days else "")
+    model_label = models or preset or "default"
+    summary = f"{loc_label} · {model_label} · {span_label}"
     http_code = 200
     try:
         lat_s, lon_s, matched_city = resolve_location(latitude=latitude, longitude=longitude, city=city, adcode=adcode)
@@ -534,7 +540,8 @@ async def v1_meteo_compare(
 
     t0 = time.monotonic()
     cache_hit = False
-    summary = f"compare {city or adcode or f'({latitude},{longitude})'}"
+    loc_label = city or adcode or f"({latitude},{longitude})"
+    summary = f"compare {loc_label} · {variable} · {models or 'default'}"
     http_code = 200
     try:
         lat_s, lon_s, matched_city = resolve_location(
@@ -599,7 +606,9 @@ async def v1_meteo_archive(
 
     t0 = time.monotonic()
     cache_hit = False
-    summary = f"archive {city or adcode or f'({latitude},{longitude})'}"
+    loc_label = city or adcode or f"({latitude},{longitude})"
+    model_suffix = f" · {models}" if models else ""
+    summary = f"archive {loc_label} · {start_date}~{end_date}{model_suffix}"
     http_code = 200
     try:
         lat_s, lon_s, matched_city = resolve_location(latitude=latitude, longitude=longitude, city=city, adcode=adcode)
@@ -617,6 +626,7 @@ async def v1_meteo_archive(
         )
         if matched_city and isinstance(data, dict):
             data = {**data, "location": matched_city}
+            summary = f"{matched_city['name']} {summary}"
         return JSONResponse(data, headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT" if cache_hit else "MISS"})
     except OpenApiError as err:
         http_code = err.status_code
@@ -664,7 +674,8 @@ async def v1_meteo_ensemble(
 
     t0 = time.monotonic()
     cache_hit = False
-    summary = f"ensemble {city or adcode or f'({latitude},{longitude})'}"
+    loc_label = city or adcode or f"({latitude},{longitude})"
+    summary = f"ensemble {loc_label} · {forecast_days}d"
     http_code = 200
     try:
         lat_s, lon_s, matched_city = resolve_location(latitude=latitude, longitude=longitude, city=city, adcode=adcode)
