@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Agent 免费天气 Skill 与 Remote MCP Server（Claude Code / Cursor / OpenClaw）— 晴川观象</title>
+  <meta name="description" content="一句话给 Claude Code、Cursor、Antigravity、OpenClaw、Windsurf、Dify 或 Coze 接入免费中国天气、3577 城模糊搜索、中央气象台实时预警、ECMWF 数值预报与 ERA5 历史数据。同时支持零依赖 CLI + SKILL.md 与 Remote MCP Server。" />
+  <meta name="keywords" content="天气MCP,Weather MCP Server,AI Agent Skill,Claude Code天气Skill,Cursor天气MCP,OpenClaw天气插件,qc-meteo,晴川观象" />
+  <link rel="canonical" href="https://meteo.weishenai.cn/ai-skill/" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="stylesheet" href="/seo.css" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="AI Agent 免费气象 Skill 与 Remote MCP Server — 晴川观象" />
+  <meta property="og:description" content="一套 Token 同时打通零依赖 qc-meteo CLI + SKILL.md 与 Streamable HTTP Remote MCP Server，内置 7 个气象工具。" />
+  <meta property="og:url" content="https://meteo.weishenai.cn/ai-skill/" />
+  <meta property="og:image" content="https://meteo.weishenai.cn/og-cover.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "qc-meteo CLI & Qingchuan Meteo MCP Server",
+    "applicationCategory": "DeveloperApplication",
+    "operatingSystem": "macOS, Linux, Windows",
+    "url": "https://meteo.weishenai.cn/ai-skill/",
+    "codeRepository": "https://github.com/xiaoguo123456/qc-meteo",
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "CNY" },
+    "description": "Zero-dependency Python CLI, SKILL.md, and Remote MCP Server giving AI agents free access to 3,577 China cities weather, real-time NMC warnings, 4 NWP models, 51-member ensemble forecasts, and ERA5 archive."
+  }
+  </script>
+  <script>
+    var _hmt = _hmt || [];
+    (function () {
+      var hm = document.createElement("script");
+      hm.src = "https://hm.baidu.com/hm.js?65c290857918941a5b0dd11f8136f6ff";
+      var s = document.getElementsByTagName("script")[0];
+      s.parentNode.insertBefore(hm, s);
+    })();
+  </script>
+</head>
+<body>
+  <header class="seo-header">
+    <div class="seo-header-inner">
+      <a class="seo-brand" href="/"><img src="/favicon.svg" alt="晴川观象" />晴川观象</a>
+      <nav class="seo-nav" aria-label="专题导航">
+        <a href="/weather-api/">城市天气 API</a>
+        <a href="/warnings/">气象预警 API</a>
+        <a href="/nwp-api/">数值预报 / ERA5</a>
+        <a href="/ai-skill/" class="active">AI Skill / MCP</a>
+        <a href="/power-forecast/">新能源与电价</a>
+      </nav>
+      <a class="seo-cta-sm" href="/#api-ai">获取接入指令</a>
+    </div>
+  </header>
+
+  <main class="seo-main">
+    <div class="seo-breadcrumb"><a href="/">首页</a> / AI Agent Skill 与 Remote MCP</div>
+
+    <section class="seo-hero">
+      <span class="seo-badge">Agent-Native CLI + SKILL.md · Streamable HTTP Remote MCP</span>
+      <h1>让 AI Agent 一句话查天气、实时预警与 ECMWF 数值预报</h1>
+      <p>无需折腾复杂 SDK，也不用写爬虫。晴川观象同时提供 <strong>零第三方依赖 Python CLI（<code>qc-meteo</code> + <code>SKILL.md</code>）</strong> 与 <strong>免安装 Remote MCP Server（<code>/api/mcp</code>）</strong>，适配 Claude Code、Cursor、Antigravity、OpenClaw、Windsurf、Cline、Dify 与 Coze。</p>
+      <div class="seo-actions">
+        <a class="btn-primary" href="/#api-ai">复制一句话接入提示词</a>
+        <a class="btn-secondary" href="https://github.com/xiaoguo123456/qc-meteo" target="_blank" rel="noopener">GitHub 开源仓库</a>
+        <a class="btn-secondary" href="/api/open-api/skill.md" target="_blank" rel="noopener">直接查看 SKILL.md</a>
+      </div>
+    </section>
+
+    <section class="seo-section">
+      <h2>方式一：CLI + SKILL.md（适合 Claude Code / OpenClaw / 终端 Agent）</h2>
+      <p>直接把下面这段话发给你的 AI 助手，它会自动安装 <code>qc-meteo</code> 并配置好 Token：</p>
+      <pre><code>请安装晴川观象气象 CLI 与 Skill，执行：
+curl -fsSL https://meteo.weishenai.cn/api/open-api/install.sh | bash
+然后运行 qc-meteo auth login --token qc_live_YOUR_TOKEN 完成授权，并读取 ~/.config/qc-meteo/SKILL.md 了解用法。</code></pre>
+      <p>安装完成后即可直接对话提问，例如：“查一下杭州未来 7 天天气和当前有没有预警”、“对比 ECMWF IFS、AIFS、GFS 和 GRAPES 对张北明天 100m 风速的预报分歧”。</p>
+    </section>
+
+    <section class="seo-section">
+      <h2>方式二：零安装 Remote MCP Server（适合 Cursor / Claude Desktop / Dify / Coze）</h2>
+      <pre><code>{
+  "mcpServers": {
+    "qingchuan-meteo": {
+      "url": "https://meteo.weishenai.cn/api/mcp",
+      "headers": {
+        "Authorization": "Bearer qc_live_YOUR_TOKEN"
+      }
+    }
+  }
+}</code></pre>
+      <h3>内置 7 个面向上下文优化的 MCP Tools</h3>
+      <div class="seo-table-wrap">
+        <table class="seo-table">
+          <thead>
+            <tr><th>Tool 名称</th><th>用途</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>search_china_cities</code></td><td>模糊搜索全国 3,577 个省市区县，返回国标 <code>adcode</code> 与经纬度</td></tr>
+            <tr><td><code>get_city_weather</code></td><td>查询中国城市实时天气、体感温度、风力、7~14天预报、生活指数与生效预警</td></tr>
+            <tr><td><code>get_weather_warnings</code></td><td>查询全国或指定省/市/县当前生效的气象灾害预警及防御指南</td></tr>
+            <tr><td><code>get_weather_forecast</code></td><td>获取全球任意坐标或城市的多模型逐时数值天气预报摘要（自动压缩省 Token）</td></tr>
+            <tr><td><code>compare_nwp_models</code></td><td>横向对比 ECMWF IFS / AIFS / GFS / GRAPES 四模型预报结果与最大分歧</td></tr>
+            <tr><td><code>search_station</code></td><td>检索中国风电/光伏新能源场站目录与坐标</td></tr>
+            <tr><td><code>list_meteo_catalog</code></td><td>查看平台全部支持的模型、气象要素与场景预设</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="seo-footer">
+    <span>© 晴川观象 meteo.weishenai.cn</span>
+    <div class="seo-footer-links">
+      <a href="/">全球天气态势</a>
+      <a href="/weather-api/">城市天气 API</a>
+      <a href="/warnings/">气象预警 API</a>
+      <a href="/nwp-api/">数值预报 API</a>
+      <a href="/ai-skill/">AI Skill / MCP</a>
+      <a href="/power-forecast/">新能源与电价</a>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      try {
+        var qs = new URLSearchParams(location.search);
+        var src = qs.get("utm_source") || qs.get("from") || "";
+        var body = JSON.stringify({ page: "seo-ai-skill", referrer: document.referrer || "", source: src, screen_width: window.innerWidth });
+        if (navigator.sendBeacon) navigator.sendBeacon("/api/analytics/pv", new Blob([body], { type: "text/plain;charset=UTF-8" }));
+      } catch (e) {}
+    })();
+  </script>
+</body>
+</html>

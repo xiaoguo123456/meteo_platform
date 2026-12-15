@@ -128,8 +128,16 @@ function hasAnyValidValue(arr: unknown): boolean {
   return Array.isArray(arr) && arr.some((v) => typeof v === 'number' && Number.isFinite(v));
 }
 
+function resolveInitialMode(): QueryMode {
+  const valid: QueryMode[] = ['weather', 'warnings', 'forecast', 'archive', 'ensemble'];
+  const hashQs = location.hash.includes('?') ? new URLSearchParams(location.hash.split('?')[1]) : null;
+  const searchQs = new URLSearchParams(location.search);
+  const raw = (hashQs?.get('tab') || searchQs.get('tab') || '').trim().toLowerCase() as QueryMode;
+  return valid.includes(raw) ? raw : 'forecast';
+}
+
 export default function OpenApiPlayground({ catalog }: Props) {
-  const [queryMode, setQueryMode] = useState<QueryMode>('forecast');
+  const [queryMode, setQueryMode] = useState<QueryMode>(resolveInitialMode);
   const [lat, setLat] = useState('31.98');
   const [lon, setLon] = useState('121.09');
   const [cityQuery, setCityQuery] = useState('');

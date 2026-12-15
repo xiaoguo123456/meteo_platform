@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>免费数值天气预报 API（ECMWF IFS / AIFS / GFS / GRAPES · 51 成员集合预报 · ERA5 历史数据）— 晴川观象</title>
+  <meta name="description" content="晴川观象提供国内直连、无需翻墙的免费数值天气预报 API，支持 ECMWF IFS、ECMWF AIFS AI 大模型、NOAA GFS、中国 CMA GRAPES 四模型对比，ECMWF 51 成员集合预报（P10/P50/P90），以及 1940 年至今 ERA5 逐时历史再分析数据下载。" />
+  <meta name="keywords" content="数值天气预报API,ECMWF API,ECMWF AIFS,ERA5历史数据下载,集合预报API,100米风速数据,光伏辐照度预报,GFS,GRAPES,晴川观象" />
+  <link rel="canonical" href="https://meteo.weishenai.cn/nwp-api/" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="stylesheet" href="/seo.css" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="免费数值天气预报与 ERA5 历史数据 API — 晴川观象" />
+  <meta property="og:description" content="ECMWF IFS / AIFS / GFS / GRAPES 四大 NWP 模型 + 51 成员集合预报 + 1940 年至今 ERA5 逐时历史数据，国内直连。" />
+  <meta property="og:url" content="https://meteo.weishenai.cn/nwp-api/" />
+  <meta property="og:image" content="https://meteo.weishenai.cn/og-cover.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebAPI",
+    "name": "晴川观象数值天气预报与 ERA5 历史数据 API",
+    "url": "https://meteo.weishenai.cn/nwp-api/",
+    "documentation": "https://meteo.weishenai.cn/#api-docs",
+    "description": "提供 ECMWF IFS、ECMWF AIFS、NOAA GFS、CMA GRAPES 逐时数值天气预报、51 成员集合预报分位数及 1940 年至今 ERA5 历史气象数据。",
+    "provider": { "@type": "Organization", "name": "晴川观象", "url": "https://meteo.weishenai.cn/" },
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "CNY" }
+  }
+  </script>
+  <script>
+    var _hmt = _hmt || [];
+    (function () {
+      var hm = document.createElement("script");
+      hm.src = "https://hm.baidu.com/hm.js?65c290857918941a5b0dd11f8136f6ff";
+      var s = document.getElementsByTagName("script")[0];
+      s.parentNode.insertBefore(hm, s);
+    })();
+  </script>
+</head>
+<body>
+  <header class="seo-header">
+    <div class="seo-header-inner">
+      <a class="seo-brand" href="/"><img src="/favicon.svg" alt="晴川观象" />晴川观象</a>
+      <nav class="seo-nav" aria-label="专题导航">
+        <a href="/weather-api/">城市天气 API</a>
+        <a href="/warnings/">气象预警 API</a>
+        <a href="/nwp-api/" class="active">数值预报 / ERA5</a>
+        <a href="/ai-skill/">AI Skill / MCP</a>
+        <a href="/power-forecast/">新能源与电价</a>
+      </nav>
+      <a class="seo-cta-sm" href="/#api-playground?tab=forecast">在线画多模型曲线</a>
+    </div>
+  </header>
+
+  <main class="seo-main">
+    <div class="seo-breadcrumb"><a href="/">首页</a> / 数值天气预报与 ERA5 历史 API</div>
+
+    <section class="seo-hero">
+      <span class="seo-badge">国内直连 · 无需 CDS 排队 · 支持 100m 风速 &amp; 太阳辐射</span>
+      <h1>免费数值天气预报 API：4 大 NWP 模型 + 51 成员集合 + ERA5 历史</h1>
+      <p>专为科研人员、风光新能源功率预测工程师、量化交易与气象开发者打造。单次请求横向拉取 <strong>ECMWF IFS、ECMWF AIFS AI 大模型、NOAA GFS、中国 CMA GRAPES</strong> 逐时预报，并提供中国区 <strong>ECMWF 51 成员集合预报分位数（P10/P50/P90/极值）</strong>与 <strong>1940 年至今 ERA5 逐时历史再分析数据</strong>。</p>
+      <div class="seo-actions">
+        <a class="btn-primary" href="/#api-playground?tab=forecast">在线对比 4 大数值模型</a>
+        <a class="btn-secondary" href="/#api-playground?tab=ensemble">查看 51 成员集合预报</a>
+        <a class="btn-secondary" href="/#api-playground?tab=archive">在线查 ERA5 历史实况</a>
+      </div>
+    </section>
+
+    <section class="seo-section">
+      <h2>支持的数值模型与数据集</h2>
+      <div class="seo-table-wrap">
+        <table class="seo-table">
+          <thead>
+            <tr><th>模型 / 数据集</th><th>接口 ID</th><th>空间分辨率</th><th>覆盖范围与特点</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>ECMWF IFS 物理模式</td><td><code>ecmwf_ifs025</code></td><td>0.25° (~25 km)</td><td>全球公认精度领先的中期数值预报，支持最长 14 天</td></tr>
+            <tr><td>ECMWF AIFS AI 气象大模型</td><td><code>ecmwf_aifs025</code></td><td>0.25° (~25 km)</td><td>欧洲中心新一代 AI 预报模型，高空环流与降温趋势敏锐</td></tr>
+            <tr><td>NOAA GFS 全球预报</td><td><code>gfs_global</code></td><td>0.25° (~25 km)</td><td>美国 NOAA 全球模式，更新频繁，含 80m/100m 风速与完整辐射项</td></tr>
+            <tr><td>中国 CMA GRAPES</td><td><code>cma_grapes_global</code></td><td>0.125° (~12.5 km)</td><td>中国气象局自主全球模式，中国陆地区域分辨率更高</td></tr>
+            <tr><td>ECMWF IFS 51 成员集合预报</td><td><code>/api/v1/meteo/ensemble</code></td><td>0.25° 中国区自研直读</td><td>直接输出 Mean / P10 / P50 / P90 / Min / Max 概率区间，用于风险评估</td></tr>
+            <tr><td>ERA5 历史再分析数据集</td><td><code>/api/v1/meteo/archive</code></td><td>0.25° 逐时</td><td>1940 年至今全球历史逐时数据，支持风电/光伏历史回测与模型训练</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="seo-section">
+      <h2>风电 / 光伏 / 科研高频调用示例</h2>
+      <h3>1. 一次拉取 4 个模型的 100m 风速与总短波辐射（GHI）</h3>
+      <pre><code>curl -s "https://meteo.weishenai.cn/api/v1/meteo/forecast?latitude=41.15&amp;longitude=114.70&amp;models=ecmwf_ifs025,ecmwf_aifs025,gfs_global,cma_grapes_global&amp;hourly=temperature_2m,wind_speed_100m,shortwave_radiation,precipitation&amp;forecast_days=7" \
+  -H "Authorization: Bearer qc_live_YOUR_TOKEN"</code></pre>
+
+      <h3>2. 拉取 ECMWF 51 成员集合预报分位数（P10 / P50 / P90）</h3>
+      <pre><code>curl -s "https://meteo.weishenai.cn/api/v1/meteo/ensemble?city=江苏南通&amp;hourly=wind_speed_100m,shortwave_radiation&amp;forecast_days=7" \
+  -H "Authorization: Bearer qc_live_YOUR_TOKEN"</code></pre>
+
+      <h3>3. 快速下载 ERA5 历史逐时气象数据（导出 CSV）</h3>
+      <pre><code>qc-meteo archive --city 甘肃酒泉 --start 2025-01-01 --end 2025-01-31 \
+  --hourly temperature_2m,wind_speed_100m,shortwave_radiation \
+  --format csv --output jiuquan_era5.csv</code></pre>
+    </section>
+  </main>
+
+  <footer class="seo-footer">
+    <span>© 晴川观象 meteo.weishenai.cn</span>
+    <div class="seo-footer-links">
+      <a href="/">全球天气态势</a>
+      <a href="/weather-api/">城市天气 API</a>
+      <a href="/warnings/">气象预警 API</a>
+      <a href="/nwp-api/">数值预报 API</a>
+      <a href="/ai-skill/">AI Skill / MCP</a>
+      <a href="/power-forecast/">新能源与电价</a>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      try {
+        var qs = new URLSearchParams(location.search);
+        var src = qs.get("utm_source") || qs.get("from") || "";
+        var body = JSON.stringify({ page: "seo-nwp-api", referrer: document.referrer || "", source: src, screen_width: window.innerWidth });
+        if (navigator.sendBeacon) navigator.sendBeacon("/api/analytics/pv", new Blob([body], { type: "text/plain;charset=UTF-8" }));
+      } catch (e) {}
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>免费中国城市天气 API 接口（3577 城模糊搜索 + 实时气象预警 + 生活指数）— 晴川观象</title>
+  <meta name="description" content="晴川观象提供免费开放的中国城市天气 API，覆盖全国 3,577 个省市区县模糊搜索，返回实时天气、体感温度、风向风力等级、7~14天预报、24~72小时逐时预报、5项生活指数与中央气象台实时预警，免审核即用，支持 REST、CLI 与 MCP。" />
+  <meta name="keywords" content="免费天气API,中国天气API,城市天气接口,实时天气接口,气象预警API,墨迹天气替代API,晴川观象,Open-Meteo中文" />
+  <link rel="canonical" href="https://meteo.weishenai.cn/weather-api/" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="stylesheet" href="/seo.css" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="免费中国城市天气 API（3577 城 + 实时预警）— 晴川观象" />
+  <meta property="og:description" content="覆盖全国 3,577 个省市区县模糊搜索，返回中文天气、体感温度、风力等级、7~14天预报与全国实时预警。" />
+  <meta property="og:url" content="https://meteo.weishenai.cn/weather-api/" />
+  <meta property="og:image" content="https://meteo.weishenai.cn/og-cover.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebAPI",
+    "name": "晴川观象免费中国城市天气 API",
+    "url": "https://meteo.weishenai.cn/weather-api/",
+    "documentation": "https://meteo.weishenai.cn/#api-docs",
+    "description": "免费开放的中国城市天气与地理模糊搜索 REST API，覆盖全国 3,577 个省市区县，自动附带中央气象台实时气象预警。",
+    "provider": { "@type": "Organization", "name": "晴川观象", "url": "https://meteo.weishenai.cn/" },
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "CNY" }
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "晴川观象城市天气 API 免费吗？需要企业实名审核吗？",
+        "acceptedAnswer": { "@type": "Answer", "text": "免费开放使用，无需企业实名认证或人工审核。在线调试页面免登录可直接体验；程序调用只需在网站注册邮箱，系统自动分配专属 API Token 即可使用。" }
+      },
+      {
+        "@type": "Question",
+        "name": "支持区县级别天气查询和同名城市区分吗？",
+        "acceptedAnswer": { "@type": "Answer", "text": "支持。内置全国 3,577 个省/市/区/县词库（带 6 位国标 adcode），支持简称、省+市组合、拼音和后缀消歧，例如搜“朝阳”优先北京朝阳区，搜“朝阳市”直达辽宁朝阳市。" }
+      },
+      {
+        "@type": "Question",
+        "name": "返回数据包含体感温度、风力等级、日出日落和预警吗？",
+        "acceptedAnswer": { "@type": "Answer", "text": "全部包含。单次请求即可返回实时中文天气、Steadman 体感温度、中文风向与蒲福风力等级、7~14天日预报（含日出日落）、24~72小时逐时预报、5项生活指数，以及该地区当前生效的气象预警。" }
+      }
+    ]
+  }
+  </script>
+  <script>
+    var _hmt = _hmt || [];
+    (function () {
+      var hm = document.createElement("script");
+      hm.src = "https://hm.baidu.com/hm.js?65c290857918941a5b0dd11f8136f6ff";
+      var s = document.getElementsByTagName("script")[0];
+      s.parentNode.insertBefore(hm, s);
+    })();
+  </script>
+</head>
+<body>
+  <header class="seo-header">
+    <div class="seo-header-inner">
+      <a class="seo-brand" href="/"><img src="/favicon.svg" alt="晴川观象" />晴川观象</a>
+      <nav class="seo-nav" aria-label="专题导航">
+        <a href="/weather-api/" class="active">城市天气 API</a>
+        <a href="/warnings/">气象预警 API</a>
+        <a href="/nwp-api/">数值预报 / ERA5</a>
+        <a href="/ai-skill/">AI Skill / MCP</a>
+        <a href="/power-forecast/">新能源与电价</a>
+      </nav>
+      <a class="seo-cta-sm" href="/#api-playground?tab=weather">在线调试</a>
+    </div>
+  </header>
+
+  <main class="seo-main">
+    <div class="seo-breadcrumb"><a href="/">首页</a> / 免费中国城市天气 API</div>
+
+    <section class="seo-hero">
+      <span class="seo-badge">免费开放 · 免审核 · 支持中文模糊搜索</span>
+      <h1>免费中国城市天气 API：3,577 城覆盖 + 实时气象预警</h1>
+      <p>面向个人开发者、独立产品、IoT 设备与 AI Agent 的商业级免费天气接口。直接传城市名、区县名、拼音或 6 位国标 <code>adcode</code>，一次请求拿全实时天气、体感温度、风力等级、7~14 天日预报、逐时预报、生活指数与中央气象台实时预警。</p>
+      <div class="seo-actions">
+        <a class="btn-primary" href="/#api-playground?tab=weather">立即免费在线调试</a>
+        <a class="btn-secondary" href="/#api-docs">查看完整 API 文档</a>
+        <a class="btn-secondary" href="https://github.com/xiaoguo123456/qc-meteo" target="_blank" rel="noopener">GitHub 开源 CLI / Skill</a>
+      </div>
+    </section>
+
+    <section class="seo-stats" aria-label="核心指标">
+      <div class="seo-stat"><strong>3,577</strong><span>覆盖全国省 / 市 / 区 / 县词库</span></div>
+      <div class="seo-stat"><strong>7 ~ 14 天</strong><span>逐日预报含日出日落与风力等级</span></div>
+      <div class="seo-stat"><strong>5 分钟</strong><span>同步中央气象台全国实时预警</span></div>
+      <div class="seo-stat"><strong>¥0</strong><span>邮箱注册即领专属 API Token</span></div>
+    </section>
+
+    <section class="seo-section">
+      <h2>核心接口一览</h2>
+      <div class="seo-table-wrap">
+        <table class="seo-table">
+          <thead>
+            <tr><th>接口路径</th><th>功能说明</th><th>核心参数</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>GET /api/v1/meteo/cities</code></td>
+              <td>全国 3,577 城模糊搜索（简称、拼音、省+市、国标 adcode、同名消歧）</td>
+              <td><code>q=朝阳</code>, <code>limit=10</code></td>
+            </tr>
+            <tr>
+              <td><code>GET /api/v1/meteo/weather</code></td>
+              <td>商业级中国城市天气（实时 + 体感 + 7~14天 + 24~72h + 生活指数 + 自动附带预警）</td>
+              <td><code>city=北京</code> 或 <code>adcode=110105</code> 或经纬度</td>
+            </tr>
+            <tr>
+              <td><code>GET /api/v1/meteo/warnings</code></td>
+              <td>全国 / 省 / 市 / 县实时气象灾害预警（含详情描述与防御指南）</td>
+              <td><code>city</code> / <code>adcode</code> / <code>province</code> / <code>level</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="seo-section">
+      <h2>30 秒快速调用示例</h2>
+      <h3>1. cURL 查询北京实时天气与未来 7 天预报</h3>
+      <pre><code>curl -s "https://meteo.weishenai.cn/api/v1/meteo/weather?city=北京&amp;days=7&amp;hours=24" \
+  -H "Authorization: Bearer qc_live_YOUR_TOKEN"</code></pre>
+
+      <h3>2. Python 模糊搜索城市并拉取天气</h3>
+      <pre><code>import requests
+
+headers = {"Authorization": "Bearer qc_live_YOUR_TOKEN"}
+r = requests.get(
+    "https://meteo.weishenai.cn/api/v1/meteo/weather",
+    params={"city": "上海浦东", "days": 7, "hours": 24},
+    headers=headers,
+    timeout=15,
+).json()
+
+now = r["now"]
+print(f"{r['location']['display_name']}: {now['text']} {now['temp']}°C (体感 {now['feels_like']}°C), {now['wind_dir']} {now['wind_scale']}")
+for w in r.get("warnings", []):
+    print(f"[预警] {w['title']} ({w['level']})")</code></pre>
+
+      <h3>3. 终端 CLI / AI Agent 一句话查询</h3>
+      <pre><code>curl -fsSL https://meteo.weishenai.cn/api/open-api/install.sh | bash
+qc-meteo auth login --token qc_live_YOUR_TOKEN
+qc-meteo weather --city 杭州</code></pre>
+    </section>
+
+    <section class="seo-section seo-faq">
+      <h2>常见问题</h2>
+      <details open>
+        <summary>这个天气 API 需要付费或企业资质审核吗？</summary>
+        <p>不需要。网页端在线调试免登录即可试用；脚本或后端集成只需用邮箱注册账号，系统自动发放个人 API Token，直接调用。</p>
+      </details>
+      <details>
+        <summary>支持哪些地名格式？同名区县怎么区分？</summary>
+        <p>支持中文简称（如“通州”“南通”）、省市组合（如“江苏南通”“辽宁朝阳”）、完整行政区划名（“朝阳市”vs“朝阳区”）、拼音（“shanghai”）以及 6 位国标行政区划码（<code>adcode=110105</code>）。</p>
+      </details>
+      <details>
+        <summary>除了日常天气，需要专业气象要素（100m 风速、太阳辐射、历史数据）怎么办？</summary>
+        <p>同一套 Token 直接打通 <a href="/nwp-api/">ECMWF IFS / AIFS / GFS / GRAPES 多模型数值预报、51 成员集合预报与 ERA5 历史再分析数据</a>，也支持直接传 <code>city=</code> 参数查询。</p>
+      </details>
+    </section>
+  </main>
+
+  <footer class="seo-footer">
+    <span>© 晴川观象 meteo.weishenai.cn</span>
+    <div class="seo-footer-links">
+      <a href="/">全球天气态势</a>
+      <a href="/weather-api/">城市天气 API</a>
+      <a href="/warnings/">气象预警 API</a>
+      <a href="/nwp-api/">数值预报 API</a>
+      <a href="/ai-skill/">AI Skill / MCP</a>
+      <a href="/power-forecast/">新能源与电价</a>
+      <a href="/llms.txt">llms.txt</a>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      try {
+        var qs = new URLSearchParams(location.search);
+        var src = qs.get("utm_source") || qs.get("from") || "";
+        var body = JSON.stringify({ page: "seo-weather-api", referrer: document.referrer || "", source: src, screen_width: window.innerWidth });
+        if (navigator.sendBeacon) navigator.sendBeacon("/api/analytics/pv", new Blob([body], { type: "text/plain;charset=UTF-8" }));
+      } catch (e) {}
+    })();
+  </script>
+</body>
+</html>

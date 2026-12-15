@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Disallow: /api/admin/
+Disallow: /api/auth/
+Disallow: /api/vpp/
+
+Sitemap: https://meteo.weishenai.cn/sitemap.xml

@@ -218,7 +218,7 @@ type PageMode='home'|'api-playground'|'api-docs'|'api-ai'|'observation'|'outlook
 
 export default function App(){
  const getMode=():PageMode=>{
-  const h=location.hash;
+  const h=location.hash.split('?')[0];
   if(h==='#admin')return 'admin';
   if(h==='#api-playground'||h==='#api')return 'api-playground';
   if(h==='#api-docs')return 'api-docs';
@@ -253,10 +253,32 @@ export default function App(){
    .catch(()=>{if(!abort.signal.aborted){setUserEmail(null);setIsAdmin(false);}});
   return()=>abort.abort();
  },[]);
+ // 动态同步页面标题与 SEO 描述，提升浏览器标签辨识度与搜索引擎收录效果。
+ useEffect(()=>{
+  const metaMap:Record<PageMode,[string,string]>={
+   home:['晴川观象 — 免费中国天气与气象预警 API · 全球数值预报 · 新能源功率与电力现货平台','晴川观象开放免费中国城市天气 API（3,577 城）、全国中央气象台实时预警 API、ECMWF/GFS/GRAPES 数值预报、ERA5 历史数据、AI Agent CLI/MCP 与新能源功率预测。'],
+   'api-playground':['气象 API 在线调试 — 城市天气 · 全国预警 · 多模型数值预报 · ERA5 · 晴川观象','免登录在线调试中国 3,577 城天气、全国实时气象预警、ECMWF IFS/AIFS/GFS/GRAPES 数值预报曲线、51 成员集合预报与 ERA5 历史实况。'],
+   'api-ai':['AI 接入（qc-meteo CLI · SKILL.md · Remote MCP）— 晴川观象','一句话给 Claude Code、Cursor、OpenClaw、Antigravity、Dify 接入免费中国天气、实时预警与 ECMWF 数值预报。'],
+   'api-docs':['开放平台开发文档 — 晴川观象免费气象 API','晴川观象气象开放平台 REST API、CLI 与 Remote MCP 完整接入文档与参数参考。'],
+   observation:['葵花-9 号地球同步卫星实况云图 — 晴川观象','实时查看东亚与中国区域葵花-9 卫星真彩色与红外增强云图。'],
+   outlook:['全国新能源功率态势与多模型爬坡预警 — 晴川观象','聚合全国风电光伏场站多模型出力预测、区域贡献排名与爬坡预警。'],
+   station:['单站多模型风光功率预测 — 晴川观象','支持全国风电光伏场站 ECMWF/GFS/GRAPES 未来 7 天与近 14 天功率预测对比。'],
+   price:['中国省级电力现货日前与实时出清电价 — 晴川观象','按日留存并可视化展示多省电力现货日前与实时出清电价曲线。'],
+   vpp:['虚拟电厂与独立储能现货套利收益测算 — 晴川观象','基于真实电力现货电价曲线测算独立储能充放电策略、容量电价与回本周期。'],
+   admin:['运营后台 — 晴川观象','晴川观象站点访问流量、用户管理与 API 调用监控后台。'],
+  };
+  const [title,desc]=metaMap[mode];
+  document.title=title;
+  const el=document.querySelector('meta[name="description"]');
+  if(el)el.setAttribute('content',desc);
+ },[mode]);
  // 无阻塞轻量访问埋点（仅记录模块 PV/UV 与来源，不采集后台页面）。
  useEffect(()=>{
   if(mode==='admin')return;
-  const body=JSON.stringify({page:mode,referrer:document.referrer||'',screen_width:window.innerWidth});
+  const qs=new URLSearchParams(location.search);
+  const hashQuery=location.hash.includes('?')?new URLSearchParams(location.hash.split('?')[1]):null;
+  const source=(qs.get('utm_source')||qs.get('from')||hashQuery?.get('utm_source')||hashQuery?.get('from')||'').trim().slice(0,64);
+  const body=JSON.stringify({page:mode,referrer:document.referrer||'',source,screen_width:window.innerWidth});
   try{
    if(navigator.sendBeacon){
     navigator.sendBeacon('/api/analytics/pv',new Blob([body],{type:'text/plain;charset=UTF-8'}));

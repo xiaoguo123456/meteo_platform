@@ -40,6 +40,11 @@ VALID_PAGES = {
     "station": "功率预测 · 站点预测",
     "price": "电力交易 · 现货电价",
     "vpp": "电力交易 · 虚拟电厂",
+    "seo-weather-api": "SEO 落地页 · 城市天气 API",
+    "seo-warnings": "SEO 落地页 · 气象预警 API",
+    "seo-nwp-api": "SEO 落地页 · 数值预报与 ERA5",
+    "seo-ai-skill": "SEO 落地页 · AI Skill 与 MCP",
+    "seo-power-forecast": "SEO 落地页 · 新能源与电价",
 }
 
 CHANNEL_LABELS = {
@@ -165,21 +170,26 @@ def _is_bot(ua: str) -> bool:
     return any(k in low for k in BOT_KEYWORDS)
 
 
-def _classify_channel(ua: str, referrer: str) -> tuple[str, str]:
+def _classify_channel(ua: str, referrer: str, source: str = "") -> tuple[str, str]:
     low_ua = ua.lower()
+    clean_source = "".join(ch for ch in source.strip().lower() if ch.isalnum() or ch in "-_.")[:48]
     ref_host = ""
     if referrer:
         try:
             ref_host = (urlparse(referrer).hostname or "").lower()
         except ValueError:
             ref_host = ""
-    if "micromessenger" in low_ua or "weixin.qq.com" in ref_host or "wechat" in ref_host:
-        return "wechat", ref_host
-    if not ref_host or ref_host in SELF_HOSTS:
-        return "direct", ""
-    if any(s in ref_host for s in SEARCH_HOSTS):
-        return "search", ref_host
-    return "referral", ref_host[:120]
+    if "micromessenger" in low_ua or "weixin.qq.com" in ref_host or "wechat" in ref_host or clean_source in ("wechat", "weixin", "gzh"):
+        return "wechat", ref_host or (f"utm:{clean_source}" if clean_source else "")
+    if ref_host and ref_host not in SELF_HOSTS:
+        if any(s in ref_host for s in SEARCH_HOSTS):
+            return "search", ref_host
+        return "referral", ref_host[:120]
+    if clean_source:
+        if any(s in clean_source for s in ("baidu", "google", "bing", "sogou", "so", "seo")):
+            return "search", f"utm:{clean_source}"
+        return "referral", f"utm:{clean_source}"
+    return "direct", ""
 
 
 def _classify_device(ua: str, screen_width: int | None) -> str:
@@ -229,11 +239,12 @@ async def record_pageview(request: Request) -> Response:
         return Response(status_code=204)
 
     referrer = str(payload.get("referrer") or request.headers.get("referer") or "").strip()[:512]
+    source = str(payload.get("source") or "").strip()[:64]
     screen_width = payload.get("screen_width")
     if not isinstance(screen_width, int):
         screen_width = None
 
-    channel, ref_host = _classify_channel(ua, referrer)
+    channel, ref_host = _classify_channel(ua, referrer, source)
     device = _classify_device(ua, screen_width)
     day = _today_cn()
     ip = vpp_auth.client_ip(request)

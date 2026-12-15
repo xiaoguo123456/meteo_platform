@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>全国气象预警实时查询 API（暴雨 / 台风 / 寒潮 / 大风红橙黄蓝预警）— 晴川观象</title>
+  <meta name="description" content="晴川观象全国气象灾害预警 API 每 5 分钟自动同步中央气象台全国省、市、县三级实时生效预警，附带 WMO CAP 灾备兜底，返回完整预警正文与防御指南，支持按城市、adcode、省份、灾种与级别筛选，免费开放调用。" />
+  <meta name="keywords" content="气象预警API,全国天气预警接口,中央气象台预警API,暴雨预警接口,台风预警API,寒潮大风预警查询,晴川观象" />
+  <link rel="canonical" href="https://meteo.weishenai.cn/warnings/" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="stylesheet" href="/seo.css" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="全国气象灾害预警实时 API（省市县三级每 5 分钟同步）— 晴川观象" />
+  <meta property="og:description" content="免费查询全国千余条实时生效的气象预警，含红橙黄蓝等级、灾种筛选、详细描述与防御指南。" />
+  <meta property="og:url" content="https://meteo.weishenai.cn/warnings/" />
+  <meta property="og:image" content="https://meteo.weishenai.cn/og-cover.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebAPI",
+    "name": "晴川观象全国实时气象预警 API",
+    "url": "https://meteo.weishenai.cn/warnings/",
+    "documentation": "https://meteo.weishenai.cn/#api-docs",
+    "description": "每 5 分钟同步中央气象台全国省/市/县三级实时气象预警，支持城市、区县 adcode、省份、预警等级和灾害类型筛选。",
+    "provider": { "@type": "Organization", "name": "晴川观象", "url": "https://meteo.weishenai.cn/" },
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "CNY" }
+  }
+  </script>
+  <script>
+    var _hmt = _hmt || [];
+    (function () {
+      var hm = document.createElement("script");
+      hm.src = "https://hm.baidu.com/hm.js?65c290857918941a5b0dd11f8136f6ff";
+      var s = document.getElementsByTagName("script")[0];
+      s.parentNode.insertBefore(hm, s);
+    })();
+  </script>
+</head>
+<body>
+  <header class="seo-header">
+    <div class="seo-header-inner">
+      <a class="seo-brand" href="/"><img src="/favicon.svg" alt="晴川观象" />晴川观象</a>
+      <nav class="seo-nav" aria-label="专题导航">
+        <a href="/weather-api/">城市天气 API</a>
+        <a href="/warnings/" class="active">气象预警 API</a>
+        <a href="/nwp-api/">数值预报 / ERA5</a>
+        <a href="/ai-skill/">AI Skill / MCP</a>
+        <a href="/power-forecast/">新能源与电价</a>
+      </nav>
+      <a class="seo-cta-sm" href="/#api-playground?tab=warnings">查看全国实时预警</a>
+    </div>
+  </header>
+
+  <main class="seo-main">
+    <div class="seo-breadcrumb"><a href="/">首页</a> / 全国气象预警 API</div>
+
+    <section class="seo-hero">
+      <span class="seo-badge">中央气象台主源 · WMO CAP 自动容灾 · 每 5 分钟更新</span>
+      <h1>全国气象灾害预警实时 API：省 / 市 / 县三级联动</h1>
+      <p>实时聚合全国 1,000+ 条正在生效的气象灾害预警信号（暴雨、台风、寒潮、大风、大雾、道路结冰、暴雪、雷电、高温、沙尘暴等）。支持按城市名、6 位国标 <code>adcode</code>、经纬度、省份、预警级别与灾种过滤，自动向上穿透匹配区县→地市→省级预警，并提供完整防御指南。</p>
+      <div class="seo-actions">
+        <a class="btn-primary" href="/#api-playground?tab=warnings">打开全国预警实时面板</a>
+        <a class="btn-secondary" href="/weather-api/">查看城市天气 API</a>
+        <a class="btn-secondary" href="/ai-skill/">接入飞书 / AI Agent 预警推送</a>
+      </div>
+    </section>
+
+    <section class="seo-grid" aria-label="核心特性">
+      <div class="seo-card">
+        <h3>三级行政区穿透匹配</h3>
+        <p>查询任意区县（如松滋市、朝阳区）时，自动合并区县本级、所属地级市与省级正在生效的预警，不错漏上级发布的区域预警。</p>
+      </div>
+      <div class="seo-card">
+        <h3>双数据源高可用</h3>
+        <p>以中央气象台官方预警接口为主源，WMO SWIC 中国气象局 CAP 国际标准源作为自动降级兜底，7×24 小时稳定更新。</p>
+      </div>
+      <div class="seo-card">
+        <h3>详情正文 + 防御指南</h3>
+        <p>自动解析预警正文与官方防御指南，直接适配企业微信 / 飞书 / 钉钉告警机器人、物流调度、智慧园区与新能源场站防灾。</p>
+      </div>
+    </section>
+
+    <section class="seo-section" style="margin-top:20px;">
+      <h2>调用示例</h2>
+      <h3>1. 查询全国所有红色/橙色高级别预警</h3>
+      <pre><code>curl -s "https://meteo.weishenai.cn/api/v1/meteo/warnings?level=orange&amp;limit=30" \
+  -H "Authorization: Bearer qc_live_YOUR_TOKEN"</code></pre>
+
+      <h3>2. 按城市或区县查询当前生效预警（附正文与防御指南）</h3>
+      <pre><code>curl -s "https://meteo.weishenai.cn/api/v1/meteo/warnings?city=武汉&amp;detail=true" \
+  -H "Authorization: Bearer qc_live_YOUR_TOKEN"</code></pre>
+
+      <h3>3. CLI 终端一键巡检</h3>
+      <pre><code># 查看全国橙色预警
+qc-meteo warnings --level orange --limit 20
+
+# 查看指定省份大风预警
+qc-meteo warnings --province 山东 --type 大风</code></pre>
+    </section>
+  </main>
+
+  <footer class="seo-footer">
+    <span>© 晴川观象 meteo.weishenai.cn</span>
+    <div class="seo-footer-links">
+      <a href="/">全球天气态势</a>
+      <a href="/weather-api/">城市天气 API</a>
+      <a href="/warnings/">气象预警 API</a>
+      <a href="/nwp-api/">数值预报 API</a>
+      <a href="/ai-skill/">AI Skill / MCP</a>
+      <a href="/power-forecast/">新能源与电价</a>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      try {
+        var qs = new URLSearchParams(location.search);
+        var src = qs.get("utm_source") || qs.get("from") || "";
+        var body = JSON.stringify({ page: "seo-warnings", referrer: document.referrer || "", source: src, screen_width: window.innerWidth });
+        if (navigator.sendBeacon) navigator.sendBeacon("/api/analytics/pv", new Blob([body], { type: "text/plain;charset=UTF-8" }));
+      } catch (e) {}
+    })();
+  </script>
+</body>
+</html>

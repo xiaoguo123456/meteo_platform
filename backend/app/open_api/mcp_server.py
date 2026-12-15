@@ -11,12 +11,58 @@ from fastapi.responses import JSONResponse
 from ..site_forecast import list_stations
 from . import store
 from .catalog import catalog_payload
+from .cities import resolve_location, search_cities
 from .service import OpenApiError, build_llm_forecast_digest, compare_models, fetch_open_meteo_forecast
+from .warnings import query_warnings
+from .weather import fetch_city_weather
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
-SERVER_INFO = {"name": "qingchuan-meteo-mcp", "version": "1.0.0"}
+SERVER_INFO = {"name": "qingchuan-meteo-mcp", "version": "1.1.0"}
 
 TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "search_china_cities",
+        "description": "模糊搜索中国 3,577 个省/市/区/县，支持简称、省+市组合、拼音和 6 位国标 adcode，返回精准经纬度与行政区划码。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "城市或区县关键词，如 北京、朝阳、朝阳市、江苏南通、shanghai、110105"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 8},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "get_city_weather",
+        "description": "获取中国城市商业级天气（实时中文天气、体感温度、风向风力等级、7~14天预报含日出日落、24~72小时逐时预报、5项生活指数，以及自动附带的中央气象台实时生效预警）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "city": {"type": "string", "description": "城市或区县名，如 北京、上海浦东、杭州、成都"},
+                "adcode": {"type": "string", "description": "可选，6 位国标行政区划码，如 110105"},
+                "latitude": {"type": "number", "description": "可选，纬度 (-90 ~ 90)"},
+                "longitude": {"type": "number", "description": "可选，经度 (-180 ~ 180)"},
+                "days": {"type": "integer", "minimum": 1, "maximum": 14, "default": 7},
+                "hours": {"type": "integer", "minimum": 1, "maximum": 72, "default": 24},
+            },
+        },
+    },
+    {
+        "name": "get_weather_warnings",
+        "description": "查询中国全国或指定省/市/县当前实时生效的气象灾害预警（每 5 分钟同步中央气象台，含暴雨/台风/寒潮/大风等红橙黄蓝预警正文与防御指南）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "city": {"type": "string", "description": "可选，按城市或区县查询（自动匹配县/市/省三级生效预警）"},
+                "adcode": {"type": "string", "description": "可选，按 6 位国标行政区划码查询"},
+                "province": {"type": "string", "description": "可选，按省份筛选，如 广东、山东、湖北"},
+                "level": {"type": "string", "enum": ["red", "orange", "yellow", "blue"], "description": "可选，预警级别"},
+                "type": {"type": "string", "description": "可选，灾种关键词，如 暴雨、台风、大风、寒潮、大雾、道路结冰"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
+                "detail": {"type": "boolean", "default": True, "description": "是否附带预警正文描述与防御指南"},
+            },
+        },
+    },
     {
         "name": "get_weather_forecast",
         "description": "获取全球任意经纬度的多模型逐时气象预报摘要（自动压缩为极值、分日统计与抽样时序以节省 Token），支持常规、风电、光伏与极端天气预设。",
@@ -151,6 +197,50 @@ async def handle_mcp_post(request: Request) -> JSONResponse:
     try:
         if tool_name == "list_meteo_catalog":
             result_data = catalog_payload()
+            cache_hit = True
+        elif tool_name == "search_china_cities":
+            q = str(args.get("query") or "").strip()
+            limit = max(1, min(20, int(args.get("limit") or 8)))
+            matches = search_cities(q, limit=limit)
+            result_data = {"query": q, "count": len(matches), "cities": matches}
+            summary = f"mcp:search_china_cities({q})"
+            cache_hit = True
+        elif tool_name == "get_city_weather":
+            lat_v, lon_v, loc = resolve_location(
+                latitude=args.get("latitude"),
+                longitude=args.get("longitude"),
+                city=args.get("city"),
+                adcode=args.get("adcode"),
+            )
+            result_data, cache_hit, summary = await fetch_city_weather(
+                latitude=lat_v,
+                longitude=lon_v,
+                location=loc,
+                days=max(1, min(14, int(args.get("days") or 7))),
+                hours=max(1, min(72, int(args.get("hours") or 24))),
+            )
+        elif tool_name == "get_weather_warnings":
+            lat_v = args.get("latitude")
+            lon_v = args.get("longitude")
+            loc = None
+            if args.get("city") or args.get("adcode") or (lat_v is not None and lon_v is not None):
+                lat_v, lon_v, loc = resolve_location(
+                    latitude=lat_v,
+                    longitude=lon_v,
+                    city=args.get("city"),
+                    adcode=args.get("adcode"),
+                )
+            result_data = await query_warnings(
+                location=loc,
+                latitude=lat_v,
+                longitude=lon_v,
+                province=args.get("province"),
+                level=args.get("level"),
+                hazard_type=args.get("type"),
+                limit=max(1, min(50, int(args.get("limit") or 20))),
+                include_detail=bool(args.get("detail", True)),
+            )
+            summary = f"mcp:warnings({args.get('city') or args.get('province') or args.get('level') or 'all'})"
             cache_hit = True
         elif tool_name == "search_station":
             kw = str(args.get("keyword") or "").strip()
