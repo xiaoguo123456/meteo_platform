@@ -4,6 +4,8 @@ interface Props {
   email: string | null | undefined;
   userToken: string | null;
   tokenLoading: boolean;
+  tokenError?: string;
+  onRetryToken?: () => void;
   onRequireLogin: () => void;
   onResetToken: () => Promise<void>;
 }
@@ -14,7 +16,7 @@ const SAMPLE_PROMPTS = [
   '把酒泉风电（39.74, 98.52）未来 7 天的风电气象导出成 CSV，并统计每天风速大于 8 m/s 的小时数。',
 ];
 
-export default function OpenApiAi({ email, userToken, tokenLoading, onRequireLogin, onResetToken }: Props) {
+export default function OpenApiAi({ email, userToken, tokenLoading, tokenError, onRetryToken, onRequireLogin, onResetToken }: Props) {
   const [revealToken, setRevealToken] = useState(false);
   const [copied, setCopied] = useState('');
 
@@ -45,6 +47,7 @@ export default function OpenApiAi({ email, userToken, tokenLoading, onRequireLog
       {/* 专属 Token 状态条 */}
       <div className="oa-card" style={{ padding: '14px 18px' }}>
         {email ? (
+          <>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 13.5, fontWeight: 600, color: '#1D2129' }}>我的专属 Token</span>
@@ -74,6 +77,17 @@ export default function OpenApiAi({ email, userToken, tokenLoading, onRequireLog
               </button>
             </div>
           </div>
+          {tokenError && (
+            <div className="oa-alert-err" style={{ marginTop: 10 }}>
+              <span>{tokenError}</span>
+              {onRetryToken && (
+                <button type="button" className="oa-btn oa-btn-sm" disabled={tokenLoading} onClick={onRetryToken}>
+                  重试
+                </button>
+              )}
+            </div>
+          )}
+          </>
         ) : (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
             <span style={{ fontSize: 13.5, color: '#4E5969' }}>

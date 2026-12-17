@@ -733,7 +733,9 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
   letter-spacing: .12em;
 }
 .satellite-module .control-line { min-height: 30px; gap: 8px; }
-.satellite-module p[role="alert"] { color: var(--danger); font-size: 12px; margin: 8px 0; }
+.satellite-module p[role="alert"] { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--danger); font-size: 12px; margin: 8px 0; }
+.satellite-module p[role="alert"] button { flex: 0 0 auto; border: 1px solid currentColor; background: transparent; color: inherit; border-radius: 5px; padding: 2px 8px; font-size: 11px; font-weight: 500; cursor: pointer; }
+.satellite-module p[role="alert"] button:hover { background: var(--danger); color: #fff; border-color: var(--danger); }
 .satellite-module p[role="status"] { color: var(--text-3); font-size: 12px; margin: 8px 0; }
 
 @media (max-width: 740px) {

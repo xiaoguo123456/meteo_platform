@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import './open-api.css';
+import { RequestError, fetchJson, mutateJson } from './net';
 import OpenApiPlayground from './OpenApiPlayground';
 import OpenApiDocs from './OpenApiDocs';
 import OpenApiAi from './OpenApiAi';
@@ -125,46 +126,52 @@ export default function OpenApiPage({
 }: Props) {
   const [userToken, setUserToken] = useState<string | null>(null);
   const [tokenLoading, setTokenLoading] = useState(false);
+  const [tokenError, setTokenError] = useState('');
+  const [tokenRetry, setTokenRetry] = useState(0);
 
   // 登录后自动获取或创建用户唯一专属 Token
   useEffect(() => {
     if (!email) {
       setUserToken(null);
+      setTokenError('');
       return;
     }
-    let active = true;
+    const abort = new AbortController();
     setTokenLoading(true);
-    fetch('/api/open-api/token', { cache: 'no-store' })
-      .then(async (r) => {
-        if (r.status === 401) {
-          onAuthExpired();
-          return null;
-        }
-        return r.ok ? r.json() : null;
-      })
+    setTokenError('');
+    fetchJson<{ token?: string }>('/api/open-api/token', { signal: abort.signal, cache: 'no-store', timeout: 15000, retries: 2 })
       .then((body) => {
-        if (active && body?.token) setUserToken(body.token);
+        if (!abort.signal.aborted && body?.token) setUserToken(body.token);
       })
-      .catch(() => {})
+      .catch((e) => {
+        if (abort.signal.aborted) return;
+        if (e instanceof RequestError && e.status === 401) {
+          onAuthExpired();
+          return;
+        }
+        setTokenError(e instanceof Error ? e.message : 'Token 读取失败');
+      })
       .finally(() => {
-        if (active) setTokenLoading(false);
+        if (!abort.signal.aborted) setTokenLoading(false);
       });
     return () => {
-      active = false;
+      abort.abort();
     };
-  }, [email, onAuthExpired]);
+  }, [email, onAuthExpired, tokenRetry]);
 
   const handleResetToken = useCallback(async () => {
     if (!window.confirm('重置后原 Token 将立即失效，确定重新生成专属 Token？')) return;
     setTokenLoading(true);
+    setTokenError('');
     try {
-      const r = await fetch('/api/open-api/token/reset', { method: 'POST' });
-      if (r.status === 401) {
+      const body = await mutateJson<{ token?: string }>('/api/open-api/token/reset', { method: 'POST', timeout: 15000 });
+      if (body?.token) setUserToken(body.token);
+    } catch (e) {
+      if (e instanceof RequestError && e.status === 401) {
         onAuthExpired();
         return;
       }
-      const body = await r.json().catch(() => null);
-      if (body?.token) setUserToken(body.token);
+      setTokenError(e instanceof Error ? e.message : '重置 Token 失败');
     } finally {
       setTokenLoading(false);
     }
@@ -187,6 +194,8 @@ export default function OpenApiPage({
             email={email}
             userToken={userToken}
             tokenLoading={tokenLoading}
+            tokenError={tokenError}
+            onRetryToken={() => setTokenRetry((v) => v + 1)}
             onRequireLogin={onRequireLogin}
             onResetToken={handleResetToken}
           />

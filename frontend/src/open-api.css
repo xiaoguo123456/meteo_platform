@@ -776,6 +776,10 @@
 }
 
 .oa-alert-err {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   background: #FFECE8;
   border: 1px solid #FDCDC5;
   color: #CB2634;

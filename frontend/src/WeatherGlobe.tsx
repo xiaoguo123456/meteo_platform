@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { geoOrthographic, geoPath, geoGraticule10 } from 'd3-geo';
 import type { Grid } from './windMath';
 import { loadEarthTexture, type EarthTexture } from './basemap';
+import { fetchJson } from './net';
 import type { Viewport } from './viewTiles';
 export type ProvinceShapes={type:'FeatureCollection';features:{type:'Feature';properties:{code:string;name:string;label:[number,number]};geometry:unknown}[]};
 export type ProvinceFill={shapes:ProvinceShapes;colors:Record<string,string>};
@@ -82,8 +83,9 @@ export default function WeatherGlobe({grid,animated,onViewChange,onPoint,satelli
   loadEarthTexture().then(texture=>{if(disposed)return;worker.postMessage({texture});request();}).catch(()=>{if(!disposed)setRenderError('Esri 底图加载失败，请检查网络后刷新');});
   const observer=new ResizeObserver(resize);observer.observe(container);resize();
   // 只加载海岸线，不将未经核验的国界冒充正式中国边界。
-  fetch('/coastline.geojson').then(r=>r.ok?r.json():null).then(c=>{if(!disposed){coast=c;drawMap();}}).catch(()=>{});
-  fetch('/api/boundaries/provinces').then(r=>{if(!r.ok)throw new Error('省界读取失败');return r.json();}).then(c=>{if(!disposed){provinces=c;drawMap();}}).catch(()=>{if(!disposed)setRenderError('中国省界加载失败');});
+  const boundaryAbort=new AbortController();
+  fetchJson('/coastline.geojson',{signal:boundaryAbort.signal,timeout:20000,retries:2}).then(c=>{if(!disposed){coast=c;drawMap();}}).catch(()=>{});
+  fetchJson('/api/boundaries/provinces',{signal:boundaryAbort.signal,timeout:20000,retries:2}).then(c=>{if(!disposed){provinces=c;drawMap();}}).catch(()=>{if(!disposed&&!boundaryAbort.signal.aborted)setRenderError('中国省界加载失败');});
   let drag:{x:number;y:number;r:[number,number,number]}|null=null;
   const down=(e:PointerEvent)=>{container.setPointerCapture(e.pointerId);drag={x:e.clientX,y:e.clientY,r:[...rotation]};};
   const move=(e:PointerEvent)=>{if(!drag)return;rotation=[drag.r[0]+(e.clientX-drag.x)*.3,Math.max(-85,Math.min(85,drag.r[1]-(e.clientY-drag.y)*.3)),0];rebuild();};
@@ -100,7 +102,7 @@ export default function WeatherGlobe({grid,animated,onViewChange,onPoint,satelli
    measuredFrames++;measuredCost+=performance.now()-started;if(now-measureStart>=2000){container.dataset.fps=(measuredFrames*1000/(now-measureStart)).toFixed(1);container.dataset.frameCostMs=(measuredCost/measuredFrames).toFixed(2);measuredFrames=0;measuredCost=0;measureStart=now;}
   };frame=requestAnimationFrame(tick);
   redraw.current=drawMap;
-  return()=>{view.current={zoom,rotation};disposed=true;redraw.current=()=>{};redrawBase.current=()=>{};updateColorize.current=()=>{};clearTimeout(rebuildTimer);cancelAnimationFrame(frame);worker.terminate();observer.disconnect();container.removeEventListener('keydown',keydown);container.removeEventListener('pointerdown',down);container.removeEventListener('pointermove',move);container.removeEventListener('pointerup',up);container.removeEventListener('pointercancel',up);container.removeEventListener('wheel',wheel);};
+  return()=>{boundaryAbort.abort();view.current={zoom,rotation};disposed=true;redraw.current=()=>{};redrawBase.current=()=>{};updateColorize.current=()=>{};clearTimeout(rebuildTimer);cancelAnimationFrame(frame);worker.terminate();observer.disconnect();container.removeEventListener('keydown',keydown);container.removeEventListener('pointerdown',down);container.removeEventListener('pointermove',move);container.removeEventListener('pointerup',up);container.removeEventListener('pointercancel',up);container.removeEventListener('wheel',wheel);};
  },[]);
  useEffect(()=>{updateGrid.current(grid);},[grid]);
  useEffect(()=>{updateSatellite.current(satellite);},[satellite]);

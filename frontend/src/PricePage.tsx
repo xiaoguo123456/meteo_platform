@@ -246,7 +246,8 @@ export default function PricePage(){
       </div>
     </header>
 
-    {error?<div className="price-empty">{error}</div>:!day&&loading?<div className="price-empty">读取中…</div>:day&&<>
+    {error&&<div className="price-error"><span>{error}</span><button type="button" onClick={()=>setTick(t=>t+1)}>重试</button></div>}
+    {!day&&loading?<div className="price-empty">读取中…</div>:day&&<>
       {day.provinces.length?<section className="price-card">
         <div className="price-card-toolbar">
           <div className="price-card-title">

@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import OpenApiChart, { seriesColor, type ChartSeries } from './OpenApiChart';
 import type { OpenApiCatalog } from './OpenApiPage';
+import { fetchJson } from './net';
 
 interface Props {
   catalog: OpenApiCatalog;
@@ -164,24 +165,33 @@ export default function OpenApiPlayground({ catalog }: Props) {
   const [warnType, setWarnType] = useState<string>('');
   const [warnScopeAll, setWarnScopeAll] = useState<boolean>(true);
 
+  const queryAbortRef = useRef<AbortController | null>(null);
+  const lastQueryRef = useRef<{ url?: string; mode?: QueryMode }>({});
+
   useEffect(() => {
     const q = cityQuery.trim();
     if (!q) {
       setCityHits([]);
       return;
     }
+    const abort = new AbortController();
     const timer = setTimeout(async () => {
       try {
-        const resp = await fetch(`/api/open-api/playground/cities?q=${encodeURIComponent(q)}&limit=8`);
-        if (resp.ok) {
-          const data = await resp.json();
-          setCityHits(data.cities || []);
+        const data = await fetchJson<{ cities?: CityMatch[] }>(
+          `/api/open-api/playground/cities?q=${encodeURIComponent(q)}&limit=8`,
+          { signal: abort.signal, timeout: 8000, retries: 1 },
+        );
+        if (!abort.signal.aborted) {
+          setCityHits(data?.cities || []);
         }
       } catch {
         /* ignore */
       }
     }, 180);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      abort.abort();
+    };
   }, [cityQuery]);
 
   const varMetaMap = useMemo(() => {
@@ -267,18 +277,20 @@ export default function OpenApiPlayground({ catalog }: Props) {
   const runQuery = async (overrideUrl?: string, modeForReq?: QueryMode) => {
     const activeMode = modeForReq ?? queryMode;
     const url = overrideUrl ?? buildRequestUrl(activeMode, selectedVars);
+    queryAbortRef.current?.abort();
+    const abort = new AbortController();
+    queryAbortRef.current = abort;
+    lastQueryRef.current = { url, mode: activeMode };
     setLoading(true);
     setError('');
     try {
-      const resp = await fetch(url, { cache: 'no-store' });
-      const body = await resp.json().catch(() => ({}));
-      if (!resp.ok) {
-        setError(body.detail || body.reason || `请求失败 (${resp.status})`);
-        if (activeMode === 'weather') setWeatherResult(null);
-        else if (activeMode === 'warnings') setWarningsResult(null);
-        else setResult(null);
-        return;
-      }
+      const body = await fetchJson(url, {
+        signal: abort.signal,
+        cache: 'no-store',
+        timeout: activeMode === 'archive' ? 65000 : 25000,
+        retries: activeMode === 'archive' ? 1 : 2,
+      });
+      if (abort.signal.aborted) return;
       if (activeMode === 'weather') {
         setWeatherResult(body);
       } else if (activeMode === 'warnings') {
@@ -287,14 +299,21 @@ export default function OpenApiPlayground({ catalog }: Props) {
         setResult(body);
       }
     } catch (e) {
+      if (abort.signal.aborted) return;
       setError(e instanceof Error ? e.message : '网络请求失败');
+      if (activeMode === 'weather') setWeatherResult(null);
+      else if (activeMode === 'warnings') setWarningsResult(null);
+      else setResult(null);
     } finally {
-      setLoading(false);
+      if (!abort.signal.aborted) setLoading(false);
     }
   };
 
   useEffect(() => {
     void runQuery();
+    return () => {
+      queryAbortRef.current?.abort();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -717,7 +736,18 @@ export default function OpenApiPlayground({ catalog }: Props) {
           </span>
         </div>
 
-        {error && <div className="oa-alert-err">{error}</div>}
+        {error && (
+          <div className="oa-alert-err">
+            <span>{error}</span>
+            <button
+              type="button"
+              className="oa-btn oa-btn-sm"
+              onClick={() => void runQuery(lastQueryRef.current.url, lastQueryRef.current.mode)}
+            >
+              重试
+            </button>
+          </div>
+        )}
 
         {queryMode === 'warnings' ? (
           <div className="oa-chart-stack" style={{ opacity: loading ? 0.58 : 1, transition: 'opacity 0.18s ease' }}>

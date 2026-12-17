@@ -314,6 +314,9 @@
 
 .price-chart-empty, .price-empty { padding: 48px 20px; text-align: center; color: var(--text-3); font-size: 13px; }
 .price-empty { border: 1px dashed var(--border-strong); border-radius: 10px; background: var(--bg-surface); margin-bottom: 18px; line-height: 1.8; }
+.price-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; margin-bottom: 18px; border-radius: 10px; background: var(--danger-soft); color: var(--danger); font-size: 13px; }
+.price-error button { flex: 0 0 auto; border: 1px solid currentColor; background: transparent; color: inherit; border-radius: 6px; padding: 5px 12px; font-size: 12px; font-weight: 500; cursor: pointer; transition: background-color .15s, color .15s; }
+.price-error button:hover { background: var(--danger); color: #fff; border-color: var(--danger); }
 .price-note { margin: 14px 0 0; font-size: 12px; color: var(--text-3); }
 
 .price-section-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 14px; }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { fetchJson } from './net';
+import { fetchJson, mutateJson } from './net';
 import './admin.css';
 
 type AdminTab = 'overview' | 'users' | 'api' | 'system';
@@ -337,15 +337,11 @@ export default function AdminPage({
     const next = u.token_status === 'active' ? 'revoked' : 'active';
     setBusyUserId(u.id);
     try {
-      const resp = await fetch(`/api/admin/users/${u.id}/token-status`, {
+      await mutateJson(`/api/admin/users/${u.id}/token-status`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: next }),
+        body: { status: next },
+        timeout: 15000,
       });
-      if (!resp.ok) {
-        const d = await resp.json().catch(() => ({}));
-        throw new Error(d.detail || `操作失败 (${resp.status})`);
-      }
       await loadData();
     } catch (e) {
       setError(e instanceof Error ? e.message : '操作失败');
@@ -360,11 +356,7 @@ export default function AdminPage({
     }
     setBusyUserId(u.id);
     try {
-      const resp = await fetch(`/api/admin/users/${u.id}`, { method: 'DELETE' });
-      if (!resp.ok) {
-        const d = await resp.json().catch(() => ({}));
-        throw new Error(d.detail || `删除失败 (${resp.status})`);
-      }
+      await mutateJson(`/api/admin/users/${u.id}`, { method: 'DELETE', timeout: 15000 });
       await loadData();
     } catch (e) {
       setError(e instanceof Error ? e.message : '删除失败');

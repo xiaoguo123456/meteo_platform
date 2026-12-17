@@ -1,21 +1,9 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
+import { mutateJson } from './net';
 
 async function postAuth(url: string, body: { email: string; password: string }) {
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const text = await response.text();
-  let data: any = null;
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    /* ignore */
-  }
-  if (!response.ok) throw new Error(data?.detail || `请求失败（${response.status}）`);
-  return data as { email: string; is_admin?: boolean };
+  return mutateJson<{ email: string; is_admin?: boolean }>(url, { method: 'POST', body, timeout: 15000 });
 }
 
 export default function AuthModal({

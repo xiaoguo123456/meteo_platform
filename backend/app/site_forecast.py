@@ -6,6 +6,7 @@ import gzip
 import json
 import math
 import time
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -34,8 +35,27 @@ MODEL_PARAMS = {
     "grapes": {"name": "GRAPES", "models": "cma_grapes_global"},
 }
 CATALOG_PATH = Path(__file__).with_name("site_catalog.json.gz")
-_SATELLITE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_FORECAST_CACHE_TTL = 300.0
+_FORECAST_CACHE_MAX = 256
+_FORECAST_CACHE: OrderedDict[tuple[str, str, bool], tuple[float, dict[str, Any]]] = OrderedDict()
+_SATELLITE_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
 _POWER_OUTLOOK_CACHE: dict[tuple[int, str], tuple[float, dict[str, Any]]] = {}
+_HTTP_CLIENT_STATE: tuple[asyncio.AbstractEventLoop, httpx.AsyncClient] | None = None
+
+
+def _http_client() -> httpx.AsyncClient:
+    """复用 Open-Meteo 连接池，减少跨境/内网反复建连开销；按事件循环隔离避免测试跨 loop 报错。"""
+    global _HTTP_CLIENT_STATE
+    loop = asyncio.get_running_loop()
+    if _HTTP_CLIENT_STATE is not None:
+        cached_loop, client = _HTTP_CLIENT_STATE
+        if cached_loop is loop and not client.is_closed:
+            return client
+    client = httpx.AsyncClient(
+        limits=httpx.Limits(max_connections=16, max_keepalive_connections=8, keepalive_expiry=30),
+    )
+    _HTTP_CLIENT_STATE = (loop, client)
+    return client
 
 REGION_ORDER = ("西北", "华北", "东北", "华东", "华中", "华南", "西南", "其他")
 
@@ -210,6 +230,12 @@ async def forecast(station_id: str, model: str = "gfs", include_satellite: bool 
     station, params, settings = _station(station_id), MODEL_PARAMS.get(model), get_settings()
     if not params:
         raise ValueError("不支持的预报模型")
+    cache_key = (station_id, model, include_satellite)
+    cached = _FORECAST_CACHE.get(cache_key)
+    now_mono = time.monotonic()
+    if cached and now_mono - cached[0] < _FORECAST_CACHE_TTL:
+        _FORECAST_CACHE.move_to_end(cache_key)
+        return cached[1]
     query = {"latitude": station["latitude"], "longitude": station["longitude"], "models": params["models"], "past_days": 7, "forecast_days": 7, "wind_speed_unit": "ms", "timezone": "Asia/Shanghai", "current": "temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m,cloud_cover,precipitation,shortwave_radiation", "hourly": "temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m,cloud_cover,precipitation,shortwave_radiation", "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum,wind_speed_10m_max,sunrise,sunset"}
     satellite_base = None
     satellite_query = None
@@ -217,12 +243,13 @@ async def forecast(station_id: str, model: str = "gfs", include_satellite: bool 
         satellite_base = settings.open_meteo_satellite_base_url or settings.open_meteo_base_url.replace("/forecast", "/archive")
         now = datetime.now(timezone.utc)
         satellite_query = {"latitude": station["latitude"], "longitude": station["longitude"], "hourly": "shortwave_radiation,direct_radiation,diffuse_radiation", "temporal_resolution": "native", "models": settings.open_meteo_satellite_model, "timezone": "UTC", "start_date": (now - timedelta(days=1)).date().isoformat(), "end_date": now.date().isoformat()}
-    async with httpx.AsyncClient(timeout=18) as client:
-        response = await client.get(settings.open_meteo_base_url, params=query)
-        satellite_response = await client.get(satellite_base, params=satellite_query) if satellite_base else None
+    client = _http_client()
+    response = await client.get(settings.open_meteo_base_url, params=query, timeout=18)
+    satellite_response = await client.get(satellite_base, params=satellite_query, timeout=18) if satellite_base else None
     if response.status_code >= 400:
         raise RuntimeError(f"自部署 Open-Meteo 返回 {response.status_code}")
-    hourly_raw, raw = response.json().get("hourly") or {}, response.json()
+    raw = response.json()
+    hourly_raw = raw.get("hourly") or {}
     arrays = {key: hourly_raw.get(key) or [] for key in ("wind_speed_10m", "wind_direction_10m", "cloud_cover", "shortwave_radiation", "temperature_2m", "relative_humidity_2m", "precipitation")}
     hourly = []
     for i, value_time in enumerate(hourly_raw.get("time") or []):
@@ -241,7 +268,12 @@ async def forecast(station_id: str, model: str = "gfs", include_satellite: bool 
     current, satellite_raw = raw.get("current") or {}, satellite_response.json() if satellite_response and satellite_response.is_success else None
     today_str = (current.get("time") or "")[:10] or datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
     today_index = next((idx for idx, d in enumerate(days) if d["date"] == today_str), max(0, len(days) - 7))
-    return {"station": station, "model": model, "model_name": params["name"], "source": "Open-Meteo 自部署服务", "timezone": raw.get("timezone", "Asia/Shanghai"), "updated_at": datetime.now(timezone.utc).isoformat(), "today_index": today_index, "current": {"time": _iso(current.get("time")), "temperature": current.get("temperature_2m"), "humidity": current.get("relative_humidity_2m"), "wind_speed": current.get("wind_speed_10m"), "wind_direction": current.get("wind_direction_10m"), "cloud_cover": current.get("cloud_cover"), "precipitation": current.get("precipitation"), "radiation": current.get("shortwave_radiation"), "power_kw": _power(station, current.get("wind_speed_10m"), current.get("shortwave_radiation"), current.get("cloud_cover"))}, "satellite": _satellite_latest(satellite_raw) if satellite_raw else {"status": "unavailable", "source": "JAXA / P-Tree 葵花卫星", "series": []}, "hourly": hourly, "days": days}
+    result = {"station": station, "model": model, "model_name": params["name"], "source": "Open-Meteo 自部署服务", "timezone": raw.get("timezone", "Asia/Shanghai"), "updated_at": datetime.now(timezone.utc).isoformat(), "today_index": today_index, "current": {"time": _iso(current.get("time")), "temperature": current.get("temperature_2m"), "humidity": current.get("relative_humidity_2m"), "wind_speed": current.get("wind_speed_10m"), "wind_direction": current.get("wind_direction_10m"), "cloud_cover": current.get("cloud_cover"), "precipitation": current.get("precipitation"), "radiation": current.get("shortwave_radiation"), "power_kw": _power(station, current.get("wind_speed_10m"), current.get("shortwave_radiation"), current.get("cloud_cover"))}, "satellite": _satellite_latest(satellite_raw) if satellite_raw else {"status": "unavailable", "source": "JAXA / P-Tree 葵花卫星", "series": []}, "hourly": hourly, "days": days}
+    _FORECAST_CACHE[cache_key] = (time.monotonic(), result)
+    _FORECAST_CACHE.move_to_end(cache_key)
+    while len(_FORECAST_CACHE) > _FORECAST_CACHE_MAX:
+        _FORECAST_CACHE.popitem(last=False)
+    return result
 
 
 async def satellite_radiation(station_id: str) -> dict[str, Any]:
@@ -250,17 +282,20 @@ async def satellite_radiation(station_id: str) -> dict[str, Any]:
         return {"status": "not_applicable", "source": "JAXA / P-Tree 葵花卫星", "series": []}
     cached = _SATELLITE_CACHE.get(station_id)
     if cached and time.monotonic() - cached[0] < 300:
+        _SATELLITE_CACHE.move_to_end(station_id)
         return cached[1]
     settings = get_settings()
     base = settings.open_meteo_satellite_base_url or settings.open_meteo_base_url.replace("/forecast", "/archive")
     now = datetime.now(timezone.utc)
     query = {"latitude": station["latitude"], "longitude": station["longitude"], "hourly": "shortwave_radiation,direct_radiation,diffuse_radiation", "temporal_resolution": "native", "models": settings.open_meteo_satellite_model, "timezone": "UTC", "start_date": (now - timedelta(days=1)).date().isoformat(), "end_date": now.date().isoformat()}
-    async with httpx.AsyncClient(timeout=18) as client:
-        response = await client.get(base, params=query)
+    response = await _http_client().get(base, params=query, timeout=18)
     if response.status_code >= 400:
         raise RuntimeError(f"自部署 Open-Meteo 卫星接口返回 {response.status_code}")
     result = _satellite_latest(response.json())
     _SATELLITE_CACHE[station_id] = (time.monotonic(), result)
+    _SATELLITE_CACHE.move_to_end(station_id)
+    while len(_SATELLITE_CACHE) > _FORECAST_CACHE_MAX:
+        _SATELLITE_CACHE.popitem(last=False)
     return result
 
 
@@ -317,8 +352,7 @@ async def _batch_model_weather(buckets: list[dict[str, Any]], model: str, hours:
         "timezone": "Asia/Shanghai",
         "hourly": "wind_speed_10m,cloud_cover,shortwave_radiation",
     }
-    async with httpx.AsyncClient(timeout=60, limits=httpx.Limits(max_connections=4, max_keepalive_connections=4)) as client:
-        response = await client.get(settings.open_meteo_base_url, params=params)
+    response = await _http_client().get(settings.open_meteo_base_url, params=params, timeout=60)
     if response.status_code >= 400:
         raise RuntimeError(f"{model.upper()} 全量区域天气返回 {response.status_code}")
     raw = response.json()

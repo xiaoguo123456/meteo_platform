@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import type {FormEvent,PointerEvent} from 'react';
 import './price.css';
 import './vpp.css';
-import {fetchJson,RequestError} from './net';
+import {fetchJson,mutateJson,RequestError} from './net';
 
 type ModelId='naive'|'ridge'|'boost'|'blend';
 type Params={name:string;power_mw:number;capacity_mwh:number;charge_efficiency:number;discharge_efficiency:number;soc_min:number;soc_max:number;max_cycles:number;degradation_cost:number;capex_per_kwh:number;om_rate:number;capacity_price:number;ancillary_income:number;discharge_subsidy:number;charge_fee:number;transmission_fee:number;aux_price:number};
@@ -76,10 +76,7 @@ const statusText=(i:Item)=>i.status==='planned'?'待结算':i.status==='missing'
 const Kind=({kind}:{kind:'live'|'replay'})=><span className={`vpp-kind vpp-kind-${kind}`}>{kind==='live'?'实盘':'回放'}</span>;
 
 async function send(method:string,url:string,body?:unknown){
-  const response=await fetch(url,{method,headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
-  const value=await response.json().catch(()=>null);
-  if(!response.ok)throw new RequestError(typeof value?.detail==='string'?value.detail:Array.isArray(value?.detail)?'填写的内容不符合要求，请检查':`请求失败（HTTP ${response.status}）`,response.status);
-  return value;
+  return mutateJson(url,{method,body,timeout:20000});
 }
 
 function PlantForm({plant,onDone,onCancel}:{plant:Plant|null;onDone:(id:number|null)=>void;onCancel:()=>void}){
