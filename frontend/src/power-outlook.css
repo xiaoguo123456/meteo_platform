@@ -160,7 +160,9 @@
 .outlook-footnote { padding-top: 8px; color: var(--text-3); font-size: 11px; }
 .outlook-loading { display: flex; align-items: center; gap: 10px; padding: 60px 0; color: var(--text-3); font-size: 13px; }
 .outlook-loading span { width: 8px; height: 8px; border-radius: 50%; background: var(--brand); animation: arcoPulse 1.1s ease-in-out infinite; }
-.outlook-error { padding: 20px; border-radius: 10px; background: var(--danger-soft); color: var(--danger); font-size: 13px; }
+.outlook-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-radius: 10px; background: var(--danger-soft); color: var(--danger); font-size: 13px; }
+.outlook-error button { flex: 0 0 auto; border: 1px solid currentColor; background: transparent; color: inherit; border-radius: 6px; padding: 5px 12px; font-size: 12px; font-weight: 500; cursor: pointer; transition: background-color .15s, color .15s; }
+.outlook-error button:hover { background: var(--danger); color: #fff; border-color: var(--danger); }
 @keyframes outlookPulse { 0% { transform: scale(.75); opacity: .7; } 70%, 100% { transform: scale(1.5); opacity: 0; } }
 
 @media (max-width: 900px) {

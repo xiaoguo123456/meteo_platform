@@ -153,6 +153,10 @@
 .outlook-map-site-popup > .outlook-site-meta { display: grid; grid-template-columns: 35px 1fr 35px 1fr; gap: 5px 8px; margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--border-light); color: var(--text-3); font-size: 10px; align-items: baseline; }
 .outlook-map-site-popup > .outlook-site-meta b { color: var(--text-1); font: 600 11px var(--font-mono); white-space: nowrap; }
 .outlook-map-site-popup > em { display: block; margin-top: 10px; color: var(--text-3); font-size: 10px; font-style: normal; }
+.outlook-site-retry { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
+.outlook-site-retry em { color: var(--text-3); font-size: 10px; font-style: normal; }
+.outlook-site-retry button { flex: 0 0 auto; padding: 2px 8px; border: 1px solid var(--brand-border); border-radius: 4px; background: var(--brand-soft); color: var(--brand); font-size: 10px; font-weight: 500; cursor: pointer; }
+.outlook-site-retry button:hover { background: var(--brand); color: #fff; border-color: var(--brand); }
 .outlook-map-site-popup .outlook-site-warning { display: grid; grid-template-columns: 35px 1fr; margin-top: 7px; padding-top: 7px; }
 .outlook-map-site-popup .outlook-site-warning b { color: var(--warning); }
 
