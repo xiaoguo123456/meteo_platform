@@ -9,11 +9,22 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 
+from .analytics_attr import (
+    CHANNEL_LABELS,
+    SEARCH_HOSTS,
+    SEARCH_UTM_EXACT,
+    SEARCH_UTM_PREFIXES,
+    SELF_HOSTS,
+    SEO_PAGE_LABELS,
+    VALID_PAGES,
+    classify_channel as _classify_channel,
+    is_internal_or_ip_host,
+    is_search_utm as _is_search_utm,
+)
 from .build_info import build_info
 from .ensemble_china import ensemble_status
 from .forecast_cache import read_public_status
@@ -30,42 +41,31 @@ _initialized: set[Path] = set()
 _last_prune_day: str = ""
 _prune_lock = threading.Lock()
 
-VALID_PAGES = {
-    "home": "首页 · 天气态势",
-    "api-playground": "气象 API · 在线调试",
-    "api-ai": "气象 API · AI 接入",
-    "api-docs": "气象 API · 开发文档",
-    "observation": "葵花卫星",
-    "outlook": "功率预测 · 新能源态势",
-    "station": "功率预测 · 站点预测",
-    "price": "电力交易 · 现货电价",
-    "vpp": "电力交易 · 虚拟电厂",
-    "seo-weather-api": "SEO 落地页 · 城市天气 API",
-    "seo-warnings": "SEO 落地页 · 气象预警 API",
-    "seo-nwp-api": "SEO 落地页 · 数值预报与 ERA5",
-    "seo-ai-skill": "SEO 落地页 · AI Skill 与 MCP",
-    "seo-power-forecast": "SEO 落地页 · 新能源与电价",
-}
-
-CHANNEL_LABELS = {
-    "wechat": "微信 / 公众号",
-    "direct": "直接访问",
-    "search": "搜索引擎",
-    "referral": "外部链接",
-}
-
 BOT_KEYWORDS = (
     "bot",
     "spider",
     "crawler",
     "slurp",
     "mediapartners",
+    "bingpreview",
     "curl/",
     "wget/",
     "python-httpx",
     "python-requests",
+    "python-urllib",
+    "aiohttp",
     "go-http-client",
+    "okhttp",
+    "apache-httpclient",
+    "node-fetch",
+    "undici",
     "headlesschrome",
+    "playwright",
+    "puppeteer",
+    "selenium",
+    "phantomjs",
+    "scrapy",
+    "prerender",
     "lighthouse",
     "uptimerobot",
     "pingdom",
@@ -74,25 +74,11 @@ BOT_KEYWORDS = (
     "bytespider",
     "gptbot",
     "claudebot",
+    "censys",
+    "zgrab",
+    "masscan",
+    "nmap",
 )
-
-SEARCH_HOSTS = (
-    "baidu.com",
-    "google.",
-    "bing.com",
-    "sogou.com",
-    "so.com",
-    "quark.cn",
-    "sm.cn",
-    "duckduckgo.com",
-    "yandex.",
-)
-
-SELF_HOSTS = {
-    "meteo.weishenai.cn",
-    "localhost",
-    "127.0.0.1",
-}
 
 
 def _now_cn() -> datetime:
@@ -147,6 +133,7 @@ def initialize() -> None:
                 device TEXT NOT NULL,
                 pv INTEGER NOT NULL DEFAULT 1,
                 last_seen TEXT NOT NULL,
+                entered_app INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (day, visitor_hash)
             );
             CREATE INDEX IF NOT EXISTS idx_site_uv_day ON site_uv_daily(day);
@@ -160,6 +147,9 @@ def initialize() -> None:
             CREATE INDEX IF NOT EXISTS idx_site_ref_day ON site_referer_daily(day);
             """
         )
+        uv_cols = {r[1] for r in c.execute("PRAGMA table_info(site_uv_daily)")}
+        if "entered_app" not in uv_cols:
+            c.execute("ALTER TABLE site_uv_daily ADD COLUMN entered_app INTEGER NOT NULL DEFAULT 0")
     _initialized.add(target)
 
 
@@ -168,69 +158,6 @@ def _is_bot(ua: str) -> bool:
         return True
     low = ua.lower()
     return any(k in low for k in BOT_KEYWORDS)
-
-
-SEARCH_UTM_EXACT = {
-    "baidu",
-    "google",
-    "bing",
-    "sogou",
-    "so",
-    "360",
-    "360so",
-    "haosou",
-    "quark",
-    "sm",
-    "duckduckgo",
-    "yandex",
-    "seo",
-}
-SEARCH_UTM_PREFIXES = (
-    "baidu-",
-    "baidu_",
-    "google-",
-    "google_",
-    "bing-",
-    "bing_",
-    "sogou-",
-    "sogou_",
-    "360-",
-    "360_",
-    "seo-",
-    "seo_",
-)
-
-
-def _is_search_utm(clean_source: str) -> bool:
-    return clean_source in SEARCH_UTM_EXACT or any(clean_source.startswith(p) for p in SEARCH_UTM_PREFIXES)
-
-
-def _classify_channel(ua: str, referrer: str, source: str = "") -> tuple[str, str]:
-    low_ua = ua.lower()
-    clean_source = "".join(ch for ch in source.strip().lower() if ch.isalnum() or ch in "-_.")[:48]
-    ref_host = ""
-    if referrer:
-        try:
-            ref_host = (urlparse(referrer).hostname or "").lower()
-        except ValueError:
-            ref_host = ""
-    if (
-        "micromessenger" in low_ua
-        or "weixin.qq.com" in ref_host
-        or "wechat" in ref_host
-        or clean_source in ("wechat", "weixin", "gzh")
-        or clean_source.startswith(("wechat-", "wechat_", "weixin-", "weixin_", "gzh-", "gzh_"))
-    ):
-        return "wechat", (f"utm:{clean_source}" if clean_source else ref_host)
-    if clean_source:
-        if _is_search_utm(clean_source):
-            return "search", f"utm:{clean_source}"
-        return "referral", f"utm:{clean_source}"
-    if ref_host and ref_host not in SELF_HOSTS:
-        if any(s in ref_host for s in SEARCH_HOSTS):
-            return "search", ref_host
-        return "referral", ref_host[:120]
-    return "direct", ""
 
 
 def _classify_device(ua: str, screen_width: int | None) -> str:
@@ -279,14 +206,17 @@ async def record_pageview(request: Request) -> Response:
     if page not in VALID_PAGES:
         return Response(status_code=204)
 
-    referrer = str(payload.get("referrer") or request.headers.get("referer") or "").strip()[:512]
+    # 仅使用前端传入的外部 referrer，绝不回退读 HTTP Referer 头（那是当前站内页面自身，会把 IP/内网访问误记为外链）。
+    referrer = str(payload.get("referrer") or "").strip()[:512]
     source = str(payload.get("source") or "").strip()[:64]
     screen_width = payload.get("screen_width")
     if not isinstance(screen_width, int):
         screen_width = None
 
-    channel, ref_host = _classify_channel(ua, referrer, source)
+    request_host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+    channel, ref_host = _classify_channel(ua, referrer, source, request_host=request_host)
     device = _classify_device(ua, screen_width)
+    entered_app = 0 if page.startswith("seo-") else 1
     day = _today_cn()
     ip = vpp_auth.client_ip(request)
     visitor_hash = hashlib.sha256(f"{day}|{ip}|{ua[:120]}|qc-pv-v1".encode("utf-8")).hexdigest()[:24]
@@ -306,14 +236,17 @@ async def record_pageview(request: Request) -> Response:
             )
             c.execute(
                 """
-                INSERT INTO site_uv_daily(day, visitor_hash, first_page, channel, device, pv, last_seen)
-                VALUES(?, ?, ?, ?, ?, 1, ?)
+                INSERT INTO site_uv_daily(day, visitor_hash, first_page, channel, device, pv, last_seen, entered_app)
+                VALUES(?, ?, ?, ?, ?, 1, ?, ?)
                 ON CONFLICT(day, visitor_hash)
-                DO UPDATE SET pv = pv + 1, last_seen = excluded.last_seen
+                DO UPDATE SET
+                    pv = pv + 1,
+                    last_seen = excluded.last_seen,
+                    entered_app = CASE WHEN site_uv_daily.entered_app = 1 OR excluded.entered_app = 1 THEN 1 ELSE 0 END
                 """,
-                (day, visitor_hash, page, channel, device, now_iso),
+                (day, visitor_hash, page, channel, device, now_iso, entered_app),
             )
-            if ref_host and channel in ("referral", "search"):
+            if ref_host and channel in ("referral", "search", "wechat"):
                 c.execute(
                     """
                     INSERT INTO site_referer_daily(day, host, pv)
@@ -361,7 +294,18 @@ def admin_overview(
             """,
             (start_day,),
         ).fetchall()
-        user_rows = c.execute("SELECT id, created_at FROM users").fetchall()
+        user_rows = c.execute(
+            "SELECT id, created_at, signup_channel, signup_source, signup_landing_page FROM users"
+        ).fetchall()
+        seo_uv_rows = c.execute(
+            """
+            SELECT first_page, COUNT(*) AS uv, COALESCE(SUM(entered_app), 0) AS entered_uv
+            FROM site_uv_daily
+            WHERE day >= ? AND first_page LIKE 'seo-%'
+            GROUP BY first_page
+            """,
+            (start_day,),
+        ).fetchall()
         active_sessions = c.execute(
             "SELECT COUNT(DISTINCT user_id) FROM sessions WHERE expires_at > ?",
             (now_iso,),
@@ -393,7 +337,7 @@ def admin_overview(
         ref_rows = c.execute(
             """
             SELECT host, SUM(pv) AS pv FROM site_referer_daily
-            WHERE day >= ? GROUP BY host ORDER BY pv DESC LIMIT 10
+            WHERE day >= ? GROUP BY host ORDER BY pv DESC LIMIT 50
             """,
             (start_day,),
         ).fetchall()
@@ -403,10 +347,28 @@ def admin_overview(
     api_map = {r["day"]: (int(r["calls"]), int(r["errs"])) for r in api_rows}
 
     signup_map: dict[str, int] = {}
+    signup_channel_counts: dict[str, int] = {}
+    signup_source_counts: dict[str, int] = {}
+    seo_signups_period: dict[str, int] = {}
+    seo_signups_total: dict[str, int] = {}
+    period_signups_total = 0
     for u in user_rows:
         d = _iso_to_cn_day(u["created_at"])
+        lp = (u["signup_landing_page"] or "").strip()
+        ch = (u["signup_channel"] or "").strip()
+        src = (u["signup_source"] or "").strip()
+        if lp in SEO_PAGE_LABELS:
+            seo_signups_total[lp] = seo_signups_total.get(lp, 0) + 1
         if d:
             signup_map[d] = signup_map.get(d, 0) + 1
+            if d >= start_day:
+                period_signups_total += 1
+                ch_key = ch or "unknown"
+                signup_channel_counts[ch_key] = signup_channel_counts.get(ch_key, 0) + 1
+                if src:
+                    signup_source_counts[src] = signup_source_counts.get(src, 0) + 1
+                if lp in SEO_PAGE_LABELS:
+                    seo_signups_period[lp] = seo_signups_period.get(lp, 0) + 1
 
     series = []
     for d in day_list:
@@ -453,7 +415,52 @@ def admin_overview(
         }
         for r in page_rows
     ]
-    referrers = [{"host": r["host"], "pv": int(r["pv"])} for r in ref_rows]
+    page_pv_map = {r["page"]: int(r["pv"]) for r in page_rows}
+    seo_uv_map = {r["first_page"]: (int(r["uv"]), int(r["entered_uv"])) for r in seo_uv_rows}
+    seo_conversion = sorted(
+        [
+            {
+                "page": page_key,
+                "label": label,
+                "pv": page_pv_map.get(page_key, 0),
+                "landing_uv": seo_uv_map.get(page_key, (0, 0))[0],
+                "entered_app_uv": seo_uv_map.get(page_key, (0, 0))[1],
+                "enter_rate": (
+                    round(seo_uv_map[page_key][1] / seo_uv_map[page_key][0] * 100, 1)
+                    if page_key in seo_uv_map and seo_uv_map[page_key][0]
+                    else 0.0
+                ),
+                "signups": seo_signups_period.get(page_key, 0),
+                "signups_total": seo_signups_total.get(page_key, 0),
+            }
+            for page_key, label in SEO_PAGE_LABELS.items()
+        ],
+        key=lambda x: (x["pv"], x["landing_uv"]),
+        reverse=True,
+    )
+    signup_channels = sorted(
+        [
+            {
+                "key": key,
+                "label": CHANNEL_LABELS.get(key, "未记录（历史）"),
+                "count": cnt,
+                "share": round(cnt / period_signups_total * 100, 1) if period_signups_total else 0.0,
+            }
+            for key, cnt in signup_channel_counts.items()
+        ],
+        key=lambda x: x["count"],
+        reverse=True,
+    )
+    signup_sources = sorted(
+        [{"source": src, "count": cnt} for src, cnt in signup_source_counts.items()],
+        key=lambda x: x["count"],
+        reverse=True,
+    )[:8]
+    referrers = [
+        {"host": r["host"], "pv": int(r["pv"])}
+        for r in ref_rows
+        if r["host"].startswith("utm:") or not is_internal_or_ip_host(r["host"])
+    ][:10]
 
     return {
         "days": days,
@@ -478,8 +485,12 @@ def admin_overview(
         "devices": devices,
         "pages": pages,
         "referrers": referrers,
+        "seo_conversion": seo_conversion,
+        "signup_channels": signup_channels,
+        "signup_sources": signup_sources,
         "funnel": [
             {"label": f"近 {days} 天访客（人次）", "value": int(period_uv_total)},
+            {"label": f"近 {days} 天新增注册", "value": int(period_signups_total)},
             {"label": "累计注册用户", "value": len(user_rows)},
             {"label": "已调用气象 API 用户", "value": int(users_with_api)},
             {"label": "已创建虚拟电厂用户", "value": int(users_with_plants)},
@@ -508,6 +519,9 @@ def admin_users(
                 u.id,
                 u.email,
                 u.created_at,
+                u.signup_channel,
+                u.signup_source,
+                u.signup_landing_page,
                 (SELECT COUNT(*) FROM plants p WHERE p.user_id = u.id) AS plants_count,
                 (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > ?) AS active_sessions,
                 (SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = u.id) AS last_login_at,
@@ -525,8 +539,15 @@ def admin_users(
     items = []
     for r in rows:
         email = r["email"]
-        if q_clean and q_clean not in email.lower():
-            continue
+        ch = (r["signup_channel"] or "").strip()
+        ch_label = CHANNEL_LABELS.get(ch, "未记录") if ch else "未记录"
+        src = (r["signup_source"] or "").strip()
+        lp = (r["signup_landing_page"] or "").strip()
+        lp_label = VALID_PAGES.get(lp, lp) if lp else ""
+        if q_clean:
+            haystack = " ".join((email, ch, ch_label, src, lp, lp_label)).lower()
+            if q_clean not in haystack:
+                continue
         last_active = max(
             [x for x in (r["token_last_used_at"], r["last_login_at"], r["created_at"]) if x],
             default=r["created_at"],
@@ -538,6 +559,11 @@ def admin_users(
                 "is_admin": vpp_auth.is_admin_email(email),
                 "created_at": r["created_at"],
                 "last_active_at": last_active,
+                "signup_channel": ch,
+                "signup_channel_label": ch_label,
+                "signup_source": src,
+                "signup_landing_page": lp,
+                "signup_landing_label": lp_label,
                 "plants_count": int(r["plants_count"]),
                 "active_sessions": int(r["active_sessions"]),
                 "token_id": int(r["token_id"]) if r["token_id"] is not None else None,

@@ -35,6 +35,18 @@ type OverviewData = {
   devices: { key: string; label: string; pv: number; share: number }[];
   pages: { key: string; label: string; pv: number; share: number }[];
   referrers: { host: string; pv: number }[];
+  seo_conversion?: {
+    page: string;
+    label: string;
+    pv: number;
+    landing_uv: number;
+    entered_app_uv: number;
+    enter_rate: number;
+    signups: number;
+    signups_total: number;
+  }[];
+  signup_channels?: { key: string; label: string; count: number; share: number }[];
+  signup_sources?: { source: string; count: number }[];
   funnel: { label: string; value: number }[];
 };
 
@@ -44,6 +56,11 @@ type UserRow = {
   is_admin: boolean;
   created_at: string;
   last_active_at: string;
+  signup_channel?: string;
+  signup_channel_label?: string;
+  signup_source?: string;
+  signup_landing_page?: string;
+  signup_landing_label?: string;
   plants_count: number;
   active_sessions: number;
   token_id: number | null;
@@ -615,13 +632,110 @@ export default function AdminPage({
                 {overview.referrers.length > 0 && (
                   <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px solid #f2f3f5' }}>
                     <div className="admin-kpi-label" style={{ marginBottom: 8 }}>
-                      外部来源域名 Top 10
+                      外部来源域名 / UTM Top 10
                     </div>
                     <div className="admin-bar-list">
                       {overview.referrers.map((r) => (
                         <div key={r.host} className="admin-bar-meta">
                           <span>{r.host}</span>
                           <span className="admin-bar-val">{r.pv} PV</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="admin-grid-2">
+              <div className="admin-card">
+                <div className="admin-card-head">
+                  <h2 className="admin-card-title">SEO 落地页进站与转化</h2>
+                  <span className="admin-bar-val">近 {overview.days} 天（注册含累计）</span>
+                </div>
+                {overview.seo_conversion?.length ? (
+                  <div className="admin-table-wrap">
+                    <table className="admin-table">
+                      <thead>
+                        <tr>
+                          <th>落地页</th>
+                          <th>PV</th>
+                          <th>落地 UV</th>
+                          <th>进主站 UV</th>
+                          <th>注册（周期 / 累计）</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {overview.seo_conversion.map((row) => (
+                          <tr key={row.page}>
+                            <td>{row.label}</td>
+                            <td>{row.pv}</td>
+                            <td>{row.landing_uv}</td>
+                            <td>
+                              {row.entered_app_uv}
+                              <span className="admin-sub-val"> ({row.enter_rate}%)</span>
+                            </td>
+                            <td>
+                              {row.signups} / {row.signups_total}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="admin-empty">暂无 SEO 落地页访问记录</div>
+                )}
+              </div>
+
+              <div className="admin-card">
+                <div className="admin-card-head">
+                  <h2 className="admin-card-title">新用户注册来源</h2>
+                  <span className="admin-bar-val">近 {overview.days} 天首次触达归因</span>
+                </div>
+                {overview.signup_channels?.length ? (
+                  <div className="admin-bar-list">
+                    {overview.signup_channels.map((c) => (
+                      <div key={c.key} className="admin-bar-row">
+                        <div className="admin-bar-meta">
+                          <span>{c.label}</span>
+                          <span className="admin-bar-val">
+                            {c.count} 人 ({c.share}%)
+                          </span>
+                        </div>
+                        <div className="admin-bar-track">
+                          <div
+                            className="admin-bar-fill"
+                            style={{
+                              width: `${Math.max(c.share, 3)}%`,
+                              background:
+                                c.key === 'wechat'
+                                  ? '#00B42A'
+                                  : c.key === 'search'
+                                    ? '#165DFF'
+                                    : c.key === 'referral'
+                                      ? '#722ED1'
+                                      : '#86909C',
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="admin-empty">近 {overview.days} 天暂无新增注册</div>
+                )}
+
+                {overview.signup_sources && overview.signup_sources.length > 0 && (
+                  <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px solid #f2f3f5' }}>
+                    <div className="admin-kpi-label" style={{ marginBottom: 8 }}>
+                      注册来源明细 Top 8
+                    </div>
+                    <div className="admin-bar-list">
+                      {overview.signup_sources.map((s) => (
+                        <div key={s.source} className="admin-bar-meta">
+                          <span>{s.source}</span>
+                          <span className="admin-bar-val">{s.count} 人</span>
                         </div>
                       ))}
                     </div>
@@ -638,7 +752,7 @@ export default function AdminPage({
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                 <input
                   className="admin-input"
-                  placeholder="搜索用户邮箱…"
+                  placeholder="搜索邮箱、来源渠道或落地页…"
                   value={userQuery}
                   onChange={(e) => setUserQuery(e.target.value)}
                 />
@@ -665,6 +779,7 @@ export default function AdminPage({
                   <tr>
                     <th>ID</th>
                     <th>邮箱</th>
+                    <th>注册来源</th>
                     <th>注册时间</th>
                     <th>最近活跃</th>
                     <th>API 调用（总 / 今日）</th>
@@ -675,12 +790,30 @@ export default function AdminPage({
                 </thead>
                 <tbody>
                   {users?.items.length ? (
-                    users.items.map((u) => (
+                    users.items.map((u) => {
+                      const ch = u.signup_channel || '';
+                      const chBadge =
+                        ch === 'wechat'
+                          ? 'admin-badge-green'
+                          : ch === 'search' || ch === 'referral'
+                            ? 'admin-badge-blue'
+                            : 'admin-badge-gray';
+                      const landingShort = (u.signup_landing_label || '').replace(/^SEO 落地页 · /, 'SEO: ');
+                      return (
                       <tr key={u.id}>
                         <td>#{u.id}</td>
                         <td>
                           {u.email}{' '}
                           {u.is_admin && <span className="admin-badge admin-badge-blue">管理员</span>}
+                        </td>
+                        <td>
+                          <div className="admin-attr-cell">
+                            <span className={`admin-badge ${chBadge}`}>
+                              {u.signup_channel_label || '未记录'}
+                            </span>
+                            {u.signup_source && <span className="admin-attr-detail">{u.signup_source}</span>}
+                            {landingShort && <span className="admin-attr-landing">{landingShort}</span>}
+                          </div>
                         </td>
                         <td>{fmtDateTime(u.created_at)}</td>
                         <td>{fmtDateTime(u.last_active_at)}</td>
@@ -720,10 +853,11 @@ export default function AdminPage({
                           </div>
                         </td>
                       </tr>
-                    ))
+                      );
+                    })
                   ) : (
                     <tr>
-                      <td colSpan={8} className="admin-empty">
+                      <td colSpan={9} className="admin-empty">
                         暂无匹配用户
                       </td>
                     </tr>

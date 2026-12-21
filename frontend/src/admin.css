@@ -435,6 +435,31 @@
   color: #86909c;
 }
 
+.admin-sub-val {
+  color: #86909c;
+  font-size: 12px;
+}
+
+.admin-attr-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  max-width: 260px;
+  white-space: normal;
+}
+
+.admin-attr-detail {
+  font-size: 12px;
+  color: #4e5969;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.admin-attr-landing {
+  font-size: 11px;
+  color: #86909c;
+}
+
 .admin-empty {
   text-align: center;
   color: #86909c;

@@ -1,8 +1,12 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
+import { getSignupAttribution } from './attribution';
 import { mutateJson } from './net';
 
-async function postAuth(url: string, body: { email: string; password: string }) {
+async function postAuth(
+  url: string,
+  body: { email: string; password: string; source?: string; referrer?: string; landing_page?: string },
+) {
   return mutateJson<{ email: string; is_admin?: boolean }>(url, { method: 'POST', body, timeout: 15000 });
 }
 
@@ -48,7 +52,8 @@ export default function AuthModal({
     setBusy(true);
     setError('');
     try {
-      const res = await postAuth(isRegister ? '/api/auth/register' : '/api/auth/login', { email, password });
+      const payload = isRegister ? { email, password, ...getSignupAttribution() } : { email, password };
+      const res = await postAuth(isRegister ? '/api/auth/register' : '/api/auth/login', payload);
       setPassword('');
       onSuccess(res.email, Boolean(res.is_admin));
       onClose();
@@ -78,7 +83,7 @@ export default function AuthModal({
             </svg>
             <div>
               <strong>{isRegister ? '注册晴川观象账号' : '登录晴川观象'}</strong>
-              <small>登录后可使用虚拟电厂等个人工作台功能</small>
+              <small>登录后可获取专属气象 API Token，并使用虚拟电厂等个人工作台功能</small>
             </div>
           </div>
           <button type="button" className="auth-modal-close" aria-label="关闭登录弹窗" onClick={onClose}>

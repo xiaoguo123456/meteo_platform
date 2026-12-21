@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
+from ..analytics_attr import classify_channel, is_external_referrer, normalize_landing_page
 from . import store
 
 router = APIRouter(prefix='/api/auth')
@@ -39,6 +40,12 @@ _failures, _signups = {}, {}
 class Credentials(BaseModel):
     email: str = Field(max_length=254)
     password: str = Field(min_length=1, max_length=128)
+
+
+class RegisterCredentials(Credentials):
+    source: str = Field(default='', max_length=64)
+    referrer: str = Field(default='', max_length=512)
+    landing_page: str = Field(default='', max_length=64)
 
 
 def now():
@@ -116,7 +123,7 @@ def private(response: Response):
 
 
 @router.post('/register')
-def register(payload: Credentials, request: Request, response: Response):
+def register(payload: RegisterCredentials, request: Request, response: Response):
     private(response)
     email = normalize(payload.email)
     if len(payload.password) < 8:
@@ -124,11 +131,30 @@ def register(payload: Credentials, request: Request, response: Response):
     ip = client_ip(request)
     if len(recent(_signups, ip, 3600)) >= SIGNUPS_PER_HOUR:
         raise HTTPException(429, '注册太频繁，请稍后再试')
+    ua = request.headers.get('user-agent', '')
+    req_host = request.headers.get('x-forwarded-host') or request.headers.get('host') or ''
+    raw_ref = payload.referrer.strip()[:512]
+    clean_ref = raw_ref if is_external_referrer(raw_ref, req_host) else ''
+    signup_channel, signup_source = classify_channel(ua, clean_ref, payload.source, request_host=req_host)
+    signup_landing_page = normalize_landing_page(payload.landing_page)
     store.initialize()
     try:
         with store.db() as c:
-            user_id = c.execute('INSERT INTO users(email,password_hash,model,created_at) VALUES(?,?,?,?)',
-                                (email, hash_password(payload.password), store.DEFAULT_MODEL, now().isoformat())).lastrowid
+            user_id = c.execute(
+                '''INSERT INTO users(email,password_hash,model,created_at,
+                   signup_channel,signup_source,signup_landing_page,signup_referrer)
+                   VALUES(?,?,?,?,?,?,?,?)''',
+                (
+                    email,
+                    hash_password(payload.password),
+                    store.DEFAULT_MODEL,
+                    now().isoformat(),
+                    signup_channel,
+                    signup_source,
+                    signup_landing_page,
+                    clean_ref,
+                ),
+            ).lastrowid
     except sqlite3.IntegrityError:
         raise HTTPException(409, '这个邮箱已经注册，请直接登录') from None
     _signups.setdefault(ip, []).append(time.monotonic())

@@ -43,9 +43,12 @@ def initialize():
         c.execute('PRAGMA journal_mode=WAL')
         c.executescript('''
         -- model：该用户的充放电计划采用哪个预测模型（默认融合集成）。
+        -- signup_*：首次触达注册来源归因，老用户默认为空字符串。
         CREATE TABLE IF NOT EXISTS users(
           id INTEGER PRIMARY KEY AUTOINCREMENT,email TEXT NOT NULL UNIQUE,password_hash TEXT NOT NULL,
-          model TEXT NOT NULL DEFAULT 'blend',created_at TEXT NOT NULL);
+          model TEXT NOT NULL DEFAULT 'blend',created_at TEXT NOT NULL,
+          signup_channel TEXT NOT NULL DEFAULT '',signup_source TEXT NOT NULL DEFAULT '',
+          signup_landing_page TEXT NOT NULL DEFAULT '',signup_referrer TEXT NOT NULL DEFAULT '');
         -- 只保存会话令牌的哈希。
         CREATE TABLE IF NOT EXISTS sessions(
           token_hash TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -77,6 +80,11 @@ def initialize():
           market TEXT NOT NULL DEFAULT 'real_time',meta TEXT NOT NULL DEFAULT '',PRIMARY KEY(plant_id,target_date,strategy));
         CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
         ''')
+        # 用户注册来源归因列（平滑迁移，不影响历史用户）。
+        user_cols = {r[1] for r in c.execute('PRAGMA table_info(users)')}
+        for col in ('signup_channel', 'signup_source', 'signup_landing_page', 'signup_referrer'):
+            if col not in user_cols:
+                c.execute(f"ALTER TABLE users ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
         # market：计划按哪种价格预测制定、也按哪种价格结算。早期版本全部按实时价，补列时默认 real_time；
         # 新口径 day_ahead：按日前价预测排计划，严格执行，按实际日前价结算。回放计划可重算，直接清掉。
         if 'market' not in {r[1] for r in c.execute('PRAGMA table_info(plans)')}:

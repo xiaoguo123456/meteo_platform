@@ -11,6 +11,7 @@ import { cancelPendingFrames, ForecastRunExpiredError, loadFrame, slowLink } fro
 import type { Viewport } from './viewTiles';
 import { buildShare, nearestTime, parseShare } from './share';
 import { fetchJson, isNetworkSlow } from './net';
+import { recordPageAttribution } from './attribution';
 import { fieldColor, fields, type Grid } from './windMath';
 // 非首页模块全部按需分包加载，大幅缩小首屏 JS 体积（硅谷跨境线路收益明显）。
 const PowerOutlook=lazy(()=>import('./PowerOutlook'));
@@ -275,32 +276,8 @@ export default function App(){
  // 无阻塞轻量访问埋点（仅记录模块 PV/UV 与首次来源归因，不采集后台页面）。
  useEffect(()=>{
   if(mode==='admin')return;
-  const qs=new URLSearchParams(location.search);
-  const hashQuery=location.hash.includes('?')?new URLSearchParams(location.hash.split('?')[1]):null;
-  const rawSource=(qs.get('utm_source')||qs.get('from')||hashQuery?.get('utm_source')||hashQuery?.get('from')||'').trim().slice(0,64);
-  const rawRef=(document.referrer||'').trim();
-  const isExternalRef=(ref:string)=>{
-   if(!ref)return false;
-   try{
-    const host=new URL(ref).hostname.toLowerCase();
-    return Boolean(host&&host!==location.hostname.toLowerCase()&&host!=='meteo.weishenai.cn'&&host!=='localhost'&&host!=='127.0.0.1');
-   }catch{return false;}
-  };
-  let source=rawSource;
-  let referrer=isExternalRef(rawRef)?rawRef:'';
-  try{
-   const key='qc_attr_v1';
-   if(source||referrer){
-    sessionStorage.setItem(key,JSON.stringify({source,referrer}));
-   }else{
-    const saved=JSON.parse(sessionStorage.getItem(key)||'null') as {source?:string;referrer?:string}|null;
-    if(saved){
-     source=(saved.source||'').trim().slice(0,64);
-     referrer=isExternalRef(saved.referrer||'')?(saved.referrer||''):'';
-    }
-   }
-  }catch{/* 隐私模式下忽略 sessionStorage 异常 */}
-  const body=JSON.stringify({page:mode,referrer:referrer||rawRef,source,screen_width:window.innerWidth});
+  const attr=recordPageAttribution(mode);
+  const body=JSON.stringify({page:mode,referrer:attr.referrer,source:attr.source,screen_width:window.innerWidth});
   try{
    if(navigator.sendBeacon){
     navigator.sendBeacon('/api/analytics/pv',new Blob([body],{type:'text/plain;charset=UTF-8'}));

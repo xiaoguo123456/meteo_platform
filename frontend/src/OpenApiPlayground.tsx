@@ -328,6 +328,21 @@ export default function OpenApiPlayground({ catalog }: Props) {
     void runQuery(buildRequestUrl(next, nextVars), next);
   };
 
+  const switchModeRef = useRef(switchMode);
+  switchModeRef.current = switchMode;
+
+  useEffect(() => {
+    const onHashChange = () => {
+      if (!location.hash.startsWith('#api-playground')) return;
+      const next = resolveInitialMode();
+      if (next !== lastQueryRef.current.mode) {
+        switchModeRef.current(next);
+      }
+    };
+    addEventListener('hashchange', onHashChange);
+    return () => removeEventListener('hashchange', onHashChange);
+  }, []);
+
   const pickCity = (c: CityMatch) => {
     setSelectedCity(c);
     setCityQuery('');
