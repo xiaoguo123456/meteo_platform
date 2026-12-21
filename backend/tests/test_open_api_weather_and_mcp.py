@@ -152,6 +152,23 @@ class WeatherAndMcpRegressionTests(unittest.TestCase):
         self.assertEqual(body["$schema"], "https://glama.ai/mcp/schemas/connector.json")
         self.assertTrue(body["claim"].startswith("glama_claim_"))
 
+    def test_mcp_tools_list_includes_titles_and_read_only_annotations(self) -> None:
+        resp = self.client.post(
+            "/api/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        tools = resp.json()["result"]["tools"]
+        self.assertEqual(len(tools), 7)
+        for tool in tools:
+            self.assertTrue(tool.get("title"), f"missing title on {tool['name']}")
+            ann = tool.get("annotations") or {}
+            self.assertEqual(ann.get("title"), tool["title"])
+            self.assertIs(ann.get("readOnlyHint"), True)
+            self.assertIs(ann.get("destructiveHint"), False)
+            self.assertIs(ann.get("idempotentHint"), True)
+            self.assertIn("openWorldHint", ann)
+
     def test_mcp_notifications_return_empty_202(self) -> None:
         for method in ("notifications/initialized", "notifications/cancelled"):
             resp = self.client.post(

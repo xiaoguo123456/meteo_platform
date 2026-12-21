@@ -17,12 +17,25 @@ from .warnings import query_warnings
 from .weather import fetch_city_weather
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
-SERVER_INFO = {"name": "qingchuan-meteo-mcp", "version": "1.1.0"}
+SERVER_INFO = {"name": "qingchuan-meteo-mcp", "version": "1.2.0"}
+
+
+def _read_only_annotations(title: str, *, open_world: bool) -> dict[str, Any]:
+    return {
+        "title": title,
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "idempotentHint": True,
+        "openWorldHint": open_world,
+    }
+
 
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "search_china_cities",
+        "title": "Search China Cities",
         "description": "模糊搜索中国 3,577 个省/市/区/县，支持简称、省+市组合、拼音和 6 位国标 adcode，返回精准经纬度与行政区划码。",
+        "annotations": _read_only_annotations("Search China Cities", open_world=False),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -34,7 +47,9 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "get_city_weather",
+        "title": "Get China City Weather",
         "description": "获取中国城市商业级天气（实时中文天气、体感温度、风向风力等级、7~14天预报含日出日落、24~72小时逐时预报、5项生活指数，以及自动附带的中央气象台实时生效预警）。",
+        "annotations": _read_only_annotations("Get China City Weather", open_world=True),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -49,7 +64,9 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "get_weather_warnings",
+        "title": "Get China Weather Warnings",
         "description": "查询中国全国或指定省/市/县当前实时生效的气象灾害预警（每 5 分钟同步中央气象台，含暴雨/台风/寒潮/大风等红橙黄蓝预警正文与防御指南）。",
+        "annotations": _read_only_annotations("Get China Weather Warnings", open_world=True),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -65,7 +82,9 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "get_weather_forecast",
+        "title": "Get Global NWP Forecast",
         "description": "获取全球任意经纬度的多模型逐时气象预报摘要（自动压缩为极值、分日统计与抽样时序以节省 Token），支持常规、风电、光伏与极端天气预设。",
+        "annotations": _read_only_annotations("Get Global NWP Forecast", open_world=True),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -93,7 +112,9 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "compare_nwp_models",
+        "title": "Compare NWP Models",
         "description": "在指定坐标横向对比 ECMWF IFS / AIFS / NOAA GFS / CMA GRAPES 多套数值天气预报模型，返回各模型极值、集合均值与最大分歧时刻。",
+        "annotations": _read_only_annotations("Compare NWP Models", open_world=True),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -112,7 +133,9 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "search_station",
+        "title": "Search Renewable Stations",
         "description": "按场站名或省份检索中国风电/光伏新能源场站目录，获取经纬度与装机容量以便进一步查询气象预报。",
+        "annotations": _read_only_annotations("Search Renewable Stations", open_world=False),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -125,7 +148,9 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "list_meteo_catalog",
+        "title": "List Weather Models Catalog",
         "description": "列出晴川观象自部署 Open-Meteo 平台支持的全部气象模型、要素字典与场景预设。",
+        "annotations": _read_only_annotations("List Weather Models Catalog", open_world=False),
         "inputSchema": {"type": "object", "properties": {}},
     },
 ]
