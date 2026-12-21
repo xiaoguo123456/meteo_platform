@@ -433,9 +433,9 @@ async def get_warnings_for_location(
 async def query_warnings(
     *,
     city: str | None = None,
-    adcode: str | None = None,
-    latitude: str | None = None,
-    longitude: str | None = None,
+    adcode: str | int | None = None,
+    latitude: str | float | int | None = None,
+    longitude: str | float | int | None = None,
     province: str | None = None,
     level: str | None = None,
     signal_type: str | None = None,
@@ -449,10 +449,10 @@ async def query_warnings(
     matched_loc: dict[str, Any] | None = None
     candidates: list[dict[str, Any]]
 
-    city_s = (city or "").strip()
-    code_s = (adcode or "").strip()
-    lat_s = (latitude or "").strip()
-    lon_s = (longitude or "").strip()
+    city_s = str(city).strip() if city is not None else ""
+    code_s = str(adcode).strip() if adcode is not None else ""
+    lat_s = str(latitude).strip() if latitude is not None else ""
+    lon_s = str(longitude).strip() if longitude is not None else ""
 
     has_loc = bool(city_s or code_s or (lat_s and lon_s))
     if code_s:

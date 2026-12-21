@@ -247,6 +247,8 @@ async def fetch_city_weather(
         timezone_name=timezone_name,
         wind_speed_unit="ms",
     )
+    if isinstance(raw, list):
+        raise OpenApiError(400, "城市天气接口仅支持单个坐标点查询")
 
     hourly_block: dict[str, list[Any]] = raw.get("hourly") or {}
     daily_block: dict[str, list[Any]] = raw.get("daily") or {}
@@ -255,9 +257,11 @@ async def fetch_city_weather(
 
     # 建立每日日出/日落与主导风向索引
     sun_by_day: dict[str, tuple[str | None, str | None]] = {}
+    sunrises = daily_block.get("sunrise") or []
+    sunsets = daily_block.get("sunset") or []
     for i, d in enumerate(d_times):
-        sr = _short_hhmm((daily_block.get("sunrise") or [None] * len(d_times))[i])
-        ss = _short_hhmm((daily_block.get("sunset") or [None] * len(d_times))[i])
+        sr = _short_hhmm(sunrises[i] if i < len(sunrises) else None)
+        ss = _short_hhmm(sunsets[i] if i < len(sunsets) else None)
         sun_by_day[d] = (sr, ss)
 
     # 定位当前小时索引（Asia/Shanghai）

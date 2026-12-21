@@ -315,10 +315,10 @@ def search_cities(query: str, limit: int = 10) -> list[dict[str, Any]]:
 
 
 def resolve_location(
-    latitude: str | None = None,
-    longitude: str | None = None,
+    latitude: str | float | int | None = None,
+    longitude: str | float | int | None = None,
     city: str | None = None,
-    adcode: str | None = None,
+    adcode: str | int | None = None,
 ) -> tuple[str, str, dict[str, Any] | None]:
     """
     商业天气 API 统一位置解析器：
@@ -327,21 +327,21 @@ def resolve_location(
     3. 否则若传入 city，走商业级模糊匹配解析 Top 1；
     4. 否则返回 400 提示。
     """
-    lat_s = (latitude or "").strip()
-    lon_s = (longitude or "").strip()
+    lat_s = str(latitude).strip() if latitude is not None else ""
+    lon_s = str(longitude).strip() if longitude is not None else ""
     if lat_s and lon_s:
         return lat_s, lon_s, None
     if lat_s or lon_s:
         raise OpenApiError(400, "经纬度查询需同时提供 latitude 和 longitude 参数")
 
-    code_s = (adcode or "").strip()
+    code_s = str(adcode).strip() if adcode is not None else ""
     if code_s:
         matched = lookup_city_by_code(code_s)
         if not matched:
             raise OpenApiError(404, f"未找到行政区划代码 {code_s}，请先调用 /api/v1/meteo/cities 搜索确认")
         return str(matched["latitude"]), str(matched["longitude"]), matched
 
-    city_s = (city or "").strip()
+    city_s = str(city).strip() if city is not None else ""
     if city_s:
         candidates = search_cities(city_s, limit=1)
         if not candidates:

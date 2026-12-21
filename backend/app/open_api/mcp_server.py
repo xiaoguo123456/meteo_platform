@@ -5,13 +5,13 @@ import json
 import time
 from typing import Any
 
-from fastapi import Request
+from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 
 from ..site_forecast import list_stations
 from . import store
 from .catalog import catalog_payload
-from .cities import resolve_location, search_cities
+from .cities import search_cities
 from .service import OpenApiError, build_llm_forecast_digest, compare_models, fetch_open_meteo_forecast
 from .warnings import query_warnings
 from .weather import fetch_city_weather
@@ -150,7 +150,14 @@ def _rpc_err(req_id: Any, code: int, message: str, http_status: int = 200, heade
     )
 
 
-async def handle_mcp_post(request: Request) -> JSONResponse:
+def _opt_str(val: Any) -> str | None:
+    if val is None:
+        return None
+    s = str(val).strip()
+    return s if s else None
+
+
+async def handle_mcp_post(request: Request) -> Response:
     token = _extract_token(request)
     try:
         body = await request.json()
@@ -173,8 +180,8 @@ async def handle_mcp_post(request: Request) -> JSONResponse:
                 "serverInfo": SERVER_INFO,
             },
         )
-    if method == "notifications/initialized":
-        return JSONResponse({}, status_code=202)
+    if method == "notifications/initialized" or ("id" not in body and isinstance(method, str) and method.startswith("notifications/")):
+        return Response(status_code=202)
     if method == "ping":
         return _rpc_ok(req_id, {})
     if method == "tools/list":
@@ -189,12 +196,19 @@ async def handle_mcp_post(request: Request) -> JSONResponse:
         return _rpc_err(req_id, -32001 if status == 401 else -32002, err_msg or "Unauthorized", http_status=status, headers=rate_headers)
 
     tool_name = params.get("name")
-    args = params.get("arguments") or {}
+    raw_args = params.get("arguments")
     t0 = time.monotonic()
     cache_hit = False
     summary = f"mcp:{tool_name}"
-    http_code = 200
+    http_code = 500
     try:
+        if raw_args is None:
+            args: dict[str, Any] = {}
+        elif isinstance(raw_args, dict):
+            args = raw_args
+        else:
+            raise ValueError("arguments 必须为 JSON 对象")
+
         if tool_name == "list_meteo_catalog":
             result_data = catalog_payload()
             cache_hit = True
@@ -206,39 +220,26 @@ async def handle_mcp_post(request: Request) -> JSONResponse:
             summary = f"mcp:search_china_cities({q})"
             cache_hit = True
         elif tool_name == "get_city_weather":
-            lat_v, lon_v, loc = resolve_location(
-                latitude=args.get("latitude"),
-                longitude=args.get("longitude"),
-                city=args.get("city"),
-                adcode=args.get("adcode"),
-            )
             result_data, cache_hit, summary = await fetch_city_weather(
-                latitude=lat_v,
-                longitude=lon_v,
-                location=loc,
+                city=_opt_str(args.get("city")),
+                adcode=_opt_str(args.get("adcode")),
+                latitude=_opt_str(args.get("latitude")),
+                longitude=_opt_str(args.get("longitude")),
                 days=max(1, min(14, int(args.get("days") or 7))),
                 hours=max(1, min(72, int(args.get("hours") or 24))),
             )
         elif tool_name == "get_weather_warnings":
-            lat_v = args.get("latitude")
-            lon_v = args.get("longitude")
-            loc = None
-            if args.get("city") or args.get("adcode") or (lat_v is not None and lon_v is not None):
-                lat_v, lon_v, loc = resolve_location(
-                    latitude=lat_v,
-                    longitude=lon_v,
-                    city=args.get("city"),
-                    adcode=args.get("adcode"),
-                )
+            detail_val = args.get("detail")
             result_data = await query_warnings(
-                location=loc,
-                latitude=lat_v,
-                longitude=lon_v,
-                province=args.get("province"),
-                level=args.get("level"),
-                hazard_type=args.get("type"),
+                city=_opt_str(args.get("city")),
+                adcode=_opt_str(args.get("adcode")),
+                latitude=_opt_str(args.get("latitude")),
+                longitude=_opt_str(args.get("longitude")),
+                province=_opt_str(args.get("province")),
+                level=_opt_str(args.get("level")),
+                signal_type=_opt_str(args.get("type")),
                 limit=max(1, min(50, int(args.get("limit") or 20))),
-                include_detail=bool(args.get("detail", True)),
+                include_detail=True if detail_val is None else bool(detail_val),
             )
             summary = f"mcp:warnings({args.get('city') or args.get('province') or args.get('level') or 'all'})"
             cache_hit = True
@@ -247,7 +248,7 @@ async def handle_mcp_post(request: Request) -> JSONResponse:
             st_type = args.get("type") if args.get("type") in ("wind", "solar") else None
             limit = max(1, min(20, int(args.get("limit") or 8)))
             res = list_stations(keyword=kw, type_=st_type, limit=limit)
-            result_data = {"total": res.get("total", 0), "items": res.get("items", [])}
+            result_data = {"total": res.get("total", 0), "items": res.get("stations", [])}
             summary = f"mcp:search_station({kw})"
             cache_hit = True
         elif tool_name == "get_weather_forecast":
@@ -282,6 +283,7 @@ async def handle_mcp_post(request: Request) -> JSONResponse:
             http_code = 400
             return _rpc_err(req_id, -32602, f"Unknown tool: {tool_name}", headers=rate_headers)
 
+        http_code = 200
         return _rpc_ok(
             req_id,
             {

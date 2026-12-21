@@ -342,7 +342,7 @@ async def v1_meteo_warnings(
 
     t0 = time.monotonic()
     summary = city or adcode or province or level or type or "nationwide"
-    http_code = 200
+    http_code = 500
     try:
         data = await query_warnings(
             city=city,
@@ -355,6 +355,7 @@ async def v1_meteo_warnings(
             include_detail=include_detail,
             limit=limit,
         )
+        http_code = 200
         return JSONResponse(data, headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT"})
     except OpenApiError as err:
         http_code = err.status_code
@@ -407,10 +408,8 @@ async def v1_meteo_weather(
     t0 = time.monotonic()
     cache_hit = False
     loc_label = city or adcode or f"({latitude},{longitude})"
-    span_label = f"{start_date}~{end_date}" if (start_date and end_date) else f"{forecast_days}d" + (f"+past{past_days}d" if past_days else "")
-    model_label = models or preset or "default"
-    summary = f"{loc_label} · {model_label} · {span_label}"
-    http_code = 200
+    summary = f"{loc_label} · {model} · {days}d/{hours}h"
+    http_code = 500
     try:
         data, cache_hit, summary = await fetch_city_weather(
             city=city,
@@ -422,6 +421,7 @@ async def v1_meteo_weather(
             model=model,
             timezone_name=timezone,
         )
+        http_code = 200
         return JSONResponse(
             data,
             headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT" if cache_hit else "MISS"},
@@ -476,7 +476,7 @@ async def v1_meteo_forecast(
     span_label = f"{start_date}~{end_date}" if (start_date and end_date) else f"{forecast_days}d" + (f"+past{past_days}d" if past_days else "")
     model_label = models or preset or "default"
     summary = f"{loc_label} · {model_label} · {span_label}"
-    http_code = 200
+    http_code = 500
     try:
         lat_s, lon_s, matched_city = resolve_location(latitude=latitude, longitude=longitude, city=city, adcode=adcode)
         data, cache_hit, summary = await fetch_open_meteo_forecast(
@@ -499,6 +499,7 @@ async def v1_meteo_forecast(
         if matched_city and isinstance(data, dict):
             data = {**data, "location": matched_city}
             summary = f"{matched_city['name']} {summary}"
+        http_code = 200
         return JSONResponse(
             data,
             headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT" if cache_hit else "MISS"},
@@ -542,7 +543,7 @@ async def v1_meteo_compare(
     cache_hit = False
     loc_label = city or adcode or f"({latitude},{longitude})"
     summary = f"compare {loc_label} · {variable} · {models or 'default'}"
-    http_code = 200
+    http_code = 500
     try:
         lat_s, lon_s, matched_city = resolve_location(
             latitude=str(latitude) if latitude is not None else None,
@@ -560,6 +561,7 @@ async def v1_meteo_compare(
         )
         if matched_city and isinstance(data, dict):
             data = {**data, "location": matched_city}
+        http_code = 200
         return JSONResponse(
             data,
             headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT" if cache_hit else "MISS"},
@@ -609,7 +611,7 @@ async def v1_meteo_archive(
     loc_label = city or adcode or f"({latitude},{longitude})"
     model_suffix = f" · {models}" if models else ""
     summary = f"archive {loc_label} · {start_date}~{end_date}{model_suffix}"
-    http_code = 200
+    http_code = 500
     try:
         lat_s, lon_s, matched_city = resolve_location(latitude=latitude, longitude=longitude, city=city, adcode=adcode)
         data, cache_hit, summary = await fetch_archive(
@@ -627,6 +629,7 @@ async def v1_meteo_archive(
         if matched_city and isinstance(data, dict):
             data = {**data, "location": matched_city}
             summary = f"{matched_city['name']} {summary}"
+        http_code = 200
         return JSONResponse(data, headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT" if cache_hit else "MISS"})
     except OpenApiError as err:
         http_code = err.status_code
@@ -676,7 +679,7 @@ async def v1_meteo_ensemble(
     cache_hit = False
     loc_label = city or adcode or f"({latitude},{longitude})"
     summary = f"ensemble {loc_label} · {forecast_days}d"
-    http_code = 200
+    http_code = 500
     try:
         lat_s, lon_s, matched_city = resolve_location(latitude=latitude, longitude=longitude, city=city, adcode=adcode)
         data, cache_hit, summary = await fetch_ensemble(
@@ -690,6 +693,7 @@ async def v1_meteo_ensemble(
         )
         if matched_city and isinstance(data, dict):
             data = {**data, "location": matched_city}
+        http_code = 200
         return JSONResponse(data, headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT" if cache_hit else "MISS"})
     except OpenApiError as err:
         http_code = err.status_code
@@ -726,12 +730,13 @@ async def v1_meteo_elevation(
     t0 = time.monotonic()
     cache_hit = False
     summary = f"elevation {city or adcode or f'({latitude},{longitude})'}"
-    http_code = 200
+    http_code = 500
     try:
         lat_s, lon_s, matched_city = resolve_location(latitude=latitude, longitude=longitude, city=city, adcode=adcode)
         data, cache_hit, summary = await fetch_elevation(latitude=lat_s, longitude=lon_s)
         if matched_city and isinstance(data, dict):
             data = {**data, "location": matched_city}
+        http_code = 200
         return JSONResponse(data, headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT" if cache_hit else "MISS"})
     except OpenApiError as err:
         http_code = err.status_code
@@ -779,15 +784,20 @@ def cli_skill_markdown(request: Request):
 
 @router.get("/api/mcp")
 @router.get("/mcp")
-def mcp_info(request: Request):
+def mcp_get_not_allowed(request: Request):
+    # 按 MCP Streamable HTTP (2025-03-26) 规范，无状态服务不提供 GET SSE 流时必须返回 405，
+    # 否则客户端会把 200 立即断流当成 SSE 异常断开并触发无限重连风暴。
     return JSONResponse(
         {
+            "error": "Method Not Allowed: this stateless Streamable HTTP MCP endpoint does not offer a GET SSE stream; send JSON-RPC 2.0 requests via POST.",
             "server": SERVER_INFO,
             "transport": "streamable-http",
             "endpoint": f"{_public_origin(request)}/api/mcp",
             "auth": "Authorization: Bearer <YOUR_API_KEY>",
             "tools": [t["name"] for t in TOOLS],
-        }
+        },
+        status_code=405,
+        headers={"Allow": "POST", "Cache-Control": "no-store"},
     )
 
 
