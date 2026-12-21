@@ -145,6 +145,13 @@ class WeatherAndMcpRegressionTests(unittest.TestCase):
             self.assertEqual(body["transport"], "streamable-http")
             self.assertIn("get_city_weather", body["tools"])
 
+    def test_mcp_glama_claim_endpoint(self) -> None:
+        resp = self.client.get("/api/mcp/.well-known/glama.json")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["$schema"], "https://glama.ai/mcp/schemas/connector.json")
+        self.assertTrue(body["claim"].startswith("glama_claim_"))
+
     def test_mcp_notifications_return_empty_202(self) -> None:
         for method in ("notifications/initialized", "notifications/cancelled"):
             resp = self.client.post(

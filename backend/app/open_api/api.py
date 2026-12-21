@@ -782,6 +782,18 @@ def cli_skill_markdown(request: Request):
 
 # ── 5. Remote MCP Server（同时挂在 /api/mcp 与 /mcp，确保穿过 Nginx /api/ 代理） ───
 
+GLAMA_CONNECTOR_CLAIM = {
+    "$schema": "https://glama.ai/mcp/schemas/connector.json",
+    "claim": "glama_claim_ys17JHnFIFp47TG5NL9WsTNlCIAXZf-k",
+}
+
+
+@router.get("/api/mcp/.well-known/glama.json")
+@router.get("/mcp/.well-known/glama.json")
+def mcp_glama_claim():
+    return JSONResponse(GLAMA_CONNECTOR_CLAIM, headers={"Cache-Control": "public, max-age=300"})
+
+
 @router.get("/api/mcp")
 @router.get("/mcp")
 def mcp_get_not_allowed(request: Request):
