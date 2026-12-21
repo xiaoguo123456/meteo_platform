@@ -3,28 +3,69 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>中国新能源风光功率预测、葵花-9 卫星云图与电力现货电价平台 — 晴川观象</title>
-  <meta name="description" content="晴川观象融合全球数值天气预报、日本葵花-9 号地球同步卫星实况云图、全国新能源风电光伏功率预测态势、省级电力现货日前与实时出清电价，以及虚拟电厂与独立储能收益测算。" />
-  <meta name="keywords" content="新能源功率预测,风电功率预测,光伏功率预测,葵花9卫星云图,电力现货电价查询,虚拟电厂,独立储能套利测算,晴川观象" />
+  <title>中国新能源风光功率预测、葵花-9 卫星云图与 29 省电力现货电价平台 — 晴川观象</title>
+  <meta name="description" content="晴川观象融合 ECMWF IFS / AIFS、NOAA GFS、CMA GRAPES 四大数值天气预报、葵花-9 号卫星实况云图、全国 17,842 个风电光伏场站功率预测态势与爬坡预警、29 省电力现货日前与实时出清电价，以及虚拟电厂与独立储能套利收益测算，并开放免费 100m 风速/太阳辐射/ERA5 气象 API。" />
+  <meta name="keywords" content="新能源功率预测,风电功率预测,光伏功率预测,风光出力预测,葵花9卫星云图,电力现货电价查询,虚拟电厂,独立储能套利测算,100米风速API,光伏辐照度预报,ERA5气象数据,ECMWF集合预报,晴川观象" />
   <link rel="canonical" href="https://meteo.weishenai.cn/power-forecast/" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="stylesheet" href="/seo.css" />
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="中国新能源功率预测、葵花卫星云图与电力现货平台 — 晴川观象" />
-  <meta property="og:description" content="一站式查看全国风电光伏出力态势、单站多模型功率预报、葵花-9 实时云图、省级现货电价与储能收益模拟。" />
+  <meta property="og:title" content="中国新能源风光功率预测、葵花-9 卫星云图与电力现货平台 — 晴川观象" />
+  <meta property="og:description" content="覆盖全国 17,842 个风电/光伏场站多模型出力态势与爬坡预警、葵花-9 实时云图、29 省电力现货电价留存及独立储能/虚拟电厂收益测算，提供免费新能源气象 API。" />
   <meta property="og:url" content="https://meteo.weishenai.cn/power-forecast/" />
   <meta property="og:image" content="https://meteo.weishenai.cn/og-cover.jpg" />
   <meta name="twitter:card" content="summary_large_image" />
   <script type="application/ld+json">
-  {
-    "@context": "https://schema.org",
-    "@type": "WebApplication",
-    "name": "晴川观象新能源气象与电力交易平台",
-    "url": "https://meteo.weishenai.cn/power-forecast/",
-    "applicationCategory": "BusinessApplication",
-    "operatingSystem": "Web",
-    "description": "面向风电光伏功率预测与电力现货交易的气象态势平台，集成多模型数值预报、葵花-9 卫星云图、全国新能源态势、省级现货电价与虚拟电厂储能收益测算。"
-  }
+  [
+    {
+      "@context": "https://schema.org",
+      "@type": "WebApplication",
+      "name": "晴川观象新能源气象与电力交易平台",
+      "url": "https://meteo.weishenai.cn/power-forecast/",
+      "applicationCategory": "BusinessApplication",
+      "operatingSystem": "Web",
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "CNY" },
+      "description": "面向风电光伏功率预测与电力现货交易的气象态势平台，集成 4 大数值预报模型、51 成员集合预报、葵花-9 卫星云图、全国 17,842 场站风光出力态势与爬坡预警、29 省现货电价及虚拟电厂独立储能收益测算。"
+    },
+    {
+      "@context": "https://schema.org",
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "晴川观象的新能源功率预测覆盖哪些场站？支持哪些气象数值模型？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "平台聚合全国 17,842 个风电与光伏场站地理坐标与装机容量，按西北、华北、东北、华东、华中、华南、西南七大区域与真实省界进行多模型聚合；同时支持 ECMWF IFS、ECMWF AIFS AI 大模型、NOAA GFS 与中国 CMA GRAPES 四大数值模式同台对比。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "新能源态势中的「爬坡预警」和「模型一致性」是什么意思？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "当未来 6 小时内区域或场站预测出力变化超过装机容量 8%（且至少 1 MW）时自动触发爬坡预警，帮助提前识别风光陡增/骤降风险；模型一致性根据四大数值模式功率预报区间的离散度计算，用于衡量不同气象模式的分歧程度，提示预报不确定性。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "电力现货电价支持哪些省份？虚拟电厂与独立储能测算支持什么策略？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "平台每日按时留存包括江苏、山东、山西、广东、甘肃、蒙东、浙江、福建、安徽、四川、陕西、新疆、河北南网等在内的 29 个省级/区域电网的日前与实时现货出清电价；虚拟电厂模块支持基于真实历史现货电价开展两段式阶梯报价、充放电套利、容量电价、充放电损耗与回本周期测算。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "做光伏/风电功率预测算法研究，可以通过 API 免费批量拉取气象数据吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "可以。注册账号即可免费领取个人 API Token，国内直连调用 4 大 NWP 模型的 100m 风速、风向、总短波辐射（GHI）、直接辐射（DNI）、散射辐射（DHI），以及 ECMWF 51 成员集合预报 P10/P50/P90 分位数和 1940 年至今 ERA5 逐时历史再分析数据，也支持用 qc-meteo CLI 一键导出 CSV。"
+          }
+        }
+      ]
+    }
+  ]
   </script>
   <script>
     var _hmt = _hmt || [];
@@ -55,34 +96,103 @@
     <div class="seo-breadcrumb"><a href="/">首页</a> / 新能源功率预测与电力现货</div>
 
     <section class="seo-hero">
-      <span class="seo-badge">气象 × 新能源功率 × 电力现货交易</span>
-      <h1>中国新能源风光功率预测、葵花卫星云图与电力现货平台</h1>
-      <p>打通“全球数值预报 → 葵花-9 卫星实况云图 → 全国与单站风光功率预测 → 省级电力现货电价 → 虚拟电厂 / 独立储能收益测算”全链路，帮助新能源调度、气象研究员与电力交易员直观研判爬坡风险与峰谷套利机会。</p>
+      <span class="seo-badge">气象 × 风光功率预测 × 电力现货交易 × 虚拟电厂</span>
+      <h1>中国新能源风光功率预测、葵花-9 卫星云图与 29 省电力现货平台</h1>
+      <p>打通「<strong>4 大全球数值天气预报 → 葵花-9 卫星实况与辐射反演 → 全国 17,842 场站风光功率预测与爬坡预警 → 29 省日前/实时现货电价 → 虚拟电厂 / 独立储能收益测算</strong>」全链路，为新能源功率预测工程师、电力交易员、电站运维与科研团队提供免费在线看板与国内直连气象 API。</p>
       <div class="seo-actions">
         <a class="btn-primary" href="/#outlook">查看全国新能源态势</a>
         <a class="btn-secondary" href="/#station">单站多模型功率预测</a>
-        <a class="btn-secondary" href="/#price">查询省级现货电价</a>
+        <a class="btn-secondary" href="/#price">查询 29 省现货电价</a>
+        <a class="btn-secondary" href="/#vpp">虚拟电厂储能测算</a>
         <a class="btn-secondary" href="/#observation">葵花-9 卫星云图</a>
       </div>
     </section>
 
-    <section class="seo-grid">
-      <div class="seo-card">
-        <h3>全球三维天气态势</h3>
-        <p>支持 ECMWF IFS / AIFS、NOAA GFS、CMA GRAPES 四大模式全球风场粒子动画、气温、降水、云量与各省平均对比排行。<a href="/">立即体验 →</a></p>
+    <section class="seo-stats" aria-label="核心数据规模">
+      <div class="seo-stat"><strong>17,842</strong><span>全国风电 / 光伏场站聚合覆盖</span></div>
+      <div class="seo-stat"><strong>4 大 NWP</strong><span>IFS / AIFS / GFS / GRAPES 同台对比</span></div>
+      <div class="seo-stat"><strong>29 省/区</strong><span>日前与实时电力现货出清电价留存</span></div>
+      <div class="seo-stat"><strong>1940 至今</strong><span>免 CDS 排队 ERA5 历史气象直连</span></div>
+    </section>
+
+    <section class="seo-section">
+      <h2>全链路核心功能矩阵</h2>
+      <div class="seo-grid">
+        <div class="seo-card">
+          <h3>全球三维气象与四模式对比</h3>
+          <p>支持 ECMWF IFS、ECMWF AIFS AI 气象大模型、NOAA GFS 与中国 CMA GRAPES 全球风场粒子动画、气温、降水、云量与各省均温/风速排行。<a href="/">进入首页态势 →</a></p>
+        </div>
+        <div class="seo-card">
+          <h3>葵花-9 号卫星云图与光伏辐射</h3>
+          <p>实时渲染东亚与中国区域白天真彩色与夜间红外增强云图，单站页叠加葵花卫星反演辐射与数值模式辐射曲线对比，辅助光伏超短期云团研判。<a href="/#observation">打开卫星云图 →</a></p>
+        </div>
+        <div class="seo-card">
+          <h3>全国新能源态势与单站预测</h3>
+          <p>按真实省界聚合西北、华北、东北、华东、华中、华南、西南七大区域出力 P10/P50/P90 区间、四模型一致性和未来 6 小时爬坡预警，支持单站近 14 天（含过去 7 天回溯 + 未来 7 天预测）功率对比。<a href="/#station">查看单站预测 →</a></p>
+        </div>
+        <div class="seo-card">
+          <h3>电力现货电价与虚拟电厂测算</h3>
+          <p>按日留存 29 个省级/区域电网日前与实时现货出清电价及均价排行；内置独立储能与虚拟电厂两段式阶梯报价模拟、充放电套利净利、容量电价与回本周期测算。<a href="/#vpp">体验收益测算 →</a></p>
+        </div>
       </div>
-      <div class="seo-card">
-        <h3>葵花-9 号卫星实况</h3>
-        <p>实时渲染东亚与中国区域真彩色与红外增强云图，辅助光伏超短期辐照度与云团移动研判。<a href="/#observation">打开卫星云图 →</a></p>
+    </section>
+
+    <section class="seo-section">
+      <h2>面向不同角色的典型业务场景</h2>
+      <div class="seo-table-wrap">
+        <table class="seo-table">
+          <thead>
+            <tr><th>业务场景</th><th>核心数据源与能力</th><th>直达入口</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>风电/光伏功率预测算法研发</strong></td><td>免费直连 100m 风速、风向、GHI/DNI/DHI 太阳辐射、四模型分歧及 1940 至今 ERA5 逐时历史训练集</td><td><a href="/nwp-api/">数值预报 / ERA5 API →</a></td></tr>
+            <tr><td><strong>电力现货日前/日内交易复盘</strong></td><td>对比全国/区域风光大发与陡降爬坡时段，结合江苏、山东、山西、广东、甘肃等 29 省现货出清电价研判峰谷价差</td><td><a href="/#price">省级现货电价 →</a></td></tr>
+            <tr><td><strong>电网调度与场站爬坡风控</strong></td><td>基于 ECMWF 51 成员集合预报（P10/P50/P90）与四模式一致性识别极端大风、寒潮、暴雨与光伏云遮突变风险</td><td><a href="/#outlook">全国新能源态势 →</a></td></tr>
+            <tr><td><strong>独立储能 / VPP 投资测算</strong></td><td>用真实历史日前/实时现货曲线测算充放电策略、两段式报量报价出清收益、辅助服务补偿与静态回本周期</td><td><a href="/#vpp">虚拟电厂测算 →</a></td></tr>
+            <tr><td><strong>AI Agent 自动化研报与巡检</strong></td><td>通过 Remote MCP（<code>/api/mcp</code>）与 <code>qc-meteo</code> CLI 让大模型自动检索场站、对比四模型预报并拉取大风/暴雨预警</td><td><a href="/ai-skill/">AI Skill / MCP 接入 →</a></td></tr>
+          </tbody>
+        </table>
       </div>
-      <div class="seo-card">
-        <h3>全国新能源态势与站点预测</h3>
-        <p>覆盖全国上万个风电/光伏场站地理分布，提供多模型区域聚合出力、爬坡预警与未来 7 天 / 近 14 天单站功率曲线。<a href="/#station">进入站点预测 →</a></p>
-      </div>
-      <div class="seo-card">
-        <h3>电力现货电价与虚拟电厂</h3>
-        <p>每日定时留存多省日前与实时现货出清电价，并内置虚拟电厂与独立储能现货套利、容量电价与回本周期测算工具。<a href="/#vpp">体验收益测算 →</a></p>
-      </div>
+    </section>
+
+    <section class="seo-section">
+      <h2>新能源气象与功率预测开发调用示例（国内直连）</h2>
+      <p>以下接口与网站在线看板共用同一套免费个人 API Token（<a href="/#api-ai">邮箱注册 1 分钟领取</a>），适合直接接入 Python 功率预测 Baseline、场站监控脚本或 AI Agent。</p>
+
+      <h3>1. 一次拉取风电/光伏场站 4 大模型的 100m 风速与 GHI/DNI/DHI 辐射</h3>
+      <pre><code>curl -s "https://meteo.weishenai.cn/api/v1/meteo/forecast?latitude=40.14&amp;longitude=94.66&amp;models=ecmwf_ifs025,ecmwf_aifs025_single,gfs_global,cma_grapes_global&amp;hourly=wind_speed_100m,wind_direction_100m,shortwave_radiation,direct_normal_irradiance,diffuse_radiation,cloud_cover&amp;forecast_days=7" \
+  -H "Authorization: Bearer qc_live_YOUR_TOKEN"</code></pre>
+
+      <h3>2. 拉取中国区 ECMWF 51 成员集合预报分位数（评估风光出力不确定性）</h3>
+      <pre><code>curl -s "https://meteo.weishenai.cn/api/v1/meteo/ensemble?city=河北张家口&amp;hourly=wind_speed_100m,shortwave_radiation&amp;forecast_days=7" \
+  -H "Authorization: Bearer qc_live_YOUR_TOKEN"</code></pre>
+
+      <h3>3. 用 qc-meteo CLI 一键导出 ERA5 逐时历史气象 CSV（模型训练 / 历史回测）</h3>
+      <pre><code>pip install qc-meteo
+qc-meteo auth login --token qc_live_YOUR_TOKEN
+qc-meteo archive --city 甘肃酒泉 --start 2025-01-01 --end 2025-03-31 \
+  --hourly temperature_2m,wind_speed_100m,shortwave_radiation,cloud_cover \
+  --format csv --output jiuquan_era5_q1.csv</code></pre>
+    </section>
+
+    <section class="seo-section seo-faq">
+      <h2>常见问题（FAQ）</h2>
+      <details open>
+        <summary>晴川观象的新能源功率预测覆盖哪些场站？支持哪些气象数值模型？</summary>
+        <p>全国新能源态势覆盖 17,842 个风电与光伏场站地理分布，按真实省界与西北、华北、东北、华东、华中、华南、西南七大区域聚合；同时运行 ECMWF IFS（物理模式）、ECMWF AIFS（AI 大模型）、NOAA GFS 与中国 CMA GRAPES（0.125°）四大数值模式。</p>
+      </details>
+      <details>
+        <summary>「爬坡预警」和「模型一致性」指标是怎么计算的？</summary>
+        <p>当未来 6 小时内区域或场站预测出力变化超过装机容量 8%（最低 1 MW）时自动触发爬坡预警；「模型一致性」根据四大数值模式在同一时段的功率预测区间离散度反向评分，用于直观反映模式分歧与预报不确定性，便于交易与运维提前预留裕度。</p>
+      </details>
+      <details>
+        <summary>电力现货电价覆盖哪些省份？数据多久更新？</summary>
+        <p>每日定时抓取并留存 29 个省级/区域电网（含江苏、山东、山西、广东、甘肃、蒙东、蒙西、浙江、福建、安徽、江西、河南、湖北、湖南、广西、海南、重庆、四川、贵州、云南、陕西、青海、宁夏、新疆、河北南网、辽宁、吉林、黑龙江、上海）的日前与实时现货出清电价曲线及均价排行，支持历史日期回看。</p>
+      </details>
+      <details>
+        <summary>做光伏/风电功率预测毕业设计或算法竞赛，能免费调用这些气象数据吗？</summary>
+        <p>完全可以。网站在线调试免登录可用，批量拉取 API、使用 <code>pip install qc-meteo</code> 导出 ERA5 CSV 或对接 Remote MCP 仅需邮箱注册领取免费个人 Token，国内直连无需翻墙，也无需在欧中 CDS 排队等待。</p>
+      </details>
     </section>
   </main>
 
@@ -95,6 +205,7 @@
       <a href="/nwp-api/">数值预报 API</a>
       <a href="/ai-skill/">AI Skill / MCP</a>
       <a href="/power-forecast/">新能源与电价</a>
+      <a href="/llms.txt">llms.txt</a>
     </div>
   </footer>
 
@@ -102,8 +213,28 @@
     (function () {
       try {
         var qs = new URLSearchParams(location.search);
-        var src = qs.get("utm_source") || qs.get("from") || "";
-        var body = JSON.stringify({ page: "seo-power-forecast", referrer: document.referrer || "", source: src, screen_width: window.innerWidth });
+        var src = (qs.get("utm_source") || qs.get("from") || "").trim().slice(0, 64);
+        var rawRef = (document.referrer || "").trim();
+        var isExt = function (r) {
+          if (!r) return false;
+          try {
+            var h = new URL(r).hostname.toLowerCase();
+            return !!(h && h !== location.hostname.toLowerCase() && h !== "meteo.weishenai.cn" && h !== "localhost" && h !== "127.0.0.1");
+          } catch (e) { return false; }
+        };
+        var ref = isExt(rawRef) ? rawRef : "";
+        try {
+          if (src || ref) {
+            sessionStorage.setItem("qc_attr_v1", JSON.stringify({ source: src, referrer: ref }));
+          } else {
+            var saved = JSON.parse(sessionStorage.getItem("qc_attr_v1") || "null");
+            if (saved) {
+              src = (saved.source || "").trim().slice(0, 64);
+              ref = isExt(saved.referrer || "") ? saved.referrer : "";
+            }
+          }
+        } catch (e) {}
+        var body = JSON.stringify({ page: "seo-power-forecast", referrer: ref || rawRef, source: src, screen_width: window.innerWidth });
         if (navigator.sendBeacon) navigator.sendBeacon("/api/analytics/pv", new Blob([body], { type: "text/plain;charset=UTF-8" }));
       } catch (e) {}
     })();

@@ -170,6 +170,41 @@ def _is_bot(ua: str) -> bool:
     return any(k in low for k in BOT_KEYWORDS)
 
 
+SEARCH_UTM_EXACT = {
+    "baidu",
+    "google",
+    "bing",
+    "sogou",
+    "so",
+    "360",
+    "360so",
+    "haosou",
+    "quark",
+    "sm",
+    "duckduckgo",
+    "yandex",
+    "seo",
+}
+SEARCH_UTM_PREFIXES = (
+    "baidu-",
+    "baidu_",
+    "google-",
+    "google_",
+    "bing-",
+    "bing_",
+    "sogou-",
+    "sogou_",
+    "360-",
+    "360_",
+    "seo-",
+    "seo_",
+)
+
+
+def _is_search_utm(clean_source: str) -> bool:
+    return clean_source in SEARCH_UTM_EXACT or any(clean_source.startswith(p) for p in SEARCH_UTM_PREFIXES)
+
+
 def _classify_channel(ua: str, referrer: str, source: str = "") -> tuple[str, str]:
     low_ua = ua.lower()
     clean_source = "".join(ch for ch in source.strip().lower() if ch.isalnum() or ch in "-_.")[:48]
@@ -179,16 +214,22 @@ def _classify_channel(ua: str, referrer: str, source: str = "") -> tuple[str, st
             ref_host = (urlparse(referrer).hostname or "").lower()
         except ValueError:
             ref_host = ""
-    if "micromessenger" in low_ua or "weixin.qq.com" in ref_host or "wechat" in ref_host or clean_source in ("wechat", "weixin", "gzh"):
-        return "wechat", ref_host or (f"utm:{clean_source}" if clean_source else "")
+    if (
+        "micromessenger" in low_ua
+        or "weixin.qq.com" in ref_host
+        or "wechat" in ref_host
+        or clean_source in ("wechat", "weixin", "gzh")
+        or clean_source.startswith(("wechat-", "wechat_", "weixin-", "weixin_", "gzh-", "gzh_"))
+    ):
+        return "wechat", (f"utm:{clean_source}" if clean_source else ref_host)
+    if clean_source:
+        if _is_search_utm(clean_source):
+            return "search", f"utm:{clean_source}"
+        return "referral", f"utm:{clean_source}"
     if ref_host and ref_host not in SELF_HOSTS:
         if any(s in ref_host for s in SEARCH_HOSTS):
             return "search", ref_host
         return "referral", ref_host[:120]
-    if clean_source:
-        if any(s in clean_source for s in ("baidu", "google", "bing", "sogou", "so", "seo")):
-            return "search", f"utm:{clean_source}"
-        return "referral", f"utm:{clean_source}"
     return "direct", ""
 
 

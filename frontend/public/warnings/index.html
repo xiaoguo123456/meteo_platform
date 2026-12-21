@@ -116,8 +116,28 @@ qc-meteo warnings --province 山东 --type 大风</code></pre>
     (function () {
       try {
         var qs = new URLSearchParams(location.search);
-        var src = qs.get("utm_source") || qs.get("from") || "";
-        var body = JSON.stringify({ page: "seo-warnings", referrer: document.referrer || "", source: src, screen_width: window.innerWidth });
+        var src = (qs.get("utm_source") || qs.get("from") || "").trim().slice(0, 64);
+        var rawRef = (document.referrer || "").trim();
+        var isExt = function (r) {
+          if (!r) return false;
+          try {
+            var h = new URL(r).hostname.toLowerCase();
+            return !!(h && h !== location.hostname.toLowerCase() && h !== "meteo.weishenai.cn" && h !== "localhost" && h !== "127.0.0.1");
+          } catch (e) { return false; }
+        };
+        var ref = isExt(rawRef) ? rawRef : "";
+        try {
+          if (src || ref) {
+            sessionStorage.setItem("qc_attr_v1", JSON.stringify({ source: src, referrer: ref }));
+          } else {
+            var saved = JSON.parse(sessionStorage.getItem("qc_attr_v1") || "null");
+            if (saved) {
+              src = (saved.source || "").trim().slice(0, 64);
+              ref = isExt(saved.referrer || "") ? saved.referrer : "";
+            }
+          }
+        } catch (e) {}
+        var body = JSON.stringify({ page: "seo-warnings", referrer: ref || rawRef, source: src, screen_width: window.innerWidth });
         if (navigator.sendBeacon) navigator.sendBeacon("/api/analytics/pv", new Blob([body], { type: "text/plain;charset=UTF-8" }));
       } catch (e) {}
     })();
