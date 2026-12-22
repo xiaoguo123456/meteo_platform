@@ -129,9 +129,22 @@ def query_spot_price(
 
     with price_store.db() as c:
         if not clean_date:
-            latest_curve = c.execute("SELECT max(trade_date) FROM clear_price_curve").fetchone()[0]
-            latest_avg = c.execute("SELECT max(info_date) FROM province_average").fetchone()[0]
-            clean_date = max([d for d in (latest_curve, latest_avg) if d], default=today_str)
+            # 优先取已有真实分时出清曲线的最新交易日（避免次日仅有机制电价/空均价行时默认查出空曲线）
+            matched_codes = [a["code"] for a in price_areas() if clean_prov and _match_province_filter(clean_prov, a["code"], a["name"])]
+            latest_curve = None
+            if matched_codes:
+                placeholders = ",".join("?" for _ in matched_codes)
+                latest_curve = c.execute(
+                    f"SELECT max(trade_date) FROM clear_price_curve WHERE area_code IN ({placeholders})",
+                    matched_codes,
+                ).fetchone()[0]
+            if not latest_curve:
+                latest_curve = c.execute("SELECT max(trade_date) FROM clear_price_curve").fetchone()[0]
+            if not latest_curve:
+                latest_curve = c.execute(
+                    "SELECT max(info_date) FROM province_average WHERE average_price IS NOT NULL"
+                ).fetchone()[0]
+            clean_date = latest_curve or today_str
         curve_rows = c.execute(
             "SELECT * FROM clear_price_curve WHERE trade_date=? ORDER BY area_code, slot_end",
             (clean_date,),

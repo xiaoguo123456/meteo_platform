@@ -295,6 +295,23 @@ class BatchABCOptimizationsTests(unittest.TestCase):
                 "2026-12-21T08:00:00+08:00",
             )
 
+            # 写入次日仅含机制电价（average_price=None）的空行，验证不传 date 时仍优先返回有真实曲线的 2026-12-21
+            price_store.save_averages(
+                "2026-12-22",
+                "day_ahead",
+                [
+                    {
+                        "area_code": "JS",
+                        "area_name": "江苏",
+                        "average_price": None,
+                        "solar_mechanism_price": 340.0,
+                        "wind_mechanism_price": 360.0,
+                        "market_reference_price": None,
+                    }
+                ],
+                "2026-12-22T01:00:00+08:00",
+            )
+
             r_dates = self.client.get("/api/v1/meteo/spot-price/dates")
             self.assertEqual(r_dates.status_code, 200)
             self.assertEqual(r_dates.json()["latest_date"], "2026-12-21")
@@ -308,6 +325,15 @@ class BatchABCOptimizationsTests(unittest.TestCase):
             ), patch.object(
                 mcp_server.store, "record_usage"
             ):
+                r_default = self.client.get(
+                    "/api/v1/meteo/spot-price",
+                    params={"province": "江苏"},
+                    headers={"Authorization": "Bearer qc_live_test"},
+                )
+                self.assertEqual(r_default.status_code, 200)
+                self.assertEqual(r_default.json()["date"], "2026-12-21")
+                self.assertEqual(r_default.json()["provinces"][0]["points"], 3)
+
                 r_sp = self.client.get(
                     "/api/v1/meteo/spot-price",
                     params={"province": "江苏", "date": "2026-12-21"},
