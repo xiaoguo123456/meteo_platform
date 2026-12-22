@@ -127,7 +127,8 @@
     <section class="seo-section">
       <h2>30 秒快速调用示例</h2>
       <h3>1. cURL 查询北京实时天气与未来 7 天预报</h3>
-      <pre><code>curl -s "https://meteo.weishenai.cn/api/v1/meteo/weather?city=北京&amp;days=7&amp;hours=24" \
+      <pre><code>curl -sG "https://meteo.weishenai.cn/api/v1/meteo/weather" \
+  --data-urlencode "city=北京" -d "days=7" -d "hours=24" \
   -H "Authorization: Bearer qc_live_YOUR_TOKEN"</code></pre>
 
       <h3>2. Python 模糊搜索城市并拉取天气</h3>

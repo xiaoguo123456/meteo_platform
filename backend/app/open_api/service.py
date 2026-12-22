@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date
+from datetime import date, timedelta
+import gzip
+import hashlib
+import json
 import logging
 import math
+from pathlib import Path
 import time
 from typing import Any
 
@@ -18,9 +22,14 @@ logger = logging.getLogger(__name__)
 CACHE_TTL_SECONDS = 1800.0
 MAX_CACHE_ENTRIES = 2048
 MAX_POINTS_PER_REQUEST = 10
+MAX_ELEVATION_POINTS = 100
 MAX_FORECAST_DAYS = 16
 MAX_PAST_DAYS = 92
 MAX_ARCHIVE_DAYS = 366
+ARCHIVE_CHUNK_THRESHOLD_DAYS = 120
+ARCHIVE_CHUNK_DAYS = 92
+ARCHIVE_DISK_CACHE_TTL_SECONDS = 86400.0 * 7
+ARCHIVE_DISK_CACHE_MAX_FILES = 1500
 
 UPSTREAM_CONNECT_TIMEOUT = 8.0
 UPSTREAM_DEFAULT_TIMEOUT = 25.0
@@ -92,15 +101,22 @@ class OpenApiError(Exception):
         self.message = message
 
 
-def _parse_float_list(raw: str | float | int, name: str, lo: float, hi: float) -> list[float]:
+def _parse_float_list(
+    raw: str | float | int,
+    name: str,
+    lo: float,
+    hi: float,
+    *,
+    max_points: int = MAX_POINTS_PER_REQUEST,
+) -> list[float]:
     if isinstance(raw, (int, float)):
         vals = [float(raw)]
     else:
         parts = [p.strip() for p in str(raw).split(",") if p.strip()]
         if not parts:
             raise OpenApiError(400, f"参数 {name} 不能为空")
-        if len(parts) > MAX_POINTS_PER_REQUEST:
-            raise OpenApiError(400, f"单次请求最多支持 {MAX_POINTS_PER_REQUEST} 个坐标点")
+        if len(parts) > max_points:
+            raise OpenApiError(400, f"单次请求最多支持 {max_points} 个坐标点")
         vals = []
         for p in parts:
             try:
@@ -169,6 +185,96 @@ def _cache_set(key: str, data: Any, policy_name: str = "forecast") -> None:
             for k, _ in oldest:
                 _CACHE.pop(k, None)
     _CACHE[key] = (now, soft, hard, data)
+
+
+def _archive_disk_cache_dir() -> Path:
+    return get_settings().data_dir / "cache" / "open_api_archive"
+
+
+def _archive_disk_path(cache_key: str) -> Path:
+    digest = hashlib.sha256(cache_key.encode("utf-8")).hexdigest()[:32]
+    return _archive_disk_cache_dir() / f"{digest}.json.gz"
+
+
+def _disk_cache_get(cache_key: str, max_age_s: float = ARCHIVE_DISK_CACHE_TTL_SECONDS) -> Any | None:
+    try:
+        path = _archive_disk_path(cache_key)
+        if not path.exists():
+            return None
+        age = time.time() - path.stat().st_mtime
+        if age > max_age_s:
+            path.unlink(missing_ok=True)
+            return None
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError, EOFError):
+        return None
+
+
+def _is_persistable_archive(data: Any) -> bool:
+    if not isinstance(data, dict):
+        return False
+    hourly_times = (data.get("hourly") or {}).get("time") or []
+    daily_times = (data.get("daily") or {}).get("time") or []
+    return len(hourly_times) >= 24 or len(daily_times) >= 2
+
+
+def _disk_cache_set(cache_key: str, data: Any) -> None:
+    if not _is_persistable_archive(data):
+        return
+    try:
+        root = _archive_disk_cache_dir()
+        root.mkdir(parents=True, exist_ok=True)
+        target = _archive_disk_path(cache_key)
+        tmp = target.with_suffix(".tmp")
+        with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=4) as fh:
+            json.dump(data, fh, ensure_ascii=False, separators=(",", ":"))
+        tmp.replace(target)
+        # 轻量清理：超出文件上限时删掉最老的 10%
+        files = list(root.glob("*.json.gz"))
+        if len(files) > ARCHIVE_DISK_CACHE_MAX_FILES:
+            files.sort(key=lambda p: p.stat().st_mtime)
+            for old in files[: max(1, ARCHIVE_DISK_CACHE_MAX_FILES // 10)]:
+                old.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _split_date_chunks(start_d: date, end_d: date, chunk_days: int = ARCHIVE_CHUNK_DAYS) -> list[tuple[str, str]]:
+    chunks: list[tuple[str, str]] = []
+    cur = start_d
+    while cur <= end_d:
+        nxt = min(end_d, cur + timedelta(days=chunk_days - 1))
+        chunks.append((cur.isoformat(), nxt.isoformat()))
+        cur = nxt + timedelta(days=1)
+    return chunks
+
+
+def _merge_archive_payloads(parts: list[dict[str, Any]]) -> dict[str, Any]:
+    if len(parts) == 1:
+        return parts[0]
+    merged: dict[str, Any] = {k: v for k, v in parts[0].items() if k not in ("hourly", "daily")}
+    for section in ("hourly", "daily"):
+        if not any(isinstance(p.get(section), dict) for p in parts):
+            continue
+        sec_out: dict[str, list[Any]] = {}
+        keys: list[str] = []
+        for p in parts:
+            sec = p.get(section)
+            if isinstance(sec, dict):
+                for k in sec.keys():
+                    if k not in keys:
+                        keys.append(k)
+        for k in keys:
+            arr: list[Any] = []
+            for p in parts:
+                sec = p.get(section) or {}
+                vals = sec.get(k)
+                if isinstance(vals, list):
+                    arr.extend(vals)
+            sec_out[k] = arr
+        merged[section] = sec_out
+    return merged
 
 
 def _upstream_origin() -> str:
@@ -309,6 +415,14 @@ async def open_api_warmup_loop() -> None:
             except Exception:
                 pass
             await asyncio.sleep(1.5)
+        try:
+            from ..site_forecast import power_outlook
+
+            await power_outlook(hours=24)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
         await asyncio.sleep(1500)
 
 
@@ -347,8 +461,11 @@ async def fetch_open_meteo_forecast(
     if precipitation_unit not in ("mm", "inch"):
         raise OpenApiError(400, "precipitation_unit 仅支持 mm / inch")
 
-    preset_cfg = PRESETS.get(preset.strip().lower()) if preset else None
-    if preset and not preset_cfg:
+    preset_key = preset.strip().lower() if preset else ""
+    if preset_key == "default":
+        preset_key = "basic"
+    preset_cfg = PRESETS.get(preset_key) if preset_key else None
+    if preset_key and not preset_cfg:
         raise OpenApiError(400, f"不支持的 preset：{preset}，可选 {', '.join(PRESETS.keys())}")
 
     hourly_list = _parse_var_list(hourly, ALLOWED_HOURLY, "hourly")
@@ -405,12 +522,12 @@ async def fetch_archive(
     timezone_name: str = "Asia/Shanghai",
     wind_speed_unit: str = "ms",
 ) -> tuple[Any, bool, str]:
-    """查询历史再分析气象数据或葵花卫星辐射实况（/v1/archive）。"""
+    """查询历史再分析气象数据或葵花卫星辐射实况（/v1/archive，支持跨季度并行分片 + 磁盘缓存）。"""
     lats = _parse_float_list(latitude, "latitude", -90.0, 90.0)
     lons = _parse_float_list(longitude, "longitude", -180.0, 180.0)
     if len(lats) != len(lons):
         raise OpenApiError(400, "latitude 与 longitude 坐标数量必须一致")
-    _parse_date_range(start_date, end_date, max_days=MAX_ARCHIVE_DAYS)
+    start_d, end_d, span_days = _parse_date_range(start_date, end_date, max_days=MAX_ARCHIVE_DAYS)
     hourly_list = _parse_var_list(hourly, ALLOWED_HOURLY, "hourly")
     daily_list = _parse_var_list(daily, ALLOWED_DAILY, "daily")
     if not hourly_list and not daily_list:
@@ -446,7 +563,68 @@ async def fetch_archive(
     url = get_settings().open_meteo_satellite_base_url or f"{_upstream_origin()}/v1/archive"
     model_suffix = f" · {','.join(clean_models)}" if clean_models else ""
     summary = f"archive ({norm_lats[0]},{norm_lons[0]}) · {start_date}~{end_date}{model_suffix}"
-    return await _proxy_get(url, params, "archive", summary)
+    full_cache_key = "archive|" + "|".join(f"{k}={params[k]}" for k in sorted(params.keys()))
+
+    # 1. 先查内存缓存，再查磁盘持久化缓存（仅对已定稿的早期历史数据落盘）
+    settled_cutoff = date.today() - timedelta(days=6)
+    is_settled = end_d <= settled_cutoff
+    mem_cached, is_stale = _cache_get_swr(full_cache_key)
+    if mem_cached is not None and not is_stale:
+        return mem_cached, True, summary
+    if is_settled:
+        disk_cached = _disk_cache_get(full_cache_key)
+        if disk_cached is not None:
+            _cache_set(full_cache_key, disk_cached, "archive")
+            return disk_cached, True, summary
+
+    # 2. 单点长跨度（> 120 天）自动按 92 天并行分片拉取并拼接，显著降低 60s 超时概率
+    if span_days > ARCHIVE_CHUNK_THRESHOLD_DAYS and len(norm_lats) == 1:
+        chunks = _split_date_chunks(start_d, end_d, ARCHIVE_CHUNK_DAYS)
+        sem = asyncio.Semaphore(3)
+
+        async def _fetch_chunk(c_start: str, c_end: str) -> tuple[Any, bool]:
+            c_params = {**params, "start_date": c_start, "end_date": c_end}
+            c_key = "archive|" + "|".join(f"{k}={c_params[k]}" for k in sorted(c_params.keys()))
+            c_end_d = date.fromisoformat(c_end)
+            if c_end_d <= settled_cutoff:
+                c_disk = _disk_cache_get(c_key)
+                if c_disk is not None:
+                    _cache_set(c_key, c_disk, "archive")
+                    return c_disk, True
+            async with sem:
+                c_data, c_hit, _ = await _proxy_get(url, c_params, "archive", summary)
+            if c_end_d <= settled_cutoff and not c_hit:
+                _disk_cache_set(c_key, c_data)
+            return c_data, c_hit
+
+        try:
+            chunk_results = await asyncio.gather(*(_fetch_chunk(cs, ce) for cs, ce in chunks))
+        except OpenApiError as err:
+            if err.status_code == 504:
+                logger.warning(
+                    "open_api archive chunked timeout lat=%s lon=%s start=%s end=%s models=%s",
+                    params.get("latitude"),
+                    params.get("longitude"),
+                    start_date,
+                    end_date,
+                    params.get("models"),
+                )
+            raise
+
+        parts = [item[0] for item in chunk_results]
+        all_hit = all(item[1] for item in chunk_results)
+        if all(isinstance(p, dict) for p in parts):
+            merged = _merge_archive_payloads(parts)
+            _cache_set(full_cache_key, merged, "archive")
+            if is_settled:
+                _disk_cache_set(full_cache_key, merged)
+            return merged, all_hit, summary
+        return parts[0], all_hit, summary
+
+    data, hit, out_summary = await _proxy_get(url, params, "archive", summary)
+    if is_settled and not hit:
+        _disk_cache_set(full_cache_key, data)
+    return data, hit, out_summary
 
 
 async def fetch_ensemble(
@@ -521,9 +699,9 @@ async def fetch_ensemble(
 
 
 async def fetch_elevation(*, latitude: str | float, longitude: str | float) -> tuple[Any, bool, str]:
-    """查询指定坐标的海拔高程（米，90m DEM）。"""
-    lats = _parse_float_list(latitude, "latitude", -90.0, 90.0)
-    lons = _parse_float_list(longitude, "longitude", -180.0, 180.0)
+    """查询指定坐标的海拔高程（米，90m DEM），单次最多支持 100 个批量轨迹点。"""
+    lats = _parse_float_list(latitude, "latitude", -90.0, 90.0, max_points=MAX_ELEVATION_POINTS)
+    lons = _parse_float_list(longitude, "longitude", -180.0, 180.0, max_points=MAX_ELEVATION_POINTS)
     if len(lats) != len(lons):
         raise OpenApiError(400, "latitude 与 longitude 坐标数量必须一致")
     params = {
@@ -531,7 +709,8 @@ async def fetch_elevation(*, latitude: str | float, longitude: str | float) -> t
         "longitude": ",".join(f"{round(v, 4):.4f}" for v in lons),
     }
     url = f"{_upstream_origin()}/v1/elevation"
-    return await _proxy_get(url, params, "elevation", f"elevation ({round(lats[0],3)},{round(lons[0],3)})")
+    pt_suffix = f" +{len(lats)-1}" if len(lats) > 1 else ""
+    return await _proxy_get(url, params, "elevation", f"elevation ({round(lats[0],3)},{round(lons[0],3)}){pt_suffix}")
 
 
 async def compare_models(

@@ -64,7 +64,14 @@ async def lifespan(app):
         await warnings_task
     await close_http_client()
 
-app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
+app = FastAPI(
+    title=settings.app_name,
+    version="1.2.0",
+    lifespan=lifespan,
+    openapi_url="/api/openapi.json",
+    docs_url="/api/docs",
+    redoc_url="/api/redoc",
+)
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
 app.add_middleware(
     CORSMiddleware,
@@ -78,6 +85,15 @@ app.add_middleware(
 @app.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "service": "meteo-api"}
+
+
+@app.get("/api/v1/openapi.json", include_in_schema=False)
+@app.get("/api/v1/meteo/openapi.json", include_in_schema=False)
+def openapi_alias():
+    """兼容开发者与 Dify/Coze/Apifox 导入常用的 OpenAPI 路径别名。"""
+    from fastapi.responses import JSONResponse
+
+    return JSONResponse(app.openapi(), headers={"Cache-Control": "public, max-age=300"})
 
 
 @app.get("/api/version")

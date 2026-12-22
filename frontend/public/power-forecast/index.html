@@ -165,10 +165,22 @@
   -H "Authorization: Bearer qc_live_YOUR_TOKEN"</code></pre>
 
       <h3>2. 拉取中国区 ECMWF 51 成员集合预报分位数（评估风光出力不确定性）</h3>
-      <pre><code>curl -s "https://meteo.weishenai.cn/api/v1/meteo/ensemble?city=河北张家口&amp;hourly=wind_speed_100m,shortwave_radiation&amp;forecast_days=7" \
+      <pre><code>curl -sG "https://meteo.weishenai.cn/api/v1/meteo/ensemble" \
+  --data-urlencode "city=河北张家口" -d "hourly=wind_speed_100m,shortwave_radiation" -d "forecast_days=7" \
   -H "Authorization: Bearer qc_live_YOUR_TOKEN"</code></pre>
 
-      <h3>3. 用 qc-meteo CLI 一键导出 ERA5 逐时历史气象 CSV（模型训练 / 历史回测）</h3>
+      <h3>3. 直接通过 API / CLI 拉取 29 省电力现货电价与全国/单站功率预测</h3>
+      <pre><code># 29 省电力现货日前/实时出清电价（元/MWh）与峰谷价差
+curl -sG "https://meteo.weishenai.cn/api/v1/meteo/spot-price" \
+  --data-urlencode "province=江苏" \
+  -H "Authorization: Bearer qc_live_YOUR_TOKEN"
+
+# 全国 17,842 场站新能源出力态势与 6h 爬坡预警（或传 station_id 查单站 14 天预测）
+curl -sG "https://meteo.weishenai.cn/api/v1/meteo/power-forecast" \
+  --data-urlencode "region=西北" -d "hours=24" \
+  -H "Authorization: Bearer qc_live_YOUR_TOKEN"</code></pre>
+
+      <h3>4. 用 qc-meteo CLI 一键导出 ERA5 逐时历史气象 CSV（支持多年自动分段合并）</h3>
       <pre><code>pip install qc-meteo
 qc-meteo auth login --token qc_live_YOUR_TOKEN
 qc-meteo archive --city 甘肃酒泉 --start 2025-01-01 --end 2025-03-31 \

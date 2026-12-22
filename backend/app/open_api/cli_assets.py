@@ -15,6 +15,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import date as _date, timedelta as _timedelta
 from pathlib import Path
 
 DEFAULT_BASE_URL = "__BASE_URL__"
@@ -144,19 +145,22 @@ def cmd_models(args) -> None:
 def cmd_schema(args) -> None:
     schema = {
         "cli": "qc-meteo",
-        "version": "1.1.0",
+        "version": "1.3.0",
         "commands": {
             "auth login": "qc-meteo auth login --token qc_live_xxx [--base-url URL]",
             "auth status": "qc-meteo auth status --format json",
             "models": "qc-meteo models --format json",
-            "cities": "qc-meteo cities --q 朝阳 [--limit 10] [--format json]",
-            "weather": "qc-meteo weather (--city 北京 | --adcode 110000 | --lat 39.9 --lon 116.4) [--days 7] [--hours 24] [--format json|text]",
+            "cities": "qc-meteo cities [--q 朝阳] [--limit 10] [--format json]",
+            "weather": "qc-meteo weather (--city 北京 | --adcode 110000 | --lat 39.9 --lon 116.4) [--days 7] [--hours 0-72] [--format json|text]",
             "warnings": "qc-meteo warnings [--city 南京 | --adcode 320100 | --province 江苏] [--level 红|橙|黄|蓝] [--type 暴雪|大风] [--limit 30] [--format json|text]",
             "forecast": "qc-meteo forecast (--city 南通 | --lat 31.98 --lon 121.09) [--model ecmwf_ifs025] [--preset basic|wind_power|solar_power|extreme] [--hourly temperature_2m,wind_speed_100m] [--days 7] [--past-days 0] [--format json|csv|table] [--output file.csv]",
-            "archive": "qc-meteo archive (--city 南通 | --lat 31.98 --lon 121.09) --start 2026-12-01 --end 2026-12-10 [--model era5_seamless] [--hourly shortwave_radiation,temperature_2m] [--format json|csv] [--output hist.csv]",
+            "archive": "qc-meteo archive (--city 南通 | --lat 31.98 --lon 121.09) --start 2023-01-01 --end 2025-12-31 [--model era5_seamless] [--hourly shortwave_radiation,temperature_2m] [--format json|csv] [--output hist.csv]（超过 1 年自动按年分段合并）",
             "ensemble": "qc-meteo ensemble (--city 南通 | --lat 31.98 --lon 121.09) [--model ecmwf_ifs025] [--hourly temperature_2m,wind_speed_100m] [--days 7] [--format json] [--output ens.json]",
             "elevation": "qc-meteo elevation (--city 南通 | --lat 31.98 --lon 121.09) [--format json]",
             "compare": "qc-meteo compare (--city 南通 | --lat 31.98 --lon 121.09) --variable wind_speed_100m [--models ifs,aifs,gfs,grapes] [--days 3] [--format json]",
+            "spot-price": "qc-meteo spot-price [--date YYYY-MM-DD] [--province 江苏] [--format json|text]",
+            "stations": "qc-meteo stations [--q 张北] [--province 河北] [--type wind|solar] [--limit 20] [--format json|text]",
+            "power-forecast": "qc-meteo power-forecast [--station-id zhangbei-wind --model ifs|all | --region 西北 --hours 24] [--format json|text]",
         },
     }
     _emit(True, schema, fmt=args.format)
@@ -276,31 +280,65 @@ def cmd_forecast(args) -> None:
         _emit(True, data, fmt="json")
 
 
+def _merge_hourly_parts(parts: list[dict]) -> dict:
+    if len(parts) == 1:
+        return parts[0]
+    merged = {k: v for k, v in parts[0].items() if k not in ("hourly", "daily")}
+    for sec in ("hourly", "daily"):
+        if not any(isinstance(p.get(sec), dict) for p in parts):
+            continue
+        keys: list[str] = []
+        for p in parts:
+            if isinstance(p.get(sec), dict):
+                for k in p[sec].keys():
+                    if k not in keys:
+                        keys.append(k)
+        merged[sec] = {
+            k: [v for p in parts for v in ((p.get(sec) or {}).get(k) or [])]
+            for k in keys
+        }
+    return merged
+
+
 def cmd_archive(args) -> None:
     base, token = _resolve_auth(args)
     if not token:
         _emit(False, error="未配置 API Token，请先执行: qc-meteo auth login --token <YOUR_TOKEN>", fmt=args.format, exit_code=2)
-    params = {
-        **_location_params(args),
-        "start_date": args.start,
-        "end_date": args.end,
-        "timezone": args.timezone,
-    }
-    if args.model:
-        params["models"] = args.model
-    if args.hourly:
-        params["hourly"] = args.hourly
-    if args.temporal_resolution:
-        params["temporal_resolution"] = args.temporal_resolution
-    url = f"{base}/api/v1/meteo/archive?{urllib.parse.urlencode(params)}"
-    data = _http_get(url, token, timeout=70)
+    s_d = _date.fromisoformat(args.start)
+    e_d = _date.fromisoformat(args.end)
+    if e_d < s_d:
+        raise ValueError("结束日期 --end 不能早于 --start")
+    windows: list[tuple[str, str]] = []
+    cur = s_d
+    while cur <= e_d:
+        nxt = min(e_d, cur + _timedelta(days=364))
+        windows.append((cur.isoformat(), nxt.isoformat()))
+        cur = nxt + _timedelta(days=1)
+
+    parts: list[dict] = []
+    for ws, we in windows:
+        params = {
+            **_location_params(args),
+            "start_date": ws,
+            "end_date": we,
+            "timezone": args.timezone,
+        }
+        if args.model:
+            params["models"] = args.model
+        if args.hourly:
+            params["hourly"] = args.hourly
+        if args.temporal_resolution:
+            params["temporal_resolution"] = args.temporal_resolution
+        url = f"{base}/api/v1/meteo/archive?{urllib.parse.urlencode(params)}"
+        parts.append(_http_get(url, token, timeout=70))
+    data = _merge_hourly_parts(parts)
     if args.output:
         out_path = Path(args.output)
         if args.format == "csv" or out_path.suffix.lower() == ".csv":
             out_path.write_text(_hourly_to_csv(data), encoding="utf-8")
         else:
             out_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        _emit(True, {"saved": str(out_path.resolve()), "hours": len((data.get("hourly") or {}).get("time") or [])}, fmt="json")
+        _emit(True, {"saved": str(out_path.resolve()), "hours": len((data.get("hourly") or {}).get("time") or []), "chunks": len(parts)}, fmt="json")
         return
     if args.format == "csv":
         print(_hourly_to_csv(data), end="")
@@ -361,6 +399,71 @@ def cmd_compare(args) -> None:
     _emit(True, data, fmt=args.format)
 
 
+def cmd_spot_price(args) -> None:
+    base, token = _resolve_auth(args)
+    if not token:
+        _emit(False, error="未配置 API Token，请先执行: qc-meteo auth login --token <YOUR_TOKEN>", fmt=args.format, exit_code=2)
+    params: dict[str, str] = {"include_slots": "false" if args.summary_only else "true"}
+    if args.date:
+        params["date"] = args.date
+    if args.province:
+        params["province"] = args.province
+    url = f"{base}/api/v1/meteo/spot-price?{urllib.parse.urlencode(params)}"
+    data = _http_get(url, token)
+    if args.format == "text":
+        print(f"电力现货出清电价 · {data.get('date')}（单位：{data.get('unit', '元/MWh')}）")
+        for p in (data.get("provinces") or []):
+            s = p.get("summary") or {}
+            print(f"  {p.get('name')} ({p.get('area_code')}): 日前均价 {s.get('day_ahead_avg')} | 实时均价 {s.get('real_time_avg')} | 日前峰谷 {s.get('day_ahead_min')}~{s.get('day_ahead_max')} (价差 {s.get('day_ahead_spread')})")
+        return
+    _emit(True, data, fmt=args.format)
+
+
+def cmd_stations(args) -> None:
+    base, token = _resolve_auth(args)
+    params: dict[str, str] = {"limit": str(args.limit)}
+    if args.q:
+        params["q"] = args.q
+    if args.province:
+        params["province"] = args.province
+    if args.type:
+        params["type"] = args.type
+    url = f"{base}/api/v1/meteo/stations?{urllib.parse.urlencode(params)}"
+    data = _http_get(url, token)
+    if args.format == "text":
+        print(f"匹配场站 {data.get('total')} 个（展示 {len(data.get('stations') or [])} 个）：")
+        for s in (data.get("stations") or []):
+            print(f"  {s.get('id')} | {s.get('name')} | {s.get('province')} | {s.get('type')} | {round((s.get('capacity_kw') or 0)/1000, 1)} MW")
+        return
+    _emit(True, data, fmt=args.format)
+
+
+def cmd_power_forecast(args) -> None:
+    base, token = _resolve_auth(args)
+    if not token:
+        _emit(False, error="未配置 API Token，请先执行: qc-meteo auth login --token <YOUR_TOKEN>", fmt=args.format, exit_code=2)
+    params: dict[str, str] = {"model": args.model, "hours": str(args.hours)}
+    if args.station_id:
+        params["station_id"] = args.station_id
+    if args.region:
+        params["region"] = args.region
+    url = f"{base}/api/v1/meteo/power-forecast?{urllib.parse.urlencode(params)}"
+    data = _http_get(url, token, timeout=45)
+    if args.format == "text":
+        if data.get("mode") == "regional_outlook":
+            tot = data.get("totals") or {}
+            print(f"全国新能源态势（{data.get('station_count')} 站）: 总装机 {tot.get('capacity_mw')} MW | 当前出力 {tot.get('current_mw')} MW | 峰值 {tot.get('peak_mw')} MW | 一致性 {tot.get('confidence')}%")
+            for a in (data.get("alerts") or [])[:6]:
+                print(f"  [爬坡预警] {a.get('message')} ({a.get('time')})")
+        else:
+            st = data.get("station") or {}
+            print(f"单站功率预测: {st.get('name')} ({st.get('province')} · {st.get('type')})")
+            for d in (data.get("days") or [])[-7:]:
+                print(f"  {d.get('date')} 峰值 {d.get('power_peak_kw')} kW | 日发电量 {d.get('energy_kwh')} kWh")
+        return
+    _emit(True, data, fmt=args.format)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="qc-meteo", description="晴川观象气象数据 Agent-Native CLI")
     parser.add_argument("--base-url", help="覆盖服务端地址")
@@ -391,8 +494,8 @@ def main() -> None:
     p_schema.add_argument("--format", choices=["json", "text"], default="json")
     p_schema.set_defaults(func=cmd_schema)
 
-    p_cities = sub.add_parser("cities", help="模糊搜索全国 3,500+ 省市区县（GeoAPI）")
-    p_cities.add_argument("--q", required=True, help="城市名、省市组合、拼音或 adcode")
+    p_cities = sub.add_parser("cities", help="模糊搜索全国 3,577 省市区县（GeoAPI）")
+    p_cities.add_argument("--q", default="", help="城市名、省市组合、拼音或 adcode；留空返回热门城市")
     p_cities.add_argument("--limit", type=int, default=10)
     p_cities.add_argument("--format", choices=["json", "text"], default="json")
     p_cities.set_defaults(func=cmd_cities)
@@ -403,7 +506,7 @@ def main() -> None:
     p_weather.add_argument("--lat", type=float, help="纬度 (-90~90)")
     p_weather.add_argument("--lon", type=float, help="经度 (-180~180)")
     p_weather.add_argument("--days", type=int, default=7, help="未来天数 (1-14)")
-    p_weather.add_argument("--hours", type=int, default=24, help="未来小时数 (1-72)")
+    p_weather.add_argument("--hours", type=int, default=24, help="未来小时数 (0-72，0 表示仅返回逐日与实况)")
     p_weather.add_argument("--model", default="ecmwf_ifs025")
     p_weather.add_argument("--timezone", default="Asia/Shanghai")
     p_weather.add_argument("--format", choices=["json", "text"], default="json")
@@ -484,6 +587,29 @@ def main() -> None:
     p_cmp.add_argument("--format", choices=["json", "text"], default="json")
     p_cmp.add_argument("--output", "-o", help="保存 JSON 文件路径")
     p_cmp.set_defaults(func=cmd_compare)
+
+    p_price = sub.add_parser("spot-price", help="查询中国 29 省电力现货日前与实时出清电价（元/MWh）")
+    p_price.add_argument("--date", help="交易日期 YYYY-MM-DD，留空返回最新一天")
+    p_price.add_argument("--province", help="按省份筛选，如 江苏、山东、JS、SD")
+    p_price.add_argument("--summary-only", action="store_true", help="仅输出峰谷与均价摘要，省略分时曲线")
+    p_price.add_argument("--format", choices=["json", "text"], default="json")
+    p_price.set_defaults(func=cmd_spot_price)
+
+    p_st = sub.add_parser("stations", help="检索全国 17,842 个风电与光伏新能源场站目录")
+    p_st.add_argument("--q", default="", help="场站名、城市或省份关键词")
+    p_st.add_argument("--province", help="按省份筛选")
+    p_st.add_argument("--type", choices=["wind", "solar"], help="仅风电或光伏")
+    p_st.add_argument("--limit", type=int, default=20)
+    p_st.add_argument("--format", choices=["json", "text"], default="json")
+    p_st.set_defaults(func=cmd_stations)
+
+    p_pf = sub.add_parser("power-forecast", help="查询单站风光功率预测或全国/区域新能源出力态势与爬坡预警")
+    p_pf.add_argument("--station-id", help="场站 ID（留空则查询全国/区域态势）")
+    p_pf.add_argument("--model", default="ifs", help="单站模型：ifs / aifs / gfs / grapes / all")
+    p_pf.add_argument("--region", help="区域态势筛选：西北/华北/东北/华东/华中/华南/西南")
+    p_pf.add_argument("--hours", type=int, default=24, help="区域态势小时数 (6-48)")
+    p_pf.add_argument("--format", choices=["json", "text"], default="json")
+    p_pf.set_defaults(func=cmd_power_forecast)
 
     args = parser.parse_args()
     try:
@@ -582,19 +708,30 @@ qc-meteo forecast --lat 41.16 --lon 114.70 --model ifs,gfs --preset wind_power -
 qc-meteo compare --lat 31.98 --lon 121.09 --variable shortwave_radiation --models ifs,aifs,gfs,grapes --days 3 --format json
 ```
 
-5. **ERA5 历史气象再分析数据**
+5. **ERA5 历史气象再分析数据（支持多年自动按年分段合并 CSV）**
 ```bash
-# 查询历史气象再分析（ERA5 约有 5 天发布延迟，单次跨度上限 366 天，多年请按年分段拉取）
-qc-meteo archive --lat 31.98 --lon 121.09 --start 2026-12-01 --end 2026-12-05 --model era5_seamless --hourly temperature_2m,wind_speed_100m,shortwave_radiation --format csv --output era5_history.csv
+# 查询历史气象再分析（ERA5 约有 5 天发布延迟，跨度超 1 年自动分段拉取并合并）
+qc-meteo archive --lat 31.98 --lon 121.09 --start 2023-01-01 --end 2025-12-31 --model era5_seamless --hourly temperature_2m,wind_speed_100m,shortwave_radiation --format csv --output era5_3years.csv
 
 # 查询近几日短期历史分析场 + 未来预报
 qc-meteo forecast --lat 31.98 --lon 121.09 --model ifs --past-days 7 --days 7 --format json
 ```
 
-6. **ECMWF 51 成员集合预报与海拔查询（中国区 0.25° 自主商用）**
+6. **ECMWF 51 成员集合预报与批量海拔查询（单次支持最多 100 个轨迹点）**
 ```bash
 qc-meteo ensemble --lat 31.98 --lon 121.09 --hourly temperature_2m,wind_speed_100m,shortwave_radiation,precipitation --days 7 --format json
 qc-meteo elevation --lat 31.98 --lon 121.09 --format json
+```
+
+7. **29 省电力现货出清电价 & 17,842 新能源场站功率预测**
+```bash
+# 查询全国或指定省份最新日前/实时现货电价与峰谷价差
+qc-meteo spot-price --province 江苏 --format text
+
+# 检索全国风电/光伏场站并查询单站四模型功率预测或全国区域爬坡预警
+qc-meteo stations --q 张北 --type wind --format text
+qc-meteo power-forecast --station-id zhangbei-wind --model ifs --format text
+qc-meteo power-forecast --region 西北 --hours 24 --format text
 ```
 
 ## 最佳实践

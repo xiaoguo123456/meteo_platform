@@ -61,7 +61,7 @@
       <p>专为科研人员、风光新能源功率预测工程师、量化交易与气象开发者打造。单次请求横向拉取 <strong>ECMWF IFS、ECMWF AIFS AI 大模型、NOAA GFS、中国 CMA GRAPES</strong> 逐时预报，并提供中国区 <strong>ECMWF 51 成员集合预报分位数（P10/P50/P90/极值）</strong>与 <strong>1940 年至今 ERA5 逐时历史再分析数据</strong>。</p>
       <div class="seo-actions">
         <a class="btn-primary" href="/#api-playground?tab=forecast">在线对比 4 大数值模型</a>
-        <a class="btn-secondary" href="/#api-playground?tab=ensemble">查看 51 成员集合预报</a>
+        <a class="btn-secondary" href="/#api-ai">3 秒免费领个人 Token</a>
         <a class="btn-secondary" href="/#api-playground?tab=archive">在线查 ERA5 历史实况</a>
       </div>
     </section>
@@ -92,7 +92,8 @@
   -H "Authorization: Bearer qc_live_YOUR_TOKEN"</code></pre>
 
       <h3>2. 拉取 ECMWF 51 成员集合预报分位数（P10 / P50 / P90）</h3>
-      <pre><code>curl -s "https://meteo.weishenai.cn/api/v1/meteo/ensemble?city=江苏南通&amp;hourly=wind_speed_100m,shortwave_radiation&amp;forecast_days=7" \
+      <pre><code>curl -sG "https://meteo.weishenai.cn/api/v1/meteo/ensemble" \
+  --data-urlencode "city=江苏南通" -d "hourly=wind_speed_100m,shortwave_radiation" -d "forecast_days=7" \
   -H "Authorization: Bearer qc_live_YOUR_TOKEN"</code></pre>
 
       <h3>3. 快速下载 ERA5 历史逐时气象数据（导出 CSV）</h3>

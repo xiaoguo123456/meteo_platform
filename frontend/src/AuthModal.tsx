@@ -10,6 +10,32 @@ async function postAuth(
   return mutateJson<{ email: string; is_admin?: boolean }>(url, { method: 'POST', body, timeout: 15000 });
 }
 
+const EMAIL_DOMAIN_TYPOS: Record<string, string> = {
+  'qq.c0m': 'qq.com',
+  'qq.con': 'qq.com',
+  'qq.cm': 'qq.com',
+  '163.c0m': '163.com',
+  '163.con': '163.com',
+  '126.c0m': '126.com',
+  '126.con': '126.com',
+  'gmial.com': 'gmail.com',
+  'gamil.com': 'gmail.com',
+  'gmail.con': 'gmail.com',
+  'homtail.com': 'hotmail.com',
+  'hotmial.com': 'hotmail.com',
+  'outlok.com': 'outlook.com',
+  'outlook.con': 'outlook.com',
+};
+
+function suggestEmailFix(raw: string): string | null {
+  const trimmed = raw.trim();
+  const at = trimmed.lastIndexOf('@');
+  if (at <= 0) return null;
+  const dom = trimmed.slice(at + 1).toLowerCase();
+  const fixed = EMAIL_DOMAIN_TYPOS[dom];
+  return fixed ? `${trimmed.slice(0, at + 1)}${fixed}` : null;
+}
+
 export default function AuthModal({
   open,
   initialMode = 'login',
@@ -47,6 +73,7 @@ export default function AuthModal({
   if (!open) return null;
 
   const isRegister = mode === 'register';
+  const emailSuggestion = isRegister ? suggestEmailFix(email) : null;
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setBusy(true);
@@ -131,6 +158,18 @@ export default function AuthModal({
               value={email}
               onChange={(e) => setEmail(e.target.value)}
             />
+            {emailSuggestion && (
+              <span style={{ fontSize: 12, color: '#B27B00', marginTop: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span>邮箱域名疑似拼写有误，是否想输入 <b>{emailSuggestion}</b>？</span>
+                <button
+                  type="button"
+                  style={{ border: 'none', background: 'none', color: '#165DFF', cursor: 'pointer', padding: 0, fontWeight: 600 }}
+                  onClick={() => setEmail(emailSuggestion)}
+                >
+                  一键修正
+                </button>
+              </span>
+            )}
           </label>
           <label>
             <span>

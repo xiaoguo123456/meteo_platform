@@ -61,12 +61,9 @@
       <h1>让 AI Agent 一句话查天气、实时预警与 ECMWF 数值预报</h1>
       <p>无需折腾复杂 SDK，也不用写爬虫。晴川观象同时提供 <strong>零第三方依赖 Python CLI（<code>qc-meteo</code> + <code>SKILL.md</code>）</strong> 与 <strong>免安装 Remote MCP Server（<code>/api/mcp</code>）</strong>，适配 Claude Code、Cursor、Antigravity、OpenClaw、Windsurf、Cline、Dify 与 Coze。</p>
       <div class="seo-actions">
-        <a class="btn-primary" href="/#api-ai">复制一句话接入提示词</a>
-        <a class="btn-secondary" href="/#api-playground?tab=weather">进入在线调试 Playground</a>
-        <a class="btn-secondary" href="https://github.com/xiaoguo123456/qc-meteo" target="_blank" rel="noopener">GitHub 开源仓库</a>
-        <a class="btn-secondary" href="https://pypi.org/project/qc-meteo/" target="_blank" rel="noopener">PyPI（pip install qc-meteo）</a>
-        <a class="btn-secondary" href="https://glama.ai/mcp/connectors/cn.weishenai.meteo/qingchuan-meteo" target="_blank" rel="noopener">Glama MCP 目录</a>
-        <a class="btn-secondary" href="/api/v1/cli/SKILL.md" target="_blank" rel="noopener">直接查看 SKILL.md</a>
+        <a class="btn-primary" href="/#api-ai">3 秒免费领 Token（自动生成配置）</a>
+        <a class="btn-secondary" href="/#api-playground?tab=weather">免登录在线调试 Playground</a>
+        <a class="btn-secondary" href="/#api-docs">查看完整 API 文档</a>
       </div>
     </section>
 
@@ -95,23 +92,26 @@ curl -fsSL https://meteo.weishenai.cn/api/v1/cli/install.sh | sh
     }
   }
 }</code></pre>
-      <h3>内置 7 个面向上下文优化的 MCP Tools</h3>
+      <h3>内置 9 个面向上下文优化的只读 MCP Tools</h3>
       <div class="seo-table-wrap">
         <table class="seo-table">
           <thead>
             <tr><th>Tool 名称</th><th>用途</th></tr>
           </thead>
           <tbody>
-            <tr><td><code>search_china_cities</code></td><td>模糊搜索全国 3,577 个省市区县，返回国标 <code>adcode</code> 与经纬度</td></tr>
+            <tr><td><code>search_china_cities</code></td><td>模糊搜索全国 3,577 个省市区县（含民族自治县），返回国标 <code>adcode</code> 与经纬度</td></tr>
             <tr><td><code>get_city_weather</code></td><td>查询中国城市实时天气、体感温度、风力、7~14天预报、生活指数与生效预警</td></tr>
             <tr><td><code>get_weather_warnings</code></td><td>查询全国或指定省/市/县当前生效的气象灾害预警及防御指南</td></tr>
             <tr><td><code>get_weather_forecast</code></td><td>获取全球任意坐标或城市的多模型逐时数值天气预报摘要（自动压缩省 Token）</td></tr>
             <tr><td><code>compare_nwp_models</code></td><td>横向对比 ECMWF IFS / AIFS / GFS / GRAPES 四模型预报结果与最大分歧</td></tr>
-            <tr><td><code>search_station</code></td><td>检索中国风电/光伏新能源场站目录与坐标</td></tr>
+            <tr><td><code>get_spot_price</code></td><td>查询中国 29 省电力现货日前与实时出清电价（元/MWh）及峰谷价差摘要</td></tr>
+            <tr><td><code>get_power_forecast</code></td><td>查询单站 14 天风光功率预测，或全国 17,842 场站七大区域出力与爬坡预警</td></tr>
+            <tr><td><code>search_station</code></td><td>检索中国 17,842 个风电/光伏新能源场站目录与坐标</td></tr>
             <tr><td><code>list_meteo_catalog</code></td><td>查看平台全部支持的模型、气象要素与场景预设</td></tr>
           </tbody>
         </table>
       </div>
+      <p style="margin-top:12px;font-size:13px;color:#4e5969;">开源与生态入口：<a href="https://github.com/xiaoguo123456/qc-meteo" target="_blank" rel="noopener">GitHub (qc-meteo)</a> · <a href="https://pypi.org/project/qc-meteo/" target="_blank" rel="noopener">PyPI</a> · <a href="https://glama.ai/mcp/connectors/cn.weishenai.meteo/qingchuan-meteo" target="_blank" rel="noopener">Glama MCP</a> · <a href="/api/v1/cli/SKILL.md" target="_blank" rel="noopener">SKILL.md</a> · <a href="/api/docs" target="_blank" rel="noopener">Swagger / OpenAPI</a></p>
     </section>
   </main>
 

@@ -61,8 +61,8 @@
       <p>实时聚合全国 1,000+ 条正在生效的气象灾害预警信号（暴雨、台风、寒潮、大风、大雾、道路结冰、暴雪、雷电、高温、沙尘暴等）。支持按城市名、6 位国标 <code>adcode</code>、经纬度、省份、预警级别与灾种过滤，自动向上穿透匹配区县→地市→省级预警，并提供完整防御指南。</p>
       <div class="seo-actions">
         <a class="btn-primary" href="/#api-playground?tab=warnings">打开全国预警实时面板</a>
+        <a class="btn-secondary" href="/#api-ai">3 秒免费领专属 Token</a>
         <a class="btn-secondary" href="/weather-api/">查看城市天气 API</a>
-        <a class="btn-secondary" href="/ai-skill/">接入飞书 / AI Agent 预警推送</a>
       </div>
     </section>
 
@@ -88,7 +88,8 @@
   -H "Authorization: Bearer qc_live_YOUR_TOKEN"</code></pre>
 
       <h3>2. 按城市或区县查询当前生效预警（附正文与防御指南）</h3>
-      <pre><code>curl -s "https://meteo.weishenai.cn/api/v1/meteo/warnings?city=武汉&amp;include_detail=true" \
+      <pre><code>curl -sG "https://meteo.weishenai.cn/api/v1/meteo/warnings" \
+  --data-urlencode "city=武汉" -d "include_detail=true" \
   -H "Authorization: Bearer qc_live_YOUR_TOKEN"</code></pre>
 
       <h3>3. CLI 终端一键巡检</h3>

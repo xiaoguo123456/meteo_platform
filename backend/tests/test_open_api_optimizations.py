@@ -1,0 +1,404 @@
+from __future__ import annotations
+
+import ast
+import asyncio
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+from fastapi.testclient import TestClient
+
+from app import ensemble_china, site_forecast
+from app.main import app
+from app.open_api import api as open_api_routes
+from app.open_api import catalog as open_api_catalog
+from app.open_api import cities as open_api_cities
+from app.open_api import cli_assets
+from app.open_api import energy as open_api_energy
+from app.open_api import mcp_server
+from app.open_api import service as open_api_service
+from app.open_api import weather as open_api_weather
+from app.price import store as price_store
+
+
+FAKE_WEATHER_RAW = {
+    "latitude": 39.904,
+    "longitude": 116.407,
+    "elevation": 44.0,
+    "timezone": "Asia/Shanghai",
+    "hourly": {
+        "time": ["2026-12-22T12:00", "2026-12-22T13:00"],
+        "temperature_2m": [1.5, 2.0],
+        "apparent_temperature": [-2.0, -1.5],
+        "relative_humidity_2m": [38, 36],
+        "weather_code": [0, 0],
+        "wind_speed_10m": [2.5, 2.2],
+        "wind_direction_10m": [310, 320],
+        "precipitation": [0.0, 0.0],
+        "cloud_cover": [5, 10],
+        "surface_pressure": [1025.0, 1024.8],
+        "shortwave_radiation": [410.0, 390.0],
+    },
+    "daily": {
+        "time": ["2026-12-22"],
+        "weather_code": [0],
+        "temperature_2m_max": [4.0],
+        "temperature_2m_min": [-5.0],
+        "precipitation_sum": [0.0],
+        "wind_speed_10m_max": [4.0],
+        "wind_gusts_10m_max": [7.5],
+        "sunrise": ["2026-12-22T07:32"],
+        "sunset": ["2026-12-22T16:53"],
+    },
+}
+
+
+class BatchABCOptimizationsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.client = TestClient(app)
+        self.key_info = {"id": 1, "user_id": 7, "name": "default"}
+        open_api_service._CACHE.clear()
+        open_api_service._INFLIGHT.clear()
+        self._tmp_dir = tempfile.TemporaryDirectory()
+        self._disk_patch = patch.object(
+            open_api_service,
+            "_archive_disk_cache_dir",
+            return_value=Path(self._tmp_dir.name) / "archive_cache",
+        )
+        self._disk_patch.start()
+
+    def tearDown(self) -> None:
+        self._disk_patch.stop()
+        self._tmp_dir.cleanup()
+        open_api_service._CACHE.clear()
+        open_api_service._INFLIGHT.clear()
+
+    # ── Batch A: City disambiguation, aliases, hours=0, elevation 100pts, OpenAPI ──
+
+    def test_ethnic_autonomous_counties_and_subareas_resolve_cleanly(self) -> None:
+        cases = [
+            ("秀山土家族苗族自治县", "秀山"),
+            ("酉阳土家族苗族自治县", "酉阳"),
+            ("石柱土家族自治县", "石柱"),
+            ("乳源瑶族自治县", "乳源"),
+            ("北京城区", "北京"),
+            ("亦庄", "大兴"),
+        ]
+        for query, expected_substr in cases:
+            hits = open_api_cities.search_cities(query, limit=3)
+            self.assertTrue(hits, f"expected match for {query}")
+            self.assertIn(expected_substr, hits[0]["name"] + hits[0]["display_name"], f"wrong top match for {query}: {hits[0]}")
+
+    def test_cities_empty_query_returns_popular_and_keyword_alias_works(self) -> None:
+        r_empty = self.client.get("/api/v1/meteo/cities")
+        self.assertEqual(r_empty.status_code, 200)
+        self.assertGreaterEqual(r_empty.json()["count"], 5)
+
+        r_kw = self.client.get("/api/v1/meteo/cities", params={"keyword": "杭州", "limit": 3})
+        self.assertEqual(r_kw.status_code, 200)
+        self.assertGreaterEqual(r_kw.json()["count"], 1)
+        self.assertIn("杭州", r_kw.json()["cities"][0]["display_name"])
+
+    def test_weather_hours_zero_and_lat_lon_aliases(self) -> None:
+        with patch.object(
+            open_api_routes.store, "verify_and_consume_token", return_value=(self.key_info, "", 200, {})
+        ), patch.object(
+            open_api_routes.store, "record_usage"
+        ), patch.object(
+            open_api_weather, "fetch_open_meteo_forecast", new=AsyncMock(return_value=(FAKE_WEATHER_RAW, True, "mock"))
+        ), patch.object(
+            open_api_weather, "get_warnings_for_location", new=AsyncMock(return_value=[])
+        ):
+            resp = self.client.get(
+                "/api/v1/meteo/weather",
+                params={"city": "北京", "days": 7, "hours": 0},
+                headers={"Authorization": "Bearer qc_live_test"},
+            )
+            self.assertEqual(resp.status_code, 200)
+            body = resp.json()
+            self.assertEqual(body["hourly"], [])
+            self.assertTrue(body["daily"])
+            self.assertIn("temp", body["now"])
+
+            resp_ll = self.client.get(
+                "/api/v1/meteo/weather",
+                params={"lat": "39.904", "lon": "116.407", "days": 3, "hours": 0},
+                headers={"Authorization": "Bearer qc_live_test"},
+            )
+            self.assertEqual(resp_ll.status_code, 200)
+
+    def test_model_aliases_and_forecast_archive_param_aliases(self) -> None:
+        self.assertEqual(
+            open_api_catalog.normalize_models("aifs_025,cma_grapes,ecmwf_ifs,gfs025"),
+            ["ecmwf_aifs025_single", "cma_grapes_global", "ecmwf_ifs025", "gfs_global"],
+        )
+        captured_fc: dict[str, object] = {}
+        captured_arc: dict[str, object] = {}
+
+        async def fake_fc(**kw):
+            captured_fc.update(kw)
+            return {"hourly": {"time": []}}, True, "mock-fc"
+
+        async def fake_arc(**kw):
+            captured_arc.update(kw)
+            return {"hourly": {"time": []}}, True, "mock-arc"
+
+        with patch.object(
+            open_api_routes.store, "verify_and_consume_token", return_value=(self.key_info, "", 200, {})
+        ), patch.object(
+            open_api_routes.store, "record_usage"
+        ), patch.object(
+            open_api_routes, "fetch_open_meteo_forecast", new=AsyncMock(side_effect=fake_fc)
+        ), patch.object(
+            open_api_routes, "fetch_archive", new=AsyncMock(side_effect=fake_arc)
+        ):
+            r_fc = self.client.get(
+                "/api/v1/meteo/forecast",
+                params={"lat": "31.98", "lon": "121.09", "model": "aifs_025", "days": 5},
+                headers={"Authorization": "Bearer qc_live_test"},
+            )
+            self.assertEqual(r_fc.status_code, 200)
+            self.assertEqual(captured_fc["latitude"], "31.98")
+            self.assertEqual(captured_fc["models"], "aifs_025")
+            self.assertEqual(captured_fc["forecast_days"], 5)
+
+            r_arc = self.client.get(
+                "/api/v1/meteo/archive",
+                params={"lat": "31.23", "lon": "121.47", "start": "2025-01-01", "end": "2025-01-05"},
+                headers={"Authorization": "Bearer qc_live_test"},
+            )
+            self.assertEqual(r_arc.status_code, 200)
+            self.assertEqual(captured_arc["start_date"], "2025-01-01")
+            self.assertEqual(captured_arc["end_date"], "2025-01-05")
+
+    def test_elevation_supports_up_to_100_batch_points(self) -> None:
+        lats = ",".join(f"{29.7 + i * 0.001:.4f}" for i in range(35))
+        lons = ",".join(f"{121.1 + i * 0.001:.4f}" for i in range(35))
+        fake_client = MagicMock()
+        fake_client.get = AsyncMock(return_value=httpx.Response(200, json={"elevation": [100.0] * 35}))
+        with patch.object(open_api_service, "_http_client", return_value=fake_client):
+            data, hit, summary = asyncio.run(open_api_service.fetch_elevation(latitude=lats, longitude=lons))
+        self.assertFalse(hit)
+        self.assertEqual(len(data["elevation"]), 35)
+        self.assertIn("+34", summary)
+
+    def test_openapi_schema_and_swagger_docs_exposed_under_api(self) -> None:
+        r1 = self.client.get("/api/openapi.json")
+        self.assertEqual(r1.status_code, 200)
+        paths = r1.json().get("paths") or {}
+        self.assertIn("/api/v1/meteo/spot-price", paths)
+        self.assertIn("/api/v1/meteo/power-forecast", paths)
+
+        r2 = self.client.get("/api/v1/openapi.json")
+        self.assertEqual(r2.status_code, 200)
+        r3 = self.client.get("/api/docs")
+        self.assertEqual(r3.status_code, 200)
+
+    # ── Batch B: S3 backoff, ERA5 chunking + disk cache ──
+
+    def test_ensemble_s3_retries_503_with_backoff(self) -> None:
+        responses = [
+            httpx.Response(503, text="SlowDown"),
+            httpx.Response(503, text="SlowDown"),
+            httpx.Response(200, content=b"ok-bytes"),
+        ]
+        fake_client = MagicMock()
+        fake_client.get = AsyncMock(side_effect=responses)
+        with patch.object(ensemble_china.asyncio, "sleep", new=AsyncMock()):
+            resp = asyncio.run(ensemble_china._s3_get_with_retry(fake_client, "https://example.test/grib"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.content, b"ok-bytes")
+        self.assertEqual(fake_client.get.call_count, 3)
+
+    def test_archive_parallel_chunks_merge_and_persist_to_disk_cache(self) -> None:
+        calls: list[tuple[str, str]] = []
+
+        async def fake_get(url: str, params: dict, timeout: httpx.Timeout):
+            calls.append((params["start_date"], params["end_date"]))
+            # Generate 24 hours per chunk so disk cache persists it
+            s = params["start_date"]
+            times = [f"{s}T{h:02d}:00" for h in range(24)]
+            return httpx.Response(
+                200,
+                json={"latitude": 35.0, "longitude": 111.0, "hourly": {"time": times, "temperature_2m": [10.0] * 24}},
+            )
+
+        fake_client = MagicMock()
+        fake_client.get = AsyncMock(side_effect=fake_get)
+        with patch.object(open_api_service, "_http_client", return_value=fake_client):
+            data1, hit1, _ = asyncio.run(
+                open_api_service.fetch_archive(
+                    latitude=35.037,
+                    longitude=110.997,
+                    start_date="2024-01-01",
+                    end_date="2024-12-31",
+                    models="era5_seamless",
+                )
+            )
+        self.assertFalse(hit1)
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(len(data1["hourly"]["time"]), 96)
+
+        # Clear memory cache and verify persistent disk cache hits without upstream call
+        open_api_service._CACHE.clear()
+        fake_client.get.reset_mock()
+        with patch.object(open_api_service, "_http_client", return_value=fake_client):
+            data2, hit2, _ = asyncio.run(
+                open_api_service.fetch_archive(
+                    latitude=35.037,
+                    longitude=110.997,
+                    start_date="2024-01-01",
+                    end_date="2024-12-31",
+                    models="era5_seamless",
+                )
+            )
+        self.assertTrue(hit2)
+        self.assertEqual(fake_client.get.call_count, 0)
+        self.assertEqual(len(data2["hourly"]["time"]), 96)
+
+    # ── Batch C: Spot Price, Stations, Power Forecast REST + MCP + CLI ──
+
+    def test_spot_price_rest_and_mcp(self) -> None:
+        orig_root = price_store.ROOT
+        try:
+            price_store.ROOT = Path(self._tmp_dir.name) / "price_db"
+            price_store.initialize()
+            price_store.save_curve(
+                "JS",
+                "2026-12-21",
+                [
+                    {"slot_end": 60, "raw_time": "01:00", "day_ahead": 220.0, "real_time": 210.0},
+                    {"slot_end": 720, "raw_time": "12:00", "day_ahead": 150.0, "real_time": 140.0},
+                    {"slot_end": 1140, "raw_time": "19:00", "day_ahead": 480.0, "real_time": 510.0},
+                ],
+                "2026-12-21T08:00:00+08:00",
+            )
+            price_store.save_averages(
+                "2026-12-21",
+                "day_ahead",
+                [
+                    {
+                        "area_code": "JS",
+                        "area_name": "江苏",
+                        "average_price": 283.33,
+                        "solar_mechanism_price": None,
+                        "wind_mechanism_price": None,
+                        "market_reference_price": None,
+                    }
+                ],
+                "2026-12-21T08:00:00+08:00",
+            )
+
+            r_dates = self.client.get("/api/v1/meteo/spot-price/dates")
+            self.assertEqual(r_dates.status_code, 200)
+            self.assertEqual(r_dates.json()["latest_date"], "2026-12-21")
+
+            with patch.object(
+                open_api_routes.store, "verify_and_consume_token", return_value=(self.key_info, "", 200, {})
+            ), patch.object(
+                open_api_routes.store, "record_usage"
+            ), patch.object(
+                mcp_server.store, "verify_and_consume_token", return_value=(self.key_info, "", 200, {})
+            ), patch.object(
+                mcp_server.store, "record_usage"
+            ):
+                r_sp = self.client.get(
+                    "/api/v1/meteo/spot-price",
+                    params={"province": "江苏", "date": "2026-12-21"},
+                    headers={"Authorization": "Bearer qc_live_test"},
+                )
+                self.assertEqual(r_sp.status_code, 200)
+                sp = r_sp.json()
+                self.assertEqual(sp["province_count"], 1)
+                self.assertEqual(sp["provinces"][0]["summary"]["day_ahead_spread"], 330.0)
+                self.assertEqual(sp["provinces"][0]["summary"]["day_ahead_peak_time"], "19:00")
+
+                r_404 = self.client.get(
+                    "/api/v1/meteo/spot-price",
+                    params={"province": "火星省", "date": "2026-12-21"},
+                    headers={"Authorization": "Bearer qc_live_test"},
+                )
+                self.assertEqual(r_404.status_code, 404)
+
+                r_mcp = self.client.post(
+                    "/api/mcp",
+                    headers={"Authorization": "Bearer qc_live_test"},
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 9,
+                        "method": "tools/call",
+                        "params": {"name": "get_spot_price", "arguments": {"province": "江苏", "date": "2026-12-21"}},
+                    },
+                )
+                self.assertEqual(r_mcp.status_code, 200)
+                res = r_mcp.json()["result"]
+                self.assertFalse(res["isError"])
+                parsed = json.loads(res["content"][0]["text"])
+                self.assertEqual(parsed["provinces"][0]["area_code"], "JS")
+        finally:
+            price_store.ROOT = orig_root
+
+    def test_stations_and_power_forecast_rest_and_mcp(self) -> None:
+        r_st = self.client.get("/api/v1/meteo/stations", params={"q": "张北", "limit": 5})
+        self.assertEqual(r_st.status_code, 200)
+        self.assertGreaterEqual(r_st.json()["total"], 1)
+
+        fake_outlook = {
+            "generated_at": "2026-12-22T06:00:00+00:00",
+            "hours": 24,
+            "station_count": 17842,
+            "models": [{"id": "ifs", "name": "ECMWF IFS"}],
+            "totals": {"capacity_kw": 500000000.0, "current_kw": 120000000.0, "peak_kw": 180000000.0, "next_ramp_kw": 5000000.0, "confidence": 88, "series": []},
+            "alerts": [{"region": "西北", "message": "西北区域预计上升 5000 MW", "time": "2026-12-22T15:00"}],
+            "regions": [{"region": "西北", "station_count": 3000, "capacity_kw": 120000000.0, "series": []}],
+        }
+        with patch.object(
+            open_api_routes.store, "verify_and_consume_token", return_value=(self.key_info, "", 200, {})
+        ), patch.object(
+            open_api_routes.store, "record_usage"
+        ), patch.object(
+            mcp_server.store, "verify_and_consume_token", return_value=(self.key_info, "", 200, {})
+        ), patch.object(
+            mcp_server.store, "record_usage"
+        ), patch.object(
+            site_forecast, "power_outlook", new=AsyncMock(return_value=fake_outlook)
+        ):
+            r_pf = self.client.get(
+                "/api/v1/meteo/power-forecast",
+                params={"region": "西北", "hours": 24},
+                headers={"Authorization": "Bearer qc_live_test"},
+            )
+            self.assertEqual(r_pf.status_code, 200)
+            body = r_pf.json()
+            self.assertEqual(body["mode"], "regional_outlook")
+            self.assertEqual(body["totals"]["capacity_mw"], 500000.0)
+            self.assertEqual(len(body["regions"]), 1)
+
+            r_mcp = self.client.post(
+                "/api/mcp",
+                headers={"Authorization": "Bearer qc_live_test"},
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 10,
+                    "method": "tools/call",
+                    "params": {"name": "get_power_forecast", "arguments": {"region": "西北", "hours": 24}},
+                },
+            )
+            self.assertEqual(r_mcp.status_code, 200)
+            res = r_mcp.json()["result"]
+            self.assertFalse(res["isError"])
+            parsed = json.loads(res["content"][0]["text"])
+            self.assertEqual(parsed["mode"], "regional_outlook")
+
+    def test_cli_script_parses_and_contains_new_subcommands(self) -> None:
+        script = cli_assets.render_cli_script("https://meteo.weishenai.cn")
+        ast.parse(script)
+        for token in ("spot-price", "stations", "power-forecast", "_merge_hourly_parts"):
+            self.assertIn(token, script)
+
+
+if __name__ == "__main__":
+    unittest.main()

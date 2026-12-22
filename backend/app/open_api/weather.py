@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from .catalog import normalize_models
 from .cities import resolve_location
 from .service import OpenApiError, fetch_open_meteo_forecast
 from .warnings import get_warnings_for_location
@@ -198,20 +199,20 @@ async def fetch_city_weather(
 ) -> tuple[dict[str, Any], bool, str]:
     """
     商业级生活天气预报接口：
-    一次返回 location + now（实时天气）+ daily（未来 1–14 天）+ hourly（未来 1–72 小时）+ indices（生活指数）。
+    一次返回 location + now（实时天气）+ daily（未来 1–14 天）+ hourly（未来 0–72 小时，0 表示省略逐时数组）+ indices（生活指数）。
     """
     if days < 1 or days > 14:
         raise OpenApiError(400, "参数 days 必须在 1 到 14 之间")
-    if hours < 1 or hours > 72:
-        raise OpenApiError(400, "参数 hours 必须在 1 到 72 之间")
+    if hours < 0 or hours > 72:
+        raise OpenApiError(400, "参数 hours 必须在 0 到 72 之间")
 
     lat_s, lon_s, matched_city = resolve_location(
         latitude=latitude, longitude=longitude, city=city, adcode=adcode
     )
 
     # ECMWF IFS 最长 10 天；若请求 11-14 天且使用默认模型，自动切换至 GFS 保证全时段非空
-    effective_model = model
-    if days > 10 and model in ("ecmwf_ifs025", "ifs", "ecmwf_aifs025", "ecmwf_aifs025_single", "aifs"):
+    effective_model = normalize_models(model)[0]
+    if days > 10 and effective_model in ("ecmwf_ifs025", "ecmwf_aifs025_single"):
         effective_model = "gfs_global"
 
     hourly_vars = [
@@ -311,7 +312,7 @@ async def fetch_city_weather(
         }
 
     now_item = _build_hour(now_idx) if h_times else {}
-    hourly_out = [_build_hour(i) for i in range(now_idx, min(len(h_times), now_idx + hours))]
+    hourly_out = [_build_hour(i) for i in range(now_idx, min(len(h_times), now_idx + hours))] if hours > 0 else []
 
     # 按天汇总每日本地代表风向与日间峰值辐射
     day_wind_deg: dict[str, list[float]] = {}

@@ -12,6 +12,26 @@ from .service import OpenApiError
 
 DATA_FILE = Path(__file__).resolve().parent / "china_cities.json.gz"
 
+# 民族自治后缀正则：精确匹配 56 民族名称组合 + 自治[区州县旗]，避免单字字符集误吞地名中的“山/水/白/土”等字
+_ETHNIC_AUTONOMOUS_RE = re.compile(
+    r"(?:(?:维吾尔|哈萨克|柯尔克孜|乌孜别克|塔吉克|鄂温克|鄂伦春|俄罗斯|达斡尔|塔塔尔|土家|蒙古|朝鲜|布依|哈尼|傈僳|高山|拉祜|东乡|纳西|景颇|仫佬|布朗|撒拉|毛南|仡佬|锡伯|阿昌|普米|德昂|保安|裕固|独龙|赫哲|门巴|珞巴|基诺|汉|满|蒙|回|藏|壮|苗|彝|侗|瑶|白|傣|黎|佤|畲|水|羌|怒|京|土)族?)+自治[区州县旗]$"
+)
+
+# 常见开发区 / 功能区别名映射（避免用户查“亦庄”“雄安”等高频地名返回 404）
+AREA_ALIASES: dict[str, str] = {
+    "亦庄": "北京大兴",
+    "北京亦庄": "北京大兴",
+    "雄安": "容城",
+    "雄安新区": "容城",
+    "横琴": "珠海香洲",
+    "前海": "深圳南山",
+    "张江": "上海浦东",
+    "中关村": "北京海淀",
+    "光谷": "武汉洪山",
+    "天府新区": "成都双流",
+    "滨海": "天津滨海新区",
+}
+
 # 常见行政区划后缀（按长度降序，用于核对词干与消歧）
 ADMIN_SUFFIXES = (
     "特别行政区",
@@ -22,6 +42,9 @@ ADMIN_SUFFIXES = (
     "自治州",
     "自治县",
     "自治旗",
+    "主城区",
+    "城区",
+    "市区",
     "新区",
     "地区",
     "省",
@@ -77,6 +100,9 @@ PROVINCE_SHORT: dict[str, str] = {
 
 def _strip_suffix(text: str) -> str:
     s = text.strip()
+    m = _ETHNIC_AUTONOMOUS_RE.search(s)
+    if m and m.start() >= 2:
+        return s[: m.start()]
     for suf in ADMIN_SUFFIXES:
         if len(s) > len(suf) + 1 and s.endswith(suf):
             return s[: -len(suf)]
@@ -183,6 +209,13 @@ def nearest_city(lat: float, lon: float, max_deg: float = 0.8) -> dict[str, Any]
     return _format_city(best) if best else None
 
 
+def popular_cities(limit: int = 20) -> list[dict[str, Any]]:
+    """当未提供搜索词时，返回全国高行政级别热门城市列表（避免空 q 直接 422）。"""
+    items, _, _ = _load_index()
+    ranked = sorted(items, key=lambda it: (-it["rank"], len(it["compact_zh"]), it["adcode"]))
+    return [_format_city(it) for it in ranked[: max(1, min(limit, 50))]]
+
+
 def search_cities(query: str, limit: int = 10) -> list[dict[str, Any]]:
     """
     商业级中文/拼音/行政区划模糊匹配：
@@ -208,9 +241,11 @@ def search_cities(query: str, limit: int = 10) -> list[dict[str, Any]]:
         matched.sort(key=lambda x: (-x["rank"], x["adcode"]))
         return [_format_city(x) for x in matched[:limit]]
 
-    # 2. 单字省份简称（如 京/沪/津/渝）
+    # 2. 单字省份简称（如 京/沪/津/渝）及高频功能区别名（如 亦庄/雄安）
     if len(raw) == 1 and raw in PROVINCE_SHORT:
         raw = PROVINCE_SHORT[raw]
+    elif raw in AREA_ALIASES:
+        raw = AREA_ALIASES[raw]
 
     # 清理标点空格
     tokens = [t for t in re.split(r"[\s,，/·\-]+", raw) if t]
@@ -220,16 +255,17 @@ def search_cities(query: str, limit: int = 10) -> list[dict[str, Any]]:
 
     # 捕获用户是否显式写了 "市" 或 "区"/"县" 用于同名词消歧
     prefers_city_level = joined.endswith("市") and not joined.endswith("市区")
-    prefers_district_level = joined.endswith(("区", "县", "旗"))
+    prefers_district_level = joined.endswith(("区", "县", "旗")) and not joined.endswith(("城区", "市区"))
 
     # 剥离末尾后缀得到核心词，并拆解可能带省/市前缀的组合查询（如 江苏南通 / 江苏省南通市）
     core_tokens = [_strip_suffix(t) for t in tokens if _strip_suffix(t)]
     core_joined = _strip_suffix(joined)
-    # 同时去掉中间夹杂的 "省"/"市"/"自治区" 等连接字，如 "江苏省南通市" -> "江苏南通"
+    # 同时去掉中间夹杂的 "省"/"市"/"自治区" 或民族自治后缀，如 "重庆秀山土家族苗族自治县" -> "重庆秀山"
+    cleaned_chain = _ETHNIC_AUTONOMOUS_RE.sub("", joined)
     cleaned_chain = re.sub(
-        r"(特别行政区|维吾尔自治区|壮族自治区|回族自治区|自治区|自治州|自治县|自治旗|新区|地区|省|市|区|县|盟|旗)",
+        r"(特别行政区|维吾尔自治区|壮族自治区|回族自治区|自治区|自治州|自治县|自治旗|主城区|城区|市区|新区|地区|省|市|区|县|盟|旗)",
         "",
-        joined,
+        cleaned_chain,
     )
     if not cleaned_chain:
         cleaned_chain = core_joined

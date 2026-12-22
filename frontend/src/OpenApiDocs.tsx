@@ -54,8 +54,8 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
   };
 
   const tokenStr = userToken || 'qc_live_YOUR_TOKEN';
-  const weatherCurl = `# 1. 城市模糊搜索（免 Token，覆盖全国 3,500+ 省市区县，支持重名消歧与拼音）\ncurl -sS "${origin}/api/v1/meteo/cities?q=%E6%9C%9D%E9%98%B3"\n\n# 2. 商业级城市天气（自动附带当地生效预警 + 实况 + 7~14天 + 逐时 + 生活指数）\ncurl -sS "${origin}/api/v1/meteo/weather?city=%E5%8C%97%E4%BA%AC&days=7&hours=24" \\\n  -H "Authorization: Bearer ${tokenStr}"\n\n# 3. 全国实时气象灾害预警（支持按城市/adcode/省份/等级/灾种筛选）\ncurl -sS "${origin}/api/v1/meteo/warnings?province=%E6%B1%9F%E8%8B%8F&level=%E9%BB%84" \\\n  -H "Authorization: Bearer ${tokenStr}"`;
-  const quickCurl = `curl -sS "${origin}/api/v1/meteo/forecast?city=%E6%B1%9F%E8%8B%8F%E5%8D%97%E9%80%9A&models=ecmwf_ifs025,gfs_global&hourly=temperature_2m,wind_speed_100m,shortwave_radiation&forecast_days=7&timezone=Asia/Shanghai" \\\n  -H "Authorization: Bearer ${tokenStr}"`;
+  const weatherCurl = `# 1. 城市模糊搜索（免 Token，覆盖全国 3,577 省市区县，支持民族自治县/重名消歧/拼音）\ncurl -sG "${origin}/api/v1/meteo/cities" --data-urlencode "q=朝阳"\n\n# 2. 商业级城市天气（自动附带当地生效预警 + 实况 + 7~14天 + 0~72h 逐时 + 生活指数）\ncurl -sG "${origin}/api/v1/meteo/weather" \\\n  --data-urlencode "city=北京" -d "days=7" -d "hours=24" \\\n  -H "Authorization: Bearer ${tokenStr}"\n\n# 3. 全国实时气象灾害预警（支持按城市/adcode/省份/等级/灾种筛选）\ncurl -sG "${origin}/api/v1/meteo/warnings" \\\n  --data-urlencode "province=江苏" --data-urlencode "level=黄" \\\n  -H "Authorization: Bearer ${tokenStr}"\n\n# 4. 29 省电力现货出清电价 & 新能源功率预测（同一套 Token）\ncurl -sG "${origin}/api/v1/meteo/spot-price" --data-urlencode "province=江苏" \\\n  -H "Authorization: Bearer ${tokenStr}"\ncurl -sG "${origin}/api/v1/meteo/power-forecast" --data-urlencode "region=西北" -d "hours=24" \\\n  -H "Authorization: Bearer ${tokenStr}"`;
+  const quickCurl = `curl -sG "${origin}/api/v1/meteo/forecast" \\\n  --data-urlencode "city=江苏南通" \\\n  -d "models=ecmwf_ifs025,gfs_global" \\\n  -d "hourly=temperature_2m,wind_speed_100m,shortwave_radiation" \\\n  -d "forecast_days=7" -d "timezone=Asia/Shanghai" \\\n  -H "Authorization: Bearer ${tokenStr}"`;
   const quickPy = `import requests\n\nresp = requests.get(\n    "${origin}/api/v1/meteo/weather",\n    headers={"Authorization": "Bearer ${tokenStr}"},\n    params={"city": "北京", "days": 7, "hours": 24},\n    timeout=20,\n)\ndata = resp.json()\nprint(data["location"]["display_name"], data["now"]["text"], data["now"]["temp"])\nprint(data["daily"][:3])`;
   const sampleResponse = `{\n  "location": {\n    "adcode": "110000",\n    "name": "北京",\n    "display_name": "北京市",\n    "latitude": 39.905,\n    "longitude": 116.4053\n  },\n  "now": {\n    "temp": -4.2,\n    "feels_like": -8.1,\n    "text": "晴",\n    "icon": "sunny",\n    "humidity": 42,\n    "wind_dir": "西北风",\n    "wind_scale": "2级",\n    "pressure": 1034.5\n  },\n  "daily": [\n    { "date": "2026-12-14", "text": "晴", "temp_min": -10.2, "temp_max": -3.5, "sunrise": "07:27", "sunset": "16:49" }\n  ],\n  "indices": [\n    { "id": "dressing", "name": "穿衣", "level": "寒冷", "advice": "天气寒冷，建议穿厚羽绒服..." }\n  ]\n}`;
 
@@ -95,7 +95,15 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
                 支持按全国 3,500+ 省市区县名（模糊匹配 / adcode）或任意经纬度查询商业级城市天气、4 大数值天气预报模型、ERA5 历史与 51 成员集合预报。
               </p>
             </div>
-            <span className="oa-tag oa-tag-blue">Base URL: {origin}/api/v1/meteo</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span className="oa-tag oa-tag-blue">Base URL: {origin}/api/v1/meteo</span>
+              <a className="oa-btn oa-btn-sm" href="/api/docs" target="_blank" rel="noreferrer" style={{ textDecoration: 'none' }}>
+                Swagger 文档
+              </a>
+              <a className="oa-btn oa-btn-sm" href="/api/openapi.json" target="_blank" rel="noreferrer" style={{ textDecoration: 'none' }}>
+                OpenAPI JSON
+              </a>
+            </div>
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
@@ -171,7 +179,7 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
           <div className="oa-card-head">
             <div>
               <h3 className="oa-card-title">接口参考</h3>
-              <p className="oa-card-sub">所有接口均返回 UTF-8 JSON，支持单点及批量坐标（单次最多 10 个坐标点，逗号分隔）。</p>
+              <p className="oa-card-sub">所有接口均返回 UTF-8 JSON，兼容 <code>lat</code>/<code>lon</code>、<code>start</code>/<code>end</code>、<code>model</code> 等常用参数别名；预报支持单次 10 点，高程支持单次 100 点批量查询。</p>
             </div>
           </div>
           <div className="oa-table-wrap">
@@ -194,8 +202,8 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
                 <tr>
                   <td><code>GET /api/v1/meteo/weather</code></td>
                   <td><span className="oa-tag oa-tag-blue">Token</span></td>
-                  <td><code>city</code> / <code>adcode</code> / <code>latitude</code>+<code>longitude</code>, <code>days</code> (1-14), <code>hours</code> (1-72)</td>
-                  <td>商业级生活天气预报：一次返回 <code>now</code> 实况、<code>warnings</code> 当地生效预警、未来 7–14 天逐日（含日出日落）、逐小时预报与 5 项生活指数</td>
+                  <td><code>city</code> / <code>adcode</code> / <code>latitude</code>+<code>longitude</code>, <code>days</code> (1-14), <code>hours</code> (0-72)</td>
+                  <td>商业级生活天气预报：一次返回 <code>now</code> 实况、<code>warnings</code> 当地生效预警、未来 7–14 天逐日（含日出日落）、逐小时预报（<code>hours=0</code> 省略逐时）与 5 项生活指数</td>
                 </tr>
                 <tr>
                   <td><code>GET /api/v1/meteo/warnings</code></td>
@@ -236,8 +244,26 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
                 <tr>
                   <td><code>GET /api/v1/meteo/elevation</code></td>
                   <td><span className="oa-tag oa-tag-blue">Token</span></td>
-                  <td><code>latitude</code>, <code>longitude</code></td>
-                  <td>查询单点或批量坐标的 90m DEM 海拔高程（米）</td>
+                  <td><code>latitude</code>/<code>lat</code>, <code>longitude</code>/<code>lon</code>（逗号批量最多 100 点）</td>
+                  <td>查询单点或路线轨迹批量坐标的 90m DEM 海拔高程（米）</td>
+                </tr>
+                <tr>
+                  <td><code>GET /api/v1/meteo/spot-price</code></td>
+                  <td><span className="oa-tag oa-tag-blue">Token</span></td>
+                  <td><code>date</code> (YYYY-MM-DD), <code>province</code> / <code>area_code</code>, <code>include_slots</code></td>
+                  <td>中国 29 省电力现货日前与实时出清电价（元/MWh），含峰谷价差、均价与分时曲线（可用日期见 <code>/spot-price/dates</code>）</td>
+                </tr>
+                <tr>
+                  <td><code>GET /api/v1/meteo/stations</code></td>
+                  <td><span className="oa-tag oa-tag-green">公开</span></td>
+                  <td><code>q</code> / <code>keyword</code>, <code>type</code> (wind/solar), <code>province</code>, <code>limit</code></td>
+                  <td>检索全国 17,842 个风电与光伏新能源场站目录，返回 <code>id</code>、坐标与装机容量</td>
+                </tr>
+                <tr>
+                  <td><code>GET /api/v1/meteo/power-forecast</code></td>
+                  <td><span className="oa-tag oa-tag-blue">Token</span></td>
+                  <td><code>station_id</code>, <code>model</code> (ifs/aifs/gfs/grapes/all), <code>region</code>, <code>hours</code> (6-48)</td>
+                  <td>传 <code>station_id</code> 返回单站 14 天多模型功率与发电量预测；留空返回全国 17,842 场站七大区域出力与 6 小时爬坡预警</td>
                 </tr>
                 <tr>
                   <td><code>GET /api/v1/meteo/models</code></td>

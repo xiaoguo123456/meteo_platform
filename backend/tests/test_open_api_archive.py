@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -18,8 +20,17 @@ class OpenApiArchiveOptimizationTests(unittest.TestCase):
     def setUp(self) -> None:
         open_api_service._CACHE.clear()
         open_api_service._INFLIGHT.clear()
+        self._tmp_dir = tempfile.TemporaryDirectory()
+        self._disk_patch = patch.object(
+            open_api_service,
+            "_archive_disk_cache_dir",
+            return_value=Path(self._tmp_dir.name),
+        )
+        self._disk_patch.start()
 
     def tearDown(self) -> None:
+        self._disk_patch.stop()
+        self._tmp_dir.cleanup()
         open_api_service._CACHE.clear()
         open_api_service._INFLIGHT.clear()
 

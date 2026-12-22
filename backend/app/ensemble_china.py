@@ -11,6 +11,7 @@ import json
 import logging
 import math
 import os
+import random
 import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -134,7 +135,42 @@ async def discover_latest_run(client: httpx.AsyncClient) -> tuple[str, str] | No
     return None
 
 
-def _merge_byte_ranges(entries: list[dict[str, Any]], max_gap: int = 262_144, max_chunk: int = 12 * 1024 * 1024) -> list[tuple[int, int, list[dict[str, Any]]]]:
+S3_RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+S3_MAX_ATTEMPTS = 4
+
+
+async def _s3_get_with_retry(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float = 60.0,
+    max_attempts: int = S3_MAX_ATTEMPTS,
+) -> httpx.Response:
+    """对 AWS S3 瞬时 503 SlowDown / 429 / 网络抖动执行带抖动的指数退避重试。"""
+    last_exc: Exception | None = None
+    last_resp: httpx.Response | None = None
+    for attempt in range(max_attempts):
+        try:
+            resp = await client.get(url, headers=headers, timeout=timeout)
+            last_resp = resp
+            if resp.status_code not in S3_RETRYABLE_STATUS:
+                return resp
+            if attempt + 1 < max_attempts:
+                delay = min(12.0, 1.2 * (2**attempt) + random.uniform(0.15, 0.75))
+                await asyncio.sleep(delay)
+        except httpx.HTTPError as exc:
+            last_exc = exc
+            if attempt + 1 < max_attempts:
+                delay = min(12.0, 1.2 * (2**attempt) + random.uniform(0.15, 0.75))
+                await asyncio.sleep(delay)
+    if last_resp is not None:
+        return last_resp
+    assert last_exc is not None
+    raise last_exc
+
+
+def _merge_byte_ranges(entries: list[dict[str, Any]], max_gap: int = 524_288, max_chunk: int = 12 * 1024 * 1024) -> list[tuple[int, int, list[dict[str, Any]]]]:
     """将按 offset 排序的 GRIB2 消息合并成少量连续 HTTP Range 请求，大幅减少网络往返。"""
     sorted_entries = sorted(entries, key=lambda x: int(x["_offset"]))
     batches: list[tuple[int, int, list[dict[str, Any]]]] = []
@@ -207,7 +243,7 @@ async def _sync_one_step(client: httpx.AsyncClient, day_str: str, hh_str: str, s
         await asyncio.to_thread(_convert_legacy)
         return True
 
-    idx_resp = await client.get(_index_url(day_str, hh_str, step), timeout=20.0)
+    idx_resp = await _s3_get_with_retry(client, _index_url(day_str, hh_str, step), timeout=20.0)
     if idx_resp.status_code != 200:
         return False
 
@@ -236,11 +272,12 @@ async def _sync_one_step(client: httpx.AsyncClient, day_str: str, hh_str: str, s
 
     grib_url = _grib_url(day_str, hh_str, step)
     batches = _merge_byte_ranges(want)
-    sem = asyncio.Semaphore(3)
+    sem = asyncio.Semaphore(2)
 
     async def fetch_and_decode(b_start: int, b_end: int, b_items: list[dict[str, Any]]) -> None:
         async with sem:
-            resp = await client.get(
+            resp = await _s3_get_with_retry(
+                client,
                 grib_url,
                 headers={"Range": f"bytes={b_start}-{b_end}"},
                 timeout=60.0,

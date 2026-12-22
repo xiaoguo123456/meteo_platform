@@ -11,8 +11,9 @@ from pydantic import BaseModel, Field
 from ..vpp.auth import client_ip, current_user, private
 from . import store
 from .catalog import catalog_payload
-from .cities import resolve_location, search_cities
+from .cities import popular_cities, resolve_location, search_cities
 from .cli_assets import render_cli_script, render_install_sh, render_skill_md
+from .energy import list_spot_price_dates, query_power_forecast, query_spot_price, search_energy_stations
 from .mcp_server import SERVER_INFO, TOOLS, handle_mcp_post
 from .service import OpenApiError, compare_models, fetch_archive, fetch_elevation, fetch_ensemble, fetch_open_meteo_forecast
 from .warnings import query_warnings
@@ -32,6 +33,22 @@ def _extract_api_token(request: Request, apikey: Optional[str] = None) -> str:
     if auth.lower().startswith("bearer "):
         return auth[7:].strip()
     return (apikey or request.headers.get("x-api-key") or "").strip()
+
+
+def _pick_str(*vals: Optional[str]) -> Optional[str]:
+    for v in vals:
+        if v is not None and str(v).strip() != "":
+            return str(v).strip()
+    return None
+
+
+def _pick_coord(
+    latitude: Optional[str],
+    longitude: Optional[str],
+    lat: Optional[str],
+    lon: Optional[str],
+) -> tuple[Optional[str], Optional[str]]:
+    return _pick_str(latitude, lat), _pick_str(longitude, lon)
 
 
 def _detect_client_type(request: Request) -> str:
@@ -238,11 +255,13 @@ async def playground_ensemble(
 
 @router.get("/api/open-api/playground/cities")
 def playground_cities(
-    q: str = Query(..., min_length=1, max_length=60),
+    q: Optional[str] = Query(default=None, max_length=60),
+    keyword: Optional[str] = Query(default=None, max_length=60),
     limit: int = Query(default=10, ge=1, le=30),
 ):
-    items = search_cities(q, limit=limit)
-    return JSONResponse({"query": q, "count": len(items), "cities": items}, headers={"Cache-Control": "public, max-age=3600"})
+    term = _pick_str(q, keyword)
+    items = search_cities(term, limit=limit) if term else popular_cities(limit=limit)
+    return JSONResponse({"query": term or "", "count": len(items), "cities": items}, headers={"Cache-Control": "public, max-age=3600"})
 
 
 @router.get("/api/open-api/playground/weather")
@@ -252,19 +271,22 @@ async def playground_weather(
     adcode: Optional[str] = Query(default=None, max_length=16),
     latitude: Optional[str] = Query(default=None),
     longitude: Optional[str] = Query(default=None),
+    lat: Optional[str] = Query(default=None),
+    lon: Optional[str] = Query(default=None),
     days: int = Query(default=7, ge=1, le=14),
-    hours: int = Query(default=24, ge=1, le=72),
+    hours: int = Query(default=24, ge=0, le=72),
     model: str = Query(default="ecmwf_ifs025"),
     timezone: str = Query(default="Asia/Shanghai"),
 ):
     _check_playground_quota(request)
     t0 = time.monotonic()
+    eff_lat, eff_lon = _pick_coord(latitude, longitude, lat, lon)
     try:
         data, cache_hit, _ = await fetch_city_weather(
             city=city,
             adcode=adcode,
-            latitude=latitude,
-            longitude=longitude,
+            latitude=eff_lat,
+            longitude=eff_lon,
             days=days,
             hours=hours,
             model=model,
@@ -318,7 +340,57 @@ async def playground_warnings(
     )
 
 
-# ── 3. 对外商业 API 网关（商业城市天气 + 数值天气预报，支持 city/adcode/经纬度） ──
+@router.get("/api/open-api/playground/spot-price")
+async def playground_spot_price(
+    request: Request,
+    date: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    province: Optional[str] = Query(default=None, max_length=32),
+):
+    _check_playground_quota(request)
+    t0 = time.monotonic()
+    try:
+        data, _ = query_spot_price(date=date, province=province, include_slots=True)
+    except OpenApiError as err:
+        raise HTTPException(status_code=err.status_code, detail=err.message) from None
+    return JSONResponse(
+        data,
+        headers={
+            "Cache-Control": "no-store",
+            "X-Latency-Ms": str(int((time.monotonic() - t0) * 1000)),
+        },
+    )
+
+
+@router.get("/api/open-api/playground/power-forecast")
+async def playground_power_forecast(
+    request: Request,
+    station_id: Optional[str] = Query(default=None, max_length=80),
+    model: str = Query(default="ifs"),
+    hours: int = Query(default=24, ge=6, le=48),
+    region: Optional[str] = Query(default=None, max_length=24),
+):
+    _check_playground_quota(request)
+    t0 = time.monotonic()
+    try:
+        data, cache_hit, _ = await query_power_forecast(
+            station_id=station_id,
+            model=model,
+            hours=hours,
+            region=region,
+        )
+    except OpenApiError as err:
+        raise HTTPException(status_code=err.status_code, detail=err.message) from None
+    return JSONResponse(
+        data,
+        headers={
+            "Cache-Control": "no-store",
+            "X-Cache": "HIT" if cache_hit else "MISS",
+            "X-Latency-Ms": str(int((time.monotonic() - t0) * 1000)),
+        },
+    )
+
+
+# ── 3. 对外商业 API 网关（商业城市天气 + 数值天气预报 + 电力现货与新能源功率） ──
 
 @router.get("/api/v1/meteo/warnings")
 async def v1_meteo_warnings(
@@ -327,6 +399,8 @@ async def v1_meteo_warnings(
     adcode: Optional[str] = Query(default=None, max_length=16, description="6 位国标行政区划码，自动三级匹配区县+市+省"),
     latitude: Optional[str] = Query(default=None),
     longitude: Optional[str] = Query(default=None),
+    lat: Optional[str] = Query(default=None, description="latitude 别名"),
+    lon: Optional[str] = Query(default=None, description="longitude 别名"),
     province: Optional[str] = Query(default=None, max_length=32, description="按省份筛选，如 江苏、陕西"),
     level: Optional[str] = Query(default=None, max_length=16, description="按等级筛选：红/橙/黄/蓝 或 red/orange/yellow/blue"),
     type: Optional[str] = Query(default=None, max_length=32, description="按灾种筛选，如 暴雪、大风、道路结冰、寒潮、暴雨"),
@@ -341,14 +415,15 @@ async def v1_meteo_warnings(
         return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
 
     t0 = time.monotonic()
-    summary = city or adcode or province or level or type or "nationwide"
+    eff_lat, eff_lon = _pick_coord(latitude, longitude, lat, lon)
+    summary = city or adcode or province or level or type or (f"({eff_lat},{eff_lon})" if eff_lat and eff_lon else "nationwide")
     http_code = 500
     try:
         data = await query_warnings(
             city=city,
             adcode=adcode,
-            latitude=latitude,
-            longitude=longitude,
+            latitude=eff_lat,
+            longitude=eff_lon,
             province=province,
             level=level,
             signal_type=type,
@@ -375,13 +450,15 @@ async def v1_meteo_warnings(
 
 @router.get("/api/v1/meteo/cities")
 def v1_meteo_cities(
-    q: str = Query(..., min_length=1, max_length=60, description="城市/区县名称、省市组合、拼音或行政区划码"),
+    q: Optional[str] = Query(default=None, max_length=60, description="城市/区县名称、省市组合、拼音或行政区划码；留空返回热门城市"),
+    keyword: Optional[str] = Query(default=None, max_length=60, description="q 参数别名"),
     limit: int = Query(default=10, ge=1, le=50),
 ):
-    """商业级城市模糊搜索（GeoAPI）：覆盖全国 3,500+ 省/市/区县，支持简称、省市组合、拼音与 adcode。"""
-    items = search_cities(q, limit=limit)
+    """商业级城市模糊搜索（GeoAPI）：覆盖全国 3,577 省/市/区县，支持简称、省市组合、拼音、民族自治县与 adcode。"""
+    term = _pick_str(q, keyword)
+    items = search_cities(term, limit=limit) if term else popular_cities(limit=limit)
     return JSONResponse(
-        {"query": q, "count": len(items), "cities": items},
+        {"query": term or "", "count": len(items), "cities": items},
         headers={"Cache-Control": "public, max-age=3600"},
     )
 
@@ -393,13 +470,15 @@ async def v1_meteo_weather(
     adcode: Optional[str] = Query(default=None, max_length=16, description="6 位国标行政区划码或 9 位城市 ID"),
     latitude: Optional[str] = Query(default=None),
     longitude: Optional[str] = Query(default=None),
+    lat: Optional[str] = Query(default=None, description="latitude 别名"),
+    lon: Optional[str] = Query(default=None, description="longitude 别名"),
     days: int = Query(default=7, ge=1, le=14, description="未来逐日预报天数 (1–14)"),
-    hours: int = Query(default=24, ge=1, le=72, description="未来逐时预报小时数 (1–72)"),
+    hours: int = Query(default=24, ge=0, le=72, description="未来逐时预报小时数 (0–72，0 表示仅返回逐日与实况)"),
     model: str = Query(default="ecmwf_ifs025"),
     timezone: str = Query(default="Asia/Shanghai"),
     apikey: Optional[str] = Query(default=None),
 ):
-    """商业级城市天气接口（实况 + 未来 7–14 天 + 未来 24–72 小时 + 生活指数），支持 city / adcode / 经纬度。"""
+    """商业级城市天气接口（实况 + 未来 7–14 天 + 未来 0–72 小时 + 生活指数），支持 city / adcode / 经纬度。"""
     token = _extract_api_token(request, apikey)
     key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
     if not key_info:
@@ -407,15 +486,16 @@ async def v1_meteo_weather(
 
     t0 = time.monotonic()
     cache_hit = False
-    loc_label = city or adcode or f"({latitude},{longitude})"
+    eff_lat, eff_lon = _pick_coord(latitude, longitude, lat, lon)
+    loc_label = city or adcode or f"({eff_lat},{eff_lon})"
     summary = f"{loc_label} · {model} · {days}d/{hours}h"
     http_code = 500
     try:
         data, cache_hit, summary = await fetch_city_weather(
             city=city,
             adcode=adcode,
-            latitude=latitude,
-            longitude=longitude,
+            latitude=eff_lat,
+            longitude=eff_lon,
             days=days,
             hours=hours,
             model=model,
@@ -448,17 +528,23 @@ async def v1_meteo_forecast(
     request: Request,
     latitude: Optional[str] = Query(default=None),
     longitude: Optional[str] = Query(default=None),
+    lat: Optional[str] = Query(default=None, description="latitude 别名"),
+    lon: Optional[str] = Query(default=None, description="longitude 别名"),
     city: Optional[str] = Query(default=None, max_length=60),
     adcode: Optional[str] = Query(default=None, max_length=16),
     hourly: Optional[str] = Query(default=None),
     daily: Optional[str] = Query(default=None),
     current: Optional[str] = Query(default=None),
     models: Optional[str] = Query(default=None),
+    model: Optional[str] = Query(default=None, description="models 参数别名"),
     preset: Optional[str] = Query(default=None),
-    forecast_days: int = Query(default=3, ge=1, le=16),
+    forecast_days: Optional[int] = Query(default=None, ge=1, le=16),
+    days: Optional[int] = Query(default=None, ge=1, le=16, description="forecast_days 别名"),
     past_days: int = Query(default=0, ge=0, le=92),
     start_date: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     end_date: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    start: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$", description="start_date 别名"),
+    end: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$", description="end_date 别名"),
     timezone: str = Query(default="Asia/Shanghai"),
     wind_speed_unit: str = Query(default="ms"),
     temperature_unit: str = Query(default="celsius"),
@@ -472,25 +558,30 @@ async def v1_meteo_forecast(
 
     t0 = time.monotonic()
     cache_hit = False
-    loc_label = city or adcode or f"({latitude},{longitude})"
-    span_label = f"{start_date}~{end_date}" if (start_date and end_date) else f"{forecast_days}d" + (f"+past{past_days}d" if past_days else "")
-    model_label = models or preset or "default"
+    eff_lat, eff_lon = _pick_coord(latitude, longitude, lat, lon)
+    eff_models = _pick_str(models, model)
+    eff_days = forecast_days if forecast_days is not None else (days if days is not None else 3)
+    eff_start = _pick_str(start_date, start)
+    eff_end = _pick_str(end_date, end)
+    loc_label = city or adcode or f"({eff_lat},{eff_lon})"
+    span_label = f"{eff_start}~{eff_end}" if (eff_start and eff_end) else f"{eff_days}d" + (f"+past{past_days}d" if past_days else "")
+    model_label = eff_models or preset or "default"
     summary = f"{loc_label} · {model_label} · {span_label}"
     http_code = 500
     try:
-        lat_s, lon_s, matched_city = resolve_location(latitude=latitude, longitude=longitude, city=city, adcode=adcode)
+        lat_s, lon_s, matched_city = resolve_location(latitude=eff_lat, longitude=eff_lon, city=city, adcode=adcode)
         data, cache_hit, summary = await fetch_open_meteo_forecast(
             latitude=lat_s,
             longitude=lon_s,
             hourly=hourly,
             daily=daily,
             current=current,
-            models=models,
+            models=eff_models,
             preset=preset,
-            forecast_days=forecast_days,
+            forecast_days=eff_days,
             past_days=past_days,
-            start_date=start_date,
-            end_date=end_date,
+            start_date=eff_start,
+            end_date=eff_end,
             timezone_name=timezone,
             wind_speed_unit=wind_speed_unit,
             temperature_unit=temperature_unit,
@@ -526,11 +617,15 @@ async def v1_meteo_compare(
     request: Request,
     latitude: Optional[float] = Query(default=None, ge=-90, le=90),
     longitude: Optional[float] = Query(default=None, ge=-180, le=180),
+    lat: Optional[float] = Query(default=None, ge=-90, le=90, description="latitude 别名"),
+    lon: Optional[float] = Query(default=None, ge=-180, le=180, description="longitude 别名"),
     city: Optional[str] = Query(default=None, max_length=60),
     adcode: Optional[str] = Query(default=None, max_length=16),
     variable: str = Query(default="temperature_2m"),
-    models: Optional[str] = Query(default="ifs,aifs,gfs,grapes"),
-    forecast_days: int = Query(default=3, ge=1, le=10),
+    models: Optional[str] = Query(default=None),
+    model: Optional[str] = Query(default=None, description="models 别名"),
+    forecast_days: Optional[int] = Query(default=None, ge=1, le=10),
+    days: Optional[int] = Query(default=None, ge=1, le=10, description="forecast_days 别名"),
     timezone: str = Query(default="Asia/Shanghai"),
     apikey: Optional[str] = Query(default=None),
 ):
@@ -541,13 +636,17 @@ async def v1_meteo_compare(
 
     t0 = time.monotonic()
     cache_hit = False
-    loc_label = city or adcode or f"({latitude},{longitude})"
-    summary = f"compare {loc_label} · {variable} · {models or 'default'}"
+    eff_lat = latitude if latitude is not None else lat
+    eff_lon = longitude if longitude is not None else lon
+    eff_models = _pick_str(models, model) or "ifs,aifs,gfs,grapes"
+    eff_days = forecast_days if forecast_days is not None else (days if days is not None else 3)
+    loc_label = city or adcode or f"({eff_lat},{eff_lon})"
+    summary = f"compare {loc_label} · {variable} · {eff_models}"
     http_code = 500
     try:
         lat_s, lon_s, matched_city = resolve_location(
-            latitude=str(latitude) if latitude is not None else None,
-            longitude=str(longitude) if longitude is not None else None,
+            latitude=str(eff_lat) if eff_lat is not None else None,
+            longitude=str(eff_lon) if eff_lon is not None else None,
             city=city,
             adcode=adcode,
         )
@@ -555,8 +654,8 @@ async def v1_meteo_compare(
             latitude=float(lat_s),
             longitude=float(lon_s),
             variable=variable,
-            models=models,
-            forecast_days=forecast_days,
+            models=eff_models,
+            forecast_days=eff_days,
             timezone_name=timezone,
         )
         if matched_city and isinstance(data, dict):
@@ -588,19 +687,24 @@ async def v1_meteo_archive(
     request: Request,
     latitude: Optional[str] = Query(default=None),
     longitude: Optional[str] = Query(default=None),
+    lat: Optional[str] = Query(default=None, description="latitude 别名"),
+    lon: Optional[str] = Query(default=None, description="longitude 别名"),
     city: Optional[str] = Query(default=None, max_length=60),
     adcode: Optional[str] = Query(default=None, max_length=16),
-    start_date: str = Query(..., pattern=r"^\d{4}-\d{2}-\d{2}$"),
-    end_date: str = Query(..., pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    start_date: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    end_date: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    start: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$", description="start_date 别名"),
+    end: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$", description="end_date 别名"),
     hourly: Optional[str] = Query(default=None),
     daily: Optional[str] = Query(default=None),
     models: Optional[str] = Query(default=None),
+    model: Optional[str] = Query(default=None, description="models 别名"),
     temporal_resolution: Optional[str] = Query(default=None),
     timezone: str = Query(default="Asia/Shanghai"),
     wind_speed_unit: str = Query(default="ms"),
     apikey: Optional[str] = Query(default=None),
 ):
-    """历史气象再分析数据与葵花卫星辐射实况（jma_jaxa_himawari）。"""
+    """历史气象再分析数据与葵花卫星辐射实况（/v1/archive，兼容 lat/lon/start/end 别名，支持长跨度并行分片）。"""
     token = _extract_api_token(request, apikey)
     key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
     if not key_info:
@@ -608,20 +712,26 @@ async def v1_meteo_archive(
 
     t0 = time.monotonic()
     cache_hit = False
-    loc_label = city or adcode or f"({latitude},{longitude})"
-    model_suffix = f" · {models}" if models else ""
-    summary = f"archive {loc_label} · {start_date}~{end_date}{model_suffix}"
+    eff_lat, eff_lon = _pick_coord(latitude, longitude, lat, lon)
+    eff_start = _pick_str(start_date, start)
+    eff_end = _pick_str(end_date, end)
+    eff_models = _pick_str(models, model)
+    loc_label = city or adcode or f"({eff_lat},{eff_lon})"
+    model_suffix = f" · {eff_models}" if eff_models else ""
+    summary = f"archive {loc_label} · {eff_start}~{eff_end}{model_suffix}"
     http_code = 500
     try:
-        lat_s, lon_s, matched_city = resolve_location(latitude=latitude, longitude=longitude, city=city, adcode=adcode)
+        if not eff_start or not eff_end:
+            raise OpenApiError(400, "请提供起止日期参数 start_date 和 end_date（格式 YYYY-MM-DD，也兼容 start / end）")
+        lat_s, lon_s, matched_city = resolve_location(latitude=eff_lat, longitude=eff_lon, city=city, adcode=adcode)
         data, cache_hit, summary = await fetch_archive(
             latitude=lat_s,
             longitude=lon_s,
-            start_date=start_date,
-            end_date=end_date,
+            start_date=eff_start,
+            end_date=eff_end,
             hourly=hourly,
             daily=daily,
-            models=models,
+            models=eff_models,
             temporal_resolution=temporal_resolution,
             timezone_name=timezone,
             wind_speed_unit=wind_speed_unit,
@@ -660,11 +770,15 @@ async def v1_meteo_ensemble(
     request: Request,
     latitude: Optional[str] = Query(default=None),
     longitude: Optional[str] = Query(default=None),
+    lat: Optional[str] = Query(default=None, description="latitude 别名"),
+    lon: Optional[str] = Query(default=None, description="longitude 别名"),
     city: Optional[str] = Query(default=None, max_length=60),
     adcode: Optional[str] = Query(default=None, max_length=16),
     hourly: Optional[str] = Query(default=None),
-    models: str = Query(default="ecmwf_ifs025"),
-    forecast_days: int = Query(default=7, ge=1, le=35),
+    models: Optional[str] = Query(default=None),
+    model: Optional[str] = Query(default=None, description="models 别名"),
+    forecast_days: Optional[int] = Query(default=None, ge=1, le=35),
+    days: Optional[int] = Query(default=None, ge=1, le=35, description="forecast_days 别名"),
     timezone: str = Query(default="Asia/Shanghai"),
     wind_speed_unit: str = Query(default="ms"),
     apikey: Optional[str] = Query(default=None),
@@ -677,17 +791,20 @@ async def v1_meteo_ensemble(
 
     t0 = time.monotonic()
     cache_hit = False
-    loc_label = city or adcode or f"({latitude},{longitude})"
-    summary = f"ensemble {loc_label} · {forecast_days}d"
+    eff_lat, eff_lon = _pick_coord(latitude, longitude, lat, lon)
+    eff_models = _pick_str(models, model) or "ecmwf_ifs025"
+    eff_days = forecast_days if forecast_days is not None else (days if days is not None else 7)
+    loc_label = city or adcode or f"({eff_lat},{eff_lon})"
+    summary = f"ensemble {loc_label} · {eff_days}d"
     http_code = 500
     try:
-        lat_s, lon_s, matched_city = resolve_location(latitude=latitude, longitude=longitude, city=city, adcode=adcode)
+        lat_s, lon_s, matched_city = resolve_location(latitude=eff_lat, longitude=eff_lon, city=city, adcode=adcode)
         data, cache_hit, summary = await fetch_ensemble(
             latitude=lat_s,
             longitude=lon_s,
             hourly=hourly,
-            models=models,
-            forecast_days=forecast_days,
+            models=eff_models,
+            forecast_days=eff_days,
             timezone_name=timezone,
             wind_speed_unit=wind_speed_unit,
         )
@@ -717,11 +834,13 @@ async def v1_meteo_elevation(
     request: Request,
     latitude: Optional[str] = Query(default=None),
     longitude: Optional[str] = Query(default=None),
+    lat: Optional[str] = Query(default=None, description="latitude 别名，支持逗号分隔最多 100 点"),
+    lon: Optional[str] = Query(default=None, description="longitude 别名，支持逗号分隔最多 100 点"),
     city: Optional[str] = Query(default=None, max_length=60),
     adcode: Optional[str] = Query(default=None, max_length=16),
     apikey: Optional[str] = Query(default=None),
 ):
-    """查询指定坐标或城市的海拔高程（米）。"""
+    """查询指定坐标或城市的海拔高程（米，90m DEM，单次批量最多支持 100 个点）。"""
     token = _extract_api_token(request, apikey)
     key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
     if not key_info:
@@ -729,10 +848,11 @@ async def v1_meteo_elevation(
 
     t0 = time.monotonic()
     cache_hit = False
-    summary = f"elevation {city or adcode or f'({latitude},{longitude})'}"
+    eff_lat, eff_lon = _pick_coord(latitude, longitude, lat, lon)
+    summary = f"elevation {city or adcode or f'({eff_lat},{eff_lon})'}"
     http_code = 500
     try:
-        lat_s, lon_s, matched_city = resolve_location(latitude=latitude, longitude=longitude, city=city, adcode=adcode)
+        lat_s, lon_s, matched_city = resolve_location(latitude=eff_lat, longitude=eff_lon, city=city, adcode=adcode)
         data, cache_hit, summary = await fetch_elevation(latitude=lat_s, longitude=lon_s)
         if matched_city and isinstance(data, dict):
             data = {**data, "location": matched_city}
@@ -747,6 +867,123 @@ async def v1_meteo_elevation(
             user_id=key_info["user_id"],
             key_name=key_info["name"],
             endpoint="/api/v1/meteo/elevation",
+            params_summary=summary,
+            status_code=http_code,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            cache_hit=cache_hit,
+            client_type=_detect_client_type(request),
+        )
+
+
+# ── 3.5 B 端护城河开放接口：29 省电力现货电价 + 17,842 新能源场站与功率预测 ───────
+
+@router.get("/api/v1/meteo/spot-price/dates")
+def v1_meteo_spot_price_dates(limit: int = Query(default=90, ge=1, le=365)):
+    """公开元数据：查询已留存的电力现货出清电价日期列表与省份代码目录。"""
+    return JSONResponse(list_spot_price_dates(limit=limit), headers={"Cache-Control": "public, max-age=60"})
+
+
+@router.get("/api/v1/meteo/spot-price")
+async def v1_meteo_spot_price(
+    request: Request,
+    date: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$", description="交易日期 YYYY-MM-DD，留空返回最新一天"),
+    province: Optional[str] = Query(default=None, max_length=32, description="按省份名称或代码筛选，如 江苏、山东、JS、SD"),
+    area_code: Optional[str] = Query(default=None, max_length=16, description="province 别名（省份代码，如 JS、GD）"),
+    include_slots: bool = Query(default=True, description="是否返回分时出清曲线数组"),
+    apikey: Optional[str] = Query(default=None),
+):
+    """中国省级电力现货日前与实时出清电价接口（元/MWh，含峰谷价差与均价汇总）。"""
+    token = _extract_api_token(request, apikey)
+    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    if not key_info:
+        return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
+
+    t0 = time.monotonic()
+    prov_filter = _pick_str(province, area_code)
+    summary = f"spot-price {date or 'latest'}" + (f" · {prov_filter}" if prov_filter else "")
+    http_code = 500
+    try:
+        data, summary = query_spot_price(date=date, province=prov_filter, include_slots=include_slots)
+        http_code = 200
+        return JSONResponse(data, headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT"})
+    except OpenApiError as err:
+        http_code = err.status_code
+        return JSONResponse({"error": True, "reason": err.message, "detail": err.message}, status_code=err.status_code, headers=rate_headers)
+    finally:
+        store.record_usage(
+            api_key_id=key_info["id"],
+            user_id=key_info["user_id"],
+            key_name=key_info["name"],
+            endpoint="/api/v1/meteo/spot-price",
+            params_summary=summary,
+            status_code=http_code,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            cache_hit=True,
+            client_type=_detect_client_type(request),
+        )
+
+
+@router.get("/api/v1/meteo/stations")
+def v1_meteo_stations(
+    q: Optional[str] = Query(default=None, max_length=60, description="场站名、城市或省份关键词，留空按装机容量排序返回"),
+    keyword: Optional[str] = Query(default=None, max_length=60, description="q 别名"),
+    type: Optional[str] = Query(default=None, description="筛选类型：wind（风电）或 solar（光伏）"),
+    province: Optional[str] = Query(default=None, max_length=32, description="按省份筛选，如 河北、甘肃、江苏"),
+    sort: str = Query(default="capacity", description="排序方式：capacity（装机容量）或 name"),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+):
+    """公开目录：检索全国 17,842 个风电与光伏新能源场站（返回 station_id、经纬度与装机容量）。"""
+    return JSONResponse(
+        search_energy_stations(
+            q=_pick_str(q, keyword) or "",
+            station_type=type,
+            province=province or "",
+            sort=sort,
+            limit=limit,
+            offset=offset,
+        ),
+        headers={"Cache-Control": "public, max-age=300"},
+    )
+
+
+@router.get("/api/v1/meteo/power-forecast")
+async def v1_meteo_power_forecast(
+    request: Request,
+    station_id: Optional[str] = Query(default=None, max_length=80, description="场站 ID（如 zhangbei-wind）；留空则返回全国/区域新能源出力态势与爬坡预警"),
+    model: str = Query(default="ifs", description="单站预测模型：ifs / aifs / gfs / grapes / all（四模型并行对比）"),
+    hours: int = Query(default=24, ge=6, le=48, description="区域态势预测小时数 (6-48)"),
+    region: Optional[str] = Query(default=None, max_length=24, description="区域态势筛选：西北/华北/东北/华东/华中/华南/西南"),
+    apikey: Optional[str] = Query(default=None),
+):
+    """新能源风电/光伏功率预测开放接口：支持单站 14 天多模型功率预测，或全国 17,842 场站七大区域出力与爬坡预警。"""
+    token = _extract_api_token(request, apikey)
+    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    if not key_info:
+        return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
+
+    t0 = time.monotonic()
+    cache_hit = False
+    summary = f"power-forecast {station_id or region or 'nationwide'} · {model}"
+    http_code = 500
+    try:
+        data, cache_hit, summary = await query_power_forecast(
+            station_id=station_id,
+            model=model,
+            hours=hours,
+            region=region,
+        )
+        http_code = 200
+        return JSONResponse(data, headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT" if cache_hit else "MISS"})
+    except OpenApiError as err:
+        http_code = err.status_code
+        return JSONResponse({"error": True, "reason": err.message, "detail": err.message}, status_code=err.status_code, headers=rate_headers)
+    finally:
+        store.record_usage(
+            api_key_id=key_info["id"],
+            user_id=key_info["user_id"],
+            key_name=key_info["name"],
+            endpoint="/api/v1/meteo/power-forecast",
             params_summary=summary,
             status_code=http_code,
             latency_ms=int((time.monotonic() - t0) * 1000),

@@ -78,8 +78,11 @@ function WeatherApp({observationMode}:{observationMode:boolean}) {
    finally{polling=false;request=null;}
   };
   refreshBatch.current=()=>poll(true);
-  void poll();const timer=setInterval(()=>void poll(),10000);
-  return()=>{active=false;request?.abort();clearInterval(timer);};
+  void poll();
+  const timer=setInterval(()=>{if(!document.hidden)void poll();},30000);
+  const onVis=()=>{if(!document.hidden)void poll();};
+  document.addEventListener('visibilitychange',onVis);
+  return()=>{active=false;request?.abort();clearInterval(timer);document.removeEventListener('visibilitychange',onVis);};
  },[model]);
  const activeBatch=batch?.model===model?batch:null;
  const times=activeBatch?.field_times?.[field] ?? activeBatch?.times ?? [];

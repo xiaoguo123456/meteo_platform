@@ -5,6 +5,10 @@ import { fetchJson } from './net';
 
 interface Props {
   catalog: OpenApiCatalog;
+  email?: string | null;
+  userToken?: string | null;
+  onRequireLogin?: () => void;
+  onGoAi?: () => void;
 }
 
 interface ForecastResponse {
@@ -137,13 +141,18 @@ function resolveInitialMode(): QueryMode {
   return valid.includes(raw) ? raw : 'forecast';
 }
 
-export default function OpenApiPlayground({ catalog }: Props) {
+export default function OpenApiPlayground({ catalog, email, userToken, onRequireLogin, onGoAi }: Props) {
   const [queryMode, setQueryMode] = useState<QueryMode>(resolveInitialMode);
   const [lat, setLat] = useState('31.98');
   const [lon, setLon] = useState('121.09');
   const [cityQuery, setCityQuery] = useState('');
+  const [searchCityQuery, setSearchCityQuery] = useState('');
+  const cityComposingRef = useRef(false);
   const [cityHits, setCityHits] = useState<CityMatch[]>([]);
   const [selectedCity, setSelectedCity] = useState<CityMatch | null>(null);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [codeTab, setCodeTab] = useState<'curl' | 'python' | 'json'>('curl');
+  const [copiedCode, setCopiedCode] = useState('');
   const allModels = useMemo(() => catalog.models.map((m) => m.id), [catalog.models]);
   const [selectedVars, setSelectedVars] = useState<string[]>([
     'temperature_2m',
@@ -169,7 +178,7 @@ export default function OpenApiPlayground({ catalog }: Props) {
   const lastQueryRef = useRef<{ url?: string; mode?: QueryMode }>({});
 
   useEffect(() => {
-    const q = cityQuery.trim();
+    const q = searchCityQuery.trim();
     if (!q) {
       setCityHits([]);
       return;
@@ -187,12 +196,12 @@ export default function OpenApiPlayground({ catalog }: Props) {
       } catch {
         /* ignore */
       }
-    }, 180);
+    }, 280);
     return () => {
       clearTimeout(timer);
       abort.abort();
     };
-  }, [cityQuery]);
+  }, [searchCityQuery]);
 
   const varMetaMap = useMemo(() => {
     const map: Record<string, { label: string; unit: string }> = {};
@@ -499,10 +508,93 @@ export default function OpenApiPlayground({ catalog }: Props) {
 
   const hourlyTimes: string[] = result?.hourly?.time || [];
 
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://meteo.weishenai.cn';
+  const prodRequest = useMemo(() => {
+    const pgUrl = buildRequestUrl(queryMode, selectedVars);
+    const [pgPath, rawQs = ''] = pgUrl.split('?');
+    const endpointPath = pgPath.replace('/api/open-api/playground/', '/api/v1/meteo/');
+    const sp = new URLSearchParams(rawQs);
+    const paramsObj: Record<string, string> = {};
+    sp.forEach((v, k) => {
+      paramsObj[k] = v;
+    });
+    const fullUrl = `${origin}${endpointPath}${rawQs ? `?${rawQs}` : ''}`;
+    const tokenVal = userToken || 'qc_live_YOUR_TOKEN';
+
+    const curlArgs = Object.entries(paramsObj)
+      .map(([k, v]) => (/[^\x20-\x7e]/.test(v) ? `  --data-urlencode "${k}=${v}"` : `  -d "${k}=${v}"`))
+      .join(' \\\n');
+    const curlSnippet = `curl -sG "${origin}${endpointPath}" \\\n${curlArgs ? `${curlArgs} \\\n` : ''}  -H "Authorization: Bearer ${tokenVal}"`;
+
+    const pyParams = JSON.stringify(paramsObj, null, 4).replace(/\n/g, '\n    ');
+    const pySnippet = `import requests\n\nresp = requests.get(\n    "${origin}${endpointPath}",\n    headers={"Authorization": "Bearer ${tokenVal}"},\n    params=${pyParams},\n    timeout=25,\n)\ndata = resp.json()\nprint(data)`;
+
+    const activePayload = queryMode === 'weather' ? weatherResult : queryMode === 'warnings' ? warningsResult : result;
+    const jsonPreview = activePayload ? JSON.stringify(activePayload, null, 2).slice(0, 4000) : '// 点击查询后显示返回 JSON 预览';
+    return { fullUrl, curlSnippet, pySnippet, jsonPreview, activePayload };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queryMode, selectedVars, lat, lon, selectedCity, startDate, endDate, warnLevel, warnType, warnScopeAll, userToken, weatherResult, warningsResult, result]);
+
+  const copySnippet = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedCode(id);
+      setTimeout(() => setCopiedCode(''), 1800);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const canExportCsv =
+    (queryMode === 'weather' && Boolean(weatherResult?.hourly?.length || weatherResult?.daily?.length)) ||
+    ((queryMode === 'forecast' || queryMode === 'archive' || queryMode === 'ensemble') && Boolean(result?.hourly?.time?.length));
+
+  const exportCsv = () => {
+    let csvText = '';
+    if (queryMode === 'weather' && weatherResult) {
+      const rows = weatherResult.hourly.length ? weatherResult.hourly : [];
+      if (rows.length) {
+        const headers = ['time', 'temp', 'feels_like', 'text', 'humidity', 'wind_speed', 'wind_dir', 'wind_scale', 'precipitation', 'cloud'];
+        csvText = [
+          headers.join(','),
+          ...rows.map((r) => headers.map((h) => JSON.stringify((r as Record<string, unknown>)[h] ?? '')).join(',')),
+        ].join('\n');
+      }
+    } else if (result?.hourly?.time?.length) {
+      const times: string[] = result.hourly.time;
+      const keys = ['time', ...Object.keys(result.hourly).filter((k) => k !== 'time')];
+      csvText = [
+        keys.join(','),
+        ...times.map((_, i) => keys.map((k) => result.hourly?.[k]?.[i] ?? '').join(',')),
+      ].join('\n');
+    }
+    if (!csvText) return;
+    const blob = new Blob(['\uFEFF' + csvText], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `qingchuan_${queryMode}_${selectedCity?.name || `${lat}_${lon}`}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="oa-pg-layout">
+      <button
+        type="button"
+        className="oa-pg-mobile-toggle"
+        onClick={() => setMobileSidebarOpen((v) => !v)}
+      >
+        <span>
+          查询位置：{selectedCity ? selectedCity.display_name : `${lat}°N, ${lon}°E`}
+        </span>
+        <span style={{ color: '#165DFF', fontSize: 12.5 }}>
+          {mobileSidebarOpen ? '收起参数 ▲' : '切换城市 / 调参 ▼'}
+        </span>
+      </button>
+
       {/* 左侧参数面板 */}
-      <aside className="oa-card oa-pg-sidebar">
+      <aside className={`oa-card oa-pg-sidebar ${mobileSidebarOpen ? '' : 'mobile-collapsed'}`}>
         <div className="oa-pg-section">
           <div className="oa-label">
             城市搜索 / 经纬度
@@ -516,8 +608,21 @@ export default function OpenApiPlayground({ catalog }: Props) {
             <input
               className="oa-input"
               value={cityQuery}
-              onChange={(e) => setCityQuery(e.target.value)}
-              placeholder="搜全国 3,500+ 省市区县，如 朝阳、南京、酒泉…"
+              onCompositionStart={() => {
+                cityComposingRef.current = true;
+              }}
+              onCompositionEnd={(e) => {
+                cityComposingRef.current = false;
+                const val = e.currentTarget.value;
+                setCityQuery(val);
+                setSearchCityQuery(val);
+              }}
+              onChange={(e) => {
+                const val = e.target.value;
+                setCityQuery(val);
+                if (!cityComposingRef.current) setSearchCityQuery(val);
+              }}
+              placeholder="搜全国 3,577 省市区县，如 朝阳、南京、酒泉…"
             />
             {cityHits.length > 0 && (
               <div className="oa-city-dropdown">
@@ -1008,6 +1113,82 @@ export default function OpenApiPlayground({ catalog }: Props) {
             </div>
           </>
         )}
+
+        {/* 当前查询生产代码 & CSV 导出 & Token 转化闭环 */}
+        <div className="oa-card oa-pg-code-card">
+          <div className="oa-card-head" style={{ marginBottom: 10 }}>
+            <div>
+              <h3 className="oa-card-title">一键复制本次查询代码</h3>
+              <p className="oa-card-sub">
+                {userToken
+                  ? '已自动填入你的专属 API Token，复制到终端或脚本即可直接运行。'
+                  : '在线调试免登录；程序/脚本调用只需 3 秒注册领取免费专属 Token。'}
+              </p>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              {canExportCsv && (
+                <button type="button" className="oa-btn oa-btn-sm" onClick={exportCsv}>
+                  导出 CSV
+                </button>
+              )}
+              {!email && onRequireLogin ? (
+                <button type="button" className="oa-btn oa-btn-primary oa-btn-sm" onClick={onRequireLogin}>
+                  3 秒免费领 Token
+                </button>
+              ) : (
+                onGoAi && (
+                  <button type="button" className="oa-btn oa-btn-sm" onClick={onGoAi}>
+                    MCP / AI 接入
+                  </button>
+                )
+              )}
+            </div>
+          </div>
+
+          <div className="oa-pg-url-bar">
+            <span className="oa-tag oa-tag-blue">GET</span>
+            <code>{prodRequest.fullUrl}</code>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 8, flexWrap: 'wrap' }}>
+            <div className="oa-seg-tabs" role="tablist" aria-label="代码语言">
+              {(
+                [
+                  ['curl', 'cURL'],
+                  ['python', 'Python'],
+                  ['json', '响应 JSON'],
+                ] as ['curl' | 'python' | 'json', string][]
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={codeTab === id}
+                  className={`oa-seg-tab ${codeTab === id ? 'active' : ''}`}
+                  onClick={() => setCodeTab(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="oa-btn oa-btn-sm"
+              onClick={() =>
+                void copySnippet(
+                  codeTab,
+                  codeTab === 'curl' ? prodRequest.curlSnippet : codeTab === 'python' ? prodRequest.pySnippet : prodRequest.jsonPreview,
+                )
+              }
+            >
+              {copiedCode === codeTab ? '已复制' : `复制 ${codeTab === 'curl' ? 'cURL' : codeTab === 'python' ? 'Python' : 'JSON'}`}
+            </button>
+          </div>
+
+          <pre className="oa-code-block" style={{ maxHeight: 260, overflowY: 'auto', fontSize: 12 }}>
+            {codeTab === 'curl' ? prodRequest.curlSnippet : codeTab === 'python' ? prodRequest.pySnippet : prodRequest.jsonPreview}
+          </pre>
+        </div>
       </section>
     </div>
   );

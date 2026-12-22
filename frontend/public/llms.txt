@@ -8,29 +8,36 @@
 - AI Integration (CLI / Skill / Remote MCP): https://meteo.weishenai.cn/#api-ai
 - Open-Source CLI & Agent Skill Repo: https://github.com/xiaoguo123456/qc-meteo
 - Machine-readable SKILL.md: https://meteo.weishenai.cn/api/v1/cli/SKILL.md
+- OpenAPI 3.1 Schema: https://meteo.weishenai.cn/api/openapi.json
+- Interactive Swagger Docs: https://meteo.weishenai.cn/api/docs
 - Remote MCP Endpoint (Streamable HTTP / JSON-RPC 2.0): https://meteo.weishenai.cn/api/mcp
 
 ## Core Capabilities
 
 1. **China City Weather & Geo Search API** (https://meteo.weishenai.cn/weather-api/)
-   - `GET /api/v1/meteo/cities?q=朝阳` — Fuzzy search across 3,577 Chinese provinces, cities, and counties/districts (supports short names, province+city combos, pinyin, 6-digit GB/T 2260 `adcode`, and suffix disambiguation).
-   - `GET /api/v1/meteo/weather?city=北京` — Commercial-grade Chinese city weather: real-time weather text, Steadman feels-like temperature, Beaufort wind scale & direction, 7–14 day daily forecast with sunrise/sunset, 24–72h hourly forecast, 5 life indices, and auto-attached active meteorological warnings.
+   - `GET /api/v1/meteo/cities?q=朝阳` — Fuzzy search across 3,577 Chinese provinces, cities, and counties/districts (supports short names, ethnic autonomous counties, province+city combos, pinyin, 6-digit GB/T 2260 `adcode`, and suffix disambiguation; omit `q` for top popular cities).
+   - `GET /api/v1/meteo/weather?city=北京` — Commercial-grade Chinese city weather: real-time weather text, Steadman feels-like temperature, Beaufort wind scale & direction, 7–14 day daily forecast with sunrise/sunset, 0–72h hourly forecast (`hours=0` for daily-only), 5 life indices, and auto-attached active meteorological warnings.
 
 2. **Nationwide China Real-Time Meteorological Warnings API** (https://meteo.weishenai.cn/warnings/)
    - `GET /api/v1/meteo/warnings` — Syncs 1,100+ active county/city/province warnings every 5 minutes from NMC (`nmc.cn`) with automatic WMO SWIC CMA CAP RSS fallback.
-   - Supports filtering by `city`, `adcode`, `latitude`/`longitude`, `province`, `level` (`red|orange|yellow|blue`), and `type` (寒潮、大风、暴雨、台风、大雾、道路结冰等), including full warning description and defense guide.
+   - Supports filtering by `city`, `adcode`, `latitude`/`longitude` (or `lat`/`lon`), `province`, `level` (`red|orange|yellow|blue`), and `type` (寒潮、大风、暴雨、台风、大雾、道路结冰等), including full warning description and defense guide.
 
 3. **Global Numerical Weather Prediction (NWP), Ensemble & Historical Archive API** (https://meteo.weishenai.cn/nwp-api/)
    - `GET /api/v1/meteo/forecast` — Up to 14-day hourly forecasts across 4 NWP models: ECMWF IFS (`0.25°`), ECMWF AIFS AI model (`0.25°`), NOAA GFS (`0.25°`), and CMA GRAPES (`0.125°`), including 100m wind speed/direction and GHI/DNI/DHI solar radiation.
    - `GET /api/v1/meteo/compare` — Side-by-side multi-model comparison with spread and divergence stats.
    - `GET /api/v1/meteo/ensemble` — China-domain 51-member ECMWF IFS ensemble forecast with P10/P50/P90/Mean/Min/Max quantiles.
-   - `GET /api/v1/meteo/archive` — ERA5 hourly historical weather reanalysis (1940 to present).
-   - `GET /api/v1/meteo/elevation` — High-resolution terrain elevation lookup.
+   - `GET /api/v1/meteo/archive` — ERA5 hourly historical weather reanalysis (1940 to present, parallel chunked fetching + persistent disk cache).
+   - `GET /api/v1/meteo/elevation` — High-resolution 90m DEM terrain elevation lookup (batch up to 100 coordinates per call).
 
-4. **AI Agent Integration: CLI, SKILL.md & Remote MCP** (https://meteo.weishenai.cn/ai-skill/)
-   - Zero-dependency Python 3 CLI (`qc-meteo`): `curl -fsSL https://meteo.weishenai.cn/api/v1/cli/install.sh | sh`
-   - Subcommands: `cities`, `weather`, `warnings`, `forecast`, `compare`, `archive`, `ensemble`, `models`, `auth`.
-   - Remote MCP Server (`https://meteo.weishenai.cn/api/mcp`) with 7 tools: `search_china_cities`, `get_city_weather`, `get_weather_warnings`, `get_weather_forecast`, `compare_nwp_models`, `search_station`, `list_meteo_catalog`.
+4. **China Electricity Spot Price & Renewable Power Forecast API** (https://meteo.weishenai.cn/power-forecast/)
+   - `GET /api/v1/meteo/spot-price` — Daily retained day-ahead and real-time electricity spot clearing prices (CNY/MWh) across 29 Chinese provincial/regional grids with peak-valley spread summaries (`/api/v1/meteo/spot-price/dates` for available dates).
+   - `GET /api/v1/meteo/stations` — Searchable directory of 17,842 wind & solar stations across China.
+   - `GET /api/v1/meteo/power-forecast` — Single-station 14-day multi-model wind/solar power forecast (`station_id=...&model=ifs|aifs|gfs|grapes|all`) or national/regional 17,842-station output outlook & 6-hour ramp warnings.
+
+5. **AI Agent Integration: CLI, SKILL.md & Remote MCP** (https://meteo.weishenai.cn/ai-skill/)
+   - Zero-dependency Python 3 CLI (`qc-meteo`): `curl -fsSL https://meteo.weishenai.cn/api/v1/cli/install.sh | sh` or `pip install qc-meteo`
+   - Subcommands: `cities`, `weather`, `warnings`, `forecast`, `compare`, `archive`, `ensemble`, `elevation`, `spot-price`, `stations`, `power-forecast`, `models`, `auth`.
+   - Remote MCP Server (https://meteo.weishenai.cn/api/mcp) with 9 read-only tools: `search_china_cities`, `get_city_weather`, `get_weather_warnings`, `get_weather_forecast`, `compare_nwp_models`, `get_spot_price`, `get_power_forecast`, `search_station`, `list_meteo_catalog`.
 
 5. **Renewable Energy & Electricity Trading Platform** (https://meteo.weishenai.cn/power-forecast/)
    - Himawari-9 geostationary satellite imagery (`/#observation`)

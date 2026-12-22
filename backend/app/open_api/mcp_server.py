@@ -11,13 +11,14 @@ from fastapi.responses import JSONResponse
 from ..site_forecast import list_stations
 from . import store
 from .catalog import catalog_payload
-from .cities import search_cities
+from .cities import resolve_location, search_cities
+from .energy import query_power_forecast, query_spot_price
 from .service import OpenApiError, build_llm_forecast_digest, compare_models, fetch_open_meteo_forecast
 from .warnings import query_warnings
 from .weather import fetch_city_weather
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
-SERVER_INFO = {"name": "qingchuan-meteo-mcp", "version": "1.2.0"}
+SERVER_INFO = {"name": "qingchuan-meteo-mcp", "version": "1.3.0"}
 
 
 def _read_only_annotations(title: str, *, open_world: bool) -> dict[str, Any]:
@@ -58,7 +59,7 @@ TOOLS: list[dict[str, Any]] = [
                 "latitude": {"type": "number", "description": "可选，纬度 (-90 ~ 90)"},
                 "longitude": {"type": "number", "description": "可选，经度 (-180 ~ 180)"},
                 "days": {"type": "integer", "minimum": 1, "maximum": 14, "default": 7},
-                "hours": {"type": "integer", "minimum": 1, "maximum": 72, "default": 24},
+                "hours": {"type": "integer", "minimum": 0, "maximum": 72, "default": 24, "description": "未来逐时小时数 (0-72，0 表示仅返回逐日与实况)"},
             },
         },
     },
@@ -144,6 +145,40 @@ TOOLS: list[dict[str, Any]] = [
                 "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 8},
             },
             "required": ["keyword"],
+        },
+    },
+    {
+        "name": "get_spot_price",
+        "title": "Get China Electricity Spot Price",
+        "description": "查询中国 29 个省级/区域电网的日前与实时电力现货出清电价（元/MWh），返回各省均价、峰谷极值与价差摘要，以及可选分时出清曲线。",
+        "annotations": _read_only_annotations("Get China Electricity Spot Price", open_world=False),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "date": {"type": "string", "description": "可选，交易日期 YYYY-MM-DD；留空返回最新一天"},
+                "province": {"type": "string", "description": "可选，按省份名称或代码筛选，如 江苏、山东、山西、广东、甘肃、JS、SD"},
+                "include_slots": {"type": "boolean", "default": False, "description": "是否附带 24 点抽样分时曲线（查单省建议 true，查全国建议 false 省 Token）"},
+            },
+        },
+    },
+    {
+        "name": "get_power_forecast",
+        "title": "Get Renewable Power Forecast",
+        "description": "查询中国风电/光伏功率预测：传入 station_id 返回单站 14 天多模型功率与发电量预测；不传 station_id 返回全国 17,842 场站七大区域四模型出力 P10/P50/P90 态势与 6 小时爬坡预警。",
+        "annotations": _read_only_annotations("Get Renewable Power Forecast", open_world=True),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "station_id": {"type": "string", "description": "可选，风电/光伏场站 ID（可先调用 search_station 获取），留空返回全国/区域态势"},
+                "model": {
+                    "type": "string",
+                    "enum": ["ifs", "aifs", "gfs", "grapes", "all"],
+                    "default": "ifs",
+                    "description": "单站模式下的数值模型，all 表示四模型并行对比",
+                },
+                "region": {"type": "string", "description": "区域态势筛选：西北、华北、东北、华东、华中、华南、西南"},
+                "hours": {"type": "integer", "minimum": 6, "maximum": 48, "default": 24, "description": "区域态势预测窗口小时数"},
+            },
         },
     },
     {
@@ -245,13 +280,15 @@ async def handle_mcp_post(request: Request) -> Response:
             summary = f"mcp:search_china_cities({q})"
             cache_hit = True
         elif tool_name == "get_city_weather":
+            raw_hours = args.get("hours")
+            hours_val = 24 if raw_hours is None else max(0, min(72, int(raw_hours)))
             result_data, cache_hit, summary = await fetch_city_weather(
                 city=_opt_str(args.get("city")),
                 adcode=_opt_str(args.get("adcode")),
-                latitude=_opt_str(args.get("latitude")),
-                longitude=_opt_str(args.get("longitude")),
+                latitude=_opt_str(args.get("latitude") if args.get("latitude") is not None else args.get("lat")),
+                longitude=_opt_str(args.get("longitude") if args.get("longitude") is not None else args.get("lon")),
                 days=max(1, min(14, int(args.get("days") or 7))),
-                hours=max(1, min(72, int(args.get("hours") or 24))),
+                hours=hours_val,
             )
         elif tool_name == "get_weather_warnings":
             detail_val = args.get("detail")
@@ -277,22 +314,36 @@ async def handle_mcp_post(request: Request) -> Response:
             summary = f"mcp:search_station({kw})"
             cache_hit = True
         elif tool_name == "get_weather_forecast":
+            lat_s, lon_s, matched_city = resolve_location(
+                latitude=_opt_str(args.get("latitude") if args.get("latitude") is not None else args.get("lat")),
+                longitude=_opt_str(args.get("longitude") if args.get("longitude") is not None else args.get("lon")),
+                city=_opt_str(args.get("city")),
+                adcode=_opt_str(args.get("adcode")),
+            )
             raw, cache_hit, summary = await fetch_open_meteo_forecast(
-                latitude=args["latitude"],
-                longitude=args["longitude"],
-                models=args.get("models") or "ecmwf_ifs025",
+                latitude=lat_s,
+                longitude=lon_s,
+                models=args.get("models") or args.get("model") or "ecmwf_ifs025",
                 preset=args.get("preset") or "basic",
                 hourly=args.get("hourly"),
-                forecast_days=int(args.get("forecast_days") or 3),
+                forecast_days=int(args.get("forecast_days") or args.get("days") or 3),
             )
             result_data = build_llm_forecast_digest(raw)
+            if matched_city:
+                result_data["matched_city"] = matched_city
         elif tool_name == "compare_nwp_models":
+            lat_s, lon_s, matched_city = resolve_location(
+                latitude=_opt_str(args.get("latitude") if args.get("latitude") is not None else args.get("lat")),
+                longitude=_opt_str(args.get("longitude") if args.get("longitude") is not None else args.get("lon")),
+                city=_opt_str(args.get("city")),
+                adcode=_opt_str(args.get("adcode")),
+            )
             cmp_data, cache_hit, summary = await compare_models(
-                latitude=float(args["latitude"]),
-                longitude=float(args["longitude"]),
+                latitude=float(lat_s),
+                longitude=float(lon_s),
                 variable=str(args.get("variable") or "temperature_2m"),
-                models=args.get("models") or "ifs,aifs,gfs,grapes",
-                forecast_days=int(args.get("forecast_days") or 3),
+                models=args.get("models") or args.get("model") or "ifs,aifs,gfs,grapes",
+                forecast_days=int(args.get("forecast_days") or args.get("days") or 3),
             )
             # 精简 series 抽样，避免撑爆 LLM 上下文
             times = cmp_data.get("times") or []
@@ -304,6 +355,27 @@ async def handle_mcp_post(request: Request) -> Response:
                 "ensemble_mean": (cmp_data.get("ensemble_mean") or [])[::step],
                 "model_spread": (cmp_data.get("model_spread") or [])[::step],
             }
+            if matched_city:
+                result_data["location"] = matched_city
+        elif tool_name == "get_spot_price":
+            prov = _opt_str(args.get("province") or args.get("area_code"))
+            inc_slots = args.get("include_slots")
+            use_slots = bool(prov) if inc_slots is None else bool(inc_slots)
+            result_data, summary = query_spot_price(
+                date=_opt_str(args.get("date")),
+                province=prov,
+                include_slots=use_slots,
+                sample_hourly=True,
+            )
+            cache_hit = True
+        elif tool_name == "get_power_forecast":
+            result_data, cache_hit, summary = await query_power_forecast(
+                station_id=_opt_str(args.get("station_id")),
+                model=_opt_str(args.get("model")) or "ifs",
+                hours=int(args.get("hours") or 24),
+                region=_opt_str(args.get("region")),
+                compact=True,
+            )
         else:
             http_code = 400
             return _rpc_err(req_id, -32602, f"Unknown tool: {tool_name}", headers=rate_headers)

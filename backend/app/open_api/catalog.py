@@ -50,7 +50,23 @@ MODELS: list[dict[str, Any]] = [
     },
 ]
 
-MODEL_ALIAS_MAP: dict[str, str] = {"ecmwf_aifs025": "ecmwf_aifs025_single"}
+MODEL_ALIAS_MAP: dict[str, str] = {
+    "ecmwf_aifs025": "ecmwf_aifs025_single",
+    "aifs_025": "ecmwf_aifs025_single",
+    "ecmwf_aifs": "ecmwf_aifs025_single",
+    "aifs025": "ecmwf_aifs025_single",
+    "ecmwf_ifs": "ecmwf_ifs025",
+    "ecmwf": "ecmwf_ifs025",
+    "ifs025": "ecmwf_ifs025",
+    "default": "ecmwf_ifs025",
+    "best_match": "ecmwf_ifs025",
+    "gfs025": "gfs_global",
+    "gfs_seamless": "gfs_global",
+    "noaa_gfs": "gfs_global",
+    "cma_grapes": "cma_grapes_global",
+    "grapes_global": "cma_grapes_global",
+    "cma": "cma_grapes_global",
+}
 for _m in MODELS:
     MODEL_ALIAS_MAP[_m["id"]] = _m["id"]
     MODEL_ALIAS_MAP[_m["alias"]] = _m["id"]
@@ -115,9 +131,15 @@ VARIABLE_META: dict[str, dict[str, str]] = {
 ALLOWED_HOURLY: set[str] = set(VARIABLE_META.keys()) | {
     "weather_code",
     "visibility",
+    "precipitation_probability",
+    "uv_index",
+    "is_day",
+    "sunshine_duration",
     "wind_speed_120m",
+    "wind_speed_180m",
     "wind_direction_80m",
     "wind_direction_120m",
+    "wind_direction_180m",
     "direct_normal_irradiance",
     "global_tilted_irradiance",
     "temperature_80m",
@@ -130,12 +152,19 @@ ALLOWED_DAILY: set[str] = {
     "weather_code",
     "temperature_2m_max",
     "temperature_2m_min",
+    "apparent_temperature_max",
+    "apparent_temperature_min",
     "precipitation_sum",
+    "precipitation_probability_max",
     "rain_sum",
     "snowfall_sum",
     "wind_speed_10m_max",
     "wind_gusts_10m_max",
+    "wind_direction_10m_dominant",
     "shortwave_radiation_sum",
+    "uv_index_max",
+    "daylight_duration",
+    "sunshine_duration",
     "sunrise",
     "sunset",
 }

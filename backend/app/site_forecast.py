@@ -366,15 +366,14 @@ async def _batch_model_weather(buckets: list[dict[str, Any]], model: str, hours:
     return result
 
 
-async def power_outlook(hours: int = 24, limit: int = 12) -> dict[str, Any]:
-    """用全量站点容量参与区域级四模型预测，天气按省级容量加权中心批量请求。"""
-    del limit  # 保留旧参数，兼容已有前端和外部调用方。
-    hours = max(6, min(hours, 48))
-    cache_key = (hours, "full-catalog")
-    cached = _POWER_OUTLOOK_CACHE.get(cache_key)
-    if cached and time.monotonic() - cached[0] < 300:
-        return cached[1]
+_POWER_OUTLOOK_INFLIGHT: dict[tuple[int, str], asyncio.Task[dict[str, Any]]] = {}
+_POWER_OUTLOOK_SOFT_TTL = 300.0
+_POWER_OUTLOOK_HARD_TTL = 1800.0
 
+
+async def _compute_power_outlook(hours: int) -> dict[str, Any]:
+    """真正执行区域级四模型预测聚合，并写回内存缓存。"""
+    cache_key = (hours, "full-catalog")
     rows = _all_stations()
     buckets = _province_buckets(rows)
     bucket_list = list(buckets.values())
@@ -455,3 +454,38 @@ async def power_outlook(hours: int = 24, limit: int = 12) -> dict[str, Any]:
     result = {"generated_at": datetime.now(timezone.utc).isoformat(), "hours": hours, "models": [{"id": key, "name": value["name"]} for key, value in MODEL_PARAMS.items()], "station_count": len(rows), "errors": errors[:12], "totals": {"capacity_kw": round(capacity_kw, 1), "current_kw": round(total_current, 1), "next_ramp_kw": round(next_ramp, 1), "peak_kw": round(max((item["p50_kw"] for item in totals), default=0.0), 1), "confidence": totals[0]["confidence"] if totals else 0, "series": totals}, "alerts": alerts[:8], "regions": region_payloads, "stations": []}
     _POWER_OUTLOOK_CACHE[cache_key] = (time.monotonic(), result)
     return result
+
+
+def _start_outlook_refresh(hours: int, cache_key: tuple[int, str]) -> asyncio.Task[dict[str, Any]]:
+    task = _POWER_OUTLOOK_INFLIGHT.get(cache_key)
+    if task is not None and not task.done():
+        return task
+    task = asyncio.create_task(_compute_power_outlook(hours))
+    _POWER_OUTLOOK_INFLIGHT[cache_key] = task
+
+    def _done(_t: asyncio.Task[dict[str, Any]]) -> None:
+        if _POWER_OUTLOOK_INFLIGHT.get(cache_key) is _t:
+            _POWER_OUTLOOK_INFLIGHT.pop(cache_key, None)
+
+    task.add_done_callback(_done)
+    return task
+
+
+async def power_outlook(hours: int = 24, limit: int = 12) -> dict[str, Any]:
+    """用全量站点容量参与区域级四模型预测，支持 SWR 瞬间返回 + Singleflight 并发合并。"""
+    del limit  # 保留旧参数，兼容已有前端和外部调用方。
+    hours = max(6, min(hours, 48))
+    cache_key = (hours, "full-catalog")
+    cached = _POWER_OUTLOOK_CACHE.get(cache_key)
+    if cached:
+        age = time.monotonic() - cached[0]
+        if age < _POWER_OUTLOOK_SOFT_TTL:
+            return cached[1]
+        if age < _POWER_OUTLOOK_HARD_TTL:
+            # 软过期：立刻返回上一帧，后台静默刷新避免用户长等待触发 499
+            bg = _start_outlook_refresh(hours, cache_key)
+            bg.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+            return cached[1]
+
+    task = _start_outlook_refresh(hours, cache_key)
+    return await asyncio.shield(task)
