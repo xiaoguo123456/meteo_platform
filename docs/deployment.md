@@ -11,7 +11,7 @@
 - 主机 Nginx：`qingchuan.conf` 常驻，80 端口与 8091 提供 `/var/www/qingchuan` 静态页面，并把 `/api/` 代理到 `127.0.0.1:18001`；证书签发成功后启用 `qingchuan-https.conf`（80→443 与 HTTPS）。两份配置共用 `snippets/qingchuan-site.conf`。Nginx 与 Certbot 续期由 systemd 管理。
 - 后端 FastAPI：Docker 内运行，绑定 `127.0.0.1:18001`，单进程内运行后台预取。CPU 上限 1.8 核、内存 1800 MiB。
 - 虚拟电厂任务在后端进程内运行，见 [虚拟电厂](vpp.md)，需要登录，用户数据在 `data/vpp/vpp.sqlite`。
-- 前端：构建机生成 `frontend/dist` 后复制到 Nginx 目录，没有前端容器。
+- 前端：构建机生成 `frontend/dist` 后发布到 `/var/www/qingchuan-releases/` 并通过 `/var/www/qingchuan` 软链原子切换（同时保留上一版及近 7 天旧哈希分包，避免老标签页懒加载 404），没有前端容器。
 - 数据：`/opt/qingchuan/data/forecasts` 挂载到后端 `/data/forecasts`。
 - Open-Meteo：不在本机，跑在原服务器 `192.236.166.152:8090`（站点预测、新能源态势使用）。`deploy/.env` 的 `OPEN_METEO_ORIGIN` 指向它；原服务器用 `DOCKER-USER` 链只放行本机 IP（已用 `netfilter-persistent` 持久化）。
 

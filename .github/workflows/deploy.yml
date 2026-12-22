@@ -91,11 +91,57 @@ jobs:
           # 前端原先由 Docker Nginx 提供；先移除旧容器，释放 8091 给主机 Nginx。
           docker ps -aq --filter label=com.docker.compose.project=qingchuan --filter label=com.docker.compose.service=frontend | xargs -r docker rm -f
           docker compose -f deploy/compose.yml up -d --build --remove-orphans backend
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y nginx certbot
-          install -d /var/www/qingchuan
-          find /var/www/qingchuan -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-          cp -a frontend/dist/. /var/www/qingchuan/
+          if ! command -v nginx >/dev/null 2>&1 || ! command -v certbot >/dev/null 2>&1; then
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y nginx certbot
+          fi
+          # 前端静态文件采用版本目录 + 软链原子切换：
+          # 1. 保留上一版自有分包与近 7 天旧 hash 资源，避免已打开页面的用户切换懒加载模块时 404；
+          # 2. 用 mv -Tf 原子替换 /var/www/qingchuan 软链，消除先删后拷的空窗期。
+          WEB_ROOT=/var/www/qingchuan
+          RELEASES_DIR=/var/www/qingchuan-releases
+          NEW_RELEASE="$RELEASES_DIR/release-$(date -u +%Y%m%d%H%M%S)-$$"
+          OWN_ASSETS_LIST="$RELEASES_DIR/.own-assets"
+          NEW_OWN_ASSETS_LIST="$RELEASES_DIR/.own-assets.next"
+          install -d "$RELEASES_DIR"
+          cp -a frontend/dist "$NEW_RELEASE"
+          : > "$NEW_OWN_ASSETS_LIST"
+          if [ -d "$NEW_RELEASE/assets" ]; then
+            for f in "$NEW_RELEASE/assets"/*; do
+              if [ -f "$f" ]; then basename "$f" >> "$NEW_OWN_ASSETS_LIST"; fi
+            done
+          fi
+          if [ -d "$WEB_ROOT/assets" ]; then
+            mkdir -p "$NEW_RELEASE/assets"
+            if [ -f "$OWN_ASSETS_LIST" ]; then
+              while IFS= read -r own_name; do
+                [ -n "$own_name" ] || continue
+                if [ -f "$WEB_ROOT/assets/$own_name" ] && [ ! -e "$NEW_RELEASE/assets/$own_name" ]; then
+                  cp -p "$WEB_ROOT/assets/$own_name" "$NEW_RELEASE/assets/$own_name"
+                fi
+              done < "$OWN_ASSETS_LIST"
+            fi
+            while IFS= read -r -d '' old_asset; do
+              base="$(basename "$old_asset")"
+              if [ ! -e "$NEW_RELEASE/assets/$base" ]; then
+                cp -p "$old_asset" "$NEW_RELEASE/assets/$base"
+              fi
+            done < <(find -L "$WEB_ROOT/assets" -maxdepth 1 -type f -mtime -7 -print0)
+          fi
+          chmod -R a+rX "$NEW_RELEASE"
+          ln -sfn "$NEW_RELEASE" "${WEB_ROOT}.next"
+          if [ -d "$WEB_ROOT" ] && [ ! -L "$WEB_ROOT" ]; then
+            # 首次从实体目录迁移到软链：瞬时切走旧目录再落位软链，之后每次均为单次 rename 原子切换。
+            rm -rf "${WEB_ROOT}.legacy"
+            mv "$WEB_ROOT" "${WEB_ROOT}.legacy"
+            mv -Tf "${WEB_ROOT}.next" "$WEB_ROOT"
+            rm -rf "${WEB_ROOT}.legacy"
+          else
+            mv -Tf "${WEB_ROOT}.next" "$WEB_ROOT"
+          fi
+          mv -f "$NEW_OWN_ASSETS_LIST" "$OWN_ASSETS_LIST"
+          # 仅保留最近 3 个发布目录，释放旧版本磁盘空间。
+          ls -1dt "$RELEASES_DIR"/release-* 2>/dev/null | tail -n +4 | xargs -r rm -rf
           # HTTP 入口始终启用（站点、API、证书校验与 8091 健康检查）；证书就绪后再叠加 HTTPS。
           install -D -m 644 deploy/nginx/qingchuan-site.conf /etc/nginx/snippets/qingchuan-site.conf
           install -D -m 644 deploy/nginx/qingchuan.conf /etc/nginx/sites-available/qingchuan
