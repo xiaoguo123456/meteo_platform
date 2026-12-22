@@ -66,6 +66,10 @@ type UserRow = {
   token_id: number | null;
   token_status: 'active' | 'revoked' | 'none';
   token_last_used_at: string | null;
+  rpm_limit?: number;
+  daily_limit?: number;
+  effective_rpm_limit?: number;
+  effective_daily_limit?: number;
   api_calls_total: number;
   api_calls_today: number;
 };
@@ -364,6 +368,44 @@ export default function AdminPage({
       await loadData();
     } catch (e) {
       setError(e instanceof Error ? e.message : '操作失败');
+    } finally {
+      setBusyUserId(null);
+    }
+  };
+
+  const updateQuota = async (u: UserRow) => {
+    const curRpm = u.rpm_limit ?? 0;
+    const curDaily = u.daily_limit ?? 0;
+    const input = window.prompt(
+      `调整 ${u.email} 的 API 配额，请输入「每分钟上限,每日上限」（英文逗号分隔）：\n` +
+        `• 填 0 表示恢复默认（120/分, 10000/日）\n` +
+        `• 填 -1 表示不限流（白名单扩容）\n` +
+        `• 例如扩容至 300 次/分、50000 次/日：300,50000`,
+      `${curRpm},${curDaily}`,
+    );
+    if (input === null) return;
+    const parts = input.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+    if (parts.length !== 2) {
+      setError('请输入两个整数，例如 300,50000 或 -1,-1');
+      return;
+    }
+    const rpm = Number(parts[0]);
+    const daily = Number(parts[1]);
+    if (!Number.isInteger(rpm) || !Number.isInteger(daily) || rpm < -1 || daily < -1) {
+      setError('配额必须为 >= -1 的整数');
+      return;
+    }
+    setBusyUserId(u.id);
+    setError('');
+    try {
+      await mutateJson(`/api/admin/users/${u.id}/quota`, {
+        method: 'POST',
+        body: { rpm_limit: rpm, daily_limit: daily },
+        timeout: 15000,
+      });
+      await loadData();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '调整配额失败');
     } finally {
       setBusyUserId(null);
     }
@@ -900,7 +942,14 @@ export default function AdminPage({
                         <td>{fmtDateTime(u.created_at)}</td>
                         <td>{fmtDateTime(u.last_active_at)}</td>
                         <td>
-                          {u.api_calls_total} / {u.api_calls_today}
+                          <div>
+                            {u.api_calls_total} / {u.api_calls_today}
+                          </div>
+                          <div style={{ fontSize: 11, color: '#86909C', marginTop: 2 }}>
+                            {u.effective_rpm_limit === 0 && u.effective_daily_limit === 0
+                              ? '配额：不限流'
+                              : `配额：${u.effective_rpm_limit || '不限'}/分 · ${u.effective_daily_limit ? u.effective_daily_limit.toLocaleString('zh-CN') : '不限'}/日`}
+                          </div>
                         </td>
                         <td>{u.plants_count}</td>
                         <td>
@@ -921,6 +970,15 @@ export default function AdminPage({
                                 onClick={() => void toggleTokenStatus(u)}
                               >
                                 {u.token_status === 'active' ? '禁用 Token' : '恢复 Token'}
+                              </button>
+                            )}
+                            {!u.is_admin && (
+                              <button
+                                className="admin-btn admin-btn-xs"
+                                disabled={busyUserId === u.id}
+                                onClick={() => void updateQuota(u)}
+                              >
+                                调配额
                               </button>
                             )}
                             {!u.is_admin && (

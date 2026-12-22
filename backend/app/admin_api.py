@@ -529,6 +529,8 @@ def admin_users(
                 (SELECT k.id FROM api_keys k WHERE k.user_id = u.id ORDER BY k.id DESC LIMIT 1) AS token_id,
                 (SELECT k.status FROM api_keys k WHERE k.user_id = u.id ORDER BY k.id DESC LIMIT 1) AS token_status,
                 (SELECT k.last_used_at FROM api_keys k WHERE k.user_id = u.id ORDER BY k.id DESC LIMIT 1) AS token_last_used_at,
+                (SELECT k.rpm_limit FROM api_keys k WHERE k.user_id = u.id ORDER BY k.id DESC LIMIT 1) AS rpm_limit,
+                (SELECT k.daily_limit FROM api_keys k WHERE k.user_id = u.id ORDER BY k.id DESC LIMIT 1) AS daily_limit,
                 (SELECT COALESCE(SUM(d.request_count), 0) FROM api_usage_daily d WHERE d.user_id = u.id) AS api_calls_total,
                 (SELECT COALESCE(SUM(d.request_count), 0) FROM api_usage_daily d WHERE d.user_id = u.id AND d.day = ?) AS api_calls_today
             FROM users u
@@ -553,11 +555,15 @@ def admin_users(
             [x for x in (r["token_last_used_at"], r["last_login_at"], r["created_at"]) if x],
             default=r["created_at"],
         )
+        is_adm = vpp_auth.is_admin_email(email)
+        raw_rpm = int(r["rpm_limit"]) if r["rpm_limit"] is not None else 0
+        raw_daily = int(r["daily_limit"]) if r["daily_limit"] is not None else 0
+        eff_rpm, eff_daily = open_api_store._effective_token_limits(raw_rpm, raw_daily, is_admin=is_adm)
         items.append(
             {
                 "id": int(r["id"]),
                 "email": email,
-                "is_admin": vpp_auth.is_admin_email(email),
+                "is_admin": is_adm,
                 "created_at": r["created_at"],
                 "last_active_at": last_active,
                 "signup_channel": ch,
@@ -570,6 +576,10 @@ def admin_users(
                 "token_id": int(r["token_id"]) if r["token_id"] is not None else None,
                 "token_status": r["token_status"] or "none",
                 "token_last_used_at": r["token_last_used_at"],
+                "rpm_limit": raw_rpm,
+                "daily_limit": raw_daily,
+                "effective_rpm_limit": eff_rpm,
+                "effective_daily_limit": eff_daily,
                 "api_calls_total": int(r["api_calls_total"]),
                 "api_calls_today": int(r["api_calls_today"]),
             }
@@ -587,6 +597,52 @@ def admin_users(
 
 class TokenStatusPayload(BaseModel):
     status: str
+
+
+class UserQuotaPayload(BaseModel):
+    rpm_limit: int = Field(ge=-1, le=100000, description="每分钟限额：0=恢复系统默认，-1=不限流，正数=自定义 RPM")
+    daily_limit: int = Field(ge=-1, le=10000000, description="每日限额：0=恢复系统默认，-1=不限流，正数=自定义日限额")
+
+
+@router.post("/api/admin/users/{user_id}/quota")
+def admin_set_user_quota(
+    user_id: int,
+    payload: UserQuotaPayload,
+    response: Response,
+    _admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    """管理员按用户单独调整 API Token 速率与日限额（如为重度开发者/企业用户免费扩容）。"""
+    vpp_auth.private(response)
+    initialize()
+    with vpp_store.db() as c:
+        row = c.execute("SELECT email FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "用户不存在")
+        has_key = c.execute(
+            "SELECT id FROM api_keys WHERE user_id = ? AND status != 'revoked' LIMIT 1",
+            (user_id,),
+        ).fetchone()
+    if not has_key:
+        open_api_store.get_or_create_user_token(user_id)
+    with vpp_store.db() as c:
+        c.execute(
+            "UPDATE api_keys SET rpm_limit = ?, daily_limit = ? WHERE user_id = ? AND status != 'revoked'",
+            (payload.rpm_limit, payload.daily_limit, user_id),
+        )
+    eff_rpm, eff_daily = open_api_store._effective_token_limits(
+        payload.rpm_limit,
+        payload.daily_limit,
+        is_admin=vpp_auth.is_admin_email(row["email"]),
+    )
+    return {
+        "ok": True,
+        "user_id": user_id,
+        "email": row["email"],
+        "rpm_limit": payload.rpm_limit,
+        "daily_limit": payload.daily_limit,
+        "effective_rpm_limit": eff_rpm,
+        "effective_daily_limit": eff_daily,
+    }
 
 
 class PasswordResetPayload(BaseModel):

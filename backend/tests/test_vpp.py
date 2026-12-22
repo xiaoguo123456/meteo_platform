@@ -67,6 +67,7 @@ class FlowTests(unittest.TestCase):
         self.patches = [patch.object(store, 'ROOT', root/'vpp'), patch.object(price_store, 'ROOT', root/'price')]
         for p in self.patches:
             p.start()
+        store._initialized.clear()
         store.initialize()
         price_store.initialize()
         service.best_profit.cache_clear()
@@ -206,6 +207,7 @@ class FlowTests(unittest.TestCase):
             charge, discharge = optimize.solve(STEP, PARAMS)
             for date, kind in (('2026-11-10', 'live'), ('2026-11-09', 'replay')):
                 c.execute('INSERT INTO plans VALUES(1,?,?,?,?,?,?,?,?)', (date, kind, 'now', 'naive', json.dumps(PARAMS), json.dumps(charge), json.dumps(discharge), json.dumps(STEP)))
+        store._initialized.clear()
         store.initialize()
         with store.db() as c:
             rows = c.execute('SELECT target_date,kind,market FROM plans').fetchall()
@@ -710,7 +712,7 @@ class AccountTests(unittest.TestCase):
 
     def test_register_login_logout(self):
         client = self.sign_up(' Me@Example.COM ')
-        self.assertEqual(client.get('/api/auth/me').json(), {'email': 'me@example.com'})
+        self.assertEqual(client.get('/api/auth/me').json(), {'email': 'me@example.com', 'is_admin': False})
         cookie = client.cookies.get(auth.COOKIE)
         self.assertEqual(client.post('/api/auth/logout').status_code, 200)
         self.assertEqual(client.get('/api/auth/me').status_code, 401)
@@ -779,6 +781,7 @@ class AccountTests(unittest.TestCase):
             self.assertEqual(other.post('/api/vpp/plants', json=PARAMS).status_code, 200)
 
     def test_background_plans_use_each_owners_model(self):
+        store._initialized.clear()
         store.initialize()
         with store.db() as c:
             c.executemany("INSERT INTO users(email,password_hash,model,created_at) VALUES(?,?,?,'now')", [('p@c.com', 'x', 'naive'), ('q@c.com', 'x', 'ridge')])

@@ -114,7 +114,118 @@ interface CityWeatherResponse {
   indices: { id: string; name: string; level: string; advice: string }[];
 }
 
-type QueryMode = 'weather' | 'warnings' | 'forecast' | 'archive' | 'ensemble';
+interface SpotPriceSlot {
+  start: number;
+  end: number;
+  label: string;
+  day_ahead: number | null;
+  real_time: number | null;
+}
+
+interface SpotPriceProvince {
+  area_code: string;
+  name: string;
+  points: number;
+  fetched_at?: string | null;
+  summary: {
+    day_ahead_avg: number | null;
+    day_ahead_min: number | null;
+    day_ahead_max: number | null;
+    day_ahead_spread: number | null;
+    day_ahead_peak_time: string | null;
+    day_ahead_valley_time: string | null;
+    real_time_avg: number | null;
+    real_time_min: number | null;
+    real_time_max: number | null;
+    real_time_spread: number | null;
+    rt_minus_da_avg: number | null;
+  };
+  slots?: SpotPriceSlot[];
+}
+
+interface SpotPriceResponse {
+  date: string;
+  unit: string;
+  is_today?: boolean;
+  province_count: number;
+  provinces: SpotPriceProvince[];
+  averages?: {
+    area_code: string;
+    area_name: string;
+    day_ahead: number | null;
+    real_time: number | null;
+  }[];
+}
+
+interface PowerStationItem {
+  id: string;
+  name: string;
+  short_name?: string;
+  province?: string;
+  city?: string;
+  type: 'wind' | 'solar' | string;
+  capacity_kw: number;
+  latitude: number;
+  longitude: number;
+}
+
+interface PowerForecastResponse {
+  mode: 'regional_outlook' | 'station' | 'station_multi_model';
+  generated_at?: string;
+  hours?: number;
+  station_count?: number;
+  totals?: {
+    capacity_kw?: number;
+    capacity_mw?: number;
+    current_mw?: number;
+    peak_mw?: number;
+    next_ramp_mw?: number;
+    confidence?: number;
+    series?: { time: string; p10_kw: number; p50_kw: number; p90_kw: number; ramp_kw: number; confidence: number }[];
+  };
+  alerts?: { region?: string; station_name?: string; time?: string; direction?: string; ramp_mw?: number; message?: string; severity?: string }[];
+  regions?: {
+    region: string;
+    station_count: number;
+    capacity_kw: number;
+    capacity_mw?: number;
+    series?: { time: string; p10_kw: number; p50_kw: number; p90_kw: number; ramp_kw: number; confidence: number }[];
+  }[];
+  station?: PowerStationItem;
+  model?: string;
+  model_name?: string;
+  current?: { time?: string; power_kw?: number | null; wind_speed?: number | null; radiation?: number | null };
+  hourly?: { time: string; power_kw: number | null; wind_speed?: number | null; radiation?: number | null }[];
+  days?: { date: string; power_peak_kw?: number | null; energy_kwh?: number | null }[];
+  models?: string[];
+  forecasts?: Record<
+    string,
+    {
+      model?: string;
+      model_name?: string;
+      current?: { time?: string; power_kw?: number | null };
+      hourly?: { time: string; power_kw: number | null }[];
+    }
+  >;
+}
+
+type QueryMode = 'weather' | 'warnings' | 'forecast' | 'archive' | 'ensemble' | 'spot-price' | 'power-forecast';
+
+const SPOT_QUICK_PROVINCES = ['江苏', '山东', '山西', '广东', '甘肃', '浙江', '蒙东', '四川', ''];
+const POWER_REGIONS = ['', '西北', '华北', '东北', '华东', '华中', '华南', '西南'];
+const POWER_QUICK_STATIONS = [
+  { id: 'zhangbei-wind', label: '张北风电' },
+  { id: 'ningxia-solar', label: '宁夏中卫光伏' },
+  { id: 'nantong-solar', label: '南通通州光伏' },
+  { id: 'jiuquan-wind', label: '酒泉风电' },
+];
+const POWER_MODELS = [
+  ['ifs', 'ECMWF IFS'],
+  ['aifs', 'ECMWF AIFS'],
+  ['gfs', 'NOAA GFS'],
+  ['grapes', 'CMA GRAPES'],
+  ['all', '四模型对比'],
+] as const;
 
 const ENSEMBLE_VARS = ['temperature_2m', 'wind_speed_100m', 'shortwave_radiation', 'precipitation'];
 
@@ -150,11 +261,13 @@ function isMobileViewport(): boolean {
 }
 
 function resolveInitialMode(): QueryMode {
-  const valid: QueryMode[] = ['weather', 'warnings', 'forecast', 'archive', 'ensemble'];
+  const valid: QueryMode[] = ['weather', 'warnings', 'forecast', 'archive', 'ensemble', 'spot-price', 'power-forecast'];
   const hashQs = location.hash.includes('?') ? new URLSearchParams(location.hash.split('?')[1]) : null;
   const searchQs = new URLSearchParams(location.search);
-  const raw = (hashQs?.get('tab') || searchQs.get('tab') || '').trim().toLowerCase() as QueryMode;
-  if (valid.includes(raw)) return raw;
+  const raw = (hashQs?.get('tab') || searchQs.get('tab') || '').trim().toLowerCase();
+  if (raw === 'spot' || raw === 'price') return 'spot-price';
+  if (raw === 'power' || raw === 'outlook') return 'power-forecast';
+  if (valid.includes(raw as QueryMode)) return raw as QueryMode;
   return isMobileViewport() ? 'weather' : 'forecast';
 }
 
@@ -192,6 +305,24 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
   const [result, setResult] = useState<ForecastResponse | null>(null);
   const [weatherResult, setWeatherResult] = useState<CityWeatherResponse | null>(null);
   const [warningsResult, setWarningsResult] = useState<WarningsResponse | null>(null);
+  const [spotResult, setSpotResult] = useState<SpotPriceResponse | null>(null);
+  const [powerResult, setPowerResult] = useState<PowerForecastResponse | null>(null);
+
+  const [spotProvince, setSpotProvince] = useState<string>('江苏');
+  const [spotDate, setSpotDate] = useState<string>('');
+  const [activeSpotCode, setActiveSpotCode] = useState<string>('');
+
+  const [powerScope, setPowerScope] = useState<'region' | 'station'>('region');
+  const [powerRegion, setPowerRegion] = useState<string>('');
+  const [powerHours, setPowerHours] = useState<number>(24);
+  const [powerStationId, setPowerStationId] = useState<string>('zhangbei-wind');
+  const [powerStationLabel, setPowerStationLabel] = useState<string>('张北风电');
+  const [powerModel, setPowerModel] = useState<string>('ifs');
+  const [stationSearchInput, setStationSearchInput] = useState<string>('');
+  const [stationSearchQuery, setStationSearchQuery] = useState<string>('');
+  const stationComposingRef = useRef(false);
+  const [stationHits, setStationHits] = useState<PowerStationItem[]>([]);
+
   const [warnLevel, setWarnLevel] = useState<string>('');
   const [warnType, setWarnType] = useState<string>('');
   const [warnScopeAll, setWarnScopeAll] = useState<boolean>(true);
@@ -225,6 +356,32 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
     };
   }, [searchCityQuery]);
 
+  useEffect(() => {
+    const q = stationSearchQuery.trim();
+    if (!q) {
+      setStationHits([]);
+      return;
+    }
+    const abort = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const data = await fetchJson<{ stations?: PowerStationItem[] }>(
+          `/api/v1/meteo/stations?q=${encodeURIComponent(q)}&limit=8`,
+          { signal: abort.signal, timeout: 8000, retries: 1 },
+        );
+        if (!abort.signal.aborted) {
+          setStationHits(data?.stations || []);
+        }
+      } catch {
+        /* ignore */
+      }
+    }, 280);
+    return () => {
+      clearTimeout(timer);
+      abort.abort();
+    };
+  }, [stationSearchQuery]);
+
   const varMetaMap = useMemo(() => {
     const map: Record<string, { label: string; unit: string }> = {};
     for (const grp of catalog.variable_groups) {
@@ -248,8 +405,42 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
     nextLon = lon,
     cityOverride: CityMatch | null | undefined = selectedCity,
     warnOpts?: { level?: string; type?: string; all?: boolean },
+    energyOpts?: {
+      spotProvince?: string;
+      spotDate?: string;
+      powerScope?: 'region' | 'station';
+      powerRegion?: string;
+      powerHours?: number;
+      powerStationId?: string;
+      powerModel?: string;
+    },
   ) => {
     const qs = new URLSearchParams();
+
+    if (mode === 'spot-price') {
+      const prov = energyOpts?.spotProvince !== undefined ? energyOpts.spotProvince : spotProvince;
+      const dt = energyOpts?.spotDate !== undefined ? energyOpts.spotDate : spotDate;
+      if (prov.trim()) qs.set('province', prov.trim());
+      if (dt.trim()) qs.set('date', dt.trim());
+      const qstr = qs.toString();
+      return `/api/open-api/playground/spot-price${qstr ? `?${qstr}` : ''}`;
+    }
+
+    if (mode === 'power-forecast') {
+      const scope = energyOpts?.powerScope ?? powerScope;
+      if (scope === 'station') {
+        const sid = (energyOpts?.powerStationId ?? powerStationId).trim() || 'zhangbei-wind';
+        const mod = energyOpts?.powerModel ?? powerModel;
+        qs.set('station_id', sid);
+        qs.set('model', mod);
+      } else {
+        const reg = energyOpts?.powerRegion !== undefined ? energyOpts.powerRegion : powerRegion;
+        const hrs = energyOpts?.powerHours ?? powerHours;
+        qs.set('hours', String(hrs));
+        if (reg.trim()) qs.set('region', reg.trim());
+      }
+      return `/api/open-api/playground/power-forecast?${qs.toString()}`;
+    }
 
     if (mode === 'warnings') {
       const useAll = warnOpts?.all ?? warnScopeAll;
@@ -326,6 +517,12 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
         setWeatherResult(body);
       } else if (activeMode === 'warnings') {
         setWarningsResult(body);
+      } else if (activeMode === 'spot-price') {
+        setSpotResult(body);
+        const firstCode = body?.provinces?.[0]?.area_code || '';
+        setActiveSpotCode(firstCode);
+      } else if (activeMode === 'power-forecast') {
+        setPowerResult(body);
       } else {
         setResult(body);
       }
@@ -334,6 +531,8 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
       setError(e instanceof Error ? e.message : '网络请求失败');
       if (activeMode === 'weather') setWeatherResult(null);
       else if (activeMode === 'warnings') setWarningsResult(null);
+      else if (activeMode === 'spot-price') setSpotResult(null);
+      else if (activeMode === 'power-forecast') setPowerResult(null);
       else setResult(null);
     } finally {
       if (!abort.signal.aborted) setLoading(false);
@@ -569,6 +768,18 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
       mcpArgs = warnScopeAll
         ? { ...(warnLevel ? { level: warnLevel } : {}), ...(warnType ? { type: warnType } : {}), limit: 20 }
         : { ...(selectedCity?.adcode ? { adcode: selectedCity.adcode } : { city: selectedCity?.name || '北京' }), detail: true };
+    } else if (queryMode === 'spot-price') {
+      mcpTool = 'get_spot_price';
+      mcpArgs = {
+        ...(spotProvince.trim() ? { province: spotProvince.trim() } : {}),
+        ...(spotDate.trim() ? { date: spotDate.trim() } : {}),
+      };
+    } else if (queryMode === 'power-forecast') {
+      mcpTool = 'get_power_forecast';
+      mcpArgs =
+        powerScope === 'station'
+          ? { station_id: powerStationId.trim() || 'zhangbei-wind', model: powerModel }
+          : { hours: powerHours, ...(powerRegion.trim() ? { region: powerRegion.trim() } : {}) };
     } else if (queryMode === 'forecast' && allModels.length > 1) {
       mcpTool = 'compare_nwp_models';
       mcpArgs = {
@@ -585,11 +796,44 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
     );
     const mcpSnippet = `# Remote MCP (${origin}/api/mcp) · 工具：${mcpTool}\ncurl -sX POST "${origin}/api/mcp" \\\n  -H "Content-Type: application/json" \\\n  -H "Authorization: Bearer ${tokenVal}" \\\n  -d '${mcpPayload}'`;
 
-    const activePayload = queryMode === 'weather' ? weatherResult : queryMode === 'warnings' ? warningsResult : result;
+    const activePayload =
+      queryMode === 'weather'
+        ? weatherResult
+        : queryMode === 'warnings'
+          ? warningsResult
+          : queryMode === 'spot-price'
+            ? spotResult
+            : queryMode === 'power-forecast'
+              ? powerResult
+              : result;
     const jsonPreview = activePayload ? JSON.stringify(activePayload, null, 2).slice(0, 4000) : '// 点击查询后显示返回 JSON 预览';
     return { fullUrl, curlSnippet, pySnippet, mcpSnippet, jsonPreview, activePayload };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queryMode, selectedVars, lat, lon, selectedCity, startDate, endDate, warnLevel, warnType, warnScopeAll, userToken, weatherResult, warningsResult, result]);
+  }, [
+    queryMode,
+    selectedVars,
+    lat,
+    lon,
+    selectedCity,
+    startDate,
+    endDate,
+    warnLevel,
+    warnType,
+    warnScopeAll,
+    spotProvince,
+    spotDate,
+    powerScope,
+    powerRegion,
+    powerHours,
+    powerStationId,
+    powerModel,
+    userToken,
+    weatherResult,
+    warningsResult,
+    spotResult,
+    powerResult,
+    result,
+  ]);
 
   const copySnippet = async (id: string, text: string) => {
     try {
@@ -601,12 +845,26 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
     }
   };
 
+  const activeSpotProvince = useMemo(() => {
+    const list = spotResult?.provinces || [];
+    if (!list.length) return null;
+    return list.find((p) => p.area_code === activeSpotCode) || list[0];
+  }, [spotResult, activeSpotCode]);
+
   const canExportCsv =
     (queryMode === 'weather' && Boolean(weatherResult?.hourly?.length || weatherResult?.daily?.length)) ||
+    (queryMode === 'spot-price' && Boolean(activeSpotProvince?.slots?.length)) ||
+    (queryMode === 'power-forecast' &&
+      Boolean(
+        powerResult?.totals?.series?.length ||
+          powerResult?.hourly?.length ||
+          (powerResult?.forecasts && Object.keys(powerResult.forecasts).length),
+      )) ||
     ((queryMode === 'forecast' || queryMode === 'archive' || queryMode === 'ensemble') && Boolean(result?.hourly?.time?.length));
 
   const exportCsv = () => {
     let csvText = '';
+    let suffix = selectedCity?.name || `${lat}_${lon}`;
     if (queryMode === 'weather' && weatherResult) {
       const rows = weatherResult.hourly.length ? weatherResult.hourly : [];
       if (rows.length) {
@@ -614,6 +872,47 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
         csvText = [
           headers.join(','),
           ...rows.map((r) => headers.map((h) => JSON.stringify((r as Record<string, unknown>)[h] ?? '')).join(',')),
+        ].join('\n');
+      }
+    } else if (queryMode === 'spot-price' && activeSpotProvince?.slots?.length) {
+      suffix = `${activeSpotProvince.name}_${spotResult?.date || 'latest'}`;
+      csvText = [
+        'time,day_ahead_yuan_mwh,real_time_yuan_mwh',
+        ...activeSpotProvince.slots.map((s) => `${s.label},${s.day_ahead ?? ''},${s.real_time ?? ''}`),
+      ].join('\n');
+    } else if (queryMode === 'power-forecast' && powerResult) {
+      if (powerResult.mode === 'regional_outlook' && powerResult.totals?.series?.length) {
+        suffix = powerRegion || 'china';
+        csvText = [
+          'time,p10_mw,p50_mw,p90_mw,ramp_mw,confidence',
+          ...powerResult.totals.series.map(
+            (pt) =>
+              `${pt.time},${(pt.p10_kw / 1000).toFixed(2)},${(pt.p50_kw / 1000).toFixed(2)},${(pt.p90_kw / 1000).toFixed(2)},${(pt.ramp_kw / 1000).toFixed(2)},${pt.confidence}`,
+          ),
+        ].join('\n');
+      } else if (powerResult.mode === 'station' && powerResult.hourly?.length) {
+        suffix = `${powerStationId}_${powerModel}`;
+        csvText = [
+          'time,power_mw,wind_speed_ms,radiation_wm2',
+          ...powerResult.hourly.map(
+            (pt) => `${pt.time},${pt.power_kw != null ? (pt.power_kw / 1000).toFixed(3) : ''},${pt.wind_speed ?? ''},${pt.radiation ?? ''}`,
+          ),
+        ].join('\n');
+      } else if (powerResult.mode === 'station_multi_model' && powerResult.forecasts) {
+        suffix = `${powerStationId}_all_models`;
+        const modelKeys = Object.keys(powerResult.forecasts);
+        const baseTimes = powerResult.forecasts[modelKeys[0]]?.hourly?.map((h) => h.time) || [];
+        csvText = [
+          ['time', ...modelKeys.map((m) => `${m}_power_mw`)].join(','),
+          ...baseTimes.map((t, i) =>
+            [
+              t,
+              ...modelKeys.map((m) => {
+                const kw = powerResult.forecasts?.[m]?.hourly?.[i]?.power_kw;
+                return kw != null ? (kw / 1000).toFixed(3) : '';
+              }),
+            ].join(','),
+          ),
         ].join('\n');
       }
     } else if (result?.hourly?.time?.length) {
@@ -629,7 +928,7 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `qingchuan_${queryMode}_${selectedCity?.name || `${lat}_${lon}`}.csv`;
+    a.download = `qingchuan_${queryMode}_${suffix}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -642,15 +941,238 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
         onClick={() => setMobileSidebarOpen((v) => !v)}
       >
         <span>
-          查询位置：{selectedCity ? selectedCity.display_name : `${lat}°N, ${lon}°E`}
+          {queryMode === 'spot-price'
+            ? `现货电价：${spotProvince || '全部 29 省'}${spotDate ? ` · ${spotDate}` : ''}`
+            : queryMode === 'power-forecast'
+              ? `功率预测：${powerScope === 'station' ? powerStationLabel : powerRegion || '全国态势'}`
+              : `查询位置：${selectedCity ? selectedCity.display_name : `${lat}°N, ${lon}°E`}`}
         </span>
         <span style={{ color: '#165DFF', fontSize: 12.5 }}>
-          {mobileSidebarOpen ? '收起参数 ▲' : '切换城市 / 调参 ▼'}
+          {mobileSidebarOpen ? '收起参数 ▲' : '切换参数 ▼'}
         </span>
       </button>
 
       {/* 左侧参数面板 */}
       <aside className={`oa-card oa-pg-sidebar ${mobileSidebarOpen ? '' : 'mobile-collapsed'}`}>
+        {queryMode === 'spot-price' ? (
+          <>
+            <div className="oa-pg-section">
+              <div className="oa-label">省份 / 区域电网筛选</div>
+              <input
+                className="oa-input"
+                value={spotProvince}
+                onChange={(e) => setSpotProvince(e.target.value)}
+                placeholder="如 江苏、山东、广东（留空查全部 29 省）"
+              />
+              <div className="oa-chip-row" style={{ marginTop: 8 }}>
+                {SPOT_QUICK_PROVINCES.map((p) => (
+                  <button
+                    key={p || 'all'}
+                    type="button"
+                    className={`oa-chip ${spotProvince === p ? 'active' : ''}`}
+                    onClick={() => {
+                      setSpotProvince(p);
+                      void runQuery(buildRequestUrl('spot-price', selectedVars, lat, lon, selectedCity, undefined, { spotProvince: p }), 'spot-price');
+                    }}
+                  >
+                    {p || '全部 29 省'}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="oa-pg-section">
+              <div className="oa-label">交易日期（留空默认最新出清日）</div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input type="date" className="oa-input oa-num" value={spotDate} onChange={(e) => setSpotDate(e.target.value)} />
+                {spotDate && (
+                  <button
+                    type="button"
+                    className="oa-btn oa-btn-sm"
+                    onClick={() => {
+                      setSpotDate('');
+                      void runQuery(buildRequestUrl('spot-price', selectedVars, lat, lon, selectedCity, undefined, { spotDate: '' }), 'spot-price');
+                    }}
+                  >
+                    最新
+                  </button>
+                )}
+              </div>
+            </div>
+          </>
+        ) : queryMode === 'power-forecast' ? (
+          <>
+            <div className="oa-pg-section">
+              <div className="oa-label">功率预测维度</div>
+              <div className="oa-chip-row">
+                <button
+                  type="button"
+                  className={`oa-chip ${powerScope === 'region' ? 'active' : ''}`}
+                  onClick={() => {
+                    setPowerScope('region');
+                    void runQuery(buildRequestUrl('power-forecast', selectedVars, lat, lon, selectedCity, undefined, { powerScope: 'region' }), 'power-forecast');
+                  }}
+                >
+                  全国 / 区域态势
+                </button>
+                <button
+                  type="button"
+                  className={`oa-chip ${powerScope === 'station' ? 'active' : ''}`}
+                  onClick={() => {
+                    setPowerScope('station');
+                    void runQuery(buildRequestUrl('power-forecast', selectedVars, lat, lon, selectedCity, undefined, { powerScope: 'station' }), 'power-forecast');
+                  }}
+                >
+                  单站 14 天预测
+                </button>
+              </div>
+            </div>
+            {powerScope === 'region' ? (
+              <>
+                <div className="oa-pg-section">
+                  <div className="oa-label">大区筛选（覆盖 17,842 场站）</div>
+                  <div className="oa-var-list">
+                    {POWER_REGIONS.map((r) => (
+                      <button
+                        key={r || 'all'}
+                        type="button"
+                        className={`oa-var-pill ${powerRegion === r ? 'active' : ''}`}
+                        onClick={() => {
+                          setPowerRegion(r);
+                          void runQuery(buildRequestUrl('power-forecast', selectedVars, lat, lon, selectedCity, undefined, { powerScope: 'region', powerRegion: r }), 'power-forecast');
+                        }}
+                      >
+                        {r || '全国'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="oa-pg-section">
+                  <div className="oa-label">预报时效</div>
+                  <div className="oa-chip-row">
+                    {[24, 48].map((h) => (
+                      <button
+                        key={h}
+                        type="button"
+                        className={`oa-chip ${powerHours === h ? 'active' : ''}`}
+                        onClick={() => {
+                          setPowerHours(h);
+                          void runQuery(buildRequestUrl('power-forecast', selectedVars, lat, lon, selectedCity, undefined, { powerScope: 'region', powerHours: h }), 'power-forecast');
+                        }}
+                      >
+                        未来 {h} 小时
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="oa-pg-section">
+                  <div className="oa-label">
+                    检索风电 / 光伏场站
+                    {powerStationLabel && <span style={{ color: '#165DFF', fontWeight: 500, marginLeft: 6, fontSize: 12 }}>{powerStationLabel}</span>}
+                  </div>
+                  <div className="oa-city-search">
+                    <input
+                      className="oa-input"
+                      value={stationSearchInput}
+                      onCompositionStart={() => {
+                        stationComposingRef.current = true;
+                      }}
+                      onCompositionEnd={(e) => {
+                        stationComposingRef.current = false;
+                        const val = e.currentTarget.value;
+                        setStationSearchInput(val);
+                        setStationSearchQuery(val);
+                      }}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setStationSearchInput(val);
+                        if (!stationComposingRef.current) setStationSearchQuery(val);
+                      }}
+                      placeholder="搜全国 17,842 场站，如 张北、酒泉、中卫…"
+                    />
+                    {stationHits.length > 0 && (
+                      <div className="oa-city-dropdown">
+                        {stationHits.map((st) => (
+                          <button
+                            key={st.id}
+                            type="button"
+                            className="oa-city-opt"
+                            onClick={() => {
+                              setPowerStationId(st.id);
+                              setPowerStationLabel(st.short_name || st.name);
+                              setStationSearchInput('');
+                              setStationHits([]);
+                              void runQuery(
+                                buildRequestUrl('power-forecast', selectedVars, lat, lon, selectedCity, undefined, {
+                                  powerScope: 'station',
+                                  powerStationId: st.id,
+                                }),
+                                'power-forecast',
+                              );
+                            }}
+                          >
+                            <span>{st.short_name || st.name}</span>
+                            <span className="oa-city-opt-sub oa-num">
+                              {st.type === 'solar' ? '光伏' : '风电'} {(st.capacity_kw / 1000).toFixed(0)}MW
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="oa-chip-row" style={{ marginTop: 8 }}>
+                    {POWER_QUICK_STATIONS.map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        className={`oa-chip ${powerStationId === st.id ? 'active' : ''}`}
+                        onClick={() => {
+                          setPowerStationId(st.id);
+                          setPowerStationLabel(st.label);
+                          void runQuery(
+                            buildRequestUrl('power-forecast', selectedVars, lat, lon, selectedCity, undefined, {
+                              powerScope: 'station',
+                              powerStationId: st.id,
+                            }),
+                            'power-forecast',
+                          );
+                        }}
+                      >
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="oa-pg-section">
+                  <div className="oa-label">驱动气象模型</div>
+                  <div className="oa-var-list">
+                    {POWER_MODELS.map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        className={`oa-var-pill ${powerModel === id ? 'active' : ''}`}
+                        onClick={() => {
+                          setPowerModel(id);
+                          void runQuery(
+                            buildRequestUrl('power-forecast', selectedVars, lat, lon, selectedCity, undefined, {
+                              powerScope: 'station',
+                              powerModel: id,
+                            }),
+                            'power-forecast',
+                          );
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
+          </>
+        ) : (
         <div className="oa-pg-section">
           <div className="oa-label">
             城市搜索 / 经纬度
@@ -737,6 +1259,7 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
             ))}
           </div>
         </div>
+        )}
 
         {queryMode === 'archive' && (
           <div className="oa-pg-section">
@@ -850,7 +1373,7 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
           </div>
         )}
 
-        {queryMode !== 'weather' && queryMode !== 'warnings' && (
+        {queryMode !== 'weather' && queryMode !== 'warnings' && queryMode !== 'spot-price' && queryMode !== 'power-forecast' && (
           <div className="oa-pg-section">
             <div className="oa-label">逐时气象要素（已选 {selectedVars.length} 项）</div>
             {catalog.variable_groups.map((grp) => {
@@ -878,7 +1401,17 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
         )}
 
         <button className="oa-btn oa-btn-primary" style={{ width: '100%', height: 38 }} disabled={loading} onClick={() => void runQuery()}>
-          {loading ? '正在查询…' : queryMode === 'weather' ? '查询城市天气' : queryMode === 'warnings' ? '刷新气象预警' : '查询并生成曲线'}
+          {loading
+            ? '正在查询…'
+            : queryMode === 'weather'
+              ? '查询城市天气'
+              : queryMode === 'warnings'
+                ? '刷新气象预警'
+                : queryMode === 'spot-price'
+                  ? '查询现货电价'
+                  : queryMode === 'power-forecast'
+                    ? '查询功率预测'
+                    : '查询并生成曲线'}
         </button>
       </aside>
 
@@ -893,6 +1426,8 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
                 ['warnings', '气象预警'],
                 ['archive', '历史数据'],
                 ['ensemble', '集合预报'],
+                ['spot-price', '现货电价'],
+                ['power-forecast', '功率预测'],
               ] as [QueryMode, string][]
             ).map(([id, label]) => (
               <button
@@ -925,7 +1460,277 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
           </div>
         )}
 
-        {queryMode === 'warnings' ? (
+        {queryMode === 'spot-price' ? (
+          <div className="oa-chart-stack" style={{ opacity: loading ? 0.58 : 1, transition: 'opacity 0.18s ease' }}>
+            {spotResult && activeSpotProvince ? (
+              <>
+                {spotResult.provinces.length > 1 && (
+                  <div className="oa-card" style={{ padding: '12px 16px' }}>
+                    <div className="oa-label" style={{ marginBottom: 8 }}>
+                      已返回 {spotResult.province_count} 个省/区（交易日 {spotResult.date}，点击切换曲线）
+                    </div>
+                    <div className="oa-chip-row">
+                      {spotResult.provinces.map((p) => (
+                        <button
+                          key={p.area_code}
+                          type="button"
+                          className={`oa-chip ${activeSpotProvince.area_code === p.area_code ? 'active' : ''}`}
+                          onClick={() => setActiveSpotCode(p.area_code)}
+                        >
+                          {p.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="oa-kpi-grid">
+                  <div className="oa-kpi-card">
+                    <span className="oa-kpi-label">{activeSpotProvince.name} · 日前均价</span>
+                    <span className="oa-kpi-val oa-num">
+                      {activeSpotProvince.summary.day_ahead_avg != null ? activeSpotProvince.summary.day_ahead_avg.toFixed(1) : '—'}{' '}
+                      <small style={{ fontSize: 12, color: '#86909C' }}>{spotResult.unit}</small>
+                    </span>
+                    <span className="oa-kpi-sub oa-num">交易日 {spotResult.date}</span>
+                  </div>
+                  <div className="oa-kpi-card">
+                    <span className="oa-kpi-label">日前峰谷价差</span>
+                    <span className="oa-kpi-val oa-num" style={{ color: '#FF7D00' }}>
+                      {activeSpotProvince.summary.day_ahead_spread != null ? activeSpotProvince.summary.day_ahead_spread.toFixed(1) : '—'}{' '}
+                      <small style={{ fontSize: 12, color: '#86909C' }}>{spotResult.unit}</small>
+                    </span>
+                    <span className="oa-kpi-sub oa-num">
+                      峰 {activeSpotProvince.summary.day_ahead_peak_time || '—'} · 谷 {activeSpotProvince.summary.day_ahead_valley_time || '—'}
+                    </span>
+                  </div>
+                  <div className="oa-kpi-card">
+                    <span className="oa-kpi-label">实时均价</span>
+                    <span className="oa-kpi-val oa-num">
+                      {activeSpotProvince.summary.real_time_avg != null ? activeSpotProvince.summary.real_time_avg.toFixed(1) : '—'}{' '}
+                      <small style={{ fontSize: 12, color: '#86909C' }}>{spotResult.unit}</small>
+                    </span>
+                    <span className="oa-kpi-sub oa-num">
+                      实时-日前：{activeSpotProvince.summary.rt_minus_da_avg != null ? `${activeSpotProvince.summary.rt_minus_da_avg >= 0 ? '+' : ''}${activeSpotProvince.summary.rt_minus_da_avg}` : '—'}
+                    </span>
+                  </div>
+                  <div className="oa-kpi-card">
+                    <span className="oa-kpi-label">日前最高 / 最低</span>
+                    <span className="oa-kpi-val oa-num" style={{ fontSize: 18 }}>
+                      {activeSpotProvince.summary.day_ahead_max != null ? activeSpotProvince.summary.day_ahead_max.toFixed(0) : '—'} /{' '}
+                      {activeSpotProvince.summary.day_ahead_min != null ? activeSpotProvince.summary.day_ahead_min.toFixed(0) : '—'}
+                    </span>
+                    <span className="oa-kpi-sub oa-num">共 {activeSpotProvince.points} 个出清时段</span>
+                  </div>
+                </div>
+
+                {activeSpotProvince.slots && activeSpotProvince.slots.length > 0 ? (
+                  <OpenApiChart
+                    title={`${activeSpotProvince.name} 电力现货出清曲线（${spotResult.date}）`}
+                    unit={spotResult.unit}
+                    times={activeSpotProvince.slots.map((s) => `${spotResult.date}T${s.label}`)}
+                    series={[
+                      {
+                        id: 'spot_da',
+                        label: '日前出清价',
+                        color: '#165DFF',
+                        values: activeSpotProvince.slots.map((s) => s.day_ahead),
+                      },
+                      ...(activeSpotProvince.slots.some((s) => s.real_time !== null)
+                        ? [
+                            {
+                              id: 'spot_rt',
+                              label: '实时出清价',
+                              color: '#FF7D00',
+                              values: activeSpotProvince.slots.map((s) => s.real_time),
+                            },
+                          ]
+                        : []),
+                    ]}
+                  />
+                ) : (
+                  <div className="oa-card" style={{ textAlign: 'center', color: '#86909C', padding: 36 }}>
+                    该省份当日仅有日均价记录，暂无分时出清曲线
+                  </div>
+                )}
+              </>
+            ) : (
+              !loading && (
+                <div className="oa-card" style={{ textAlign: 'center', color: '#86909C', padding: 48 }}>
+                  选择省份或日期后点击「查询现货电价」查看 29 省出清电价曲线
+                </div>
+              )
+            )}
+          </div>
+        ) : queryMode === 'power-forecast' ? (
+          <div className="oa-chart-stack" style={{ opacity: loading ? 0.58 : 1, transition: 'opacity 0.18s ease' }}>
+            {powerResult ? (
+              powerResult.mode === 'regional_outlook' ? (
+                <>
+                  <div className="oa-kpi-grid">
+                    <div className="oa-kpi-card">
+                      <span className="oa-kpi-label">{powerRegion || '全国'}纳入装机</span>
+                      <span className="oa-kpi-val oa-num">
+                        {powerResult.totals?.capacity_mw != null ? (powerResult.totals.capacity_mw / 1000).toFixed(1) : '—'}{' '}
+                        <small style={{ fontSize: 12, color: '#86909C' }}>GW</small>
+                      </span>
+                      <span className="oa-kpi-sub oa-num">{powerResult.station_count?.toLocaleString('zh-CN') || 0} 个场站</span>
+                    </div>
+                    <div className="oa-kpi-card">
+                      <span className="oa-kpi-label">当前 P50 出力</span>
+                      <span className="oa-kpi-val oa-num">
+                        {powerResult.totals?.current_mw != null ? powerResult.totals.current_mw.toLocaleString('zh-CN') : '—'}{' '}
+                        <small style={{ fontSize: 12, color: '#86909C' }}>MW</small>
+                      </span>
+                      <span className="oa-kpi-sub oa-num">未来 {powerResult.hours || 24} 小时</span>
+                    </div>
+                    <div className="oa-kpi-card">
+                      <span className="oa-kpi-label">区间峰值出力</span>
+                      <span className="oa-kpi-val oa-num">
+                        {powerResult.totals?.peak_mw != null ? powerResult.totals.peak_mw.toLocaleString('zh-CN') : '—'}{' '}
+                        <small style={{ fontSize: 12, color: '#86909C' }}>MW</small>
+                      </span>
+                      <span className="oa-kpi-sub oa-num">
+                        下一小时爬坡 {powerResult.totals?.next_ramp_mw != null ? `${powerResult.totals.next_ramp_mw >= 0 ? '+' : ''}${powerResult.totals.next_ramp_mw} MW` : '—'}
+                      </span>
+                    </div>
+                    <div className="oa-kpi-card">
+                      <span className="oa-kpi-label">四模型集合一致性</span>
+                      <span className="oa-kpi-val oa-num" style={{ color: '#00B42A' }}>
+                        {powerResult.totals?.confidence ?? '—'}%
+                      </span>
+                      <span className="oa-kpi-sub">爬坡预警 {powerResult.alerts?.length || 0} 条</span>
+                    </div>
+                  </div>
+
+                  {(() => {
+                    const targetSeries =
+                      powerRegion && powerResult.regions?.[0]?.series?.length
+                        ? powerResult.regions[0].series
+                        : powerResult.totals?.series || [];
+                    if (!targetSeries.length) return null;
+                    return (
+                      <OpenApiChart
+                        title={`${powerRegion || '全国'}新能源四模型集合功率预测（P10 / P50 / P90）`}
+                        unit="MW"
+                        times={targetSeries.map((pt) => pt.time)}
+                        series={[
+                          { id: 'pf_p50', label: 'P50 中心预测', color: '#165DFF', values: targetSeries.map((pt) => Number((pt.p50_kw / 1000).toFixed(1))) },
+                          { id: 'pf_p90', label: 'P90 上界', color: '#FF7D00', values: targetSeries.map((pt) => Number((pt.p90_kw / 1000).toFixed(1))) },
+                          { id: 'pf_p10', label: 'P10 下界', color: '#00B42A', values: targetSeries.map((pt) => Number((pt.p10_kw / 1000).toFixed(1))) },
+                        ]}
+                      />
+                    );
+                  })()}
+
+                  {powerResult.alerts && powerResult.alerts.length > 0 && (
+                    <div className="oa-card">
+                      <div className="oa-card-head" style={{ marginBottom: 10 }}>
+                        <h3 className="oa-card-title">未来 6 小时区域爬坡预警</h3>
+                      </div>
+                      <div style={{ display: 'grid', gap: 8 }}>
+                        {powerResult.alerts.slice(0, 6).map((a, idx) => (
+                          <div key={idx} className="oa-pg-url-bar" style={{ marginBottom: 0, justifyContent: 'space-between' }}>
+                            <span>
+                              <strong>{a.station_name || a.region}</strong> · {a.message}
+                            </span>
+                            <span className="oa-num" style={{ color: '#86909C', fontSize: 12 }}>
+                              {(a.time || '').replace('T', ' ').slice(5, 16)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div className="oa-kpi-grid">
+                    <div className="oa-kpi-card">
+                      <span className="oa-kpi-label">场站名称</span>
+                      <span className="oa-kpi-val" style={{ fontSize: 16 }}>
+                        {powerResult.station?.short_name || powerResult.station?.name || powerStationId}
+                      </span>
+                      <span className="oa-kpi-sub">
+                        {powerResult.station?.province || ''} · {powerResult.station?.type === 'solar' ? '光伏' : '风电'}
+                      </span>
+                    </div>
+                    <div className="oa-kpi-card">
+                      <span className="oa-kpi-label">装机容量</span>
+                      <span className="oa-kpi-val oa-num">
+                        {powerResult.station?.capacity_kw != null ? (powerResult.station.capacity_kw / 1000).toFixed(1) : '—'}{' '}
+                        <small style={{ fontSize: 12, color: '#86909C' }}>MW</small>
+                      </span>
+                      <span className="oa-kpi-sub oa-num">
+                        {powerResult.station?.latitude?.toFixed(2)}°N, {powerResult.station?.longitude?.toFixed(2)}°E
+                      </span>
+                    </div>
+                    <div className="oa-kpi-card">
+                      <span className="oa-kpi-label">当前预测出力</span>
+                      <span className="oa-kpi-val oa-num">
+                        {(() => {
+                          const kw =
+                            powerResult.current?.power_kw ??
+                            (powerResult.forecasts ? Object.values(powerResult.forecasts)[0]?.current?.power_kw : null);
+                          return kw != null ? (kw / 1000).toFixed(1) : '—';
+                        })()}{' '}
+                        <small style={{ fontSize: 12, color: '#86909C' }}>MW</small>
+                      </span>
+                      <span className="oa-kpi-sub">{powerResult.mode === 'station_multi_model' ? '四模型同台对比' : powerResult.model_name || powerModel.toUpperCase()}</span>
+                    </div>
+                    <div className="oa-kpi-card">
+                      <span className="oa-kpi-label">单站逐时跨度</span>
+                      <span className="oa-kpi-val oa-num">14 天</span>
+                      <span className="oa-kpi-sub">过去 7 天回溯 + 未来 7 天预测</span>
+                    </div>
+                  </div>
+
+                  {powerResult.mode === 'station' && powerResult.hourly && powerResult.hourly.length > 0 && (
+                    <OpenApiChart
+                      title={`${powerResult.station?.short_name || powerResult.station?.name || powerStationId} · 逐时功率预测（${powerResult.model_name || powerModel.toUpperCase()}）`}
+                      unit="MW"
+                      times={powerResult.hourly.map((h) => h.time)}
+                      series={[
+                        {
+                          id: 'st_power',
+                          label: '预测出力',
+                          color: '#165DFF',
+                          values: powerResult.hourly.map((h) => (h.power_kw != null ? Number((h.power_kw / 1000).toFixed(2)) : null)),
+                        },
+                      ]}
+                    />
+                  )}
+
+                  {powerResult.mode === 'station_multi_model' && powerResult.forecasts && (() => {
+                    const keys = Object.keys(powerResult.forecasts);
+                    const base = powerResult.forecasts[keys[0]]?.hourly || [];
+                    if (!base.length) return null;
+                    return (
+                      <OpenApiChart
+                        title={`${powerResult.station?.short_name || powerResult.station?.name || powerStationId} · 四模型功率对比`}
+                        unit="MW"
+                        times={base.map((h) => h.time)}
+                        series={keys.map((m, idx) => ({
+                          id: `st_${m}`,
+                          label: powerResult.forecasts?.[m]?.model_name || m.toUpperCase(),
+                          color: seriesColor(idx),
+                          values: (powerResult.forecasts?.[m]?.hourly || []).map((h) =>
+                            h.power_kw != null ? Number((h.power_kw / 1000).toFixed(2)) : null,
+                          ),
+                        }))}
+                      />
+                    );
+                  })()}
+                </>
+              )
+            ) : (
+              !loading && (
+                <div className="oa-card" style={{ textAlign: 'center', color: '#86909C', padding: 48 }}>
+                  选择全国/区域态势或搜索任意风电/光伏场站，点击「查询功率预测」
+                </div>
+              )
+            )}
+          </div>
+        ) : queryMode === 'warnings' ? (
           <div className="oa-chart-stack" style={{ opacity: loading ? 0.58 : 1, transition: 'opacity 0.18s ease' }}>
             {warningsResult ? (
               <>

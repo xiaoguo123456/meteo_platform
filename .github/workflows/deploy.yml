@@ -26,6 +26,23 @@ jobs:
       - name: 拉取代码
         uses: actions/checkout@v4
 
+      - name: 运行后端单元测试门禁
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: backend/requirements.txt
+
+      - name: 安装依赖并执行后端单测
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libeccodes0
+          python -m pip install --upgrade pip -q
+          pip install -r backend/requirements.txt -q
+          cd backend
+          PYTHONPATH=tests python -m unittest discover -s tests -q
+
       - name: 配置 SSH
         env:
           DEPLOY_KEY: ${{ secrets.DEPLOY_SSH_KEY }}

@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import httpx
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 
 from app.price import api, fetcher, store
 
@@ -43,6 +43,9 @@ class PriceTests(unittest.TestCase):
         for p in self.patches:
             p.start()
         api._last_attempt = None
+        api._day_cache.clear()
+        api._dates_cache['stamp'] = None
+        api._dates_cache['value'] = None
         store.initialize()
 
     def tearDown(self):
@@ -67,7 +70,7 @@ class PriceTests(unittest.TestCase):
         slots = fetcher.parse_curve(list(reversed(rows)))
         self.assertEqual(len(slots), 216)
         store.save_curve('500000000000', '2026-10-27', slots, store.now())
-        province = api.day('2026-10-27')['provinces'][0]
+        province = api.day(Response(), '2026-10-27')['provinces'][0]
         self.assertEqual(province['resolution'], [5, 15])
         self.assertEqual(province['slots'][0]['start'], 0)
         self.assertEqual((province['slots'][180]['start'], province['slots'][180]['end']), (900, 915))
@@ -77,16 +80,16 @@ class PriceTests(unittest.TestCase):
         with patch.object(fetcher, 'client', upstream()):
             result = asyncio.run(fetcher.fetch_once())
         self.assertTrue(result['ok'], result['message'])
-        day = api.day('2026-10-27')
+        day = api.day(Response(), '2026-10-27')
         self.assertTrue(result['full'])
         self.assertEqual(len(day['provinces']), len(fetcher.AREAS))
         self.assertEqual(day['provinces'][0]['slots'][-1], {'start': 15, 'end': 1440, 'label': '24:00', 'day_ahead': -60.0, 'real_time': None})
         self.assertEqual(day['averages'][0]['day_ahead'], 448.22)
         self.assertEqual(day['averages'][0]['solar_mechanism_price'], 225.0)
         self.assertIsNone(day['averages'][0]['real_time'])
-        self.assertEqual(api.day('2026-10-26')['averages'][0]['real_time'], 448.22)
+        self.assertEqual(api.day(Response(), '2026-10-26')['averages'][0]['real_time'], 448.22)
         self.assertEqual(api.status()['state'], 'valid')
-        self.assertIn('2026-10-28', [d['date'] for d in api.dates()['items']])
+        self.assertIn('2026-10-28', [d['date'] for d in api.dates(Response())['items']])
 
     def test_regular_run_skips_settled_provinces(self):
         store.write_token('good')
@@ -105,7 +108,7 @@ class PriceTests(unittest.TestCase):
     def test_later_pull_replaces_whole_day(self):
         store.save_curve('320000000000', '2026-10-27', [{'slot_end': m, 'raw_time': '', 'day_ahead': 1, 'real_time': 2} for m in (15, 30)], store.now())
         store.save_curve('320000000000', '2026-10-27', [{'slot_end': 15, 'raw_time': '', 'day_ahead': 3, 'real_time': None}], store.now())
-        self.assertEqual(api.day('2026-10-27')['provinces'][0]['slots'], [{'start': 0, 'end': 15, 'label': '00:15', 'day_ahead': 3, 'real_time': None}])
+        self.assertEqual(api.day(Response(), '2026-10-27')['provinces'][0]['slots'], [{'start': 0, 'end': 15, 'label': '00:15', 'day_ahead': 3, 'real_time': None}])
 
     def test_expired_token_is_reported(self):
         store.write_token('old')

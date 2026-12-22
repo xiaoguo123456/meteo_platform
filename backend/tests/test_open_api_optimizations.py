@@ -545,6 +545,24 @@ class BatchABCOptimizationsTests(unittest.TestCase):
                 self.assertEqual(r_old.status_code, 401)
                 r_new = client.post("/api/auth/login", json={"email": "victim@example.com", "password": temp_pwd})
                 self.assertEqual(r_new.status_code, 200)
+
+                # 管理员单用户调整配额（自定义 -> 不限流 -> 恢复默认）
+                client.post("/api/auth/logout")
+                client.post("/api/auth/login", json={"email": admin_email, "password": "adminpassword1"})
+                r_q = client.post(f"/api/admin/users/{uid}/quota", json={"rpm_limit": 300, "daily_limit": 50000})
+                self.assertEqual(r_q.status_code, 200)
+                self.assertEqual(r_q.json()["effective_rpm_limit"], 300)
+                self.assertEqual(r_q.json()["effective_daily_limit"], 50000)
+
+                r_unlim = client.post(f"/api/admin/users/{uid}/quota", json={"rpm_limit": -1, "daily_limit": -1})
+                self.assertEqual(r_unlim.status_code, 200)
+                self.assertEqual(r_unlim.json()["effective_rpm_limit"], 0)
+                self.assertEqual(r_unlim.json()["effective_daily_limit"], 0)
+
+                r_list = client.get("/api/admin/users", params={"q": "victim@example.com"})
+                self.assertEqual(r_list.status_code, 200)
+                self.assertEqual(r_list.json()["items"][0]["rpm_limit"], -1)
+                self.assertEqual(r_list.json()["items"][0]["effective_daily_limit"], 0)
         finally:
             vpp_store.ROOT = orig_root
             open_api_store._initialized.clear()
