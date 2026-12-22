@@ -5,10 +5,12 @@ export function geometry(model:string,scale=1){
  // 半分辨率由后端平滑后取原网格偶数位置，起点不变，间距加倍。
  return scale===1?full:{...full,width:Math.ceil(full.width/scale),height:Math.ceil(full.height/scale),dx:full.dx*scale,dy:full.dy*scale};
 }
-// 半分辨率格距在地球正中投影到屏幕上不超过 5 个 CSS 像素时改用半分辨率：
+// 半分辨率格距在地球正中投影到屏幕上不超过阈值像素时改用半分辨率：
 // 渲染本身每 2 像素采样一次并双线性插值，此时画面差别很小，单帧体积约为三分之一；放大后自动换回原分辨率。
+// 移动端或慢网环境适当放宽阈值，优先以低分辨率首帧秒开，减少跨境大瓦片等待中止（499）。
 const HALF_RES_MAX_PX=5;
-export function tileScale(model:string,view:Viewport){return view.radius*Math.PI/180*geometry(model,2).dx<=HALF_RES_MAX_PX?2:1;}
+const HALF_RES_MOBILE_MAX_PX=8.5;
+export function tileScale(model:string,view:Viewport,preferLowRes=false){const limit=preferLowRes?HALF_RES_MOBILE_MAX_PX:HALF_RES_MAX_PX;return view.radius*Math.PI/180*geometry(model,2).dx<=limit?2:1;}
 export function visibleTiles(model:string,view:Viewport,scale=1):number[]{
  const m=geometry(model,scale),columns=Math.ceil(m.width/TILE_SIZE),radians=Math.PI/180;
  const lon=-view.rotation[0]*radians,lat=-view.rotation[1]*radians;

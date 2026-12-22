@@ -4,14 +4,15 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 import shutil
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .analytics_attr import (
     CHANNEL_LABELS,
@@ -586,6 +587,51 @@ def admin_users(
 
 class TokenStatusPayload(BaseModel):
     status: str
+
+
+class PasswordResetPayload(BaseModel):
+    password: Optional[str] = Field(default=None, max_length=128)
+
+
+_TEMP_PWD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+
+
+@router.post("/api/admin/users/{user_id}/reset-password")
+def admin_reset_user_password(
+    user_id: int,
+    payload: PasswordResetPayload,
+    response: Response,
+    admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    """管理员重置指定用户密码（留空自动生成 12 位临时密码，并清空其现有登录会话）。"""
+    vpp_auth.private(response)
+    custom = (payload.password or "").strip()
+    if custom:
+        if len(custom) < 8:
+            raise HTTPException(422, "新密码至少 8 位")
+        new_password = custom
+    else:
+        new_password = "".join(secrets.choice(_TEMP_PWD_ALPHABET) for _ in range(12))
+
+    initialize()
+    with vpp_store.db() as c:
+        row = c.execute("SELECT email FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "用户不存在")
+        if user_id != admin["id"] and vpp_auth.is_admin_email(row["email"]):
+            raise HTTPException(400, "不能重置其他管理员账号的密码")
+        c.execute(
+            "UPDATE users SET password_hash = ? WHERE id = ?",
+            (vpp_auth.hash_password(new_password), user_id),
+        )
+        c.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+    return {
+        "ok": True,
+        "user_id": user_id,
+        "email": row["email"],
+        "temporary_password": new_password,
+        "sessions_cleared": True,
+    }
 
 
 @router.post("/api/admin/users/{user_id}/token-status")

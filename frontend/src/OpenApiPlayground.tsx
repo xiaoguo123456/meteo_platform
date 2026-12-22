@@ -133,25 +133,47 @@ function hasAnyValidValue(arr: unknown): boolean {
   return Array.isArray(arr) && arr.some((v) => typeof v === 'number' && Number.isFinite(v));
 }
 
+const DEFAULT_MOBILE_CITY: CityMatch = {
+  id: '101010100',
+  adcode: '110000',
+  name: '北京',
+  city: '北京市',
+  province: '北京市',
+  pinyin: 'Beijing',
+  latitude: 39.904,
+  longitude: 116.407,
+  display_name: '北京市 · 北京',
+};
+
+function isMobileViewport(): boolean {
+  return typeof window !== 'undefined' && window.innerWidth <= 740;
+}
+
 function resolveInitialMode(): QueryMode {
   const valid: QueryMode[] = ['weather', 'warnings', 'forecast', 'archive', 'ensemble'];
   const hashQs = location.hash.includes('?') ? new URLSearchParams(location.hash.split('?')[1]) : null;
   const searchQs = new URLSearchParams(location.search);
   const raw = (hashQs?.get('tab') || searchQs.get('tab') || '').trim().toLowerCase() as QueryMode;
-  return valid.includes(raw) ? raw : 'forecast';
+  if (valid.includes(raw)) return raw;
+  return isMobileViewport() ? 'weather' : 'forecast';
 }
 
 export default function OpenApiPlayground({ catalog, email, userToken, onRequireLogin, onGoAi }: Props) {
-  const [queryMode, setQueryMode] = useState<QueryMode>(resolveInitialMode);
-  const [lat, setLat] = useState('31.98');
-  const [lon, setLon] = useState('121.09');
+  const initialModeRef = useRef<QueryMode | null>(null);
+  if (initialModeRef.current === null) {
+    initialModeRef.current = resolveInitialMode();
+  }
+  const initialMobileWeather = initialModeRef.current === 'weather' && isMobileViewport();
+  const [queryMode, setQueryMode] = useState<QueryMode>(initialModeRef.current);
+  const [lat, setLat] = useState(initialMobileWeather ? String(DEFAULT_MOBILE_CITY.latitude) : '31.98');
+  const [lon, setLon] = useState(initialMobileWeather ? String(DEFAULT_MOBILE_CITY.longitude) : '121.09');
   const [cityQuery, setCityQuery] = useState('');
   const [searchCityQuery, setSearchCityQuery] = useState('');
   const cityComposingRef = useRef(false);
   const [cityHits, setCityHits] = useState<CityMatch[]>([]);
-  const [selectedCity, setSelectedCity] = useState<CityMatch | null>(null);
+  const [selectedCity, setSelectedCity] = useState<CityMatch | null>(initialMobileWeather ? DEFAULT_MOBILE_CITY : null);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-  const [codeTab, setCodeTab] = useState<'curl' | 'python' | 'json'>('curl');
+  const [codeTab, setCodeTab] = useState<'curl' | 'python' | 'mcp' | 'json'>('curl');
   const [copiedCode, setCopiedCode] = useState('');
   const allModels = useMemo(() => catalog.models.map((m) => m.id), [catalog.models]);
   const [selectedVars, setSelectedVars] = useState<string[]>([
@@ -529,9 +551,43 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
     const pyParams = JSON.stringify(paramsObj, null, 4).replace(/\n/g, '\n    ');
     const pySnippet = `import requests\n\nresp = requests.get(\n    "${origin}${endpointPath}",\n    headers={"Authorization": "Bearer ${tokenVal}"},\n    params=${pyParams},\n    timeout=25,\n)\ndata = resp.json()\nprint(data)`;
 
+    let mcpTool = 'get_weather_forecast';
+    let mcpArgs: Record<string, unknown> = {
+      latitude: Number(lat) || 31.98,
+      longitude: Number(lon) || 121.09,
+      models: allModels.join(','),
+      hourly: selectedVars.join(','),
+      forecast_days: 7,
+    };
+    if (queryMode === 'weather') {
+      mcpTool = 'get_city_weather';
+      mcpArgs = selectedCity?.name
+        ? { city: selectedCity.name, days: 7, hours: 24 }
+        : { latitude: Number(lat) || 31.98, longitude: Number(lon) || 121.09, days: 7, hours: 24 };
+    } else if (queryMode === 'warnings') {
+      mcpTool = 'get_weather_warnings';
+      mcpArgs = warnScopeAll
+        ? { ...(warnLevel ? { level: warnLevel } : {}), ...(warnType ? { type: warnType } : {}), limit: 20 }
+        : { ...(selectedCity?.adcode ? { adcode: selectedCity.adcode } : { city: selectedCity?.name || '北京' }), detail: true };
+    } else if (queryMode === 'forecast' && allModels.length > 1) {
+      mcpTool = 'compare_nwp_models';
+      mcpArgs = {
+        latitude: Number(lat) || 31.98,
+        longitude: Number(lon) || 121.09,
+        variable: selectedVars[0] || 'temperature_2m',
+        forecast_days: 7,
+      };
+    }
+    const mcpPayload = JSON.stringify(
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: mcpTool, arguments: mcpArgs } },
+      null,
+      2,
+    );
+    const mcpSnippet = `# Remote MCP (${origin}/api/mcp) · 工具：${mcpTool}\ncurl -sX POST "${origin}/api/mcp" \\\n  -H "Content-Type: application/json" \\\n  -H "Authorization: Bearer ${tokenVal}" \\\n  -d '${mcpPayload}'`;
+
     const activePayload = queryMode === 'weather' ? weatherResult : queryMode === 'warnings' ? warningsResult : result;
     const jsonPreview = activePayload ? JSON.stringify(activePayload, null, 2).slice(0, 4000) : '// 点击查询后显示返回 JSON 预览';
-    return { fullUrl, curlSnippet, pySnippet, jsonPreview, activePayload };
+    return { fullUrl, curlSnippet, pySnippet, mcpSnippet, jsonPreview, activePayload };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queryMode, selectedVars, lat, lon, selectedCity, startDate, endDate, warnLevel, warnType, warnScopeAll, userToken, weatherResult, warningsResult, result]);
 
@@ -1156,8 +1212,9 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
                 [
                   ['curl', 'cURL'],
                   ['python', 'Python'],
+                  ['mcp', 'Remote MCP'],
                   ['json', '响应 JSON'],
-                ] as ['curl' | 'python' | 'json', string][]
+                ] as ['curl' | 'python' | 'mcp' | 'json', string][]
               ).map(([id, label]) => (
                 <button
                   key={id}
@@ -1177,16 +1234,30 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
               onClick={() =>
                 void copySnippet(
                   codeTab,
-                  codeTab === 'curl' ? prodRequest.curlSnippet : codeTab === 'python' ? prodRequest.pySnippet : prodRequest.jsonPreview,
+                  codeTab === 'curl'
+                    ? prodRequest.curlSnippet
+                    : codeTab === 'python'
+                      ? prodRequest.pySnippet
+                      : codeTab === 'mcp'
+                        ? prodRequest.mcpSnippet
+                        : prodRequest.jsonPreview,
                 )
               }
             >
-              {copiedCode === codeTab ? '已复制' : `复制 ${codeTab === 'curl' ? 'cURL' : codeTab === 'python' ? 'Python' : 'JSON'}`}
+              {copiedCode === codeTab
+                ? '已复制'
+                : `复制 ${codeTab === 'curl' ? 'cURL' : codeTab === 'python' ? 'Python' : codeTab === 'mcp' ? 'MCP' : 'JSON'}`}
             </button>
           </div>
 
           <pre className="oa-code-block" style={{ maxHeight: 260, overflowY: 'auto', fontSize: 12 }}>
-            {codeTab === 'curl' ? prodRequest.curlSnippet : codeTab === 'python' ? prodRequest.pySnippet : prodRequest.jsonPreview}
+            {codeTab === 'curl'
+              ? prodRequest.curlSnippet
+              : codeTab === 'python'
+                ? prodRequest.pySnippet
+                : codeTab === 'mcp'
+                  ? prodRequest.mcpSnippet
+                  : prodRequest.jsonPreview}
           </pre>
         </div>
       </section>

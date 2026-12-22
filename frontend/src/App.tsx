@@ -36,9 +36,15 @@ function WeatherApp({observationMode}:{observationMode:boolean}) {
  // 按省填色：格点色块换成省平均填色，并列出全国排行。
  const [byProvince,setByProvince]=useState(!!shared.byProvince),[shapes,setShapes]=useState<ProvinceShapes|null>(null),[rankOrder,setRankOrder]=useState<'high'|'low'>('high');
  const [provinceValues,setProvinceValues]=useState<{field:string;valid:string;values:Record<string,number[]>}|null>(null),[provinceError,setProvinceError]=useState('');
- // 控制面板可收起，截图时不遮挡地球；只是本机偏好，记在浏览器里。
+ // 控制面板可收起，截图时不遮挡地球；移动端首次访问默认收起以露出地球画面，桌面端默认展开。
  // 点击时直接写入，不依赖渲染后的副作用，紧接着刷新或跳转也不会丢。
- const [panelHidden,setPanelHiddenState]=useState(()=>{try{return localStorage.getItem('home-panel-hidden')==='1';}catch{return false;}});
+ const [panelHidden,setPanelHiddenState]=useState(()=>{
+  try{
+   const saved=localStorage.getItem('home-panel-hidden');
+   if(saved==='1'||saved==='0')return saved==='1';
+  }catch{/* 隐私模式下不记忆 */}
+  return typeof window!=='undefined'&&window.innerWidth<=740;
+ });
  const setPanelHidden=(value:boolean)=>{setPanelHiddenState(value);try{localStorage.setItem('home-panel-hidden',value?'1':'0');}catch{/* 隐私模式下不记忆 */}};
  const provinceValuesRef=useRef(provinceValues);provinceValuesRef.current=provinceValues;
  const [model,setModel]=useState(shared.model??'gfs'),[grid,setGrid]=useState<Grid|null>(null),[field,setField]=useState(shared.field??'wind'),[loading,setLoading]=useState(true),[error,setError]=useState('');
@@ -186,6 +192,11 @@ function WeatherApp({observationMode}:{observationMode:boolean}) {
  const status=error||syncError||slow||(loading?'正在加载预报…':!times.length?(batch?.state==='ready'?'当前模型未提供该要素数据':'该要素正在提前缓存…'):'');
 
  return <div className="app-shell"><main className="weather-workspace">
+  {!observationMode&&<div className="home-mobile-quick" role="navigation" aria-label="快捷入口">
+   <a href="#api-playground?tab=weather">查城市天气</a>
+   <a href="#api-playground?tab=warnings">全国预警</a>
+   <a href="#api-playground">API 调试</a>
+  </div>}
   <WeatherGlobe onPoint={handlePoint} satellite={observationMode?satellite:null} onViewChange={setViewport} grid={observationMode?null:grid} animated={!observationMode&&grid?.meta.field==='wind'} highlight={!observationMode&&point?highlight:null} colorize={observationMode||!byProvince} provinceFill={observationMode?null:provinceFill} initialView={shared.center||shared.zoom?{zoom:shared.zoom??1,rotation:shared.center?[-shared.center[0],-shared.center[1],0]:[-115,-12,0]}:undefined}/>
   {!observationMode&&point&&displayedRun&&availableFields.length>0&&<PointForecast point={point} model={model} run={displayedRun} available={availableFields} province={province} onProvince={setProvince} compare={compare} onCompare={setCompare} onClose={()=>{setPoint(null);setProvince(null);setCompare(false);}} onHighlight={setHighlight}/>}
 

@@ -40,7 +40,8 @@ export function cancelPendingFrames(){
  for(const [key,entry] of frames)if(entry.pending){entry.controller.abort();frames.delete(key);}
 }
 export function loadFrame(model:string,field:string,run:string,time:string,view:Viewport,background=false,onProgress?:(grid:Grid)=>void):Promise<Grid>{
- const scale=tileScale(model,view),ids=visibleTiles(model,view,scale),prefix=[model+(scale===1?'':'@'+scale),field,run,time].join('/'),key=prefix+'/'+[...ids].sort((a,b)=>a-b).join(',');
+ const preferLowRes=slowLink()||(typeof window!=='undefined'&&window.innerWidth<=740);
+ const scale=tileScale(model,view,preferLowRes),ids=visibleTiles(model,view,scale),prefix=[model+(scale===1?'':'@'+scale),field,run,time].join('/'),key=prefix+'/'+[...ids].sort((a,b)=>a-b).join(',');
  if(!background)for(const [url,entry] of frames)if(url!==key&&entry.pending&&!entry.background){entry.controller.abort();frames.delete(url);}
  const existing=frames.get(key);if(existing){existing.background=background;frames.delete(key);frames.set(key,existing);return existing.promise;}
  const controller=new AbortController(),entry:Entry={controller,pending:true,background,promise:Promise.resolve(null as unknown as Grid)};

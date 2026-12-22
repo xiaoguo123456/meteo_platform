@@ -66,6 +66,69 @@
       </div>
     </section>
 
+    <section class="seo-stats" aria-label="核心能力规模">
+      <div class="seo-stat"><strong>4 大 NWP</strong><span>IFS / AIFS / GFS / GRAPES 同台对比</span></div>
+      <div class="seo-stat"><strong>51 成员</strong><span>中国区 0.25° 集合预报 P10/P50/P90</span></div>
+      <div class="seo-stat"><strong>1940 至今</strong><span>ERA5 逐时历史数据免 CDS 排队</span></div>
+      <div class="seo-stat"><strong>国内直连</strong><span>100m 风速 / GHI 辐射 / CSV 导出</span></div>
+    </section>
+
+    <section class="seo-live-card" aria-label="免登录快速试查">
+      <div class="seo-live-head">
+        <h2 class="seo-live-title"><span class="seo-live-dot" aria-hidden="true"></span>免登录实时试查（ECMWF IFS 未来 24h 关键指标）</h2>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;" id="nwp-live-locs">
+          <button type="button" class="seo-live-btn active" data-lat="41.16" data-lon="114.70" data-name="河北张北 · 风电示范站">张北风电</button>
+          <button type="button" class="seo-live-btn" data-lat="31.98" data-lon="121.09" data-name="江苏南通 · 光伏示范站">南通光伏</button>
+          <button type="button" class="seo-live-btn" data-lat="39.904" data-lon="116.407" data-name="北京 · 市区">北京</button>
+        </div>
+      </div>
+      <div class="seo-live-list" id="nwp-live-out">
+        <div class="seo-live-item"><strong>正在加载 ECMWF IFS 实时数值预报…</strong><span>点击右上角场站可即时切换</span></div>
+      </div>
+    </section>
+
+    <script>
+      (function () {
+        var box = document.getElementById("nwp-live-out");
+        var btns = document.querySelectorAll("#nwp-live-locs button");
+        if (!box || !btns.length || !window.fetch) return;
+        function renderRow(title, meta) {
+          var d = document.createElement("div");
+          d.className = "seo-live-item";
+          var s = document.createElement("strong");
+          s.textContent = title;
+          var sp = document.createElement("span");
+          sp.textContent = meta;
+          d.appendChild(s);
+          d.appendChild(sp);
+          return d;
+        }
+        function loadLoc(btn) {
+          btns.forEach(function (b) { b.classList.toggle("active", b === btn); });
+          var lat = btn.getAttribute("data-lat");
+          var lon = btn.getAttribute("data-lon");
+          var name = btn.getAttribute("data-name");
+          box.textContent = "";
+          box.appendChild(renderRow("正在查询 " + name + " 的 ECMWF IFS 预报…", lat + "°N, " + lon + "°E"));
+          fetch("/api/open-api/playground/forecast?latitude=" + lat + "&longitude=" + lon + "&models=ecmwf_ifs025&hourly=temperature_2m,wind_speed_100m,shortwave_radiation&forecast_days=1")
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (d) {
+              var h = d && d.hourly;
+              if (!h || !Array.isArray(h.time)) return;
+              var pick = function (k) { return (h[k] || h[k + "_ecmwf_ifs025"] || []).filter(function (v) { return typeof v === "number"; }); };
+              var temps = pick("temperature_2m"), winds = pick("wind_speed_100m"), rads = pick("shortwave_radiation");
+              box.textContent = "";
+              if (temps.length) box.appendChild(renderRow(name + " · 未来 24h 气温区间：" + Math.min.apply(null, temps).toFixed(1) + " ~ " + Math.max.apply(null, temps).toFixed(1) + " °C", "ECMWF IFS 0.25°"));
+              if (winds.length) box.appendChild(renderRow("100m 轮毂风速峰值：" + Math.max.apply(null, winds).toFixed(1) + " m/s（均值 " + (winds.reduce(function(a,b){return a+b;},0)/winds.length).toFixed(1) + " m/s）", "风电功率核心要素"));
+              if (rads.length) box.appendChild(renderRow("总短波辐射 (GHI) 峰值：" + Math.max.apply(null, rads).toFixed(0) + " W/m²", "光伏出力核心要素"));
+            })
+            .catch(function () {});
+        }
+        btns.forEach(function (b) { b.addEventListener("click", function () { loadLoc(b); }); });
+        loadLoc(btns[0]);
+      })();
+    </script>
+
     <section class="seo-section">
       <h2>支持的数值模型与数据集</h2>
       <div class="seo-table-wrap">

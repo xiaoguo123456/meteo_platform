@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import secrets
 import threading
 import time
@@ -10,18 +11,23 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from ..vpp import auth as vpp_auth
 from ..vpp import store as vpp_store
 
 TOKEN_PREFIX = "qc_live_"
 MAX_ACTIVE_KEYS_PER_USER = 5
-DEFAULT_RPM_LIMIT = 60
-DEFAULT_DAILY_LIMIT = 2000
+DEFAULT_RPM_LIMIT = max(0, int(os.getenv("OPEN_API_SOFT_RPM_LIMIT", "120")))
+DEFAULT_DAILY_LIMIT = max(0, int(os.getenv("OPEN_API_SOFT_DAILY_LIMIT", "10000")))
+SOFT_RPM_LIMIT = DEFAULT_RPM_LIMIT
+SOFT_DAILY_LIMIT = DEFAULT_DAILY_LIMIT
 MAX_LOGS_PER_USER = 100
 
 _initialized: set[Path] = set()
 _rate_lock = threading.Lock()
 _rpm_buckets: dict[str, deque[float]] = {}
 _playground_daily: dict[tuple[str, str], int] = {}
+_token_daily_mem: dict[tuple[int, str], int] = {}
+_internal_daily: dict[tuple[str, str, str], int] = {}
 
 SHANGHAI_TZ = timezone(timedelta(hours=8))
 
@@ -40,6 +46,35 @@ def _month_prefix_cn() -> str:
 
 def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def reset_rate_limit_state() -> None:
+    """清空内存限流桶（主要供单元测试隔离状态使用）。"""
+    with _rate_lock:
+        _rpm_buckets.clear()
+        _playground_daily.clear()
+        _token_daily_mem.clear()
+        _internal_daily.clear()
+
+
+def _effective_token_limits(rpm_limit: int | None, daily_limit: int | None, *, is_admin: bool) -> tuple[int, int]:
+    """计算单个 Token 实际生效的 RPM 与日限额（0 表示无限制）。"""
+    if is_admin:
+        return 0, 0
+    if rpm_limit is not None and rpm_limit < 0:
+        eff_rpm = 0
+    elif rpm_limit and rpm_limit > 0:
+        eff_rpm = int(rpm_limit)
+    else:
+        eff_rpm = SOFT_RPM_LIMIT
+
+    if daily_limit is not None and daily_limit < 0:
+        eff_daily = 0
+    elif daily_limit and daily_limit > 0:
+        eff_daily = int(daily_limit)
+    else:
+        eff_daily = SOFT_DAILY_LIMIT
+    return eff_rpm, eff_daily
 
 
 def mask_token(prefix: str, suffix: str) -> str:
@@ -130,9 +165,9 @@ def get_or_create_user_token(user_id: int) -> dict[str, Any]:
         c.execute(
             """
             INSERT INTO api_keys(user_id, name, key_prefix, key_suffix, key_hash, key_plain, status, rpm_limit, daily_limit, expires_at, created_at)
-            VALUES (?, '专属 Token', ?, ?, ?, ?, 'active', 0, 0, NULL, ?)
+            VALUES (?, '专属 Token', ?, ?, ?, ?, 'active', ?, ?, NULL, ?)
             """,
-            (user_id, plain[:12], plain[-4:], hash_token(plain), plain, now_iso),
+            (user_id, plain[:12], plain[-4:], hash_token(plain), plain, SOFT_RPM_LIMIT, SOFT_DAILY_LIMIT, now_iso),
         )
     return {"token": plain, "created_at": now_iso, "last_used_at": None}
 
@@ -290,8 +325,13 @@ def user_dashboard(user_id: int) -> dict[str, Any]:
 
     keys = [_format_key_row(r, int(r["total_requests"] or 0)) for r in key_rows]
     active_count = sum(1 for k in keys if k["status"] == "active")
-    daily_limit = max((k["daily_limit"] for k in keys), default=DEFAULT_DAILY_LIMIT)
-    rpm_limit = max((k["rpm_limit"] for k in keys), default=DEFAULT_RPM_LIMIT)
+    user_row = None
+    with vpp_store.db() as c:
+        user_row = c.execute("SELECT email FROM users WHERE id=?", (user_id,)).fetchone()
+    is_admin = bool(user_row and vpp_auth.is_admin_email(user_row["email"]))
+    raw_daily = max((k["daily_limit"] for k in keys), default=0)
+    raw_rpm = max((k["rpm_limit"] for k in keys), default=0)
+    rpm_limit, daily_limit = _effective_token_limits(raw_rpm, raw_daily, is_admin=is_admin)
 
     trend = [
         {"day": d, "requests": trend_map.get(d, (0, 0))[0], "errors": trend_map.get(d, (0, 0))[1]}
@@ -330,16 +370,17 @@ def user_dashboard(user_id: int) -> dict[str, Any]:
 
 
 def verify_and_consume_token(token: str) -> tuple[dict[str, Any] | None, str | None, int, dict[str, str]]:
-    """校验 API Token（不设每日调用限额）。"""
+    """校验 API Token 并执行个人免费软性防刷限流（默认 120 RPM / 10,000 次/日，管理员免限流）。"""
     initialize()
     clean = (token or "").strip()
     if not clean:
         return None, "缺少 API Token，请在 Header 中传入 Authorization: Bearer <token> 或参数 ?apikey=<token>", 401, {}
 
+    today = _today_cn()
     with vpp_store.db() as c:
         row = c.execute(
             """
-            SELECT k.id, k.user_id, k.name, k.status, k.expires_at, u.email
+            SELECT k.id, k.user_id, k.name, k.status, k.expires_at, k.rpm_limit, k.daily_limit, u.email
             FROM api_keys k
             JOIN users u ON u.id = k.user_id
             WHERE k.key_hash=?
@@ -357,6 +398,69 @@ def verify_and_consume_token(token: str) -> tuple[dict[str, Any] | None, str | N
             except ValueError:
                 pass
 
+        db_today_count = int(
+            c.execute(
+                "SELECT COALESCE(SUM(request_count), 0) FROM api_usage_daily WHERE user_id=? AND day=?",
+                (row["user_id"], today),
+            ).fetchone()[0]
+            or 0
+        )
+
+    is_admin = vpp_auth.is_admin_email(row["email"])
+    eff_rpm, eff_daily = _effective_token_limits(row["rpm_limit"], row["daily_limit"], is_admin=is_admin)
+    rate_headers: dict[str, str] = {}
+
+    if eff_rpm > 0 or eff_daily > 0:
+        now_mono = time.monotonic()
+        user_id = int(row["user_id"])
+        bucket_key = f"tok:{user_id}"
+        daily_key = (user_id, today)
+        with _rate_lock:
+            if len(_token_daily_mem) > 4096:
+                for k in list(_token_daily_mem.keys()):
+                    if k[1] != today:
+                        _token_daily_mem.pop(k, None)
+
+            used_today = max(db_today_count, _token_daily_mem.get(daily_key, 0))
+            if eff_daily > 0 and used_today >= eff_daily:
+                rate_headers["X-RateLimit-Limit-Day"] = str(eff_daily)
+                rate_headers["X-RateLimit-Remaining-Day"] = "0"
+                rate_headers["Retry-After"] = "3600"
+                return (
+                    None,
+                    f"今日 API 调用已达个人免费软性限额（{eff_daily} 次/日），次日 00:00 (UTC+8) 自动重置；如需更高配额请联系管理员免费扩容",
+                    429,
+                    rate_headers,
+                )
+
+            q = _rpm_buckets.setdefault(bucket_key, deque())
+            while q and now_mono - q[0] > 60.0:
+                q.popleft()
+            if eff_rpm > 0 and len(q) >= eff_rpm:
+                retry_after = max(1, int(60.0 - (now_mono - q[0])))
+                rate_headers["X-RateLimit-Limit-Minute"] = str(eff_rpm)
+                rate_headers["X-RateLimit-Remaining-Minute"] = "0"
+                if eff_daily > 0:
+                    rate_headers["X-RateLimit-Limit-Day"] = str(eff_daily)
+                    rate_headers["X-RateLimit-Remaining-Day"] = str(max(0, eff_daily - used_today))
+                rate_headers["Retry-After"] = str(retry_after)
+                return (
+                    None,
+                    f"请求过于频繁，已触发个人免费额度防刷保护（{eff_rpm} 次/分钟），请约 {retry_after} 秒后重试或降低并发频次",
+                    429,
+                    rate_headers,
+                )
+
+            if eff_rpm > 0:
+                q.append(now_mono)
+                rate_headers["X-RateLimit-Limit-Minute"] = str(eff_rpm)
+                rate_headers["X-RateLimit-Remaining-Minute"] = str(max(0, eff_rpm - len(q)))
+            if eff_daily > 0:
+                new_used = used_today + 1
+                _token_daily_mem[daily_key] = new_used
+                rate_headers["X-RateLimit-Limit-Day"] = str(eff_daily)
+                rate_headers["X-RateLimit-Remaining-Day"] = str(max(0, eff_daily - new_used))
+
     return (
         {
             "id": row["id"],
@@ -366,8 +470,75 @@ def verify_and_consume_token(token: str) -> tuple[dict[str, Any] | None, str | N
         },
         None,
         200,
-        {},
+        rate_headers,
     )
+
+
+def check_internal_site_rate_limit(
+    client_key: str,
+    endpoint: str,
+    *,
+    authenticated: bool,
+) -> tuple[bool, str | None, dict[str, str]]:
+    """内部未鉴权站点接口（/api/site-forecast、/api/site-satellite）轻量防刷限流。"""
+    if endpoint == "site-satellite":
+        rpm_limit = 90 if authenticated else 20
+        daily_limit = 3000 if authenticated else 200
+    else:
+        rpm_limit = 120 if authenticated else 30
+        daily_limit = 5000 if authenticated else 300
+
+    now_mono = time.monotonic()
+    today = _today_cn()
+    bucket_key = f"site:{endpoint}:{client_key}"
+    daily_key = (endpoint, client_key, today)
+
+    with _rate_lock:
+        if len(_internal_daily) > 4096:
+            for k in list(_internal_daily.keys()):
+                if k[2] != today:
+                    _internal_daily.pop(k, None)
+
+        used = _internal_daily.get(daily_key, 0)
+        if used >= daily_limit:
+            headers = {
+                "X-RateLimit-Limit-Day": str(daily_limit),
+                "X-RateLimit-Remaining-Day": "0",
+                "Retry-After": "3600",
+            }
+            return (
+                False,
+                f"站点预测内部接口已达单日调用保护上限（{daily_limit} 次/日）；程序化批量调用请免费领取个人 Token 并改用 /api/v1/meteo/power-forecast",
+                headers,
+            )
+
+        q = _rpm_buckets.setdefault(bucket_key, deque())
+        while q and now_mono - q[0] > 60.0:
+            q.popleft()
+        if len(q) >= rpm_limit:
+            retry_after = max(1, int(60.0 - (now_mono - q[0])))
+            headers = {
+                "X-RateLimit-Limit-Minute": str(rpm_limit),
+                "X-RateLimit-Remaining-Minute": "0",
+                "X-RateLimit-Limit-Day": str(daily_limit),
+                "X-RateLimit-Remaining-Day": str(max(0, daily_limit - used)),
+                "Retry-After": str(retry_after),
+            }
+            return (
+                False,
+                f"站点预测内部接口请求过于频繁（{rpm_limit} 次/分钟），请稍后再试；程序化调用请改用 /api/v1/meteo/power-forecast",
+                headers,
+            )
+
+        q.append(now_mono)
+        _internal_daily[daily_key] = used + 1
+        headers = {
+            "X-RateLimit-Limit-Minute": str(rpm_limit),
+            "X-RateLimit-Remaining-Minute": str(max(0, rpm_limit - len(q))),
+            "X-RateLimit-Limit-Day": str(daily_limit),
+            "X-RateLimit-Remaining-Day": str(max(0, daily_limit - (used + 1))),
+        }
+    return True, None, headers
 
 
 def check_playground_rate_limit(client_key: str, *, logged_in: bool) -> tuple[bool, str | None]:

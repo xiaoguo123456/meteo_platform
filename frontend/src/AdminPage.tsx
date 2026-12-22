@@ -316,6 +316,8 @@ export default function AdminPage({
   const [errorsOnly, setErrorsOnly] = useState(false);
   const [system, setSystem] = useState<SystemData | null>(null);
   const [busyUserId, setBusyUserId] = useState<number | null>(null);
+  const [resetResult, setResetResult] = useState<{ email: string; password: string } | null>(null);
+  const [copiedPwd, setCopiedPwd] = useState(false);
 
   const loadData = useCallback(async () => {
     if (!isAdmin) return;
@@ -362,6 +364,40 @@ export default function AdminPage({
       await loadData();
     } catch (e) {
       setError(e instanceof Error ? e.message : '操作失败');
+    } finally {
+      setBusyUserId(null);
+    }
+  };
+
+  const resetPassword = async (u: UserRow) => {
+    const input = window.prompt(
+      `重置用户 ${u.email} 的登录密码：\n留空将自动生成 12 位随机临时密码；也可直接输入 ≥8 位自定义新密码（重置后原登录会话将自动失效）。`,
+      '',
+    );
+    if (input === null) return;
+    const custom = input.trim();
+    if (custom && custom.length < 8) {
+      setError('自定义新密码至少需要 8 位');
+      return;
+    }
+    setBusyUserId(u.id);
+    setError('');
+    setCopiedPwd(false);
+    try {
+      const res = await mutateJson<{ ok: boolean; email: string; temporary_password: string }>(
+        `/api/admin/users/${u.id}/reset-password`,
+        {
+          method: 'POST',
+          body: custom ? { password: custom } : {},
+          timeout: 15000,
+        },
+      );
+      if (res?.temporary_password) {
+        setResetResult({ email: res.email || u.email, password: res.temporary_password });
+      }
+      await loadData();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '重置密码失败');
     } finally {
       setBusyUserId(null);
     }
@@ -748,6 +784,52 @@ export default function AdminPage({
 
         {tab === 'users' && (
           <div className="admin-card">
+            {resetResult && (
+              <div
+                style={{
+                  marginBottom: 14,
+                  padding: '12px 14px',
+                  borderRadius: 8,
+                  border: '1px solid #b7eb8f',
+                  background: '#f6ffed',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                  fontSize: 13,
+                }}
+              >
+                <div>
+                  已重置 <strong>{resetResult.email}</strong> 的密码（原会话已清空），临时密码：{' '}
+                  <code
+                    style={{
+                      padding: '2px 8px',
+                      borderRadius: 4,
+                      background: '#fff',
+                      border: '1px solid #d9f7be',
+                      fontWeight: 600,
+                    }}
+                  >
+                    {resetResult.password}
+                  </code>
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    className="admin-btn admin-btn-xs admin-btn-primary"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(resetResult.password);
+                      setCopiedPwd(true);
+                    }}
+                  >
+                    {copiedPwd ? '已复制' : '复制密码'}
+                  </button>
+                  <button className="admin-btn admin-btn-xs" onClick={() => setResetResult(null)}>
+                    关闭
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="admin-toolbar">
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                 <input
@@ -831,7 +913,7 @@ export default function AdminPage({
                           )}
                         </td>
                         <td>
-                          <div style={{ display: 'flex', gap: 6 }}>
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                             {u.token_status !== 'none' && (
                               <button
                                 className="admin-btn admin-btn-xs"
@@ -839,6 +921,15 @@ export default function AdminPage({
                                 onClick={() => void toggleTokenStatus(u)}
                               >
                                 {u.token_status === 'active' ? '禁用 Token' : '恢复 Token'}
+                              </button>
+                            )}
+                            {!u.is_admin && (
+                              <button
+                                className="admin-btn admin-btn-xs"
+                                disabled={busyUserId === u.id}
+                                onClick={() => void resetPassword(u)}
+                              >
+                                重置密码
                               </button>
                             )}
                             {!u.is_admin && (

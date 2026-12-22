@@ -214,7 +214,18 @@ export default function PricePage(){
   const [day,setDay]=useState<Day|null>(()=>priceDayCache.get('')??null);
   const [area,setArea]=useState(()=>{const cached=priceDayCache.get('');if(!cached)return '';return cached.provinces.some(p=>p.area_code===DEFAULT_AREA)?DEFAULT_AREA:cached.provinces[0]?.area_code??'';});
   const [error,setError]=useState(''),[loading,setLoading]=useState(()=>!priceDayCache.has('')),[tick,setTick]=useState(0);
-  useEffect(()=>{const timer=setInterval(()=>{if(!document.hidden)setTick(t=>t+1);},30*60000);return()=>clearInterval(timer);},[]);
+  useEffect(()=>{
+    let lastRefresh=Date.now();
+    const REFRESH_MS=30*60000;
+    const maybeRefresh=()=>{
+      if(document.hidden)return;
+      if(Date.now()-lastRefresh>=REFRESH_MS){lastRefresh=Date.now();setTick(t=>t+1);}
+    };
+    const timer=setInterval(maybeRefresh,REFRESH_MS);
+    const onVis=()=>{if(!document.hidden&&Date.now()-lastRefresh>=REFRESH_MS){lastRefresh=Date.now();setTick(t=>t+1);}};
+    document.addEventListener('visibilitychange',onVis);
+    return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',onVis);};
+  },[]);
   useEffect(()=>{const abort=new AbortController();
     fetchJson<Status>('/api/price/status',{signal:abort.signal}).then(v=>{priceStatusCache=v;setStatus(v);}).catch(()=>{});
     fetchJson<{items:DateItem[]}>('/api/price/dates',{signal:abort.signal}).then(v=>{priceDatesCache=v.items;setDates(v.items);}).catch(()=>{});

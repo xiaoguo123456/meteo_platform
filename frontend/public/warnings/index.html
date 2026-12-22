@@ -66,6 +66,61 @@
       </div>
     </section>
 
+    <section class="seo-live-card" aria-label="全国实时生效预警预览">
+      <div class="seo-live-head">
+        <h2 class="seo-live-title"><span class="seo-live-dot" aria-hidden="true"></span>当前全国实时生效预警（免登录直出）</h2>
+        <a href="/#api-playground?tab=warnings" style="font-size:13.5px;font-weight:500;">进入完整预警调试面板 →</a>
+      </div>
+      <div class="seo-live-pills" id="warn-live-pills">
+        <span class="seo-live-pill">正在同步中央气象台实时预警…</span>
+      </div>
+      <div class="seo-live-list" id="warn-live-list">
+        <div class="seo-live-item"><strong>支持按省 / 市 / 区县 / 6 位 adcode 与红橙黄蓝等级实时筛选</strong><span>每 5 分钟自动更新</span></div>
+      </div>
+    </section>
+
+    <script>
+      (function () {
+        var pillsEl = document.getElementById("warn-live-pills");
+        var listEl = document.getElementById("warn-live-list");
+        if (!pillsEl || !listEl || !window.fetch) return;
+        fetch("/api/open-api/playground/warnings?limit=4")
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (d) {
+            if (!d || typeof d.total_active !== "number") return;
+            var by = (d.summary && d.summary.by_level) || {};
+            pillsEl.textContent = "";
+            [
+              ["全国生效 " + d.total_active + " 条", ""],
+              ["红色 " + (by.red || 0), "red"],
+              ["橙色 " + (by.orange || 0), "orange"],
+              ["黄色 " + (by.yellow || 0), "yellow"],
+              ["蓝色 " + (by.blue || 0), "blue"]
+            ].forEach(function (item) {
+              var s = document.createElement("span");
+              s.className = "seo-live-pill" + (item[1] ? " " + item[1] : "");
+              s.textContent = item[0];
+              pillsEl.appendChild(s);
+            });
+            var rows = Array.isArray(d.warnings) ? d.warnings.slice(0, 4) : [];
+            if (!rows.length) return;
+            listEl.textContent = "";
+            rows.forEach(function (w) {
+              var div = document.createElement("div");
+              div.className = "seo-live-item";
+              var st = document.createElement("strong");
+              st.textContent = (w.title || ((w.issuer || "") + "发布" + (w.type || "") + (w.level || "") + "预警"));
+              var sp = document.createElement("span");
+              sp.textContent = (w.province ? w.province + " · " : "") + (w.issue_time || "");
+              div.appendChild(st);
+              div.appendChild(sp);
+              listEl.appendChild(div);
+            });
+          })
+          .catch(function () {});
+      })();
+    </script>
+
     <section class="seo-grid" aria-label="核心特性">
       <div class="seo-card">
         <h3>三级行政区穿透匹配</h3>

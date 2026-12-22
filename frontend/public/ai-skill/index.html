@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="/seo.css" />
   <meta property="og:type" content="website" />
   <meta property="og:title" content="AI Agent 免费气象 Skill 与 Remote MCP Server — 晴川观象" />
-  <meta property="og:description" content="一套 Token 同时打通零依赖 qc-meteo CLI + SKILL.md 与 Streamable HTTP Remote MCP Server，内置 7 个气象工具。" />
+  <meta property="og:description" content="一套 Token 同时打通零依赖 qc-meteo CLI + SKILL.md 与 Streamable HTTP Remote MCP Server，内置 9 个气象与能源工具。" />
   <meta property="og:url" content="https://meteo.weishenai.cn/ai-skill/" />
   <meta property="og:image" content="https://meteo.weishenai.cn/og-cover.jpg" />
   <meta name="twitter:card" content="summary_large_image" />
@@ -66,6 +66,56 @@
         <a class="btn-secondary" href="/#api-docs">查看完整 API 文档</a>
       </div>
     </section>
+
+    <div class="seo-token-banner" role="note">
+      <div>
+        <strong>复制下方配置前，建议先领你的专属 Token（免绑卡、3 秒生效）</strong>
+        <span>进入「AI 接入」页登录后，CLI 命令与 Remote MCP JSON 会自动填好真实 Token，并支持一键实时测试 200 OK。</span>
+      </div>
+      <a class="btn-primary" href="/#api-ai" style="white-space:nowrap;">领取并自动填入 Token →</a>
+    </div>
+
+    <section class="seo-live-card" aria-label="免登录在线体验返回格式">
+      <div class="seo-live-head">
+        <h2 class="seo-live-title"><span class="seo-live-dot" aria-hidden="true"></span>免登录试查：看看 AI Agent 拿到的结构化实况数据</h2>
+        <button type="button" class="seo-live-btn" id="skill-try-btn">实时查一次北京天气</button>
+      </div>
+      <div class="seo-live-list" id="skill-try-out">
+        <div class="seo-live-item"><strong>点击右侧按钮，直接调用 /api/open-api/playground/weather 预览实况与预警</strong><span>零鉴权试跑</span></div>
+      </div>
+    </section>
+
+    <script>
+      (function () {
+        var btn = document.getElementById("skill-try-btn");
+        var out = document.getElementById("skill-try-out");
+        if (!btn || !out || !window.fetch) return;
+        btn.addEventListener("click", function () {
+          btn.disabled = true;
+          btn.textContent = "查询中…";
+          fetch("/api/open-api/playground/weather?city=%E5%8C%97%E4%BA%AC&hours=6")
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (d) {
+              if (!d || !d.now) return;
+              out.textContent = "";
+              var row = document.createElement("div");
+              row.className = "seo-live-item";
+              var st = document.createElement("strong");
+              st.textContent = (d.location && d.location.display_name ? d.location.display_name : "北京") + "：" + d.now.text + " " + d.now.temp + "°C（体感 " + d.now.feels_like + "°C · " + (d.now.wind_dir || "") + " " + (d.now.wind_scale || "") + "）";
+              var sp = document.createElement("span");
+              sp.textContent = "生效预警 " + ((d.warnings && d.warnings.length) || 0) + " 条 · 未来 " + ((d.daily && d.daily.length) || 7) + " 天逐日预报已就绪";
+              row.appendChild(st);
+              row.appendChild(sp);
+              out.appendChild(row);
+            })
+            .catch(function () {})
+            .finally(function () {
+              btn.disabled = false;
+              btn.textContent = "重新试查北京天气";
+            });
+        });
+      })();
+    </script>
 
     <section class="seo-section">
       <h2>方式一：CLI + SKILL.md（适合 Claude Code / OpenClaw / 终端 Agent）</h2>

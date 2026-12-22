@@ -116,6 +116,40 @@
       <div class="seo-stat"><strong>1940 至今</strong><span>免 CDS 排队 ERA5 历史气象直连</span></div>
     </section>
 
+    <section class="seo-live-card" aria-label="现货电价与新能源 API 实时状态">
+      <div class="seo-live-head">
+        <h2 class="seo-live-title"><span class="seo-live-dot" aria-hidden="true"></span>电力现货电价与新能源功率 API 已开放 Token 直连</h2>
+        <a href="/#api-ai" style="font-size:13.5px;font-weight:500;">3 秒领 Token 调用 API / MCP →</a>
+      </div>
+      <div class="seo-live-list" id="pf-live-box">
+        <div class="seo-live-item"><strong>现货电价接口：GET /api/v1/meteo/spot-price</strong><span>覆盖 29 省日前 / 实时分时出清电价</span></div>
+        <div class="seo-live-item"><strong>功率预测接口：GET /api/v1/meteo/power-forecast</strong><span>支持全国七大区域聚合或任意单站 14 天风光出力</span></div>
+      </div>
+    </section>
+
+    <script>
+      (function () {
+        var box = document.getElementById("pf-live-box");
+        if (!box || !window.fetch) return;
+        fetch("/api/v1/meteo/spot-price/dates")
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (d) {
+            if (!d || !d.latest_date) return;
+            var item = document.createElement("div");
+            item.className = "seo-live-item";
+            var st = document.createElement("strong");
+            st.textContent = "最新现货出清交易日：" + d.latest_date + "（已覆盖 " + ((d.provinces && d.provinces.length) || 29) + " 个省/区，留存 " + ((d.dates && d.dates.length) || 0) + " 天历史）";
+            var link = document.createElement("a");
+            link.href = "/#price";
+            link.textContent = "查看今日电价曲线 →";
+            item.appendChild(st);
+            item.appendChild(link);
+            box.insertBefore(item, box.firstChild);
+          })
+          .catch(function () {});
+      })();
+    </script>
+
     <section class="seo-section">
       <h2>全链路核心功能矩阵</h2>
       <div class="seo-grid">

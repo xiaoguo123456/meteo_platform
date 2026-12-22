@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 from fastapi.testclient import TestClient
 
-from app import ensemble_china, site_forecast
+from app import admin_api, ensemble_china, site_forecast
 from app.main import app
 from app.open_api import api as open_api_routes
 from app.open_api import catalog as open_api_catalog
@@ -20,8 +20,11 @@ from app.open_api import cli_assets
 from app.open_api import energy as open_api_energy
 from app.open_api import mcp_server
 from app.open_api import service as open_api_service
+from app.open_api import store as open_api_store
 from app.open_api import weather as open_api_weather
 from app.price import store as price_store
+from app.vpp import auth as vpp_auth
+from app.vpp import store as vpp_store
 
 
 FAKE_WEATHER_RAW = {
@@ -398,6 +401,154 @@ class BatchABCOptimizationsTests(unittest.TestCase):
         ast.parse(script)
         for token in ("spot-price", "stations", "power-forecast", "_merge_hourly_parts"):
             self.assertIn(token, script)
+
+    def test_token_soft_rate_limit_rpm_daily_and_admin_exempt(self) -> None:
+        orig_root = vpp_store.ROOT
+        orig_soft_rpm = open_api_store.SOFT_RPM_LIMIT
+        orig_soft_daily = open_api_store.SOFT_DAILY_LIMIT
+        open_api_store.reset_rate_limit_state()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                vpp_store.ROOT = Path(tmp)
+                open_api_store._initialized.clear()
+                admin_api._initialized.clear()
+                vpp_store.initialize()
+                open_api_store.initialize()
+
+                # 创建普通用户和管理员用户
+                with vpp_store.db() as c:
+                    uid = c.execute(
+                        "INSERT INTO users(email,password_hash,model,created_at) VALUES(?,?,?,?)",
+                        ("user1@example.com", vpp_auth.hash_password("pass1234"), vpp_store.DEFAULT_MODEL, "2026-12-22T00:00:00+00:00"),
+                    ).lastrowid
+                    admin_email = sorted(vpp_auth.admin_emails())[0]
+                    aid = c.execute(
+                        "INSERT INTO users(email,password_hash,model,created_at) VALUES(?,?,?,?)",
+                        (admin_email, vpp_auth.hash_password("pass1234"), vpp_store.DEFAULT_MODEL, "2026-12-22T00:00:00+00:00"),
+                    ).lastrowid
+
+                # 设置较小的软限额方便单测验证 RPM 与日上限
+                open_api_store.SOFT_RPM_LIMIT = 2
+                open_api_store.SOFT_DAILY_LIMIT = 3
+                tok_user = open_api_store.get_or_create_user_token(uid)["token"]
+                tok_admin = open_api_store.get_or_create_user_token(aid)["token"]
+
+                # 普通用户第 1、2 次放行，第 3 次触发 RPM 429
+                k1, _, st1, h1 = open_api_store.verify_and_consume_token(tok_user)
+                self.assertEqual(st1, 200)
+                self.assertIsNotNone(k1)
+                self.assertEqual(h1.get("X-RateLimit-Limit-Minute"), "2")
+                self.assertEqual(h1.get("X-RateLimit-Remaining-Minute"), "1")
+
+                _, _, st2, _ = open_api_store.verify_and_consume_token(tok_user)
+                self.assertEqual(st2, 200)
+
+                k3, err3, st3, h3 = open_api_store.verify_and_consume_token(tok_user)
+                self.assertIsNone(k3)
+                self.assertEqual(st3, 429)
+                self.assertIn("防刷保护", err3 or "")
+                self.assertIn("Retry-After", h3)
+
+                # 清空分钟桶后测试日限额（此前已用 2 次，第 3 次成功，第 4 次触发日限额 429）
+                open_api_store._rpm_buckets.clear()
+                _, _, st_ok, _ = open_api_store.verify_and_consume_token(tok_user)
+                self.assertEqual(st_ok, 200)
+                _, err_day, st_day, h_day = open_api_store.verify_and_consume_token(tok_user)
+                self.assertEqual(st_day, 429)
+                self.assertIn("软性限额", err_day or "")
+                self.assertEqual(h_day.get("X-RateLimit-Remaining-Day"), "0")
+
+                # 管理员免软限流
+                for _ in range(5):
+                    ka, _, sta, _ = open_api_store.verify_and_consume_token(tok_admin)
+                    self.assertEqual(sta, 200)
+                    self.assertIsNotNone(ka)
+        finally:
+            vpp_store.ROOT = orig_root
+            open_api_store.SOFT_RPM_LIMIT = orig_soft_rpm
+            open_api_store.SOFT_DAILY_LIMIT = orig_soft_daily
+            open_api_store._initialized.clear()
+            open_api_store.reset_rate_limit_state()
+
+    def test_internal_site_forecast_rate_limit_and_retired_satellite_410(self) -> None:
+        # 1. 已下线的极轨卫星路径返回可缓存的 410 Gone
+        r_gone = self.client.get("/api/satellites/metop-c")
+        self.assertEqual(r_gone.status_code, 410)
+        self.assertIn("max-age=86400", r_gone.headers.get("cache-control", ""))
+
+        # 2. 内部 /api/site-forecast 对匿名 IP 做轻量防刷限流
+        open_api_store.reset_rate_limit_state()
+        fake_resp = {"station": {"id": "zhangbei-wind"}, "model": "gfs", "hourly": [], "days": []}
+        try:
+            with patch("app.main.site_forecast", new=AsyncMock(return_value=fake_resp)):
+                last_status = 200
+                last_body = {}
+                for _ in range(32):
+                    r = self.client.get(
+                        "/api/site-forecast",
+                        params={"station_id": "zhangbei-wind", "model": "gfs"},
+                        headers={"X-Real-IP": "198.51.100.77"},
+                    )
+                    last_status = r.status_code
+                    last_body = r.json()
+                    if r.status_code == 429:
+                        break
+                self.assertEqual(last_status, 429)
+                self.assertIn("/api/v1/meteo/power-forecast", last_body.get("detail", ""))
+        finally:
+            open_api_store.reset_rate_limit_state()
+
+    def test_admin_reset_user_password(self) -> None:
+        orig_root = vpp_store.ROOT
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                vpp_store.ROOT = Path(tmp)
+                open_api_store._initialized.clear()
+                admin_api._initialized.clear()
+                vpp_auth._failures.clear()
+                vpp_auth._signups.clear()
+                vpp_store.initialize()
+
+                admin_email = sorted(vpp_auth.admin_emails())[0]
+                client = TestClient(app)
+
+                # 注册普通用户并拿到其 user_id
+                r_reg = client.post("/api/auth/register", json={"email": "victim@example.com", "password": "oldpassword1"})
+                self.assertEqual(r_reg.status_code, 200)
+                with vpp_store.db() as c:
+                    uid = c.execute("SELECT id FROM users WHERE email='victim@example.com'").fetchone()[0]
+
+                # 普通用户无权重置密码 -> 403
+                r_forbid = client.post(f"/api/admin/users/{uid}/reset-password", json={})
+                self.assertEqual(r_forbid.status_code, 403)
+
+                # 注册并以管理员登录
+                client.post("/api/auth/logout")
+                r_areg = client.post("/api/auth/register", json={"email": admin_email, "password": "adminpassword1"})
+                self.assertEqual(r_areg.status_code, 200)
+
+                # 密码过短 -> 422
+                r_short = client.post(f"/api/admin/users/{uid}/reset-password", json={"password": "short"})
+                self.assertEqual(r_short.status_code, 422)
+
+                # 自动生成临时密码并清空原会话
+                r_reset = client.post(f"/api/admin/users/{uid}/reset-password", json={})
+                self.assertEqual(r_reset.status_code, 200)
+                data = r_reset.json()
+                temp_pwd = data["temporary_password"]
+                self.assertEqual(len(temp_pwd), 12)
+                self.assertTrue(data["sessions_cleared"])
+
+                # 用旧密码登录失败，用新临时密码登录成功
+                client.post("/api/auth/logout")
+                r_old = client.post("/api/auth/login", json={"email": "victim@example.com", "password": "oldpassword1"})
+                self.assertEqual(r_old.status_code, 401)
+                r_new = client.post("/api/auth/login", json={"email": "victim@example.com", "password": temp_pwd})
+                self.assertEqual(r_new.status_code, 200)
+        finally:
+            vpp_store.ROOT = orig_root
+            open_api_store._initialized.clear()
+            admin_api._initialized.clear()
 
 
 if __name__ == "__main__":

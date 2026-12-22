@@ -21,8 +21,10 @@ from .site_forecast import SiteCreate, _station, create_station, forecast as sit
 from .price.fetcher import price_loop
 from .vpp.service import vpp_loop
 from .ensemble_china import ensemble_sync_loop
+from .open_api import store as open_api_store
 from .open_api.service import close_http_client, open_api_warmup_loop
 from .open_api.warnings import warnings_sync_loop
+from .vpp import auth as vpp_auth
 
 
 settings = get_settings()
@@ -194,13 +196,44 @@ def create_site_station(payload: SiteCreate) -> dict[str, object]:
     return create_station(payload)
 
 
+def _guard_internal_site_endpoint(request: Request, endpoint: str) -> dict[str, str]:
+    """对内部场站预测/卫星辐射接口做轻量 IP 防刷保护；登录态或携带有效 API Token 享有更高配额。"""
+    authenticated = False
+    client_key = f"ip:{vpp_auth.client_ip(request)}"
+    try:
+        user = vpp_auth.current_user(request)
+        authenticated = True
+        client_key = f"user:{user['id']}"
+    except HTTPException:
+        auth = request.headers.get("authorization") or ""
+        token = auth[7:].strip() if auth.lower().startswith("bearer ") else (
+            request.headers.get("x-api-key") or request.query_params.get("apikey") or ""
+        ).strip()
+        if token:
+            key_info, err_msg, status, tok_headers = open_api_store.verify_and_consume_token(token)
+            if key_info:
+                authenticated = True
+                client_key = f"tok:{key_info['user_id']}"
+            elif status == 429:
+                raise HTTPException(status_code=429, detail=err_msg, headers=tok_headers)
+
+    ok, err_msg, rate_headers = open_api_store.check_internal_site_rate_limit(
+        client_key, endpoint, authenticated=authenticated
+    )
+    if not ok:
+        raise HTTPException(status_code=429, detail=err_msg, headers=rate_headers)
+    return rate_headers
+
+
 @app.get("/api/site-forecast")
-async def site_forecast_data(station_id: str = "zhangbei-wind", model: str = "gfs") -> dict[str, object]:
+async def site_forecast_data(request: Request, station_id: str = "zhangbei-wind", model: str = "gfs") -> dict[str, object]:
+    rate_headers = _guard_internal_site_endpoint(request, "site-forecast")
     try:
         from fastapi.responses import JSONResponse
         return JSONResponse(
             await site_forecast(station_id, model, include_satellite=False),
             headers={
+                **rate_headers,
                 "Cache-Control": "public, max-age=0, s-maxage=30, stale-while-revalidate=60",
                 "CDN-Cache-Control": "max-age=30, stale-while-revalidate=60",
             },
@@ -210,12 +243,14 @@ async def site_forecast_data(station_id: str = "zhangbei-wind", model: str = "gf
 
 
 @app.get("/api/site-satellite")
-async def site_satellite_data(station_id: str = "ningxia-solar") -> dict[str, object]:
+async def site_satellite_data(request: Request, station_id: str = "ningxia-solar") -> dict[str, object]:
+    rate_headers = _guard_internal_site_endpoint(request, "site-satellite")
     try:
         from fastapi.responses import JSONResponse
         return JSONResponse(
             await satellite_radiation(station_id),
             headers={
+                **rate_headers,
                 "Cache-Control": "public, max-age=0, s-maxage=300, stale-while-revalidate=300",
                 "CDN-Cache-Control": "max-age=300, stale-while-revalidate=300",
             },
@@ -414,6 +449,21 @@ async def satellite_image(product: str, time: str):
         return FileResponse(display_path(time,product), media_type='image/webp', headers={'Cache-Control':'public, max-age=86400, immutable','Content-Encoding':'identity'})
     except (ValueError, FileNotFoundError) as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
+
+
+@app.get("/api/satellites/{legacy_id:path}", include_in_schema=False)
+def retired_satellite_channel(legacy_id: str):
+    """历史已下线极轨卫星轮询路径（如 metop-c），返回可长期缓存的 410 Gone，减少老页面持续触发 404。"""
+    from fastapi.responses import JSONResponse
+
+    return JSONResponse(
+        {"detail": f"卫星接口 /api/satellites/{legacy_id} 已下线，请改用葵花-9 接口 /api/satellite/himawari/latest"},
+        status_code=410,
+        headers={
+            "Cache-Control": "public, max-age=86400",
+            "CDN-Cache-Control": "max-age=86400",
+        },
+    )
 
 from .price.api import router as price_router
 app.include_router(price_router)
