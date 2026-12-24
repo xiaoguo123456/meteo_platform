@@ -42,22 +42,36 @@ def get_llm_config() -> dict[str, Any]:
                 return val
         return default
 
+    def _pick_env_only(*names: str, default: str = "") -> str:
+        for name in names:
+            val = (os.getenv(name) or "").strip()
+            if val:
+                return val
+        return default
+
     url = _pick("NEWS_LLM_URL", "LLM_BASE_URL")
     key = _pick("NEWS_LLM_KEY", "LLM_API_KEY")
     env_model = _pick("NEWS_LLM_MODEL", "LLM_MODEL", default="deepseek-flash")
     try:
         override_model = store.get_setting("llm_model_override", "").strip()
+        override_calls = store.get_setting("llm_daily_calls_limit", "").strip()
+        override_tokens = store.get_setting("llm_daily_tokens_limit", "").strip()
     except Exception:
         override_model = ""
+        override_calls = ""
+        override_tokens = ""
     model = override_model or env_model
+    # 严禁读取宿主机新闻简报 .env.news 中的 NEWS_LLM_DAILY_CALLS=1；优先后台在线配置，其次独立环境变量，默认 25,000 次 / 1 亿 Token
     try:
-        daily_calls = max(1, int(_pick("NEWS_LLM_DAILY_CALLS", "LLM_DAILY_CALLS", default="80")))
+        raw_calls = override_calls or _pick_env_only("STATIONS_LLM_DAILY_CALLS", "NEWS_LLM_DAILY_CALLS", "LLM_DAILY_CALLS", default="25000")
+        daily_calls = max(1, int(raw_calls))
     except ValueError:
-        daily_calls = 80
+        daily_calls = 25000
     try:
-        daily_tokens = max(1000, int(_pick("NEWS_LLM_DAILY_TOKENS", "LLM_DAILY_TOKENS", default="450000")))
+        raw_tokens = override_tokens or _pick_env_only("STATIONS_LLM_DAILY_TOKENS", "NEWS_LLM_DAILY_TOKENS", "LLM_DAILY_TOKENS", default="100000000")
+        daily_tokens = max(1000, int(raw_tokens))
     except ValueError:
-        daily_tokens = 450000
+        daily_tokens = 100000000
 
     return {
         "configured": bool(url and key and model),

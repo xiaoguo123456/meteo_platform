@@ -130,8 +130,6 @@ jobs:
               "NEWS_LLM_URL",
               "NEWS_LLM_MODEL",
               "NEWS_LLM_KEY",
-              "NEWS_LLM_DAILY_CALLS",
-              "NEWS_LLM_DAILY_TOKENS",
           }
 
           def parse_env(src: Path) -> list[tuple[str, str]]:

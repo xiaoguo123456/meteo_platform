@@ -184,6 +184,9 @@ export default function AdminStationsTab({
   const [modelSaving, setModelSaving] = useState(false);
   const [modelTesting, setModelTesting] = useState(false);
   const [modelTestMsg, setModelTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [quotaCalls, setQuotaCalls] = useState('25000');
+  const [quotaTokens, setQuotaTokens] = useState('100000000');
+  const [quotaSaving, setQuotaSaving] = useState(false);
 
   // 手动 AI 公告一键自动入库表单
   const [ingestUrl, setIngestUrl] = useState('');
@@ -253,6 +256,10 @@ export default function AdminStationsTab({
       setModelsOpen(false);
       return;
     }
+    if (overview) {
+      setQuotaCalls(String(overview.llm.calls_limit || 25000));
+      setQuotaTokens(String(overview.llm.tokens_limit || 100000000));
+    }
     setModelsOpen(true);
     setModelsLoading(true);
     setError('');
@@ -264,6 +271,37 @@ export default function AdminStationsTab({
       setError(e instanceof Error ? e.message : '拉取可用模型列表失败');
     } finally {
       setModelsLoading(false);
+    }
+  };
+
+  const handleSaveQuota = async () => {
+    const calls = Math.round(Number(quotaCalls));
+    const tokens = Math.round(Number(quotaTokens));
+    if (!Number.isFinite(calls) || calls < 10 || calls > 500_000) {
+      setError('每日调用上限需在 10 ～ 500,000 次之间');
+      return;
+    }
+    if (!Number.isFinite(tokens) || tokens < 50000 || tokens > 5_000_000_000) {
+      setError('每日 Token 上限需在 50,000 ～ 5,000,000,000 之间');
+      return;
+    }
+    setQuotaSaving(true);
+    setError('');
+    try {
+      const res = await mutateJson<{ ok: boolean; daily_calls_limit: number; daily_tokens_limit: number }>(
+        '/api/admin/stations/quota',
+        {
+          method: 'POST',
+          body: { daily_calls_limit: calls, daily_tokens_limit: tokens },
+          timeout: 15000,
+        },
+      );
+      setNotice(`已更新每日配额上限：${res.daily_calls_limit} 次 / ${fmtCompactNum(res.daily_tokens_limit)} Token`);
+      await loadAll(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '保存每日配额上限失败');
+    } finally {
+      setQuotaSaving(false);
     }
   };
 
@@ -413,7 +451,7 @@ export default function AdminStationsTab({
             )}
             {overview?.llm.configured && (
               <button className="admin-link-btn" onClick={() => void handleOpenModels()}>
-                {modelsOpen ? '收起模型' : '切换模型'}
+                {modelsOpen ? '收起设置' : '模型与配额'}
               </button>
             )}
           </span>
@@ -438,11 +476,11 @@ export default function AdminStationsTab({
         </div>
       </div>
 
-      {/* 按需展开的模型探测与切换栏 */}
+      {/* 按需展开的模型探测与每日配额设置栏 */}
       {modelsOpen && (
         <div className="admin-card admin-model-panel">
           <div className="admin-card-head" style={{ marginBottom: 10 }}>
-            <h2 className="admin-card-title">当前 API Key 可用模型列表</h2>
+            <h2 className="admin-card-title">大模型与每日配额设置</h2>
             <span className="admin-sub-val">
               默认环境变量模型：{modelsInfo?.env_default || overview?.llm.env_default_model || '—'}
             </span>
@@ -471,7 +509,7 @@ export default function AdminStationsTab({
                 <input
                   className="admin-input"
                   list="station-llm-models"
-                  placeholder="可直接输入任意模型名（如 gpt-6-luna）或从下拉选择"
+                  placeholder="可直接输入任意模型名（如 deepseek-flash）或从下拉选择"
                   value={selectedModel}
                   onChange={(e) => {
                     setSelectedModel(e.target.value);
@@ -503,6 +541,41 @@ export default function AdminStationsTab({
                   onClick={() => void handleSaveModel('')}
                 >
                   恢复环境变量默认
+                </button>
+              </div>
+              <div className="admin-row-actions" style={{ marginTop: 10 }}>
+                <span className="admin-sub-val" style={{ alignSelf: 'center', whiteSpace: 'nowrap' }}>
+                  每日调用上限（次）：
+                </span>
+                <input
+                  className="admin-input"
+                  type="number"
+                  min={10}
+                  max={500000}
+                  step={500}
+                  style={{ maxWidth: 140 }}
+                  value={quotaCalls}
+                  onChange={(e) => setQuotaCalls(e.target.value)}
+                />
+                <span className="admin-sub-val" style={{ alignSelf: 'center', whiteSpace: 'nowrap' }}>
+                  每日 Token 上限：
+                </span>
+                <input
+                  className="admin-input"
+                  type="number"
+                  min={50000}
+                  max={5000000000}
+                  step={1000000}
+                  style={{ maxWidth: 170 }}
+                  value={quotaTokens}
+                  onChange={(e) => setQuotaTokens(e.target.value)}
+                />
+                <button
+                  className="admin-btn admin-btn-primary"
+                  disabled={quotaSaving}
+                  onClick={() => void handleSaveQuota()}
+                >
+                  {quotaSaving ? '保存中…' : '保存配额上限'}
                 </button>
               </div>
               {modelTestMsg && (

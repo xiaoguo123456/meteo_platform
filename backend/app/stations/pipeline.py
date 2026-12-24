@@ -452,9 +452,9 @@ def _event_exists_in_catalog(ev: dict[str, Any] | None, index: _SpatialIndex) ->
 
 async def sync_nea_licenses(
     trigger_mode: str = "scheduled",
-    max_docs: int = 24,
+    max_docs: int = 80,
     max_pages: int = 1,
-    max_per_feed: int = 4,
+    max_per_feed: int = 8,
     source_tag: str = "nea_license",
 ) -> dict[str, Any]:
     run_id = store.start_sync_run(source_tag, trigger_mode)
@@ -579,18 +579,18 @@ async def sync_nea_licenses(
         return {"ok": False, "source": source_tag, "message": str(exc)}
 
 
-async def sync_nea_backfill(trigger_mode: str = "manual", max_docs: int = 36, max_pages: int = 4) -> dict[str, Any]:
+async def sync_nea_backfill(trigger_mode: str = "manual", max_docs: int = 240, max_pages: int = 8) -> dict[str, Any]:
     """覆盖全国 18 局/办的历史许可公告多页回溯任务（含 PDF/DOCX/XLSX/XLS 附件抽取与 L1-L4 防重）。"""
     return await sync_nea_licenses(
         trigger_mode=trigger_mode,
         max_docs=max_docs,
         max_pages=max_pages,
-        max_per_feed=8,
+        max_per_feed=25,
         source_tag="nea_backfill",
     )
 
 
-async def sync_grid_news(trigger_mode: str = "scheduled", max_docs: int = 20, max_pages: int = 2) -> dict[str, Any]:
+async def sync_grid_news(trigger_mode: str = "scheduled", max_docs: int = 80, max_pages: int = 4) -> dict[str, Any]:
     """并发采集 9 个高产行业媒体并网/投产快讯，经 L1-L3 四层防重后仅对全新项目调用 LLM 抽取入库。"""
     run_id = store.start_sync_run("news_grid", trigger_mode)
     docs_scanned = llm_calls = auto_merged = excluded = dedup_saved = 0
@@ -600,7 +600,7 @@ async def sync_grid_news(trigger_mode: str = "scheduled", max_docs: int = 20, ma
             store.finish_sync_run(run_id, "skipped", 0, 0, 0, 0, 0, msg)
             return {"ok": False, "source": "news_grid", "message": msg}
 
-        links = await sources.discover_grid_news_links(max_links=48, max_pages=max_pages)
+        links = await sources.discover_grid_news_links(max_links=160, max_pages=max_pages)
         index = _SpatialIndex(site_forecast._all_stations())
         for link in links:
             if docs_scanned >= max_docs:

@@ -433,6 +433,15 @@ class StationSyncTestCase(unittest.TestCase):
                 revert = client.post("/api/admin/stations/model", json={"model": ""})
                 self.assertEqual(revert.status_code, 200)
                 self.assertEqual(revert.json()["model"], "gpt-5.6-luna")
+
+                qres = client.post(
+                    "/api/admin/stations/quota",
+                    json={"daily_calls_limit": 800, "daily_tokens_limit": 3000000},
+                )
+                self.assertEqual(qres.status_code, 200)
+                self.assertEqual(qres.json()["daily_calls_limit"], 800)
+                self.assertEqual(llm_client.get_llm_config()["daily_calls_limit"], 800)
+                self.assertEqual(llm_client.get_llm_config()["daily_tokens_limit"], 3000000)
         finally:
             app.dependency_overrides.pop(vpp_auth.require_admin, None)
 

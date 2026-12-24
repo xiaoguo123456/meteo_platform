@@ -110,6 +110,11 @@ def admin_stations_set_model(
     }
 
 
+class QuotaUpdatePayload(BaseModel):
+    daily_calls_limit: int = Field(ge=10, le=500_000)
+    daily_tokens_limit: int = Field(ge=50000, le=5_000_000_000)
+
+
 @router.post("/model/test")
 async def admin_stations_test_model(
     payload: ModelSwitchPayload,
@@ -121,6 +126,23 @@ async def admin_stations_test_model(
         return await llm_client.test_model(payload.model)
     except llm_client.LlmNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/quota")
+def admin_stations_set_quota(
+    payload: QuotaUpdatePayload,
+    response: Response,
+    _admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    vpp_auth.private(response)
+    store.set_setting("llm_daily_calls_limit", str(payload.daily_calls_limit))
+    store.set_setting("llm_daily_tokens_limit", str(payload.daily_tokens_limit))
+    cfg = llm_client.get_llm_config()
+    return {
+        "ok": True,
+        "daily_calls_limit": cfg["daily_calls_limit"],
+        "daily_tokens_limit": cfg["daily_tokens_limit"],
+    }
 
 
 @router.post("/sync")
