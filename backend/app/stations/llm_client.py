@@ -345,7 +345,7 @@ async def _post_chat_once(
 
 async def chat_json(
     system_prompt: str,
-    user_prompt: str,
+    user_prompt: str | list[dict[str, Any]],
     *,
     temperature: float = 0.0,
     max_tokens: int = 4096,
@@ -451,14 +451,7 @@ _EXTRACT_SYSTEM = """你是中国电力行业新能源场站数据抽取专家�
 5. 同一篇文章若包含多个风电/光伏项目（如行政许可名单表格或同一基地的风光两期），请逐条全部提取；**但对于新闻报道，仅提取与文章【标题】直接对应的主体项目，严禁提取页面侧边栏、相关阅读、推荐文章或历史背景对比案例中顺带提及的其他场站！**"""
 
 
-async def extract_stations_from_text(
-    title: str,
-    text: str,
-    source_hint: str = "",
-) -> list[dict[str, Any]]:
-    snippet = text.strip()[:10000]
-    user_prompt = f"来源类型：{source_hint or '公开新能源公告/快讯'}\n标题：{title.strip()}\n\n正文内容：\n{snippet}"
-    parsed, _ = await chat_json(_EXTRACT_SYSTEM, user_prompt, max_tokens=8192)
+def _normalize_extracted_stations(parsed: Any) -> list[dict[str, Any]]:
     raw_list = parsed.get("stations") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
     cleaned: list[dict[str, Any]] = []
     for item in raw_list or []:
@@ -495,6 +488,44 @@ async def extract_stations_from_text(
             }
         )
     return cleaned
+
+
+async def extract_stations_from_text(
+    title: str,
+    text: str,
+    source_hint: str = "",
+) -> list[dict[str, Any]]:
+    snippet = text.strip()[:10000]
+    user_prompt = f"来源类型：{source_hint or '公开新能源公告/快讯'}\n标题：{title.strip()}\n\n正文内容：\n{snippet}"
+    parsed, _ = await chat_json(_EXTRACT_SYSTEM, user_prompt, max_tokens=8192)
+    return _normalize_extracted_stations(parsed)
+
+
+async def extract_stations_from_images(
+    title: str,
+    image_data_urls: list[str],
+    *,
+    source_hint: str = "",
+    extra_text: str = "",
+) -> list[dict[str, Any]]:
+    """对扫描版红头文件 PDF 页面图片执行多模态直接识图抽取（适配 DeepSeek V4 Flash 等视觉模型）。"""
+    imgs = [u for u in (image_data_urls or []) if isinstance(u, str) and u.startswith("data:image/")][:6]
+    if not imgs:
+        return []
+    intro = (
+        f"来源类型：{source_hint or '国家能源局发电类电力业务许可扫描公告'}\n"
+        f"标题：{title.strip()}\n"
+        f"说明：以下共 {len(imgs)} 张图片为官方行政许可公告扫描件页面。"
+        "请逐页识别表格中「发电类」的风电/光伏项目（跳过承装修试、供电类、火电/热电/水电、注销/撤销/登记变更及 < 5 MW 项），"
+        "严格返回 JSON 对象 {\"stations\": [...]}。"
+    )
+    if extra_text.strip():
+        intro += f"\n\n附：网页摘要文本：\n{extra_text.strip()[:1200]}"
+    parts: list[dict[str, Any]] = [{"type": "text", "text": intro}]
+    for data_url in imgs:
+        parts.append({"type": "image_url", "image_url": {"url": data_url, "detail": "high"}})
+    parsed, _ = await chat_json(_EXTRACT_SYSTEM, parts, max_tokens=8192, timeout=90.0)
+    return _normalize_extracted_stations(parsed)
 
 
 _NEA_STATS_SYSTEM = """你是中国电力统计数据解析专家。请从国家能源局发布的《全国电力工业统计数据》或《可再生能源并网运行情况》通稿中提取截至该统计期末的累计并网装机容量，仅返回合法 JSON。

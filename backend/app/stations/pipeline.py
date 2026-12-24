@@ -514,20 +514,20 @@ def _event_exists_in_catalog(ev: dict[str, Any] | None, index: _SpatialIndex) ->
 
 async def sync_nea_licenses(
     trigger_mode: str = "scheduled",
-    max_docs: int = 80,
-    max_pages: int = 1,
-    max_per_feed: int = 8,
+    max_docs: int = 120,
+    max_pages: int = 2,
+    max_per_feed: int = 12,
     source_tag: str = "nea_license",
 ) -> dict[str, Any]:
     run_id = store.start_sync_run(source_tag, trigger_mode)
-    docs_scanned = llm_calls = auto_merged = excluded = att_parsed = dedup_saved = rule_parsed_docs = 0
+    docs_scanned = llm_calls = auto_merged = excluded = att_parsed = dedup_saved = rule_parsed_docs = vision_docs = 0
     l1_skipped = no_cap_skipped = 0
     try:
         llm_ready = llm_client.get_llm_config()["configured"]
         mode_desc = (
-            f"历史许可多页回溯（单次上限 {max_docs} 篇 · 最多 {max_pages} 页/局）"
+            f"历史许可多页回溯（单次上限 {max_docs} 篇 · 最多 {max_pages} 页/局 · 含扫描 PDF 识图）"
             if source_tag == "nea_backfill"
-            else f"能源局许可日常同步（单次上限 {max_docs} 篇）"
+            else f"能源局许可日常同步（单次上限 {max_docs} 篇 · 含扫描 PDF 识图）"
         )
         store.append_sync_log(
             run_id,
@@ -570,13 +570,20 @@ async def sync_nea_licenses(
                     )
                 continue
             try:
-                page_title, clean_text, used_atts = await sources.fetch_document_with_attachments(url)
+                doc = await sources.fetch_document_rich(url, max_scan_pages=6)
+                page_title = str(doc.get("title") or "")
+                clean_text = str(doc.get("text") or "")
+                used_atts = list(doc.get("used_attachments") or [])
+                scan_imgs = list(doc.get("scanned_pdf_images") or [])
+                scan_hash = str(doc.get("scan_content_hash") or "")
                 title = sources.clean_article_title(link["title"] or page_title)
                 if used_atts:
                     att_parsed += len(used_atts)
-                # 正文与附件均不含任何装机容量数值（如无容量企业变更表），直接跳过不白耗大模型配额
+
+                # 正文与可提取附件判断是否含有效装机容量；若文本无信号且不是扫描 PDF，跳过并打 [v2] 标记防重复扫描
                 has_renewable = any(k in clean_text for k in ("风电", "光伏", "太阳能", "新能源", "发电类", "机组"))
-                if len(clean_text) < 200 or not has_renewable or not sources.has_capacity_signal(clean_text):
+                has_text_signal = len(clean_text) >= 200 and has_renewable and sources.has_capacity_signal(clean_text)
+                if not has_text_signal and not scan_imgs:
                     no_cap_skipped += 1
                     store.record_document(
                         source_tag,
@@ -584,7 +591,7 @@ async def sync_nea_licenses(
                         title,
                         extracted_count=0,
                         status="ok",
-                        error="无装机容量字段（跳过不耗配额）",
+                        error="无装机容量字段[v2]（跳过不耗配额）",
                     )
                     if no_cap_skipped <= 3 or no_cap_skipped % 5 == 0:
                         store.update_sync_run_progress(
@@ -597,72 +604,129 @@ async def sync_nea_licenses(
                         )
                     continue
 
-                # L2 清洗正文精确哈希 + 64位 SimHash 近似去重
-                ch = dedup.content_sha256(clean_text)
-                sh = dedup.simhash_to_hex(dedup.simhash64(clean_text))
-                dup = store.find_duplicate_document(content_hash=ch, simhash_hex=sh)
-                if dup:
-                    dedup_saved += 1
-                    store.record_document(
-                        source_tag,
-                        url,
-                        title,
-                        extracted_count=0,
-                        status="ok",
-                        error=f"{dup['layer']} 重复公告（跳过不耗配额）",
-                        content_hash=ch,
-                        simhash_hex=sh,
-                    )
-                    store.append_sync_log(
-                        run_id,
-                        source_tag,
-                        f"防重省流（{dup['layer']}）· [{bureau}] {_short_text(title)}",
-                        "skip",
-                    )
-                    continue
+                if has_text_signal:
+                    # L2 清洗正文精确哈希 + 64位 SimHash 近似去重
+                    ch = dedup.content_sha256(clean_text)
+                    sh = dedup.simhash_to_hex(dedup.simhash64(clean_text))
+                    dup = store.find_duplicate_document(content_hash=ch, simhash_hex=sh)
+                    if dup:
+                        dedup_saved += 1
+                        store.record_document(
+                            source_tag,
+                            url,
+                            title,
+                            extracted_count=0,
+                            status="ok",
+                            error=f"{dup['layer']} 重复公告（跳过不耗配额）",
+                            content_hash=ch,
+                            simhash_hex=sh,
+                        )
+                        store.append_sync_log(
+                            run_id,
+                            source_tag,
+                            f"防重省流（{dup['layer']}）· [{bureau}] {_short_text(title)}",
+                            "skip",
+                        )
+                        continue
 
-                # L4 固定表头规则直解：规整风光许可清单 0 Token 提取，仅不规整表或含混名称回退 LLM
-                rule_items, needs_llm = dedup.parse_structured_nea_table(clean_text, bureau_name=bureau)
-                if not needs_llm:
-                    docs_scanned += 1
-                    rule_parsed_docs += 1
-                    extracted = rule_items
-                    store.append_sync_log(
-                        run_id,
-                        source_tag,
-                        f"规则直解（0 Token）· [{bureau}] {_short_text(title)} → 提取 {len(extracted)} 条",
-                        "info",
-                    )
+                    # L4 固定表头规则直解：规整风光许可清单 0 Token 提取，仅不规整表或含混名称回退 LLM
+                    rule_items, needs_llm = dedup.parse_structured_nea_table(clean_text, bureau_name=bureau)
+                    if not needs_llm:
+                        docs_scanned += 1
+                        rule_parsed_docs += 1
+                        extracted = rule_items
+                        store.append_sync_log(
+                            run_id,
+                            source_tag,
+                            f"规则直解（0 Token）· [{bureau}] {_short_text(title)} → 提取 {len(extracted)} 条",
+                            "info",
+                        )
+                    else:
+                        if not llm_ready:
+                            continue
+                        docs_scanned += 1
+                        att_hint = f" · 附件 {len(used_atts)} 份" if used_atts else ""
+                        store.update_sync_run_progress(
+                            run_id,
+                            docs_scanned=docs_scanned,
+                            llm_calls=llm_calls,
+                            auto_merged=auto_merged,
+                            skipped=excluded,
+                            message=f"AI 解析中 ({docs_scanned}/{max_docs}) · [{bureau}] {_short_text(title, 26)}",
+                        )
+                        store.append_sync_log(
+                            run_id,
+                            source_tag,
+                            f"AI 解析 ({docs_scanned}/{max_docs}) · [{bureau}] {_short_text(title)}{att_hint}",
+                            "info",
+                        )
+                        extracted = await llm_client.extract_stations_from_text(
+                            title=title,
+                            text=sources.compact_nea_license_text(clean_text),
+                            source_hint=f"国家能源局{bureau}发电类电力业务许可公示",
+                        )
+                        llm_calls += 1
+                        if not extracted:
+                            store.append_sync_log(
+                                run_id,
+                                source_tag,
+                                f"无 ≥5MW 在运风光场站 · [{bureau}] {_short_text(title)}",
+                                "skip",
+                            )
                 else:
+                    # 扫描版红头文件 PDF 多模态识图分支（如西北能源监管局 PDF）
+                    ch = scan_hash
+                    sh = ""
+                    if ch:
+                        dup = store.find_duplicate_document(content_hash=ch)
+                        if dup:
+                            dedup_saved += 1
+                            store.record_document(
+                                source_tag,
+                                url,
+                                title,
+                                extracted_count=0,
+                                status="ok",
+                                error=f"{dup['layer']} 重复扫描 PDF（跳过不耗配额）",
+                                content_hash=ch,
+                            )
+                            store.append_sync_log(
+                                run_id,
+                                source_tag,
+                                f"防重省流（{dup['layer']} 扫描件）· [{bureau}] {_short_text(title)}",
+                                "skip",
+                            )
+                            continue
                     if not llm_ready:
                         continue
                     docs_scanned += 1
-                    att_hint = f" · 附件 {len(used_atts)} 份" if used_atts else ""
+                    vision_docs += 1
                     store.update_sync_run_progress(
                         run_id,
                         docs_scanned=docs_scanned,
                         llm_calls=llm_calls,
                         auto_merged=auto_merged,
                         skipped=excluded,
-                        message=f"AI 解析中 ({docs_scanned}/{max_docs}) · [{bureau}] {_short_text(title, 26)}",
+                        message=f"AI 识图 ({docs_scanned}/{max_docs}) · [{bureau}] {_short_text(title, 24)}（{len(scan_imgs)} 页）",
                     )
                     store.append_sync_log(
                         run_id,
                         source_tag,
-                        f"AI 解析 ({docs_scanned}/{max_docs}) · [{bureau}] {_short_text(title)}{att_hint}",
+                        f"AI 识图解析 ({docs_scanned}/{max_docs}) · [{bureau}] {_short_text(title)}（扫描 PDF {len(scan_imgs)} 页）",
                         "info",
                     )
-                    extracted = await llm_client.extract_stations_from_text(
+                    extracted = await llm_client.extract_stations_from_images(
                         title=title,
-                        text=sources.compact_nea_license_text(clean_text),
-                        source_hint=f"国家能源局{bureau}发电类电力业务许可公示",
+                        image_data_urls=scan_imgs,
+                        source_hint=f"国家能源局{bureau}发电类电力业务许可扫描公告",
+                        extra_text=sources.compact_nea_license_text(clean_text),
                     )
                     llm_calls += 1
                     if not extracted:
                         store.append_sync_log(
                             run_id,
                             source_tag,
-                            f"无 ≥5MW 在运风光场站 · [{bureau}] {_short_text(title)}",
+                            f"扫描 PDF 无 ≥5MW 在运风光场站 · [{bureau}] {_short_text(title)}",
                             "skip",
                         )
 
@@ -704,7 +768,7 @@ async def sync_nea_licenses(
                     skipped=excluded,
                     message=(
                         f"进度 {link_idx}/{len(links)} · 已解析 {docs_scanned}/{max_docs} 篇"
-                        f"（入库 +{auto_merged} / 排除 {excluded} / 防重省流 {dedup_saved + l1_skipped}）"
+                        f"（入库 +{auto_merged} / 排除 {excluded} / 识图 {vision_docs} / 防重省流 {dedup_saved + l1_skipped}）"
                     ),
                 )
             except llm_client.LlmQuotaExceededError as qerr:
@@ -726,7 +790,7 @@ async def sync_nea_licenses(
             site_forecast.reload_station_catalog()
         msg = (
             f"扫描 {len(sources.NEA_LICENSE_FEEDS)} 局/办发现 {len(links)} 篇公告，解析 {docs_scanned} 篇"
-            f"（附件 {att_parsed} 份 · 规则直解 {rule_parsed_docs} 篇 · 防重省流 {dedup_saved} 篇 · 跳过已读 {l1_skipped} 篇）："
+            f"（附件 {att_parsed} 份 · 识图 {vision_docs} 篇 · 规则直解 {rule_parsed_docs} 篇 · 防重省流 {dedup_saved} 篇 · 跳过已读 {l1_skipped} 篇）："
             f"自动入库 {auto_merged}，自动排除 {excluded}"
         )
         store.finish_sync_run(run_id, "ok", docs_scanned, llm_calls, auto_merged, 0, excluded, msg)
@@ -740,6 +804,7 @@ async def sync_nea_licenses(
             "excluded": excluded,
             "dedup_saved": dedup_saved,
             "rule_parsed_docs": rule_parsed_docs,
+            "vision_docs": vision_docs,
             "message": msg,
         }
     except Exception as exc:
@@ -748,18 +813,18 @@ async def sync_nea_licenses(
         return {"ok": False, "source": source_tag, "message": str(exc)}
 
 
-async def sync_nea_backfill(trigger_mode: str = "manual", max_docs: int = 240, max_pages: int = 8) -> dict[str, Any]:
-    """覆盖全国 18 局/办的历史许可公告多页回溯任务（含 PDF/DOCX/XLSX/XLS 附件抽取与 L1-L4 防重）。"""
+async def sync_nea_backfill(trigger_mode: str = "manual", max_docs: int = 600, max_pages: int = 20) -> dict[str, Any]:
+    """覆盖全国 18 局/办的历史许可公告深翻回溯任务（每局最多 20 页/80 篇，含 PDF 扫描件识图与 DOCX/XLSX/XLS 附件及 L1-L4 防重）。"""
     return await sync_nea_licenses(
         trigger_mode=trigger_mode,
         max_docs=max_docs,
         max_pages=max_pages,
-        max_per_feed=25,
+        max_per_feed=80,
         source_tag="nea_backfill",
     )
 
 
-async def sync_grid_news(trigger_mode: str = "scheduled", max_docs: int = 80, max_pages: int = 4) -> dict[str, Any]:
+async def sync_grid_news(trigger_mode: str = "scheduled", max_docs: int = 240, max_pages: int = 12) -> dict[str, Any]:
     """并发采集 9 个高产行业媒体并网/投产快讯，经 L1-L3 四层防重后仅对全新项目调用 LLM 抽取入库。"""
     run_id = store.start_sync_run("news_grid", trigger_mode)
     docs_scanned = llm_calls = auto_merged = excluded = dedup_saved = l1_skipped = 0
@@ -780,7 +845,7 @@ async def sync_grid_news(trigger_mode: str = "scheduled", max_docs: int = 80, ma
             run_id,
             message=f"正在并发扫描 {len(sources.NEWS_GRID_FEEDS)} 个行业媒体并网快讯列表…",
         )
-        links = await sources.discover_grid_news_links(max_links=160, max_pages=max_pages)
+        links = await sources.discover_grid_news_links(max_links=450, max_pages=max_pages)
         store.append_sync_log(
             run_id,
             "news_grid",
@@ -1093,18 +1158,30 @@ async def ingest_manual_document(
     source_url = url.strip()
     doc_title = title.strip()
     doc_text = text.strip()
+    scan_imgs: list[str] = []
+    scan_hash = ""
     if source_url and not doc_text:
-        fetched_title, fetched_text, _ = await sources.fetch_document_with_attachments(source_url)
-        doc_title = doc_title or fetched_title
-        doc_text = fetched_text
-    if not doc_text or len(doc_text) < 12:
+        doc = await sources.fetch_document_rich(source_url, max_scan_pages=6)
+        doc_title = doc_title or str(doc.get("title") or "")
+        doc_text = str(doc.get("text") or "")
+        scan_imgs = list(doc.get("scanned_pdf_images") or [])
+        scan_hash = str(doc.get("scan_content_hash") or "")
+    if (not doc_text or len(doc_text) < 12) and not scan_imgs:
         raise ValueError("请提供待解析的公告/新闻正文或可访问的网页链接")
 
-    extracted = await llm_client.extract_stations_from_text(
-        title=doc_title or "手动提交公告",
-        text=doc_text,
-        source_hint="新能源并网/发电业务许可公告",
-    )
+    if scan_imgs and not sources.has_capacity_signal(doc_text):
+        extracted = await llm_client.extract_stations_from_images(
+            title=doc_title or "手动提交扫描公告",
+            image_data_urls=scan_imgs,
+            source_hint="新能源并网/发电业务许可扫描公告",
+            extra_text=doc_text,
+        )
+    else:
+        extracted = await llm_client.extract_stations_from_text(
+            title=doc_title or "手动提交公告",
+            text=doc_text,
+            source_hint="新能源并网/发电业务许可公告",
+        )
     index = _SpatialIndex(site_forecast._all_stations())
     auto_merged = excluded = 0
     results = []
@@ -1144,8 +1221,8 @@ async def ingest_manual_document(
             doc_title,
             extracted_count=len(extracted),
             status="ok",
-            content_hash=dedup.content_sha256(doc_text),
-            simhash_hex=dedup.simhash_to_hex(dedup.simhash64(doc_text)),
+            content_hash=scan_hash or dedup.content_sha256(doc_text),
+            simhash_hex="" if scan_hash else dedup.simhash_to_hex(dedup.simhash64(doc_text)),
         )
     if auto_merged > 0:
         site_forecast.reload_station_catalog()

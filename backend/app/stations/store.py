@@ -243,8 +243,9 @@ def is_document_processed(url: str) -> bool:
         ).fetchone()
     if not row or row["status"] != "ok":
         return False
-    # 此前第一版因未支持附件解析而被标记为「仅附件」的公告，允许新版用 PDF/DOCX/XLS 解析器重跑一次
-    if "仅附件" in (row["error"] or ""):
+    # 此前因未支持附件、括号单位 300(MW)、表头单位(MW)或扫描件 PDF 识图而被误跳过的旧版公告，放开重跑一次（新版会打 [v2] 标记不再重复扫描）
+    err = row["error"] or ""
+    if "仅附件" in err or err == "无装机容量字段（跳过不耗配额）":
         return False
     return True
 

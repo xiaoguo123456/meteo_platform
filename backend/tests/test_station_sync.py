@@ -1001,6 +1001,97 @@ class StationSyncTestCase(unittest.TestCase):
         self.assertNotIn("告知承诺书1.rar", compacted)
         self.assertNotIn("京ICP备11044902号", compacted)
 
+    def test_parenthesized_header_capacity_rescan_unlock_and_scanned_pdf_vision(self) -> None:
+        # 1) 东北局 300(MW) 括号单位 + 华北/甘肃表头「容量（MW）」均应命中容量信号，纯法人变更仍为 False
+        self.assertTrue(sources.has_capacity_signal("| 1 | 大庆圣泉绿色风电有限公司 | 新申请 | 新建#1-#30风电机组300(MW) | 准予许可"))
+        self.assertTrue(sources.has_capacity_signal("序号 单位名称 许可类型 容量（MW） 许可证号\n1 蒙能新能源 新申请 1000 1010526-01365"))
+        self.assertTrue(sources.has_capacity_signal("序号 | 企业名称 | 装机容量(MW)\n1 | 甘肃电投风电公司 | 50.34"))
+        self.assertFalse(sources.has_capacity_signal("| 1 | 某电力公司 | 登记事项变更 | 法定代表人由张三变更为李四 |"))
+
+        # 2) L4 规则直解：东北 300(MW) 与甘肃表头 装机容量(MW) 均可 0 Token 提取
+        ne_table = "\n".join(
+            [
+                "| 序号 | 企业名称 | 申请事项 | 许可内容 | 决定",
+                "| 1 | 大庆圣泉绿色风电有限公司 | 新申请 | 新建#1-#30风电机组300(MW) | 准予许可",
+                "| 2 | 辽宁沈煤红阳热电有限公司 | 登记事项变更 | 法定代表人变更 | 准予变更",
+            ]
+        )
+        ne_items, ne_llm = dedup.parse_structured_nea_table(ne_table, bureau_name="东北能源监管局")
+        self.assertFalse(ne_llm)
+        self.assertEqual(len(ne_items), 1)
+        self.assertEqual(ne_items[0]["type"], "wind")
+        self.assertEqual(ne_items[0]["capacity_kw"], 300000.0)
+
+        gs_table = "\n".join(
+            [
+                "序号 | 许可证编号 | 企业名称 | 装机容量(MW) | 许可性质",
+                "1 | / | 大唐景泰风电有限责任公司 | 50.34 | 新申请",
+            ]
+        )
+        gs_items, gs_llm = dedup.parse_structured_nea_table(gs_table, bureau_name="甘肃能源监管办")
+        self.assertFalse(gs_llm)
+        self.assertEqual(len(gs_items), 1)
+        self.assertEqual(gs_items[0]["capacity_kw"], 50340.0)
+        self.assertEqual(gs_items[0]["province"], "甘肃省")
+
+        # 3) 旧版 v1 误跳过记录自动放开重扫一次，新版 [v2] 跳过与正常已解析记录仍 L1 锁定
+        u_old = "https://dbj.nea.gov.cn/dtyw/tzgg/202612/t20261215_old.html"
+        u_v2 = "https://dbj.nea.gov.cn/dtyw/tzgg/202612/t20261215_v2.html"
+        u_ok = "https://dbj.nea.gov.cn/dtyw/tzgg/202612/t20261215_ok.html"
+        store.record_document("nea_backfill", u_old, "旧误杀", status="ok", error="无装机容量字段（跳过不耗配额）")
+        store.record_document("nea_backfill", u_v2, "新真无容量", status="ok", error="无装机容量字段[v2]（跳过不耗配额）")
+        store.record_document("nea_backfill", u_ok, "已解析", status="ok", extracted_count=2)
+        self.assertFalse(store.is_document_processed(u_old))
+        self.assertTrue(store.is_document_processed(u_v2))
+        self.assertTrue(store.is_document_processed(u_ok))
+
+        # 4) 扫描版 PDF 触发多模态识图：校验发送给 DeepSeek 的 image_url 载荷结构与 pipeline 识图分支
+        captured: list[dict[str, object]] = []
+
+        async def fake_vision_post(self_client, url, headers=None, json=None):
+            captured.append(dict(json or {}))
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "finish_reason": "stop",
+                            "message": {
+                                "content": '{"stations": [{"name": "宁夏石嘴山200MW风电场", "type": "wind", "capacity_mw": 200, "province": "宁夏回族自治区", "city": "石嘴山市", "district": "平罗县", "status": "operating", "evidence": "第1页表格 200MW 风电"}]}'
+                            },
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 900, "completion_tokens": 80, "total_tokens": 980},
+                },
+            )
+
+        fake_img = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD="
+        with patch.dict(
+            os.environ,
+            {
+                "NEWS_LLM_URL": "https://api.deepseek.com",
+                "NEWS_LLM_KEY": "test-ds-key",
+                "NEWS_LLM_MODEL": "deepseek-flash",
+                "STATIONS_LLM_DAILY_CALLS": "100",
+                "STATIONS_LLM_DAILY_TOKENS": "1000000",
+            },
+            clear=False,
+        ), patch.object(httpx.AsyncClient, "post", new=fake_vision_post):
+            items = asyncio.run(
+                llm_client.extract_stations_from_images(
+                    "国家能源局西北监管局行政许可公告（2026年第54号）",
+                    [fake_img],
+                    source_hint="国家能源局西北能源监管局发电类电力业务许可扫描公告",
+                )
+            )
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["name"], "宁夏石嘴山200MW风电场")
+        self.assertEqual(captured[0].get("thinking"), {"type": "disabled"})
+        user_content = captured[0]["messages"][1]["content"]
+        self.assertIsInstance(user_content, list)
+        self.assertEqual(user_content[1]["type"], "image_url")
+        self.assertEqual(user_content[1]["image_url"]["detail"], "high")
+
 
 if __name__ == "__main__":
     unittest.main()

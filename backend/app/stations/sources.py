@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import ipaddress
 import re
@@ -46,7 +47,7 @@ NEA_LICENSE_FEEDS: tuple[tuple[str, str], ...] = (
     ("华北能源监管局", "https://hbj.nea.gov.cn/xxgk/fdzdgknr/xxxkxxgk/xzxkjggk/index.html"),
     ("西北能源监管局", "https://xbj.nea.gov.cn/dtyw/tzgg/index.html"),
     ("华东能源监管局", "https://hdj.nea.gov.cn/dtyw/tzgg/index.html"),
-    ("华中能源监管局", "https://hzj.nea.gov.cn/dtyw/tzgg/index.html"),
+    ("华中能源监管局", "https://hzj.nea.gov.cn/dtyw/xzxk/index.html"),
     ("新疆能源监管办", "https://xjb.nea.gov.cn/dtyw/tzgg/index.html"),
     ("山西能源监管办", "https://sxb.nea.gov.cn/dtyw/tzgg/index.html"),
     ("山东能源监管办", "https://sdb.nea.gov.cn/zxbs/xzxkgs/index.html"),
@@ -58,7 +59,7 @@ NEA_LICENSE_FEEDS: tuple[tuple[str, str], ...] = (
     ("河南能源监管办", "https://henb.nea.gov.cn/dtyw/jggg/index.html"),
     ("湖南能源监管办", "https://hunb.nea.gov.cn/dtyw/tzgg/gsgg/index.html"),
     ("贵州能源监管办", "https://gzb.nea.gov.cn/dtyw/tzgg/index.html"),
-    ("福建能源监管办", "https://fjb.nea.gov.cn/dtyw/tzgg/index.html"),
+    ("福建能源监管办", "https://fjb.nea.gov.cn/dtyw/gzcnzgs/index.html"),
 )
 
 # 实测可达的无 WAF 高产行业并网快讯源（风电 + 光伏 + 风光配储 + 央媒电力新闻）
@@ -79,13 +80,26 @@ NEA_STATS_FEEDS: tuple[str, ...] = (
     "https://www.nea.gov.cn/xwzx/index.htm",
 )
 
-_CAPACITY_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(万千瓦|兆瓦|千瓦|(?:gw|mw|kw|w)(?![a-zA-Z]))", re.IGNORECASE)
-_HAS_MW_SIGNAL_RE = re.compile(r"\d+(?:\.\d+)?\s*(?:GW|MW|万千瓦|兆瓦|千瓦|kW)", re.IGNORECASE)
+_CAPACITY_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*[（(]?\s*(万千瓦|兆瓦|千瓦|(?:gw|mw|kw|w)(?![a-zA-Z]))\s*[）)]?",
+    re.IGNORECASE,
+)
+_HAS_MW_SIGNAL_RE = re.compile(
+    r"\d+(?:\.\d+)?\s*[（(]?\s*(?:GW|MW|万千瓦|兆瓦|千瓦|kW)\s*[）)]?",
+    re.IGNORECASE,
+)
+_TABLE_HEADER_CAP_UNIT_RE = re.compile(
+    r"(?:装机容量|装机规模|总容量|总装机|容量|规模)[^\n]{0,14}[（(]\s*(?:GW|MW|万千瓦|兆瓦|千瓦|kW)\s*[）)]",
+    re.IGNORECASE,
+)
 _LICENSE_KEYWORDS = (
     "电力业务许可",
+    "电力业务许可证",
     "行政许可公告",
+    "行政许可的公告",
     "行政许可通告",
     "行政许可决定",
+    "行政许可的决定",
     "行政许可公示",
     "许可公告",
     "许可企业清单",
@@ -576,8 +590,13 @@ async def fetch_osm_incremental(lookback_days: int = 30) -> list[dict[str, Any]]
 
 
 def has_capacity_signal(text: str) -> bool:
-    """判断清洗后的正文或附件中是否包含明确的装机容量数值表达，避免对无容量空表白耗 LLM 配额。"""
-    return bool(_HAS_MW_SIGNAL_RE.search(text or ""))
+    """判断清洗后的正文或附件中是否包含明确的装机容量表达（兼容 300(MW) 括号单位与「容量（MW）」表头单位）。"""
+    s = text or ""
+    if _HAS_MW_SIGNAL_RE.search(s):
+        return True
+    if _TABLE_HEADER_CAP_UNIT_RE.search(s):
+        return bool(re.search(r"(?<!\d)(?:[5-9]|[1-9]\d{1,4})(?:\.\d+)?(?!\d)", s))
+    return False
 
 
 def _extract_pdf_text(data: bytes, max_pages: int = 12) -> str:
@@ -598,6 +617,51 @@ def _extract_pdf_text(data: bytes, max_pages: int = 12) -> str:
         return "\n".join(chunks)
     except Exception:
         return ""
+
+
+def render_pdf_pages_as_data_urls(
+    data: bytes,
+    *,
+    max_pages: int = 6,
+    scale: float = 1.8,
+    max_edge: int = 1440,
+    jpeg_quality: int = 80,
+) -> list[str]:
+    """使用 pypdfium2 将扫描版/MRC 压缩 PDF 渲染为清晰的 JPEG data URL 列表，供多模态大模型直接识图抽取。"""
+    if max_pages <= 0 or not data:
+        return []
+    try:
+        import pypdfium2 as pdfium
+        from PIL import Image
+    except ImportError:
+        return []
+    out: list[str] = []
+    doc = None
+    try:
+        doc = pdfium.PdfDocument(data)
+        total = min(len(doc), max_pages)
+        for idx in range(total):
+            page = doc[idx]
+            bitmap = page.render(scale=scale)
+            pil_img = bitmap.to_pil().convert("RGB")
+            w, h = pil_img.size
+            longest = max(w, h)
+            if longest > max_edge:
+                ratio = max_edge / float(longest)
+                pil_img = pil_img.resize((max(1, int(w * ratio)), max(1, int(h * ratio))), Image.LANCZOS)
+            buf = io.BytesIO()
+            pil_img.save(buf, format="JPEG", quality=jpeg_quality, optimize=True)
+            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+            out.append(f"data:image/jpeg;base64,{b64}")
+    except Exception:
+        return out
+    finally:
+        if doc is not None:
+            try:
+                doc.close()
+            except Exception:
+                pass
+    return out
 
 
 def _extract_docx_text(data: bytes) -> str:
@@ -696,13 +760,16 @@ def _extract_binary_doc_text(url_path_lower: str, content: bytes) -> str:
     return ""
 
 
-async def fetch_document_with_attachments(
+async def fetch_document_rich(
     url: str,
     *,
     timeout: float = 18.0,
     max_attachments: int = 2,
-) -> tuple[str, str, list[str]]:
-    """抓取公告网页正文或直链 PDF/DOCX/XLSX/XLS 文档；若网页附带结构化清单附件且正文信息不足，自动下载并拼接附件文本。"""
+    max_scan_pages: int = 6,
+) -> dict[str, Any]:
+    """抓取公告网页正文及结构化附件；当 PDF 附件为扫描版图片件（纯文本 < 40 字）时自动渲染为高清 JPEG 供多模态模型识图。"""
+    import hashlib
+
     low_direct = urlparse(url).path.lower()
     if low_direct.endswith(_BINARY_DOC_EXTS):
         _assert_public_http_url(url)
@@ -710,14 +777,33 @@ async def fetch_document_with_attachments(
             resp = await client.get(url)
             _assert_public_http_url(str(resp.url))
             resp.raise_for_status()
-            if len(resp.content) > 4 * 1024 * 1024:
-                raise ValueError("目标文档体积超过 4 MB")
+            if len(resp.content) > 6 * 1024 * 1024:
+                raise ValueError("目标文档体积超过 6 MB")
             final_low = urlparse(str(resp.url)).path.lower()
-            extracted = _extract_binary_doc_text(final_low if final_low.endswith(_BINARY_DOC_EXTS) else low_direct, resp.content)
-        return Path_name(url), extracted[:12000], ([url] if extracted.strip() else [])
+            eff_low = final_low if final_low.endswith(_BINARY_DOC_EXTS) else low_direct
+            extracted = _extract_binary_doc_text(eff_low, resp.content)
+            scanned_imgs: list[str] = []
+            scanned_urls: list[str] = []
+            scan_hash = ""
+            if eff_low.endswith(".pdf") and len(extracted.strip()) < 40 and max_scan_pages > 0:
+                scanned_imgs = render_pdf_pages_as_data_urls(resp.content, max_pages=max_scan_pages)
+                if scanned_imgs:
+                    scanned_urls.append(url)
+                    scan_hash = hashlib.sha256(resp.content).hexdigest()[:32]
+        return {
+            "title": Path_name(url),
+            "text": extracted[:12000],
+            "used_attachments": [url] if (extracted.strip() or scanned_imgs) else [],
+            "scanned_pdf_images": scanned_imgs,
+            "scanned_pdf_urls": scanned_urls,
+            "scan_content_hash": scan_hash,
+        }
 
     title, body_text, links = await fetch_webpage_text(url, timeout=timeout)
     used_attachments: list[str] = []
+    scanned_imgs: list[str] = []
+    scanned_urls: list[str] = []
+    scan_hash = ""
 
     # 筛选页面上的结构化文档附件（跳过告知承诺书/压缩包等无关文件）
     att_links: list[tuple[str, str]] = []
@@ -740,19 +826,45 @@ async def fetch_document_with_attachments(
                     resp = await client.get(href)
                     _assert_public_http_url(str(resp.url))
                     resp.raise_for_status()
-                    if len(resp.content) > 4 * 1024 * 1024:
+                    if len(resp.content) > 6 * 1024 * 1024:
                         continue
                     low = urlparse(str(resp.url)).path.lower()
                     extracted = _extract_binary_doc_text(low, resp.content)
                     if extracted and len(extracted.strip()) >= 40:
                         att_chunks.append(f"【附件：{label or Path_name(href)}】\n{extracted[:9000]}")
                         used_attachments.append(href)
+                    elif low.endswith(".pdf") and max_scan_pages > 0 and not scanned_imgs:
+                        # 扫描版红头文件（如西北监管局 PDF）：纯文本为空，转为高清 JPEG 供多模态识图
+                        imgs = render_pdf_pages_as_data_urls(resp.content, max_pages=max_scan_pages)
+                        if imgs:
+                            scanned_imgs.extend(imgs)
+                            scanned_urls.append(href)
+                            used_attachments.append(href)
+                            scan_hash = hashlib.sha256(resp.content).hexdigest()[:32]
                 except Exception:
                     continue
         if att_chunks:
             body_text = f"{body_text}\n\n" + "\n\n".join(att_chunks)
 
-    return title, body_text, used_attachments
+    return {
+        "title": title,
+        "text": body_text,
+        "used_attachments": used_attachments,
+        "scanned_pdf_images": scanned_imgs,
+        "scanned_pdf_urls": scanned_urls,
+        "scan_content_hash": scan_hash,
+    }
+
+
+async def fetch_document_with_attachments(
+    url: str,
+    *,
+    timeout: float = 18.0,
+    max_attachments: int = 2,
+) -> tuple[str, str, list[str]]:
+    """向后兼容的文本抓取接口：返回 (title, body_text, used_attachments)。"""
+    res = await fetch_document_rich(url, timeout=timeout, max_attachments=max_attachments, max_scan_pages=0)
+    return res["title"], res["text"], res["used_attachments"]
 
 
 def Path_name(url: str) -> str:
@@ -801,14 +913,15 @@ def _interleave_buckets(buckets: list[list[dict[str, str]]], max_total: int | No
 
 
 async def discover_nea_license_links(max_per_feed: int = 4, max_pages: int = 1) -> list[dict[str, str]]:
-    """并发发现全国 18 个区域能源监管局及省级监管办的发电类电力业务许可公示链接（轮询交错、支持多页历史翻页）。"""
-    pages = max(1, min(max_pages, 8))
+    """并发发现全国 18 个区域能源监管局及省级监管办的发电类电力业务许可公示链接（轮询交错、支持深翻多页）。"""
+    pages = max(1, min(max_pages, 24))
     sem = asyncio.Semaphore(6)
 
     async def _scan_one(bureau_name: str, list_url: str) -> list[dict[str, str]]:
         async with sem:
             local: list[dict[str, str]] = []
             local_seen: set[str] = set()
+            empty_streak = 0
             for p in range(pages):
                 if len(local) >= max_per_feed:
                     break
@@ -830,8 +943,13 @@ async def discover_nea_license_links(max_per_feed: int = 4, max_pages: int = 1) 
                     page_hits += 1
                     if len(local) >= max_per_feed:
                         break
-                if p > 0 and page_hits == 0:
-                    break
+                if page_hits == 0:
+                    empty_streak += 1
+                    # 混合通知公告栏目可能连续 1-2 页是政策文件，允许容忍 3 页空命中再终止翻页
+                    if p > 0 and empty_streak >= 3:
+                        break
+                else:
+                    empty_streak = 0
             return local
 
     buckets = await asyncio.gather(*(_scan_one(name, url) for name, url in NEA_LICENSE_FEEDS))
@@ -840,7 +958,7 @@ async def discover_nea_license_links(max_per_feed: int = 4, max_pages: int = 1) 
 
 async def discover_grid_news_links(max_links: int = 30, max_pages: int = 2) -> list[dict[str, str]]:
     """并发从 9 个高产行业媒体发现中国风光并网/投产快讯（标题含 MW 优先，其次高确定性并网标题，按媒体轮询交错）。"""
-    pages = max(1, min(max_pages, 4))
+    pages = max(1, min(max_pages, 16))
     sem = asyncio.Semaphore(6)
 
     async def _scan_media(media_name: str, base_url: str, supports_paging: bool) -> list[dict[str, str]]:
@@ -876,7 +994,7 @@ async def discover_grid_news_links(max_links: int = 30, max_pages: int = 2) -> l
                     elif any(kw in label for kw in _NEWS_STRICT_GRID_KEYWORDS):
                         seen.add(href)
                         secondary_grid.append({"media": media_name, "url": href, "title": label})
-            return priority_mw + secondary_grid[:6]
+            return priority_mw + secondary_grid[:24]
 
     buckets = await asyncio.gather(*(_scan_media(m, u, p) for m, u, p in NEWS_GRID_FEEDS))
     return _interleave_buckets(list(buckets), max_total=max_links)

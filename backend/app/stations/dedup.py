@@ -34,7 +34,7 @@ _BOILERPLATE_RE = re.compile(
     re.IGNORECASE,
 )
 _PUNCT_WS_RE = re.compile(r"[^\u4e00-\u9fa5a-z0-9]+", re.IGNORECASE)
-_CAP_TOKEN_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(万千瓦|兆瓦|千瓦|gw|mw|kw)", re.IGNORECASE)
+_CAP_TOKEN_RE = re.compile(r"(\d+(?:\.\d+)?)\s*[（(]?\s*(万千瓦|兆瓦|千瓦|gw|mw|kw)\s*[）)]?", re.IGNORECASE)
 _SYNTHETIC_OSM_RE = re.compile(r"(?:\(OSM-\d+\)|^OSM[-_:\s]?\d+$|^未命名)", re.IGNORECASE)
 
 # 省份全称及常见简称映射（供 L3 零 LLM 跨媒体事件签名抽取）
@@ -247,7 +247,7 @@ def _extract_capacity_mw_from_text(text: str) -> float | None:
         else:
             continue
         if MIN_CAPACITY_MW <= mw <= 15000.0:
-            best = round(mw, 1)
+            best = round(mw, 3)
             break
     return best
 
@@ -340,12 +340,20 @@ def event_signatures_match(sig_a: dict[str, Any] | None, sig_b_str: str) -> bool
 # ---------------- L4: Zero-LLM Structured NEA Table Parser ---------------- #
 
 
-def _parse_row_capacity_kw(text: str) -> float | None:
-    """优先提取许可事项中的总容量/新建机组容量（kW）。"""
+def _parse_row_capacity_kw(text: str, *, header_unit: str = "", raw_cap_cell: str = "") -> float | None:
+    """优先提取许可事项中的总容量/新建机组容量（kW），兼容 300(MW) 括号单位与表头单位（如 装机容量(MW)）。"""
     # 优先抓「总容量 XX MW」或「新建...容量 XX MW」
-    m_total = re.search(r"(?:总装机|总容量|装机容量|装机规模|容量)[^0-9]{0,6}(\d+(?:\.\d+)?)\s*(万千瓦|兆瓦|千瓦|gw|mw|kw)", text, re.IGNORECASE)
+    m_total = re.search(
+        r"(?:总装机|总容量|装机容量|装机规模|容量)[^0-9]{0,6}(\d+(?:\.\d+)?)\s*[（(]?\s*(万千瓦|兆瓦|千瓦|gw|mw|kw)\s*[）)]?",
+        text,
+        re.IGNORECASE,
+    )
     target_text = m_total.group(0) if m_total else text
     mw = _extract_capacity_mw_from_text(target_text)
+    if mw is None and header_unit and raw_cap_cell:
+        m_num = re.search(r"(\d+(?:\.\d+)?)", raw_cap_cell)
+        if m_num:
+            mw = _extract_capacity_mw_from_text(f"{m_num.group(1)} {header_unit}")
     if mw is None:
         return None
     return round(mw * 1000.0, 1)
@@ -362,7 +370,7 @@ def parse_structured_nea_table(
     - 若存在「新能源有限公司」等无法仅凭文字规则判断风/光的含容量行，或并非标准表格式公告，returns ([], True) -> 交由 LLM 精细解析。
     """
     lines = [ln.strip() for ln in (text or "").splitlines() if "|" in ln]
-    if len(lines) < 3:
+    if len(lines) < 2:
         return [], True
 
     header_idx = -1
@@ -371,6 +379,7 @@ def parse_structured_nea_table(
     action_col = -1
     detail_col = -1
     cap_col = -1
+    cap_header_unit = ""
     addr_col = -1
 
     for idx, ln in enumerate(lines[:30]):
@@ -388,10 +397,13 @@ def parse_structured_nea_table(
                 name_col = ci
             elif cat_col < 0 and any(k in h for k in ("类别", "许可证类别", "业务类别")):
                 cat_col = ci
-            elif action_col < 0 and any(k in h for k in ("申请事项", "办理类型", "事项类型", "申请类型")):
+            elif action_col < 0 and any(k in h for k in ("申请事项", "办理类型", "事项类型", "申请类型", "许可性质")):
                 action_col = ci
             elif cap_col < 0 and any(k in h for k in ("装机容量", "装机规模", "总容量", "容量")):
                 cap_col = ci
+                mu = re.search(r"[（(]\s*(GW|MW|kW|万千瓦|兆瓦|千瓦)\s*[）)]", h, re.IGNORECASE)
+                if mu:
+                    cap_header_unit = mu.group(1)
             elif detail_col < 0 and any(k in h for k in ("许可事项", "许可内容", "机组", "备注")):
                 detail_col = ci
             elif addr_col < 0 and any(k in h for k in ("地址", "地区", "所在地", "市", "县")):
@@ -429,7 +441,11 @@ def parse_structured_nea_table(
         if _NON_RENEWABLE_RE.search(row_text) and not (_WIND_HINT_RE.search(row_text) or _SOLAR_HINT_RE.search(row_text)):
             continue
 
-        cap_kw = _parse_row_capacity_kw(f"{cap_txt} {detail_txt} {entity_name}")
+        cap_kw = _parse_row_capacity_kw(
+            f"{cap_txt} {detail_txt} {entity_name}",
+            header_unit=cap_header_unit,
+            raw_cap_cell=cells[cap_col] if 0 <= cap_col < len(cells) else "",
+        )
         if cap_kw is None or cap_kw < MIN_CAPACITY_KW:
             continue
 
