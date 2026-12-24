@@ -654,7 +654,7 @@ async def sync_nea_licenses(
                     )
                     extracted = await llm_client.extract_stations_from_text(
                         title=title,
-                        text=clean_text,
+                        text=sources.compact_nea_license_text(clean_text),
                         source_hint=f"国家能源局{bureau}发电类电力业务许可公示",
                     )
                     llm_calls += 1

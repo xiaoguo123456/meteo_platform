@@ -254,6 +254,48 @@ def extract_news_main_body(text: str, title: str = "") -> str:
     return result if len(result) >= 40 else "\n".join(raw_lines[:80])
 
 
+_NEA_CHROME_EXACT = {
+    "设为首页", "工作邮箱", "搜索", "首页", "机构概览", "动态要闻", "信息公开",
+    "在线办事", "互动回应", "专题专栏", "Aa", "字体：", "字体:", "小", "中", "大", "|",
+    "网站地图", "联系我们", "扫一扫在手机打开当前页",
+}
+_NEA_CHROME_SUBSTRS = (
+    "京公网安备", "京ICP备", "网站标识码", "版权所有", "主办单位:", "主办单位：",
+    "通信地址：", "通信地址:", "邮政编码：", "邮政编码:", "地址:", "邮编:",
+    "告知承诺书",
+)
+_NEA_NOISE_ROW_MARKERS = (
+    "承装修试", "承装（修、试）", "承装(修、试)", "到期注销", "注销许可",
+    "撤销许可", "予以注销", "申请注销", "登记事项变更", "法定代表人姓名变更",
+    "发电业务许可证有效期到期申请延续",
+)
+_NEA_KEEP_SIGNAL_RE = re.compile(r"(?:MW|GW|kW|兆瓦|万千瓦|千瓦|风电|风力|光伏|太阳能|光热)", re.IGNORECASE)
+
+
+def compact_nea_license_text(text: str) -> str:
+    """无损精简能源局许可公示大表：剔除导航页脚与明确的承装修试/注销/纯法人变更行，绝对保留所有含容量或风光关键词的行。"""
+    raw_lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    if not raw_lines:
+        return ""
+    kept: list[str] = []
+    for ln in raw_lines:
+        if ln in _NEA_CHROME_EXACT:
+            continue
+        if any(mk in ln for mk in _NEA_CHROME_SUBSTRS) and not _NEA_KEEP_SIGNAL_RE.search(ln):
+            continue
+        if re.match(r"^[^\s]{1,60}\.(?:rar|zip|7z)$", ln, re.IGNORECASE):
+            continue
+        # 只要出现容量单位或风光关键词，无条件保留，绝不误删
+        if not _NEA_KEEP_SIGNAL_RE.search(ln):
+            if any(mk in ln for mk in _NEA_NOISE_ROW_MARKERS):
+                continue
+            if "承装" in ln and ("承修" in ln or "承试" in ln):
+                continue
+        kept.append(ln)
+    compacted = "\n".join(kept).strip()
+    return compacted if len(compacted) >= 80 else "\n".join(raw_lines)
+
+
 class _HtmlCleaner(HTMLParser):
     """把含表格的政务/新闻 HTML 转为干净结构化文本，保持每个表格行 `<tr>` 单行完整，便于零 LLM 规则直解与节省 Token。"""
 

@@ -10,6 +10,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 from fastapi.testclient import TestClient
 
 from app import site_forecast
@@ -887,6 +888,118 @@ class StationSyncTestCase(unittest.TestCase):
             )
         self.assertEqual(res2["district"], "榆树市")
         self.assertEqual(res2["province"], "吉林省")
+
+    def test_deepseek_non_thinking_json_retry_and_nea_compaction(self) -> None:
+        # 1) DeepSeek 请求自动附带 thinking.disabled + json_object，且命中空 content 时自动重试恢复
+        captured_payloads: list[dict[str, object]] = []
+        responses = [
+            httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "finish_reason": "length",
+                            "message": {"content": "", "reasoning_content": "长篇思考占满预算..."},
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 120, "completion_tokens": 4096, "total_tokens": 4216},
+                },
+            ),
+            httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "finish_reason": "stop",
+                            "message": {"content": '{"stations": [{"name": "测试风电场", "type": "wind"}]}'},
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 120, "completion_tokens": 48, "total_tokens": 168},
+                },
+            ),
+        ]
+
+        async def fake_post(self_client, url, headers=None, json=None):
+            captured_payloads.append(dict(json or {}))
+            return responses.pop(0)
+
+        with patch.dict(
+            os.environ,
+            {
+                "NEWS_LLM_URL": "https://api.deepseek.com",
+                "NEWS_LLM_KEY": "test-ds-key",
+                "NEWS_LLM_MODEL": "deepseek-flash",
+                "STATIONS_LLM_DAILY_CALLS": "100",
+                "STATIONS_LLM_DAILY_TOKENS": "1000000",
+            },
+            clear=False,
+        ), patch.object(httpx.AsyncClient, "post", new=fake_post):
+            parsed, usage = asyncio.run(llm_client.chat_json("返回 JSON", "测试正文", max_tokens=4096))
+
+        self.assertEqual(len(captured_payloads), 2)
+        self.assertEqual(captured_payloads[0].get("thinking"), {"type": "disabled"})
+        self.assertEqual(captured_payloads[0].get("response_format"), {"type": "json_object"})
+        self.assertEqual(captured_payloads[1].get("max_tokens"), 8192)
+        self.assertEqual(parsed["stations"][0]["name"], "测试风电场")
+        self.assertEqual(usage["total_tokens"], 4384)
+
+        # 2) 非 DeepSeek 网关不传 thinking；若中转网关对 response_format 报 400 则自动剥离并重试成功
+        non_ds_payloads: list[dict[str, object]] = []
+        non_ds_resps = [
+            httpx.Response(400, json={"error": {"message": "unsupported response_format"}}),
+            httpx.Response(
+                200,
+                json={
+                    "choices": [{"finish_reason": "stop", "message": {"content": '{"stations": []}'}}],
+                    "usage": {"prompt_tokens": 50, "completion_tokens": 10, "total_tokens": 60},
+                },
+            ),
+        ]
+
+        async def fake_post_non_ds(self_client, url, headers=None, json=None):
+            non_ds_payloads.append(dict(json or {}))
+            return non_ds_resps.pop(0)
+
+        with patch.dict(
+            os.environ,
+            {
+                "NEWS_LLM_URL": "https://proxy.example.com/v1",
+                "NEWS_LLM_KEY": "test-key",
+                "NEWS_LLM_MODEL": "gpt-5.6-luna",
+                "STATIONS_LLM_DAILY_CALLS": "100",
+                "STATIONS_LLM_DAILY_TOKENS": "1000000",
+            },
+            clear=False,
+        ), patch.object(httpx.AsyncClient, "post", new=fake_post_non_ds):
+            parsed2, _ = asyncio.run(llm_client.chat_json("返回 JSON", "测试正文"))
+
+        self.assertNotIn("thinking", non_ds_payloads[0])
+        self.assertIn("response_format", non_ds_payloads[0])
+        self.assertNotIn("response_format", non_ds_payloads[1])
+        self.assertEqual(parsed2, {"stations": []})
+
+        # 3) 能源局大表无损精简：剔除承装修试、到期注销与导航页脚，绝对保留含容量与风光行
+        raw_nea = "\n".join(
+            [
+                "设为首页",
+                "工作邮箱",
+                "告知承诺制流程许可公告（[2026]48号）",
+                "告知承诺书1.rar",
+                "| 序号 | 类别 | 企业名称 | 申请事项 | 许可事项",
+                "| 1 | 承装修试类企业 | 某电力建设有限公司 | 许可事项变更 | 承装三级、承修三级、承试三级",
+                "| 2 | 发电类企业 | 某新能源风电有限公司 | 新申请 | 新建风电机组，总容量 100 MW",
+                "| 3 | 发电类企业 | 某光伏科技有限公司 | 登记事项变更 | 法定代表人姓名变更",
+                "60 某工程有限公司 到期注销许可",
+                "京ICP备11044902号",
+            ]
+        )
+        compacted = sources.compact_nea_license_text(raw_nea)
+        self.assertIn("100 MW", compacted)
+        self.assertIn("某光伏科技有限公司", compacted)
+        self.assertNotIn("承装修试类企业", compacted)
+        self.assertNotIn("到期注销许可", compacted)
+        self.assertNotIn("告知承诺书1.rar", compacted)
+        self.assertNotIn("京ICP备11044902号", compacted)
 
 
 if __name__ == "__main__":
