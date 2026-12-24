@@ -14,6 +14,8 @@ export type PriceProvince = {
   slots: PriceSlot[];
 };
 
+export type NexusModelId = 'ifs' | 'aifs' | 'gfs' | 'grapes';
+
 type NexusHour = {
   hour: number;
   time: string;
@@ -99,12 +101,16 @@ type CompareResponse = {
 };
 
 const COMPARE_COLORS = ['#165dff', '#ff7d00', '#00b42a', '#722ed1', '#f53f3f', '#14c9c9'];
-const MODELS = [
-  ['ifs', 'ECMWF IFS'],
-  ['aifs', 'ECMWF AIFS'],
-  ['gfs', 'NOAA GFS'],
-  ['grapes', 'CMA GRAPES'],
+const PRICE_COLORS = { day_ahead: '#165dff', real_time: '#ff7d00' };
+export const NEXUS_MODELS: readonly [NexusModelId, string, string][] = [
+  ['ifs', 'IFS', 'ECMWF IFS'],
+  ['aifs', 'AIFS', 'ECMWF AIFS'],
+  ['gfs', 'GFS', 'NOAA GFS'],
+  ['grapes', 'GRAPES', 'CMA GRAPES'],
 ] as const;
+
+const HOUR_TICKS = [0, 3, 6, 9, 12, 15, 18, 21, 24];
+const INNER_HOUR_GUIDES = [3, 6, 9, 12, 15, 18, 21];
 
 const nexusCache = new Map<string, NexusResponse>();
 let radarCache: RadarResponse | null = null;
@@ -113,7 +119,29 @@ function fmtPrice(v: number | null | undefined) {
   return v == null ? '—' : v.toFixed(1);
 }
 
-function niceTicks(lo: number, hi: number, count = 4) {
+function fmtPowerShort(mw: number) {
+  if (mw >= 1000) return `${(mw / 1000).toFixed(mw >= 10000 ? 1 : 2)} GW`;
+  return `${Math.round(mw)} MW`;
+}
+
+function fmtPowerAxis(mw: number, useGw: boolean) {
+  if (mw <= 0) return '0';
+  if (useGw) {
+    const gw = mw / 1000;
+    return `${gw >= 10 ? gw.toFixed(1) : gw.toFixed(2).replace(/\.?0+$/, '')}G`;
+  }
+  return `${Math.round(mw)}`;
+}
+
+function niceCeil(rawMax: number, minSpan = 10): number {
+  const v = Math.max(rawMax, minSpan);
+  const mag = 10 ** Math.floor(Math.log10(v));
+  const norm = v / mag;
+  const step = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find((s) => s >= norm) ?? 10;
+  return step * mag;
+}
+
+export function nicePriceTicks(lo: number, hi: number, count = 4) {
   if (hi - lo < 1e-6) hi = lo + 100;
   const raw = (hi - lo) / count;
   const unit = 10 ** Math.floor(Math.log10(Math.max(raw, 1e-6)));
@@ -126,24 +154,170 @@ function niceTicks(lo: number, hi: number, count = 4) {
   return ticks;
 }
 
-export function NexusTracks({
+type Point2D = { x: number; y: number };
+
+type MonotoneSpline = {
+  pts: Point2D[];
+  tangents: number[];
+  path: string;
+  areaTo: (baseY: number) => string;
+  evalAt: (targetX: number) => number | null;
+};
+
+/**
+ * Fritsch-Carlson 保单调三次样条：曲线平滑连续且在零值平台处绝不产生负向过冲。
+ */
+function buildMonotoneSpline(pts: Point2D[]): MonotoneSpline {
+  const m = pts.length;
+  if (m === 0) {
+    return { pts: [], tangents: [], path: '', areaTo: () => '', evalAt: () => null };
+  }
+  if (m === 1) {
+    const p = pts[0];
+    return {
+      pts,
+      tangents: [0],
+      path: `M${p.x.toFixed(2)},${p.y.toFixed(2)}`,
+      areaTo: (baseY) => `M${p.x.toFixed(2)},${baseY.toFixed(2)} L${p.x.toFixed(2)},${p.y.toFixed(2)} Z`,
+      evalAt: () => p.y,
+    };
+  }
+
+  const dx: number[] = [];
+  const delta: number[] = [];
+  for (let k = 0; k < m - 1; k++) {
+    const h = Math.max(1e-6, pts[k + 1].x - pts[k].x);
+    dx.push(h);
+    delta.push((pts[k + 1].y - pts[k].y) / h);
+  }
+
+  const tangents = new Array<number>(m).fill(0);
+  tangents[0] = delta[0];
+  tangents[m - 1] = delta[m - 2];
+  for (let k = 1; k < m - 1; k++) {
+    if (delta[k - 1] * delta[k] <= 0) {
+      tangents[k] = 0;
+    } else {
+      tangents[k] = (delta[k - 1] + delta[k]) / 2;
+    }
+  }
+
+  for (let k = 0; k < m - 1; k++) {
+    if (Math.abs(delta[k]) < 1e-9) {
+      tangents[k] = 0;
+      tangents[k + 1] = 0;
+    } else {
+      const alpha = tangents[k] / delta[k];
+      const beta = tangents[k + 1] / delta[k];
+      const hyp = Math.hypot(alpha, beta);
+      if (hyp > 3) {
+        const tau = 3 / hyp;
+        tangents[k] = tau * alpha * delta[k];
+        tangents[k + 1] = tau * beta * delta[k];
+      }
+    }
+  }
+
+  let forward = `M${pts[0].x.toFixed(2)},${pts[0].y.toFixed(2)}`;
+  for (let k = 0; k < m - 1; k++) {
+    const h = dx[k] / 3;
+    const c1x = pts[k].x + h;
+    const c1y = pts[k].y + tangents[k] * h;
+    const c2x = pts[k + 1].x - h;
+    const c2y = pts[k + 1].y - tangents[k + 1] * h;
+    forward += ` C${c1x.toFixed(2)},${c1y.toFixed(2)} ${c2x.toFixed(2)},${c2y.toFixed(2)} ${pts[k + 1].x.toFixed(2)},${pts[k + 1].y.toFixed(2)}`;
+  }
+
+  const areaTo = (baseY: number) =>
+    `${forward} L${pts[m - 1].x.toFixed(2)},${baseY.toFixed(2)} L${pts[0].x.toFixed(2)},${baseY.toFixed(2)} Z`;
+
+  const evalAt = (targetX: number) => {
+    if (targetX <= pts[0].x) return pts[0].y;
+    if (targetX >= pts[m - 1].x) return pts[m - 1].y;
+    let k = 0;
+    while (k < m - 2 && pts[k + 1].x < targetX) k++;
+    const h = dx[k];
+    const u = (targetX - pts[k].x) / h;
+    const u2 = u * u;
+    const u3 = u2 * u;
+    const h00 = 2 * u3 - 3 * u2 + 1;
+    const h10 = u3 - 2 * u2 + u;
+    const h01 = -2 * u3 + 3 * u2;
+    const h11 = u3 - u2;
+    return h00 * pts[k].y + h10 * h * tangents[k] + h01 * pts[k + 1].y + h11 * h * tangents[k + 1];
+  };
+
+  return { pts, tangents, path: forward, areaTo, evalAt };
+}
+
+function bandBetweenSplines(upper: MonotoneSpline, lower: MonotoneSpline): string {
+  const m = upper.pts.length;
+  if (m < 2 || lower.pts.length !== m) return '';
+  let d = upper.path;
+  d += ` L${lower.pts[m - 1].x.toFixed(2)},${lower.pts[m - 1].y.toFixed(2)}`;
+  for (let k = m - 2; k >= 0; k--) {
+    const h = Math.max(1e-6, lower.pts[k + 1].x - lower.pts[k].x) / 3;
+    const c1x = lower.pts[k + 1].x - h;
+    const c1y = lower.pts[k + 1].y - lower.tangents[k + 1] * h;
+    const c2x = lower.pts[k].x + h;
+    const c2y = lower.pts[k].y + lower.tangents[k] * h;
+    d += ` C${c1x.toFixed(2)},${c1y.toFixed(2)} ${c2x.toFixed(2)},${c2y.toFixed(2)} ${lower.pts[k].x.toFixed(2)},${lower.pts[k].y.toFixed(2)}`;
+  }
+  return `${d} Z`;
+}
+
+/**
+ * 将 24 个整点小时序列铺满 0% (00:00) 至 100% (24:00)，消除左右两侧空白断崖。
+ */
+function hourlyKnots(hourly: NexusHour[], mapY: (h: NexusHour) => number | null): Point2D[] {
+  const valid = hourly
+    .map((h) => ({ hour: h.hour, y: mapY(h) }))
+    .filter((item): item is { hour: number; y: number } => item.y != null && Number.isFinite(item.y));
+  if (!valid.length) return [];
+  const knots: Point2D[] = [];
+  if (valid[0].hour === 0) {
+    knots.push({ x: 0, y: valid[0].y });
+  }
+  for (const item of valid) {
+    knots.push({ x: ((item.hour + 0.5) / 24) * 100, y: item.y });
+  }
+  const last = valid[valid.length - 1];
+  if (last.hour === 23) {
+    knots.push({ x: 100, y: last.y });
+  }
+  return knots;
+}
+
+/**
+ * 统一三轨同轴工作台：
+ * - 顶部固定高度状态读数栏（绝不动态插入/卸载，彻底杜绝布局回流闪烁）；
+ * - 轨 1（现货电价）+ 轨 2（省域风光出力堆叠）+ 轨 3（物理双轴气象驱动）严格共享同一列宽与唯一底部 00:00–24:00 时间轴。
+ */
+export function UnifiedNexusBoard({
   province,
   date,
-  hoverMinute,
-  onHoverMinute,
+  showNexus,
+  model,
 }: {
   province: PriceProvince;
   date: string;
-  hoverMinute: number | null;
-  onHoverMinute: (minute: number | null) => void;
+  showNexus: boolean;
+  model: NexusModelId;
 }) {
-  const [model, setModel] = useState<'ifs' | 'aifs' | 'gfs' | 'grapes'>('ifs');
+  const [hoverMinute, setHoverMinute] = useState<number | null>(null);
+  const [meteoTab, setMeteoTab] = useState<'resource' | 'temp'>('resource');
+
   const key = `${province.area_code}|${date}|${model}`;
   const [data, setData] = useState<NexusResponse | null>(() => nexusCache.get(key) ?? null);
-  const [loading, setLoading] = useState(() => !nexusCache.has(key));
+  const [loading, setLoading] = useState(() => showNexus && !nexusCache.has(key));
   const [error, setError] = useState('');
 
   useEffect(() => {
+    setHoverMinute(null);
+  }, [province.area_code, date]);
+
+  useEffect(() => {
+    if (!showNexus) return;
     const cached = nexusCache.get(key);
     if (cached) {
       setData(cached);
@@ -168,236 +342,577 @@ export function NexusTracks({
         if (!abort.signal.aborted) setLoading(false);
       });
     return () => abort.abort();
-  }, [key, province.area_code, date, model]);
+  }, [showNexus, key, province.area_code, date, model]);
 
-  const hourly = data?.hourly ?? [];
-  const xHour = (h: number) => ((h + 0.5) / 24) * 100;
-  const hoverPct = hoverMinute != null ? Math.max(0, Math.min(100, (hoverMinute / 1440) * 100)) : null;
-  const hoveredHourIdx = hoverMinute != null ? Math.min(23, Math.max(0, Math.floor(hoverMinute / 60))) : null;
-  const hoveredHour = hoveredHourIdx != null ? hourly[hoveredHourIdx] ?? null : null;
+  const slots = province.slots;
+  const priceValues = useMemo(
+    () => slots.flatMap((s) => [s.day_ahead, s.real_time]).filter((v): v is number => v != null),
+    [slots],
+  );
+  const priceTicks = useMemo(
+    () => (priceValues.length ? nicePriceTicks(Math.min(0, ...priceValues), Math.max(...priceValues), 4) : [0, 100, 200, 300, 400]),
+    [priceValues],
+  );
+  const pLo = priceTicks[0];
+  const pHi = priceTicks[priceTicks.length - 1];
+  const pRange = Math.max(pHi - pLo, 1e-6);
+  const xMin = (minute: number) => (minute / 1440) * 100;
+  const yPrice = (v: number) => 94 - ((v - pLo) / pRange) * 86;
+  const zeroPriceY = yPrice(0);
 
-  const hoveredPriceSlot = useMemo(() => {
-    if (hoverMinute == null || !province.slots.length) return null;
-    let best = province.slots[0];
-    for (const s of province.slots) {
+  const activeSlot = useMemo(() => {
+    if (hoverMinute == null || !slots.length) return null;
+    let best = slots[0];
+    for (const s of slots) {
       if (Math.abs(s.end - hoverMinute) < Math.abs(best.end - hoverMinute)) best = s;
     }
     return best;
-  }, [hoverMinute, province.slots]);
+  }, [hoverMinute, slots]);
 
-  const pickMinute = (e: PointerEvent<HTMLDivElement>) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    const m = Math.max(0, Math.min(1440, ((e.clientX - r.left) / r.width) * 1440));
-    onHoverMinute(m);
-  };
-  const trackEvents = { onPointerMove: pickMinute, onPointerDown: pickMinute, onPointerLeave: () => onHoverMinute(null) };
+  // 所有轨道准星统一锁定在同一 X 百分比，保证三轨垂直线 0 偏差
+  const guideX = activeSlot ? xMin(activeSlot.end) : hoverMinute != null ? xMin(hoverMinute) : null;
 
-  const powerMax = useMemo(() => {
-    const m = Math.max(10, ...hourly.map((h) => h.total_mw));
-    return Math.ceil(m / 100) * 100;
-  }, [hourly]);
-
-  const windArea = useMemo(() => {
-    if (!hourly.length) return '';
-    const top = hourly.map((h, i) => `${i ? 'L' : 'M'}${xHour(h.hour).toFixed(2)},${(100 - (h.wind_mw / powerMax) * 100).toFixed(2)}`).join(' ');
-    return `${top} L${xHour(hourly[hourly.length - 1].hour).toFixed(2)},100 L${xHour(hourly[0].hour).toFixed(2)},100 Z`;
-  }, [hourly, powerMax]);
-
-  const totalArea = useMemo(() => {
-    if (!hourly.length) return '';
-    const upper = hourly.map((h, i) => `${i ? 'L' : 'M'}${xHour(h.hour).toFixed(2)},${(100 - (h.total_mw / powerMax) * 100).toFixed(2)}`).join(' ');
-    const lower = [...hourly].reverse().map((h) => `L${xHour(h.hour).toFixed(2)},${(100 - (h.wind_mw / powerMax) * 100).toFixed(2)}`).join(' ');
-    return `${upper} ${lower} Z`;
-  }, [hourly, powerMax]);
-
-  const totalLine = useMemo(
-    () => hourly.map((h, i) => `${i ? 'L' : 'M'}${xHour(h.hour).toFixed(2)},${(100 - (h.total_mw / powerMax) * 100).toFixed(2)}`).join(' '),
-    [hourly, powerMax],
-  );
-
-  // 轨 3：各气象要素各自归一化至 0–100 纵轴，悬浮实时读取真实物理量
-  const meteoPath = (extractor: (h: NexusHour) => number | null, floorZero = false) => {
-    const vals = hourly.map(extractor).filter((v): v is number => v != null);
-    if (!vals.length) return '';
-    const lo = floorZero ? 0 : Math.min(...vals);
-    const hi = Math.max(lo + 1, ...vals);
+  const pricePath = (field: 'day_ahead' | 'real_time') => {
     let d = '';
     let open = false;
-    hourly.forEach((h) => {
-      const v = extractor(h);
+    for (const s of slots) {
+      const v = s[field];
       if (v == null) {
         open = false;
-        return;
+        continue;
       }
-      const y = 92 - ((v - lo) / (hi - lo)) * 84;
-      d += `${open ? 'L' : 'M'}${xHour(h.hour).toFixed(2)},${y.toFixed(2)} `;
+      const y = yPrice(v).toFixed(2);
+      if (!open && s.start === 0) {
+        d += `M0.00,${y} L${xMin(s.end).toFixed(2)},${y} `;
+      } else {
+        d += `${open ? 'L' : 'M'}${xMin(s.end).toFixed(2)},${y} `;
+      }
       open = true;
-    });
+    }
     return d.trim();
   };
 
-  const tempRange = useMemo(() => {
-    const ts = hourly.map((h) => h.temperature).filter((v): v is number => v != null);
-    return ts.length ? { min: Math.min(...ts), max: Math.max(...ts) } : null;
+  const daAreaPath = useMemo(() => {
+    const pts = slots.filter((s): s is PriceSlot & { day_ahead: number } => s.day_ahead != null);
+    if (pts.length < 2) return '';
+    const base = Math.min(96, Math.max(6, zeroPriceY));
+    const startX = pts[0].start === 0 ? 0 : xMin(pts[0].end);
+    const prefix = pts[0].start === 0 ? `M0.00,${yPrice(pts[0].day_ahead).toFixed(2)} ` : '';
+    const line = pts
+      .map((s, i) => `${i === 0 && !prefix ? 'M' : 'L'}${xMin(s.end).toFixed(2)},${yPrice(s.day_ahead).toFixed(2)}`)
+      .join(' ');
+    return `${prefix}${line} L${xMin(pts[pts.length - 1].end).toFixed(2)},${base.toFixed(2)} L${startX.toFixed(2)},${base.toFixed(2)} Z`;
+  }, [slots, zeroPriceY, pLo, pRange]);
+
+  const pickMinute = (e: PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const m = Math.max(0, Math.min(1440, ((e.clientX - rect.left) / rect.width) * 1440));
+    setHoverMinute(m);
+  };
+  const plotPointerEvents = { onPointerMove: pickMinute, onPointerDown: pickMinute };
+
+  // 轨 2：省域风光出力计算
+  const hourly = data?.hourly ?? [];
+  const hoveredHour = useMemo(() => {
+    if (hoverMinute == null || !hourly.length) return null;
+    const targetMin = activeSlot ? (activeSlot.start + activeSlot.end) / 2 : hoverMinute;
+    const idx = Math.min(23, Math.max(0, Math.floor(targetMin / 60)));
+    return hourly[idx] ?? null;
+  }, [hoverMinute, activeSlot, hourly]);
+
+  const peakPowerMw = useMemo(() => (hourly.length ? Math.max(...hourly.map((h) => h.total_mw)) : 0), [hourly]);
+  const powerCeil = useMemo(() => niceCeil(Math.max(50, peakPowerMw * 1.08), 100), [peakPowerMw]);
+  const useGwAxis = powerCeil >= 1000;
+  const totalCapMw = Math.max(data?.grid?.total_capacity_mw ?? 0, powerCeil, 1);
+  const yPower = (mw: number) => 96 - (Math.max(0, mw) / powerCeil) * 86;
+
+  const windSpline = useMemo(() => buildMonotoneSpline(hourlyKnots(hourly, (h) => yPower(h.wind_mw))), [hourly, powerCeil]);
+  const totalSpline = useMemo(() => buildMonotoneSpline(hourlyKnots(hourly, (h) => yPower(h.total_mw))), [hourly, powerCeil]);
+  const solarBandPath = useMemo(() => bandBetweenSplines(totalSpline, windSpline), [totalSpline, windSpline]);
+
+  // 轨 3：物理双轴计算
+  const ghiMaxVal = useMemo(() => {
+    const vals = hourly.map((h) => h.ghi).filter((v): v is number => v != null);
+    return vals.length ? Math.max(...vals) : 0;
   }, [hourly]);
-  const windMax = useMemo(() => {
-    const ws = hourly.map((h) => h.wind_speed_100m).filter((v): v is number => v != null);
-    return ws.length ? Math.max(...ws) : null;
+  const ghiCeil = useMemo(() => niceCeil(Math.max(120, ghiMaxVal * 1.1), 200), [ghiMaxVal]);
+  const yGhi = (v: number) => 96 - (Math.max(0, v) / ghiCeil) * 86;
+
+  const windSpeedMaxVal = useMemo(() => {
+    const vals = hourly.map((h) => h.wind_speed_100m).filter((v): v is number => v != null);
+    return vals.length ? Math.max(...vals) : 0;
   }, [hourly]);
-  const ghiMax = useMemo(() => {
-    const gs = hourly.map((h) => h.ghi).filter((v): v is number => v != null);
-    return gs.length ? Math.max(...gs) : null;
+  const windSpeedCeil = useMemo(() => niceCeil(Math.max(5, windSpeedMaxVal * 1.12), 6), [windSpeedMaxVal]);
+  const yWindSpeed = (v: number) => 96 - (Math.max(0, v) / windSpeedCeil) * 86;
+
+  const tempBounds = useMemo(() => {
+    const vals = hourly.map((h) => h.temperature).filter((v): v is number => v != null);
+    if (!vals.length) return { min: 0, max: 20, rawMin: null as number | null, rawMax: null as number | null };
+    const rMin = Math.min(...vals);
+    const rMax = Math.max(...vals);
+    let lo = Math.floor((rMin - 1.5) / 2) * 2;
+    let hi = Math.ceil((rMax + 1.5) / 2) * 2;
+    if (hi - lo < 6) {
+      lo -= 2;
+      hi += 2;
+    }
+    return { min: lo, max: hi, rawMin: rMin, rawMax: rMax };
   }, [hourly]);
+  const yTemp = (v: number) => 94 - ((v - tempBounds.min) / Math.max(1, tempBounds.max - tempBounds.min)) * 84;
+  const yCloud = (v: number) => 96 - (Math.max(0, Math.min(100, v)) / 100) * 86;
+
+  const ghiSpline = useMemo(() => buildMonotoneSpline(hourlyKnots(hourly, (h) => (h.ghi != null ? yGhi(h.ghi) : null))), [hourly, ghiCeil]);
+  const windSpeedSpline = useMemo(
+    () => buildMonotoneSpline(hourlyKnots(hourly, (h) => (h.wind_speed_100m != null ? yWindSpeed(h.wind_speed_100m) : null))),
+    [hourly, windSpeedCeil],
+  );
+  const tempSpline = useMemo(
+    () => buildMonotoneSpline(hourlyKnots(hourly, (h) => (h.temperature != null ? yTemp(h.temperature) : null))),
+    [hourly, tempBounds],
+  );
+  const cloudSpline = useMemo(
+    () => buildMonotoneSpline(hourlyKnots(hourly, (h) => (h.cloud_cover != null ? yCloud(h.cloud_cover) : null))),
+    [hourly],
+  );
+
+  if (!priceValues.length) {
+    return <div className="price-chart-empty">这一天没有价格数据</div>;
+  }
+
+  const hasNegPrice = pLo < 0;
+  const loadCity = data?.grid?.load_city || '负荷中心';
+  const modelDisplay = NEXUS_MODELS.find(([id]) => id === (data?.model || model))?.[2] ?? (data?.model || model).toUpperCase();
 
   return (
-    <div className="nexus-wrap">
-      <div className="nexus-head">
-        <div className="nexus-title-row">
-          <h3>同轴联动 · 省域风光出力与气象驱动</h3>
-          {data?.grid && (
-            <span className="nexus-meta-chip">
-              {data.grid.station_count.toLocaleString('zh-CN')} 场站 · 风电 {(data.grid.wind_capacity_mw / 1000).toFixed(1)} GW + 光伏{' '}
-              {(data.grid.solar_capacity_mw / 1000).toFixed(1)} GW · 负荷中心：{data.grid.load_city}
-            </span>
-          )}
-          {data?.correlation_power_price != null && (
-            <span className={`nexus-corr-badge ${data.correlation_power_price <= -0.4 ? 'neg' : ''}`}>
-              出力×电价相关性 r = {data.correlation_power_price >= 0 ? '+' : ''}
-              {data.correlation_power_price.toFixed(2)}
-            </span>
-          )}
-        </div>
-        <div className="nexus-model-tabs" role="group" aria-label="联动气象模型">
-          {MODELS.map(([id, label]) => (
-            <button key={id} type="button" className={model === id ? 'active' : ''} onClick={() => setModel(id)}>
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* 三轨实时同步读数条 */}
-      {hoverMinute != null && (hoveredPriceSlot || hoveredHour) && (
-        <div className="nexus-sync-bar" role="status">
-          <strong>
-            {hoveredPriceSlot
-              ? `${String(Math.floor(hoveredPriceSlot.start / 60)).padStart(2, '0')}:${String(hoveredPriceSlot.start % 60).padStart(2, '0')}–${hoveredPriceSlot.label}`
-              : hoveredHour?.time}
-          </strong>
-          {hoveredPriceSlot && (
-            <span>
-              日前 <b>{fmtPrice(hoveredPriceSlot.day_ahead)}</b> / 实时 <b>{fmtPrice(hoveredPriceSlot.real_time)}</b> 元/MWh
-            </span>
-          )}
-          {hoveredHour && (
+    <div className={`nexus-board ${showNexus ? 'is-three-track' : 'is-single-track'}`} onPointerLeave={() => setHoverMinute(null)}>
+      {/* 固定高度常驻同步状态栏：高度恒定，不因鼠标移入移出引发任何 DOM 回流抖动 */}
+      {showNexus && (
+        <div className={`nexus-readout-bar ${hoverMinute != null ? 'is-hovering' : ''}`} role="status">
+          {hoverMinute != null && (activeSlot || hoveredHour) ? (
             <>
-              <span>
-                风光出力 <b>{hoveredHour.total_mw.toFixed(0)} MW</b>（风 {hoveredHour.wind_mw.toFixed(0)} + 光 {hoveredHour.solar_mw.toFixed(0)} · 占比{' '}
-                {hoveredHour.renewable_cf.toFixed(0)}%）
+              <span className="nexus-readout-time">
+                {activeSlot
+                  ? `${String(Math.floor(activeSlot.start / 60)).padStart(2, '0')}:${String(activeSlot.start % 60).padStart(2, '0')}–${activeSlot.label}`
+                  : hoveredHour?.time}
               </span>
-              <span>
-                100m风速 <b>{hoveredHour.wind_speed_100m != null ? `${hoveredHour.wind_speed_100m} m/s` : '—'}</b> · GHI{' '}
-                <b>{hoveredHour.ghi != null ? `${Math.round(hoveredHour.ghi)} W/m²` : '—'}</b> · {data?.grid.load_city || '负荷中心'}{' '}
-                <b>{hoveredHour.temperature != null ? `${hoveredHour.temperature}°C` : '—'}</b>
-              </span>
+              {activeSlot && (
+                <span className="nexus-readout-seg">
+                  <i style={{ background: PRICE_COLORS.day_ahead }} />
+                  日前 <b>{fmtPrice(activeSlot.day_ahead)}</b>
+                  <span className="nexus-sep">/</span>
+                  <i style={{ background: PRICE_COLORS.real_time }} />
+                  实时 <b>{fmtPrice(activeSlot.real_time)}</b>
+                  <small>元/MWh</small>
+                </span>
+              )}
+              {hoveredHour && (
+                <>
+                  <span className="nexus-readout-seg">
+                    风光合计 <b>{fmtPowerShort(hoveredHour.total_mw)}</b>
+                    <small>
+                      （风 {Math.round(hoveredHour.wind_mw)} + 光 {Math.round(hoveredHour.solar_mw)} MW · 占比 {hoveredHour.renewable_cf.toFixed(1)}%）
+                    </small>
+                  </span>
+                  <span className="nexus-readout-seg">
+                    GHI <b>{hoveredHour.ghi != null ? `${Math.round(hoveredHour.ghi)} W/m²` : '—'}</b>
+                    <span className="nexus-sep">·</span>
+                    100m风 <b>{hoveredHour.wind_speed_100m != null ? `${hoveredHour.wind_speed_100m.toFixed(1)} m/s` : '—'}</b>
+                    <span className="nexus-sep">·</span>
+                    {loadCity} <b>{hoveredHour.temperature != null ? `${hoveredHour.temperature.toFixed(1)}°C` : '—'}</b>
+                  </span>
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              <span className="nexus-readout-tag">同轴三轨</span>
+              {data?.grid ? (
+                <span className="nexus-readout-seg">
+                  省内 <b>{data.grid.station_count.toLocaleString('zh-CN')}</b> 座场站 · 风电{' '}
+                  <b>{(data.grid.wind_capacity_mw / 1000).toFixed(1)} GW</b> + 光伏{' '}
+                  <b>{(data.grid.solar_capacity_mw / 1000).toFixed(1)} GW</b> · 负荷代表城市：<b>{data.grid.load_city}</b>
+                </span>
+              ) : (
+                <span className="nexus-readout-seg">正在同步省域场站装机与逐时气象序列…</span>
+              )}
+              {data?.correlation_power_price != null && (
+                <span className={`nexus-corr-badge ${data.correlation_power_price <= -0.4 ? 'neg' : ''}`}>
+                  出力×电价 r = {data.correlation_power_price >= 0 ? '+' : ''}
+                  {data.correlation_power_price.toFixed(2)}
+                </span>
+              )}
+              <span className="nexus-readout-hint">移动光标跨轨同步对时</span>
             </>
           )}
         </div>
       )}
 
-      {loading && !data ? (
-        <div className="nexus-empty">正在对齐该省新能源场站出力与气象数据…</div>
-      ) : error || !hourly.length ? (
-        <div className="nexus-empty">{error || data?.weather_error || '该交易日暂未匹配到气象与出力序列'}</div>
-      ) : (
-        <div style={{ opacity: loading ? 0.6 : 1, transition: 'opacity .15s ease' }}>
-          {/* 轨 2：省域风电 + 光伏出力堆叠 */}
-          <div className="nexus-track-block">
-            <div className="nexus-track-legend">
-              <strong>轨 2 · 省域风光预测出力</strong>
-              <span>
-                <i style={{ background: '#ffb400' }} />
-                光伏出力
+      {/* 轨 1：现货出清电价 */}
+      <div className="nexus-pane">
+        <div className="nexus-pane-head">
+          <div className="nexus-pane-title">
+            {showNexus && <span className="nexus-pane-index">轨 1</span>}
+            <strong>现货出清电价</strong>
+            <span className="nexus-legend-item">
+              <i style={{ background: PRICE_COLORS.day_ahead }} />
+              日前出清
+            </span>
+            <span className="nexus-legend-item">
+              <i style={{ background: PRICE_COLORS.real_time }} />
+              实时出清
+            </span>
+            {hasNegPrice && (
+              <span className="nexus-legend-item">
+                <i className="swatch-neg" />
+                负电价区间
               </span>
-              <span>
-                <i style={{ background: '#14c9c9' }} />
-                风电出力
+            )}
+          </div>
+          <span className="nexus-pane-meta">
+            {province.points} 点 · {province.resolution.join('/')} 分钟间隔 · 元/MWh
+          </span>
+        </div>
+
+        <div className="nexus-pane-row">
+          <div className="nexus-axis-y left">
+            {priceTicks.map((t) => (
+              <span key={t} style={{ top: `${yPrice(t)}%` }}>
+                {t}
               </span>
-              <em>峰值 {Math.max(...hourly.map((h) => h.total_mw)).toFixed(0)} MW</em>
-            </div>
-            <div className="nexus-track-grid">
-              <div className="price-chart-y">
-                <span style={{ top: '0%' }}>{powerMax >= 1000 ? `${(powerMax / 1000).toFixed(1)}GW` : `${powerMax}`}</span>
-                <span style={{ top: '50%' }}>{powerMax >= 1000 ? `${(powerMax / 2000).toFixed(1)}GW` : `${Math.round(powerMax / 2)}`}</span>
-                <span style={{ top: '100%' }}>0</span>
-              </div>
-              <div className="price-chart-plot nexus-plot" {...trackEvents}>
-                <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="省域风电与光伏出力堆叠曲线">
-                  <path d="M0 0H100M0 50H100M0 100H100" className="price-grid" vectorEffect="non-scaling-stroke" />
-                  <path d={windArea} fill="rgba(20, 201, 201, 0.35)" />
-                  <path d={totalArea} fill="rgba(255, 180, 0, 0.38)" />
-                  <path d={totalLine} stroke="#165dff" strokeWidth={1.6} fill="none" vectorEffect="non-scaling-stroke" />
-                </svg>
-                {hoverPct != null && <span className="price-guide" style={{ left: `${hoverPct}%` }} />}
-              </div>
-            </div>
+            ))}
           </div>
 
-          {/* 轨 3：关键气象驱动要素 */}
-          <div className="nexus-track-block">
-            <div className="nexus-track-legend">
-              <strong>轨 3 · 关键气象驱动</strong>
-              <span>
-                <i style={{ background: '#f53f3f' }} />
-                {data?.grid.load_city || '负荷中心'}气温
-                {tempRange ? ` (${tempRange.min.toFixed(0)}°–${tempRange.max.toFixed(0)}°C)` : ''}
-              </span>
-              <span>
-                <i style={{ background: '#14c9c9' }} />
-                100m 风速{windMax != null ? ` (峰 ${windMax.toFixed(1)} m/s)` : ''}
-              </span>
-              <span>
-                <i style={{ background: '#ff7d00' }} />
-                短波辐射 GHI{ghiMax != null ? ` (峰 ${Math.round(ghiMax)} W/m²)` : ''}
-              </span>
-              <em>模型：{data?.model?.toUpperCase()}</em>
-            </div>
-            <div className="nexus-track-grid">
-              <div className="price-chart-y">
-                <span style={{ top: '12%' }}>高</span>
-                <span style={{ top: '52%' }}>中</span>
-                <span style={{ top: '92%' }}>低</span>
+          <div className="nexus-plot-box nexus-plot-price" {...plotPointerEvents}>
+            <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label={`${province.name}出清电价曲线`}>
+              <defs>
+                <linearGradient id="qcPriceDaGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#165dff" stopOpacity="0.14" />
+                  <stop offset="100%" stopColor="#165dff" stopOpacity="0.01" />
+                </linearGradient>
+              </defs>
+              {hasNegPrice && <rect x={0} y={zeroPriceY} width={100} height={Math.max(0, 100 - zeroPriceY)} fill="rgba(245, 63, 63, 0.055)" />}
+              {INNER_HOUR_GUIDES.map((h) => (
+                <path key={h} d={`M${(h / 24) * 100} 0V100`} className="nexus-vgrid" vectorEffect="non-scaling-stroke" />
+              ))}
+              {priceTicks.map((t) => (
+                <path key={t} d={`M0 ${yPrice(t)}H100`} className={t === 0 ? 'price-zero' : 'price-grid'} vectorEffect="non-scaling-stroke" />
+              ))}
+              {daAreaPath && <path d={daAreaPath} fill="url(#qcPriceDaGrad)" />}
+              <path d={pricePath('day_ahead')} stroke={PRICE_COLORS.day_ahead} className="price-line" vectorEffect="non-scaling-stroke" />
+              <path d={pricePath('real_time')} stroke={PRICE_COLORS.real_time} className="price-line" vectorEffect="non-scaling-stroke" />
+            </svg>
+
+            {guideX != null && <span className="price-guide" style={{ left: `${guideX}%` }} />}
+            {activeSlot && activeSlot.day_ahead != null && guideX != null && (
+              <span
+                className="nexus-dot"
+                style={{ left: `${guideX}%`, top: `${yPrice(activeSlot.day_ahead)}%`, background: PRICE_COLORS.day_ahead }}
+              />
+            )}
+            {activeSlot && activeSlot.real_time != null && guideX != null && (
+              <span
+                className="nexus-dot"
+                style={{ left: `${guideX}%`, top: `${yPrice(activeSlot.real_time)}%`, background: PRICE_COLORS.real_time }}
+              />
+            )}
+            {activeSlot && guideX != null && (
+              <div
+                className="price-tip"
+                style={{
+                  left: `${guideX}%`,
+                  transform: `translateX(${guideX > 75 ? '-100%' : guideX < 25 ? '0' : '-50%'})`,
+                }}
+              >
+                <strong>
+                  {String(Math.floor(activeSlot.start / 60)).padStart(2, '0')}:{String(activeSlot.start % 60).padStart(2, '0')}–{activeSlot.label}
+                </strong>
+                <span>
+                  <i style={{ background: PRICE_COLORS.day_ahead }} />
+                  日前 {fmtPrice(activeSlot.day_ahead)} 元/MWh
+                </span>
+                <span>
+                  <i style={{ background: PRICE_COLORS.real_time }} />
+                  实时 {fmtPrice(activeSlot.real_time)} 元/MWh
+                </span>
               </div>
-              <div className="price-chart-plot nexus-plot nexus-plot-sm" {...trackEvents}>
-                <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="气温风速与辐射趋势">
-                  <path d="M0 12H100M0 52H100M0 92H100" className="price-grid" vectorEffect="non-scaling-stroke" />
-                  <path d={meteoPath((h) => h.ghi, true)} stroke="#ff7d00" className="price-line" vectorEffect="non-scaling-stroke" />
-                  <path d={meteoPath((h) => h.wind_speed_100m, true)} stroke="#14c9c9" className="price-line" vectorEffect="non-scaling-stroke" />
-                  <path d={meteoPath((h) => h.temperature, false)} stroke="#f53f3f" className="price-line" vectorEffect="non-scaling-stroke" />
-                </svg>
-                {hoverPct != null && <span className="price-guide" style={{ left: `${hoverPct}%` }} />}
-              </div>
-              <div className="price-chart-x">
-                {[0, 3, 6, 9, 12, 15, 18, 21, 24].map((h) => (
-                  <span key={h} className={h % 6 ? 'minor' : ''} style={{ left: `${(h / 24) * 100}%` }}>
-                    {String(h).padStart(2, '0')}:00
+            )}
+          </div>
+
+          <div className="nexus-axis-y right" aria-hidden="true">
+            {showNexus && (
+              <>
+                <span style={{ top: `${yPrice(pHi)}%` }}>峰</span>
+                {pLo <= 0 && pHi >= 0 && <span style={{ top: `${zeroPriceY}%` }}>0</span>}
+                <span style={{ top: `${yPrice(pLo)}%` }}>谷</span>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* 轨 2 & 轨 3：省域风光出力 + 物理双轴气象驱动 */}
+      {showNexus && (
+        <>
+          {loading && !data ? (
+            <div className="nexus-loading-panes">正在加载省域新能源出力与逐时气象驱动曲线…</div>
+          ) : error || !hourly.length ? (
+            <div className="nexus-loading-panes">{error || data?.weather_error || '该交易日暂未匹配到气象与出力序列'}</div>
+          ) : (
+            <div className="nexus-subpanes" style={{ opacity: loading ? 0.65 : 1, transition: 'opacity .15s ease' }}>
+              {/* 轨 2：省域风光预测出力 */}
+              <div className="nexus-pane">
+                <div className="nexus-pane-head">
+                  <div className="nexus-pane-title">
+                    <span className="nexus-pane-index">轨 2</span>
+                    <strong>省域风光预测出力</strong>
+                    <span className="nexus-legend-item">
+                      <i className="swatch-area" style={{ background: 'rgba(14, 165, 233, 0.45)', borderColor: '#0284c7' }} />
+                      风电出力
+                    </span>
+                    <span className="nexus-legend-item">
+                      <i className="swatch-area" style={{ background: 'rgba(245, 158, 11, 0.45)', borderColor: '#d97706' }} />
+                      光伏叠加
+                    </span>
+                    <span className="nexus-legend-item">
+                      <i style={{ background: '#0f766e' }} />
+                      合计包络
+                    </span>
+                  </div>
+                  <span className="nexus-pane-meta">
+                    峰值 {fmtPowerShort(peakPowerMw)}（占省内风光装机 {((peakPowerMw / totalCapMw) * 100).toFixed(1)}%）· 右轴为装机占比
                   </span>
-                ))}
-              </div>
-            </div>
-          </div>
+                </div>
 
-          {/* 规则归因摘要 */}
-          {data?.insights && data.insights.length > 0 && (
-            <div className="nexus-insights">
-              <span className="nexus-insights-tag">当日气象 × 电价归因</span>
-              <ul>
-                {data.insights.map((line, i) => (
-                  <li key={i}>{line}</li>
-                ))}
-              </ul>
+                <div className="nexus-pane-row">
+                  <div className="nexus-axis-y left">
+                    <span style={{ top: '10%' }}>{fmtPowerAxis(powerCeil, useGwAxis)}</span>
+                    <span style={{ top: '53%' }}>{fmtPowerAxis(powerCeil / 2, useGwAxis)}</span>
+                    <span style={{ top: '96%' }}>0</span>
+                  </div>
+
+                  <div className="nexus-plot-box nexus-plot-power" {...plotPointerEvents}>
+                    <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="省域风电与光伏预测出力堆叠曲线">
+                      <defs>
+                        <linearGradient id="qcWindAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#0ea5e9" stopOpacity="0.34" />
+                          <stop offset="100%" stopColor="#0ea5e9" stopOpacity="0.08" />
+                        </linearGradient>
+                        <linearGradient id="qcSolarAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#f59e0b" stopOpacity="0.38" />
+                          <stop offset="100%" stopColor="#f59e0b" stopOpacity="0.12" />
+                        </linearGradient>
+                      </defs>
+                      {INNER_HOUR_GUIDES.map((h) => (
+                        <path key={h} d={`M${(h / 24) * 100} 0V100`} className="nexus-vgrid" vectorEffect="non-scaling-stroke" />
+                      ))}
+                      <path d="M0 10H100M0 53H100" className="price-grid" vectorEffect="non-scaling-stroke" />
+                      <path d="M0 96H100" className="price-zero" vectorEffect="non-scaling-stroke" />
+                      <path d={windSpline.areaTo(96)} fill="url(#qcWindAreaGrad)" />
+                      <path d={solarBandPath} fill="url(#qcSolarAreaGrad)" />
+                      <path d={windSpline.path} stroke="rgba(2, 132, 199, 0.55)" strokeWidth={1.1} fill="none" vectorEffect="non-scaling-stroke" />
+                      <path d={totalSpline.path} stroke="#0f766e" strokeWidth={1.85} fill="none" vectorEffect="non-scaling-stroke" />
+                    </svg>
+
+                    {guideX != null && <span className="price-guide" style={{ left: `${guideX}%` }} />}
+                    {guideX != null && (() => {
+                      const yTot = totalSpline.evalAt(guideX);
+                      const yW = windSpline.evalAt(guideX);
+                      return (
+                        <>
+                          {yW != null && <span className="nexus-dot sm" style={{ left: `${guideX}%`, top: `${yW}%`, background: '#0284c7' }} />}
+                          {yTot != null && <span className="nexus-dot" style={{ left: `${guideX}%`, top: `${yTot}%`, background: '#0f766e' }} />}
+                        </>
+                      );
+                    })()}
+                  </div>
+
+                  <div className="nexus-axis-y right">
+                    <span style={{ top: '10%' }}>{((powerCeil / totalCapMw) * 100).toFixed(0)}%</span>
+                    <span style={{ top: '53%' }}>{(((powerCeil / 2) / totalCapMw) * 100).toFixed(0)}%</span>
+                    <span style={{ top: '96%' }}>0%</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* 轨 3：物理双轴关键气象驱动 */}
+              <div className="nexus-pane">
+                <div className="nexus-pane-head">
+                  <div className="nexus-pane-title">
+                    <span className="nexus-pane-index">轨 3</span>
+                    <strong>关键气象驱动</strong>
+                    <div className="nexus-subtabs" role="tablist" aria-label="气象要素维度">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={meteoTab === 'resource'}
+                        className={meteoTab === 'resource' ? 'active' : ''}
+                        onClick={() => setMeteoTab('resource')}
+                      >
+                        风光资源（GHI + 100m风速）
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={meteoTab === 'temp'}
+                        className={meteoTab === 'temp' ? 'active' : ''}
+                        onClick={() => setMeteoTab('temp')}
+                      >
+                        负荷气温（{loadCity}
+                        {tempBounds.rawMin != null && tempBounds.rawMax != null
+                          ? ` ${Math.round(tempBounds.rawMin)}°–${Math.round(tempBounds.rawMax)}°C`
+                          : ''}
+                        ）
+                      </button>
+                    </div>
+                    {meteoTab === 'resource' ? (
+                      <>
+                        <span className="nexus-legend-item">
+                          <i className="swatch-area" style={{ background: 'rgba(245, 158, 11, 0.35)', borderColor: '#d97706' }} />
+                          左轴：短波辐射 GHI (W/m²)
+                        </span>
+                        <span className="nexus-legend-item">
+                          <i style={{ background: '#0284c7' }} />
+                          右轴：100m 风速 (m/s)
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="nexus-legend-item">
+                          <i style={{ background: '#e11d48' }} />
+                          左轴：{loadCity} 2m 气温 (°C)
+                        </span>
+                        <span className="nexus-legend-item">
+                          <i className="swatch-area" style={{ background: 'rgba(100, 116, 139, 0.25)', borderColor: '#64748b' }} />
+                          右轴：总云量 (%)
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  <span className="nexus-pane-meta">{modelDisplay}</span>
+                </div>
+
+                <div className="nexus-pane-row">
+                  {meteoTab === 'resource' ? (
+                    <>
+                      <div className="nexus-axis-y left accent-amber">
+                        <span style={{ top: '10%' }}>{Math.round(ghiCeil)}</span>
+                        <span style={{ top: '53%' }}>{Math.round(ghiCeil / 2)}</span>
+                        <span style={{ top: '96%' }}>0</span>
+                      </div>
+
+                      <div className="nexus-plot-box nexus-plot-meteo" {...plotPointerEvents}>
+                        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="短波辐射与100米风速双轴曲线">
+                          <defs>
+                            <linearGradient id="qcGhiGrad" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="0%" stopColor="#f59e0b" stopOpacity="0.28" />
+                              <stop offset="100%" stopColor="#f59e0b" stopOpacity="0.02" />
+                            </linearGradient>
+                          </defs>
+                          {INNER_HOUR_GUIDES.map((h) => (
+                            <path key={h} d={`M${(h / 24) * 100} 0V100`} className="nexus-vgrid" vectorEffect="non-scaling-stroke" />
+                          ))}
+                          <path d="M0 10H100M0 53H100" className="price-grid" vectorEffect="non-scaling-stroke" />
+                          <path d="M0 96H100" className="price-zero" vectorEffect="non-scaling-stroke" />
+                          <path d={ghiSpline.areaTo(96)} fill="url(#qcGhiGrad)" />
+                          <path d={ghiSpline.path} stroke="#d97706" strokeWidth={1.7} fill="none" vectorEffect="non-scaling-stroke" />
+                          <path d={windSpeedSpline.path} stroke="#0284c7" strokeWidth={1.85} fill="none" vectorEffect="non-scaling-stroke" />
+                        </svg>
+
+                        {guideX != null && <span className="price-guide" style={{ left: `${guideX}%` }} />}
+                        {guideX != null && (() => {
+                          const yG = ghiSpline.evalAt(guideX);
+                          const yW = windSpeedSpline.evalAt(guideX);
+                          return (
+                            <>
+                              {yG != null && <span className="nexus-dot sm" style={{ left: `${guideX}%`, top: `${yG}%`, background: '#d97706' }} />}
+                              {yW != null && <span className="nexus-dot" style={{ left: `${guideX}%`, top: `${yW}%`, background: '#0284c7' }} />}
+                            </>
+                          );
+                        })()}
+                      </div>
+
+                      <div className="nexus-axis-y right accent-sky">
+                        <span style={{ top: '10%' }}>{windSpeedCeil}m/s</span>
+                        <span style={{ top: '53%' }}>{(windSpeedCeil / 2).toFixed(windSpeedCeil % 2 ? 1 : 0)}</span>
+                        <span style={{ top: '96%' }}>0</span>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="nexus-axis-y left accent-rose">
+                        <span style={{ top: '10%' }}>{tempBounds.max}°</span>
+                        <span style={{ top: '52%' }}>{((tempBounds.max + tempBounds.min) / 2).toFixed(0)}°</span>
+                        <span style={{ top: '94%' }}>{tempBounds.min}°</span>
+                      </div>
+
+                      <div className="nexus-plot-box nexus-plot-meteo" {...plotPointerEvents}>
+                        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="负荷中心气温与云量曲线">
+                          <defs>
+                            <linearGradient id="qcTempGrad" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="0%" stopColor="#e11d48" stopOpacity="0.18" />
+                              <stop offset="100%" stopColor="#e11d48" stopOpacity="0.01" />
+                            </linearGradient>
+                          </defs>
+                          {INNER_HOUR_GUIDES.map((h) => (
+                            <path key={h} d={`M${(h / 24) * 100} 0V100`} className="nexus-vgrid" vectorEffect="non-scaling-stroke" />
+                          ))}
+                          <path d="M0 10H100M0 52H100M0 94H100" className="price-grid" vectorEffect="non-scaling-stroke" />
+                          <path d={cloudSpline.areaTo(96)} fill="rgba(148, 163, 184, 0.2)" />
+                          <path d={tempSpline.areaTo(94)} fill="url(#qcTempGrad)" />
+                          <path d={tempSpline.path} stroke="#e11d48" strokeWidth={1.85} fill="none" vectorEffect="non-scaling-stroke" />
+                        </svg>
+
+                        {guideX != null && <span className="price-guide" style={{ left: `${guideX}%` }} />}
+                        {guideX != null && (() => {
+                          const yT = tempSpline.evalAt(guideX);
+                          return yT != null ? <span className="nexus-dot" style={{ left: `${guideX}%`, top: `${yT}%`, background: '#e11d48' }} /> : null;
+                        })()}
+                      </div>
+
+                      <div className="nexus-axis-y right">
+                        <span style={{ top: '10%' }}>100%</span>
+                        <span style={{ top: '53%' }}>50%</span>
+                        <span style={{ top: '96%' }}>0%</span>
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
             </div>
           )}
+        </>
+      )}
+
+      {/* 唯一共享底部时间轴（独立预留 28px 高度，绝不挤压下方归因卡片） */}
+      <div className="nexus-xaxis-row">
+        <span />
+        <div className="nexus-xaxis-track">
+          {HOUR_TICKS.map((h) => (
+            <span key={h} className={h % 6 ? 'minor' : ''} style={{ left: `${(h / 24) * 100}%` }}>
+              {String(h).padStart(2, '0')}:00
+            </span>
+          ))}
+        </div>
+        <span />
+      </div>
+
+      {/* 当日气象 × 电价归因摘要 */}
+      {showNexus && data?.insights && data.insights.length > 0 && (
+        <div className="nexus-insights" onPointerEnter={() => setHoverMinute(null)}>
+          <div className="nexus-insights-head">
+            <span className="nexus-insights-tag">当日气象 × 电价归因</span>
+            {data.correlation_power_price != null && (
+              <span className="nexus-insights-sub">
+                省域风光出力与日前电价相关系数 <b>r = {data.correlation_power_price >= 0 ? '+' : ''}{data.correlation_power_price.toFixed(2)}</b>
+              </span>
+            )}
+          </div>
+          <ul>
+            {data.insights.map((line, i) => (
+              <li key={i}>{line}</li>
+            ))}
+          </ul>
         </div>
       )}
     </div>
@@ -491,7 +1006,8 @@ export function RiskRadarCard({
                     晚峰回落 <b>-{item.evening_drop_cf.toFixed(0)}%</b>
                   </span>
                   <span>
-                    {item.load_city} <b>{item.temp_min != null && item.temp_max != null ? `${Math.round(item.temp_min)}°/${Math.round(item.temp_max)}°C` : '—'}</b>
+                    {item.load_city}{' '}
+                    <b>{item.temp_min != null && item.temp_max != null ? `${Math.round(item.temp_min)}°/${Math.round(item.temp_max)}°C` : '—'}</b>
                   </span>
                 </div>
                 <p className="radar-reason">{item.reason}</p>
@@ -556,7 +1072,6 @@ export function CompareAndMapView({
     });
   };
 
-  // 全国电价地图数据
   const mapValues = useMemo(() => {
     const result: Record<string, GridMapDatum> = {};
     for (const p of provinces) {
@@ -600,12 +1115,12 @@ export function CompareAndMapView({
 
   const series = compareData?.series ?? [];
   const allVals = series.flatMap((s) => s[marketKind]).filter((v): v is number => v != null);
-  const ticks = allVals.length ? niceTicks(Math.min(0, ...allVals), Math.max(...allVals)) : [0, 100, 200, 300, 400];
+  const ticks = allVals.length ? nicePriceTicks(Math.min(0, ...allVals), Math.max(...allVals)) : [0, 100, 200, 300, 400];
   const lo = ticks[0];
   const hi = ticks[ticks.length - 1];
   const range = Math.max(hi - lo, 1);
   const x = (i: number) => ((i + 0.5) / 96) * 100;
-  const y = (v: number) => 100 - ((v - lo) / range) * 100;
+  const y = (v: number) => 94 - ((v - lo) / range) * 86;
   const path = (arr: (number | null)[]) => {
     let d = '';
     let open = false;
@@ -717,8 +1232,11 @@ export function CompareAndMapView({
                   </span>
                 ))}
               </div>
-              <div className="price-chart-plot" onPointerMove={pickSlot} onPointerDown={pickSlot} onPointerLeave={() => setHoverIdx(null)}>
+              <div className="price-chart-plot nexus-plot-box" onPointerMove={pickSlot} onPointerDown={pickSlot} onPointerLeave={() => setHoverIdx(null)}>
                 <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="跨省现货电价叠加对比曲线">
+                  {INNER_HOUR_GUIDES.map((h) => (
+                    <path key={h} d={`M${(h / 24) * 100} 0V100`} className="nexus-vgrid" vectorEffect="non-scaling-stroke" />
+                  ))}
                   {ticks.map((t) => (
                     <path key={t} d={`M0 ${y(t)}H100`} className={t === 0 ? 'price-zero' : 'price-grid'} vectorEffect="non-scaling-stroke" />
                   ))}
@@ -735,6 +1253,17 @@ export function CompareAndMapView({
                 {hoverIdx != null && (
                   <>
                     <span className="price-guide" style={{ left: `${x(hoverIdx)}%` }} />
+                    {series.map((s, idx) => {
+                      const v = s[marketKind][hoverIdx];
+                      if (v == null) return null;
+                      return (
+                        <span
+                          key={s.area_code}
+                          className="nexus-dot sm"
+                          style={{ left: `${x(hoverIdx)}%`, top: `${y(v)}%`, background: COMPARE_COLORS[idx % COMPARE_COLORS.length] }}
+                        />
+                      );
+                    })}
                     <div
                       className="price-tip"
                       style={{
@@ -754,7 +1283,7 @@ export function CompareAndMapView({
                 )}
               </div>
               <div className="price-chart-x">
-                {[0, 3, 6, 9, 12, 15, 18, 21, 24].map((h) => (
+                {HOUR_TICKS.map((h) => (
                   <span key={h} className={h % 6 ? 'minor' : ''} style={{ left: `${(h / 24) * 100}%` }}>
                     {String(h).padStart(2, '0')}:00
                   </span>

@@ -427,6 +427,7 @@
 .price-mode-tabs button:hover { color: var(--text-1); background: var(--bg-subtle); }
 .price-mode-tabs button.active { background: var(--brand); color: #fff; font-weight: 600; }
 
+.price-toolbar-meta { font-style: normal; font-size: 12px; color: var(--text-3); }
 .price-toolbar-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .price-nexus-toggle {
   height: 36px;
@@ -442,95 +443,353 @@
 }
 .price-nexus-toggle.active { border-color: var(--brand-border); background: var(--brand-soft); color: var(--brand); font-weight: 600; }
 
-/* 三轨联动区 */
-.nexus-wrap {
-  margin-top: 20px;
-  padding-top: 18px;
-  border-top: 1px solid var(--border-light);
-}
-.nexus-head {
-  display: flex;
-  flex-wrap: wrap;
+/* 模式胶囊按钮组（工具栏模型切换 & 地图填色指标复用） */
+.nexus-model-tabs {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px 16px;
-  margin-bottom: 12px;
+  gap: 3px;
+  height: 36px;
+  box-sizing: border-box;
+  background: var(--bg-page);
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--border-default);
 }
-.nexus-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
-.nexus-title-row h3 { margin: 0; font: 600 14px/1.3 var(--font-sans); color: var(--text-1); }
-.nexus-meta-chip {
-  font-size: 11px;
-  color: var(--text-3);
+.nexus-model-tabs button {
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  height: 100%;
+  padding: 0 10px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background-color .12s, color .12s;
+}
+.nexus-model-tabs button:hover { color: var(--text-1); }
+.nexus-model-tabs button.active { background: var(--bg-surface); color: var(--brand); font-weight: 600; box-shadow: var(--shadow-sm); }
+
+/* 统一三轨同轴工作台（TradingView 多窗格同宽网格） */
+.nexus-board {
+  --pane-l: 50px;
+  --pane-r: 46px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.nexus-board.is-single-track {
+  --pane-r: 8px;
+}
+
+/* 固定高度常驻状态读数栏：严格锁定 38px 高度，悬停切换仅改底色，0px 回流抖动 */
+.nexus-readout-bar {
+  box-sizing: border-box;
+  height: 38px;
+  min-height: 38px;
+  max-height: 38px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  white-space: nowrap;
+  border-radius: 8px;
   background: var(--bg-page);
   border: 1px solid var(--border-light);
-  border-radius: 6px;
-  padding: 3px 8px;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  transition: background-color .12s ease, border-color .12s ease;
 }
+.nexus-readout-bar::-webkit-scrollbar { display: none; }
+.nexus-readout-bar.is-hovering {
+  background: #f5f8ff;
+  border-color: var(--brand-border);
+}
+.nexus-readout-time {
+  flex-shrink: 0;
+  font: 600 12px/1 var(--font-mono);
+  color: var(--brand);
+  background: rgba(22, 93, 255, 0.1);
+  padding: 5px 8px;
+  border-radius: 5px;
+}
+.nexus-readout-tag {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--brand);
+  background: var(--brand-soft);
+  padding: 5px 8px;
+  border-radius: 5px;
+}
+.nexus-readout-seg {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  line-height: 1;
+}
+.nexus-readout-seg i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.nexus-readout-seg b {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--text-1);
+}
+.nexus-readout-seg small {
+  font-size: 11px;
+  color: var(--text-3);
+}
+.nexus-sep { color: var(--text-4); margin: 0 1px; }
 .nexus-corr-badge {
-  font: 600 11px var(--font-mono);
-  padding: 3px 8px;
-  border-radius: 6px;
+  flex-shrink: 0;
+  font: 600 11px/1 var(--font-mono);
+  padding: 5px 8px;
+  border-radius: 5px;
   background: var(--bg-subtle);
   color: var(--text-2);
 }
 .nexus-corr-badge.neg { background: var(--brand-soft); color: var(--brand); }
+.nexus-readout-hint {
+  flex-shrink: 0;
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-3);
+}
 
-.nexus-model-tabs { display: inline-flex; gap: 4px; background: var(--bg-page); padding: 3px; border-radius: 7px; border: 1px solid var(--border-light); }
-.nexus-model-tabs button {
+.nexus-subpanes {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.nexus-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.nexus-pane-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 0 var(--pane-r) 0 var(--pane-l);
+}
+.nexus-pane-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.nexus-pane-title strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.nexus-pane-index {
+  font: 600 10.5px/1 var(--font-mono);
+  color: var(--text-2);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-light);
+  padding: 3px 6px;
+  border-radius: 4px;
+}
+.nexus-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.nexus-legend-item i {
+  display: inline-block;
+  width: 12px;
+  height: 3px;
+  border-radius: 2px;
+}
+.nexus-legend-item i.swatch-area {
+  width: 10px;
+  height: 8px;
+  border-radius: 2px;
+  border: 1px solid transparent;
+}
+.nexus-legend-item i.swatch-neg {
+  width: 10px;
+  height: 8px;
+  border-radius: 2px;
+  background: rgba(245, 63, 63, 0.14);
+  border: 1px solid rgba(245, 63, 63, 0.38);
+}
+.nexus-pane-meta {
+  font: 500 11px var(--font-mono);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 轨 3 气象维度胶囊切换 */
+.nexus-subtabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--bg-page);
+  border: 1px solid var(--border-default);
+}
+.nexus-subtabs button {
   border: 0;
   background: transparent;
   color: var(--text-2);
   font-size: 11px;
   font-weight: 500;
-  padding: 4px 9px;
-  border-radius: 5px;
+  padding: 3px 9px;
+  border-radius: 4px;
   cursor: pointer;
+  transition: background-color .12s, color .12s;
 }
-.nexus-model-tabs button:hover { color: var(--text-1); }
-.nexus-model-tabs button.active { background: var(--bg-surface); color: var(--brand); font-weight: 600; box-shadow: var(--shadow-sm); }
-
-.nexus-sync-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 16px;
-  padding: 8px 12px;
-  margin-bottom: 12px;
-  border-radius: 8px;
-  background: #f5f8ff;
-  border: 1px solid var(--brand-border);
-  font-size: 12px;
-  color: var(--text-2);
+.nexus-subtabs button:hover { color: var(--text-1); }
+.nexus-subtabs button.active {
+  background: var(--bg-surface);
+  color: var(--brand);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
 }
-.nexus-sync-bar strong { font-family: var(--font-mono); color: var(--brand); }
-.nexus-sync-bar b { font-family: var(--font-mono); color: var(--text-1); font-weight: 600; }
 
-.nexus-empty { padding: 20px 14px; text-align: center; font-size: 12px; color: var(--text-3); background: var(--bg-page); border-radius: 8px; }
-.nexus-track-block + .nexus-track-block { margin-top: 14px; }
-.nexus-track-legend {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 14px;
-  font-size: 11px;
-  color: var(--text-2);
-  margin-bottom: 6px;
+/* 三轨严格同列宽绘图行 */
+.nexus-pane-row {
+  display: grid;
+  grid-template-columns: var(--pane-l) minmax(0, 1fr) var(--pane-r);
+  align-items: stretch;
 }
-.nexus-track-legend strong { font-size: 12px; color: var(--text-1); font-weight: 600; }
-.nexus-track-legend span { display: inline-flex; align-items: center; gap: 5px; }
-.nexus-track-legend i { display: inline-block; width: 12px; height: 3px; border-radius: 2px; }
-.nexus-track-legend em { margin-left: auto; font-style: normal; color: var(--text-3); font-family: var(--font-mono); }
+.nexus-axis-y {
+  position: relative;
+  font: 500 10.5px/1 var(--font-mono);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+.nexus-axis-y.left span {
+  position: absolute;
+  right: 8px;
+  transform: translateY(-50%);
+  white-space: nowrap;
+}
+.nexus-axis-y.right span {
+  position: absolute;
+  left: 8px;
+  transform: translateY(-50%);
+  white-space: nowrap;
+}
+.nexus-axis-y.accent-amber { color: #b45309; }
+.nexus-axis-y.accent-sky { color: #0369a1; }
+.nexus-axis-y.accent-rose { color: #be123c; }
 
-.nexus-track-grid { display: grid; grid-template-columns: 46px minmax(0, 1fr); grid-template-rows: auto auto; }
-.nexus-plot { height: 116px; }
-.nexus-plot-sm { height: 96px; }
+.nexus-plot-box {
+  position: relative;
+  border: 1px solid var(--border-light);
+  border-radius: 7px;
+  background: linear-gradient(180deg, #fcfdff 0%, #ffffff 100%);
+  cursor: crosshair;
+  touch-action: pan-y;
+  overflow: visible;
+}
+.nexus-plot-box svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  border-radius: 7px;
+  overflow: hidden;
+}
+.nexus-plot-box .price-guide { z-index: 1; }
+.nexus-plot-box .price-tip { z-index: 5; }
+.nexus-board.is-single-track .nexus-plot-price { height: 290px; }
+.nexus-board.is-three-track .nexus-plot-price { height: 216px; }
+.nexus-plot-power { height: 128px; }
+.nexus-plot-meteo { height: 118px; }
 
-.nexus-insights {
-  margin-top: 14px;
-  padding: 12px 14px;
+.nexus-vgrid { stroke: #f2f3f5; stroke-dasharray: 2 3; }
+
+.nexus-dot {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 2;
+}
+.nexus-dot.sm {
+  width: 6.5px;
+  height: 6.5px;
+  border-width: 1.5px;
+}
+
+.nexus-loading-panes {
+  box-sizing: border-box;
+  height: 280px;
+  display: grid;
+  place-items: center;
+  margin: 0 var(--pane-r) 0 var(--pane-l);
+  border: 1px dashed var(--border-default);
   border-radius: 8px;
   background: var(--bg-page);
+  font-size: 12px;
+  color: var(--text-3);
+}
+.nexus-empty { padding: 20px 14px; text-align: center; font-size: 12px; color: var(--text-3); background: var(--bg-page); border-radius: 8px; }
+
+/* 唯一共享底部 00:00–24:00 时间轴（独立 26px 行高，绝不与下方卡片重叠） */
+.nexus-xaxis-row {
+  display: grid;
+  grid-template-columns: var(--pane-l) minmax(0, 1fr) var(--pane-r);
+  height: 24px;
+  margin-top: -2px;
+}
+.nexus-xaxis-track {
+  position: relative;
+  height: 24px;
+}
+.nexus-xaxis-track span {
+  position: absolute;
+  top: 4px;
+  transform: translateX(-50%);
+  font: 500 10.5px/1 var(--font-mono);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.nexus-xaxis-track span:first-child { transform: none; }
+.nexus-xaxis-track span:last-child { transform: translateX(-100%); }
+
+/* 当日气象 × 电价归因摘要卡 */
+.nexus-insights {
+  margin-top: 4px;
+  padding: 12px 16px;
+  border-radius: 8px;
+  background: linear-gradient(90deg, #f6f9ff 0%, #fafbfc 100%);
   border: 1px solid var(--border-light);
+  border-left: 3px solid var(--brand);
+}
+.nexus-insights-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-bottom: 6px;
 }
 .nexus-insights-tag {
   display: inline-block;
@@ -540,9 +799,26 @@
   background: var(--brand-soft);
   padding: 2px 7px;
   border-radius: 4px;
-  margin-bottom: 6px;
 }
-.nexus-insights ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-2); line-height: 1.55; }
+.nexus-insights-sub {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.nexus-insights-sub b {
+  font-family: var(--font-mono);
+  color: var(--brand);
+  font-weight: 600;
+}
+.nexus-insights ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.55;
+}
 
 /* 明日高/负电价风险雷达 */
 .radar-head-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -642,5 +918,13 @@
   .radar-grid { grid-template-columns: 1fr; }
   .price-mode-tabs { display: flex; width: 100%; }
   .price-mode-tabs button { flex: 1; padding: 8px 10px; font-size: 12px; }
-  .nexus-track-grid { grid-template-columns: 36px minmax(0, 1fr); }
+  .price-toolbar-meta { display: none; }
+  .nexus-board { --pane-l: 38px; --pane-r: 36px; }
+  .nexus-pane-head { padding: 0; }
+  .nexus-board.is-three-track .nexus-plot-price { height: 185px; }
+  .nexus-plot-power { height: 110px; }
+  .nexus-plot-meteo { height: 104px; }
+  .nexus-xaxis-track span.minor { display: none; }
+  .nexus-loading-panes { margin: 0; height: 220px; }
 }
+

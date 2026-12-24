@@ -1,8 +1,8 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
-import type {KeyboardEvent,PointerEvent} from 'react';
+import type {KeyboardEvent} from 'react';
 import './price.css';
 import {fetchJson} from './net';
-import {CompareAndMapView,NexusTracks,RiskRadarCard} from './PriceNexusSection';
+import {CompareAndMapView,NEXUS_MODELS,RiskRadarCard,UnifiedNexusBoard,type NexusModelId} from './PriceNexusSection';
 
 type Slot={start:number;end:number;label:string;day_ahead:number|null;real_time:number|null};
 type Province={area_code:string;name:string;basis:'end'|'start';points:number;resolution:number[];fetched_at:string;slots:Slot[]};
@@ -11,7 +11,6 @@ type Day={date:string;is_today:boolean;provinces:Province[];averages:Average[]};
 type Status={state:'valid'|'expired'|'missing'|'error'|'unchecked';message:string;checked_at:string|null;token_updated_at:string|null;issued_at:string|null;estimated_expire_at:string|null;last_data_at:string|null;next_run_at:string|null};
 type DateItem={date:string;has_curve:boolean;has_average:boolean};
 
-const COLORS={day_ahead:'#165dff',real_time:'#ff7d00'};
 const STATE_TEXT:Record<Status['state'],string>={valid:'数据源正常',expired:'token 已失效',missing:'未配置 token',error:'上游请求异常',unchecked:'待检查'};
 const price=(v:number|null|undefined)=>v==null?'—':v.toFixed(1);
 const clock=(iso:string|null|undefined)=>iso?new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false,timeZone:'Asia/Shanghai'}).format(new Date(iso)):'—';
@@ -20,56 +19,6 @@ const dayName=(s:string)=>new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'
 // 按时段时长加权：重庆等省份 5 分钟和 15 分钟的点混在一起，简单平均会偏向 5 分钟时段。
 const mean=(slots:Slot[],key:'day_ahead'|'real_time')=>{let sum=0,weight=0;for(const s of slots){const v=s[key];if(v==null)continue;sum+=v*(s.end-s.start);weight+=s.end-s.start;}return weight?sum/weight:null;};
 const DEFAULT_AREA='320000000000';
-
-function niceTicks(lo:number,hi:number,count=5){
-  // 全天同一个价（如黑龙江整天 0 元）时没有跨度，按 100 元撑开纵轴。
-  if(hi-lo<1e-6)hi=lo+100;
-  const raw=(hi-lo)/count,unit=10**Math.floor(Math.log10(Math.max(raw,1e-6)));
-  const step=[1,2,2.5,5,10].map(m=>m*unit).find(s=>s>=raw)??unit*10;
-  // 首尾刻度向外取整，保证曲线完整落在刻度范围内。
-  const ticks=[];for(let v=Math.floor(lo/step)*step;;v+=step){ticks.push(Math.round(v*100)/100);if(v>=hi-step*.001)break;}
-  return ticks;
-}
-
-function PriceChart({province,hoverMinute,onHoverMinute}:{province:Province;hoverMinute:number|null;onHoverMinute:(m:number|null)=>void}){
-  const slots=province.slots;
-  useEffect(()=>onHoverMinute(null),[province.area_code,onHoverMinute]);
-  const values=slots.flatMap(s=>[s.day_ahead,s.real_time]).filter((v):v is number=>v!=null);
-  if(!values.length)return <div className="price-chart-empty">这一天没有价格数据</div>;
-  const ticks=niceTicks(Math.min(0,...values),Math.max(...values));
-  const lo=ticks[0],hi=ticks[ticks.length-1],range=Math.max(hi-lo,1e-6);
-  // 横轴按时段结束时刻 0–24 时摆放，不同省份点数不同也能对齐。
-  const x=(end:number)=>end/1440*100,y=(v:number)=>100-(v-lo)/range*100;
-  const path=(key:'day_ahead'|'real_time')=>{let d='',open=false;for(const s of slots){const v=s[key];if(v==null){open=false;continue;}d+=`${open?'L':'M'}${x(s.end).toFixed(2)},${y(v).toFixed(2)} `;open=true;}return d.trim();};
-  const pick=(event:PointerEvent<HTMLDivElement>)=>{const rect=event.currentTarget.getBoundingClientRect();const minute=Math.max(0,Math.min(1440,(event.clientX-rect.left)/rect.width*1440));onHoverMinute(minute);};
-  let active:Slot|null=null;
-  if(hoverMinute!=null&&slots.length){
-    let best=0;
-    slots.forEach((s,i)=>{if(Math.abs(s.end-hoverMinute)<Math.abs(slots[best].end-hoverMinute))best=i;});
-    active=slots[best];
-  }
-  const zeroY=y(0);
-  return <div className="price-chart">
-    <div className="price-chart-y">{ticks.map(t=><span key={t} style={{top:`${y(t)}%`}}>{t}</span>)}</div>
-    <div className="price-chart-plot" onPointerMove={pick} onPointerDown={pick} onPointerLeave={()=>onHoverMinute(null)}>
-      <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label={`${province.name}出清电价曲线`}>
-        {lo<0&&<rect x={0} y={zeroY} width={100} height={Math.max(0,100-zeroY)} fill="rgba(245, 63, 63, 0.06)"/>}
-        {ticks.map(t=><path key={t} d={`M0 ${y(t)}H100`} className={t===0?'price-zero':'price-grid'} vectorEffect="non-scaling-stroke"/>)}
-        <path d={path('day_ahead')} stroke={COLORS.day_ahead} className="price-line" vectorEffect="non-scaling-stroke"/>
-        <path d={path('real_time')} stroke={COLORS.real_time} className="price-line" vectorEffect="non-scaling-stroke"/>
-      </svg>
-      {active&&<>
-        <span className="price-guide" style={{left:`${x(active.end)}%`}}/>
-        <div className="price-tip" style={{left:`${x(active.end)}%`,transform:`translateX(${x(active.end)>75?'-100%':x(active.end)<25?'0':'-50%'})`}}>
-          <strong>{String(Math.floor(active.start/60)).padStart(2,'0')}:{String(active.start%60).padStart(2,'0')}–{active.label}</strong>
-          <span><i style={{background:COLORS.day_ahead}}/>日前 {price(active.day_ahead)}</span>
-          <span><i style={{background:COLORS.real_time}}/>实时 {price(active.real_time)}</span>
-        </div>
-      </>}
-    </div>
-    <div className="price-chart-x">{[0,3,6,9,12,15,18,21,24].map(h=><span key={h} className={h%6?'minor':''} style={{left:`${h/24*100}%`}}>{String(h).padStart(2,'0')}:00</span>)}</div>
-  </div>;
-}
 
 function Stats({province}:{province:Province}){
   const known=province.slots.filter(s=>s.day_ahead!=null);
@@ -226,7 +175,7 @@ export default function PricePage(){
   const [error,setError]=useState(''),[loading,setLoading]=useState(()=>!priceDayCache.has('')),[tick,setTick]=useState(0);
   const [viewTab,setViewTab]=useState<'single'|'compare'>('single');
   const [showNexus,setShowNexus]=useState(true);
-  const [hoverMinute,setHoverMinute]=useState<number|null>(null);
+  const [nexusModel,setNexusModel]=useState<NexusModelId>('ifs');
   const chartCardRef=useRef<HTMLElement>(null);
   useEffect(()=>{
     let lastRefresh=Date.now();
@@ -291,8 +240,12 @@ export default function PricePage(){
             <div className="price-card-title">
               <h2>{province?.name??'分时出清曲线'}</h2>
               <span>元/MWh</span>
+              {province&&<em className="price-toolbar-meta">{province.points} 点 · {province.resolution.join('/')} 分钟间隔 · 拉取于 {clock(province.fetched_at)}</em>}
             </div>
             <div className="price-toolbar-actions">
+              {showNexus&&<div className="nexus-model-tabs" role="group" aria-label="数值天气预报模式">
+                {NEXUS_MODELS.map(([id,shortLabel,fullLabel])=><button key={id} type="button" title={fullLabel} className={nexusModel===id?'active':''} onClick={()=>setNexusModel(id)}>{shortLabel}</button>)}
+              </div>}
               <button type="button" className={`price-nexus-toggle ${showNexus?'active':''}`} aria-pressed={showNexus} onClick={()=>setShowNexus(v=>!v)}>
                 {showNexus?'三轨联动：开':'三轨联动：关'}
               </button>
@@ -301,14 +254,11 @@ export default function PricePage(){
           </div>
           {province&&<>
             <Stats province={province}/>
-            <div className="price-legend"><span><i style={{background:COLORS.day_ahead}}/>日前</span><span><i style={{background:COLORS.real_time}}/>实时</span>
-              <em>{province.points} 点 · {province.resolution.join('/')} 分钟间隔 · 拉取于 {clock(province.fetched_at)}</em></div>
-            <PriceChart province={province} hoverMinute={hoverMinute} onHoverMinute={setHoverMinute}/>
+            <UnifiedNexusBoard province={province} date={day.date} showNexus={showNexus} model={nexusModel}/>
             {day.is_today&&<div className="price-note">
               <span>{lacksRealtime?'当天实时价尚未出清，目前仅展示日前出清曲线。':'当天实时价可能含预出清值，以晚间最后一次拉取为准。'}</span>
               {latestCompletedDate&&<button type="button" className="price-note-action" onClick={()=>setDate(latestCompletedDate)}>查看最新完整日（{latestCompletedDate}，含实时价）</button>}
             </div>}
-            {showNexus&&<NexusTracks province={province} date={day.date} hoverMinute={hoverMinute} onHoverMinute={setHoverMinute}/>}
           </>}
         </section>:<div className="price-empty">{day.is_today
           ?<>{dayName(day.date)}还没有分时曲线。{status?.state!=='valid'?'token 失效或未配置，暂时无法拉取。':'等待下一次拉取。'}</>
