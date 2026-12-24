@@ -70,21 +70,79 @@ def get_llm_config() -> dict[str, Any]:
     }
 
 
-def _endpoint_for(base_url: str) -> str:
+def _chat_endpoints_for(base_url: str) -> list[str]:
     u = base_url.rstrip("/")
     if u.endswith("/chat/completions"):
-        return u
-    return f"{u}/chat/completions"
+        return [u]
+    if u.endswith("/responses"):
+        root = u[: -len("/responses")]
+        return [f"{root}/chat/completions", u]
+    if u.endswith("/v1"):
+        return [f"{u}/chat/completions"]
+    # 未带 /v1 的根域名网关（如 OneAPI / NewAPI）优先尝试 /v1/chat/completions
+    return [f"{u}/v1/chat/completions", f"{u}/chat/completions"]
+
+
+def _endpoint_for(base_url: str) -> str:
+    return _chat_endpoints_for(base_url)[0]
 
 
 def _models_endpoints_for(base_url: str) -> list[str]:
     u = base_url.rstrip("/")
-    if u.endswith("/chat/completions"):
-        u = u[: -len("/chat/completions")]
-    candidates = [f"{u}/models"]
-    if not u.endswith("/v1"):
-        candidates.append(f"{u}/v1/models")
-    return candidates
+    for suffix in ("/chat/completions", "/responses"):
+        if u.endswith(suffix):
+            u = u[: -len(suffix)]
+            break
+    if u.endswith("/v1"):
+        return [f"{u}/models"]
+    return [f"{u}/v1/models", f"{u}/models"]
+
+
+def _decode_chat_body(resp: httpx.Response) -> dict[str, Any] | None:
+    """解析标准 JSON 或意外返回 SSE（data: {...}）的聊天补全响应；若为 HTML 页面返回 None。"""
+    ct = (resp.headers.get("content-type") or "").lower()
+    raw = resp.text.strip()
+    if "text/html" in ct or raw.startswith(("<!doctype", "<html", "<HTML")):
+        return None
+    try:
+        body = resp.json()
+        if isinstance(body, dict):
+            return body
+    except ValueError:
+        pass
+    # 兼容部分强制流式转发网关返回的 SSE 块
+    if "data:" in raw:
+        chunks: list[str] = []
+        actual_model = ""
+        usage: dict[str, Any] = {}
+        for line in raw.splitlines():
+            s = line.strip()
+            if not s.startswith("data:"):
+                continue
+            data_str = s[5:].strip()
+            if not data_str or data_str == "[DONE]":
+                continue
+            try:
+                obj = json.loads(data_str)
+            except ValueError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            if obj.get("model"):
+                actual_model = str(obj["model"])
+            if isinstance(obj.get("usage"), dict):
+                usage = obj["usage"]
+            for ch in obj.get("choices") or []:
+                delta = ch.get("delta") or ch.get("message") or {}
+                if delta.get("content"):
+                    chunks.append(str(delta["content"]))
+        if chunks or actual_model:
+            return {
+                "model": actual_model,
+                "choices": [{"message": {"content": "".join(chunks)}}],
+                "usage": usage,
+            }
+    return None
 
 
 async def list_available_models(timeout: float = 15.0) -> list[str]:
@@ -123,46 +181,68 @@ async def test_model(model_name: str, timeout: float = 20.0) -> dict[str, Any]:
         "model": target,
         "temperature": 0,
         "max_tokens": 16,
+        "stream": False,
         "messages": [{"role": "user", "content": "Reply with OK only."}],
     }
     headers = {
         "Authorization": f"Bearer {cfg['key']}",
         "Content-Type": "application/json",
     }
-    endpoint = _endpoint_for(cfg["url"])
     t0 = time.monotonic()
+    last_result: dict[str, Any] | None = None
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.post(endpoint, headers=headers, json=payload)
-        dt_ms = int((time.monotonic() - t0) * 1000)
-        if resp.status_code >= 400:
-            err_msg = resp.text[:240]
-            try:
-                ebody = resp.json()
-                if isinstance(ebody, dict) and isinstance(ebody.get("error"), dict):
-                    err_msg = str(ebody["error"].get("message") or err_msg)[:240]
-            except ValueError:
-                pass
-            return {
-                "ok": False,
-                "model": target,
-                "status_code": resp.status_code,
-                "latency_ms": dt_ms,
-                "error": err_msg,
-            }
-        body = resp.json()
-        choices = body.get("choices") or []
-        reply = ""
-        if choices:
-            reply = str((choices[0].get("message") or {}).get("content") or "").strip()[:80]
-        actual_model = str(body.get("model") or target)
-        return {
-            "ok": True,
+            for endpoint in _chat_endpoints_for(cfg["url"]):
+                resp = await client.post(endpoint, headers=headers, json=payload)
+                dt_ms = int((time.monotonic() - t0) * 1000)
+                if resp.status_code >= 400:
+                    err_msg = resp.text[:240]
+                    try:
+                        ebody = resp.json()
+                        if isinstance(ebody, dict) and isinstance(ebody.get("error"), dict):
+                            err_msg = str(ebody["error"].get("message") or err_msg)[:240]
+                    except ValueError:
+                        pass
+                    last_result = {
+                        "ok": False,
+                        "model": target,
+                        "status_code": resp.status_code,
+                        "latency_ms": dt_ms,
+                        "error": err_msg,
+                    }
+                    # 404/405 可能是路径不匹配，继续尝试备选路径；其余业务报错直接返回
+                    if resp.status_code in {404, 405}:
+                        continue
+                    return last_result
+                body = _decode_chat_body(resp)
+                if body is None:
+                    last_result = {
+                        "ok": False,
+                        "model": target,
+                        "status_code": resp.status_code,
+                        "latency_ms": dt_ms,
+                        "error": f"上游返回非 JSON 内容：{resp.text[:140]}",
+                    }
+                    continue
+                choices = body.get("choices") or []
+                reply = ""
+                if choices:
+                    reply = str((choices[0].get("message") or {}).get("content") or "").strip()[:80]
+                actual_model = str(body.get("model") or target)
+                return {
+                    "ok": True,
+                    "model": target,
+                    "actual_model": actual_model,
+                    "status_code": resp.status_code,
+                    "latency_ms": dt_ms,
+                    "reply": reply,
+                }
+        return last_result or {
+            "ok": False,
             "model": target,
-            "actual_model": actual_model,
-            "status_code": resp.status_code,
-            "latency_ms": dt_ms,
-            "reply": reply,
+            "status_code": 0,
+            "latency_ms": int((time.monotonic() - t0) * 1000),
+            "error": "未找到可用的 chat/completions 接口路径",
         }
     except Exception as exc:
         return {
@@ -224,6 +304,7 @@ async def chat_json(
         "model": cfg["model"],
         "temperature": temperature,
         "max_tokens": max_tokens,
+        "stream": False,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -233,13 +314,24 @@ async def chat_json(
         "Authorization": f"Bearer {cfg['key']}",
         "Content-Type": "application/json",
     }
-    endpoint = _endpoint_for(cfg["url"])
 
+    body: dict[str, Any] | None = None
+    last_err = ""
     async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.post(endpoint, headers=headers, json=payload)
-        if resp.status_code >= 400:
-            raise RuntimeError(f"LLM 接口返回 HTTP {resp.status_code}：{resp.text[:240]}")
-        body = resp.json()
+        for endpoint in _chat_endpoints_for(cfg["url"]):
+            resp = await client.post(endpoint, headers=headers, json=payload)
+            if resp.status_code >= 400:
+                last_err = f"HTTP {resp.status_code}：{resp.text[:240]}"
+                if resp.status_code in {404, 405}:
+                    continue
+                raise RuntimeError(f"LLM 接口返回 {last_err}")
+            body = _decode_chat_body(resp)
+            if body is not None:
+                break
+            last_err = f"返回非 JSON 内容：{resp.text[:160]}"
+
+    if body is None:
+        raise RuntimeError(f"LLM 接口调用失败：{last_err or '无法解析上游响应'}")
 
     choices = body.get("choices") or []
     if not choices:

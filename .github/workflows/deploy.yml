@@ -202,44 +202,73 @@ jobs:
                   print(f"[llm-models] current={cur} total={len(found)} luna={','.join(luna) if luna else 'none'}")
               else:
                   print(f"[llm-models] current={cur} status=unavailable")
-              # 实测 gpt-6-luna 是否可调用（严禁打印任何 URL 或密钥）
+              # 实测当前配置模型与 gpt-6-luna 是否可调用（严禁打印任何 URL 或密钥）
               import time, urllib.error
-              chat_ep = url.rstrip("/")
-              if not chat_ep.endswith("/chat/completions"):
-                  chat_ep = f"{chat_ep}/chat/completions"
-              for probe_model in ("gpt-6-luna",):
-                  t0 = time.monotonic()
-                  body_bytes = json.dumps({
-                      "model": probe_model,
-                      "temperature": 0,
-                      "max_tokens": 16,
-                      "messages": [{"role": "user", "content": "Reply OK only."}],
-                  }).encode("utf-8")
-                  req = urllib.request.Request(
-                      chat_ep,
-                      data=body_bytes,
-                      headers={
-                          "Authorization": f"Bearer {key}",
-                          "Content-Type": "application/json",
-                          "User-Agent": "QingchuanAudit/1.0",
-                      },
-                  )
-                  try:
-                      with urllib.request.urlopen(req, timeout=20) as resp:
+              u = url.rstrip("/")
+              if u.endswith("/chat/completions"):
+                  chat_eps = [("/chat/completions", u)]
+              elif u.endswith("/v1"):
+                  chat_eps = [("/v1/chat/completions", f"{u}/chat/completions")]
+              else:
+                  chat_eps = [("/v1/chat/completions", f"{u}/v1/chat/completions"), ("/chat/completions", f"{u}/chat/completions")]
+              probe_list = []
+              for m in (cur, "gpt-6-luna"):
+                  if m and m not in probe_list:
+                      probe_list.append(m)
+              for probe_model in probe_list:
+                  done = False
+                  for suffix, chat_ep in chat_eps:
+                      t0 = time.monotonic()
+                      body_bytes = json.dumps({
+                          "model": probe_model,
+                          "temperature": 0,
+                          "max_tokens": 16,
+                          "stream": False,
+                          "messages": [{"role": "user", "content": "Reply OK only."}],
+                      }).encode("utf-8")
+                      req = urllib.request.Request(
+                          chat_ep,
+                          data=body_bytes,
+                          headers={
+                              "Authorization": f"Bearer {key}",
+                              "Content-Type": "application/json",
+                              "User-Agent": "QingchuanAudit/1.0",
+                          },
+                      )
+                      try:
+                          with urllib.request.urlopen(req, timeout=20) as resp:
+                              dt = int((time.monotonic() - t0) * 1000)
+                              ct = (resp.headers.get("Content-Type") or "").split(";")[0].strip()
+                              raw_txt = resp.read().decode("utf-8", errors="ignore").strip()
+                              if "text/html" in ct.lower() or raw_txt.startswith(("<!doctype", "<html")):
+                                  continue
+                              try:
+                                  data = json.loads(raw_txt)
+                                  actual = data.get("model", "")
+                                  reply = ""
+                                  if data.get("choices"):
+                                      reply = str((data["choices"][0].get("message") or {}).get("content") or "").strip()[:40].replace("\n", " ")
+                                  print(f"[llm-probe] ep={suffix} model={probe_model} ok=true status={resp.status} ct={ct} latency_ms={dt} actual={actual} reply={reply}")
+                              except Exception:
+                                  snippet = raw_txt[:140].replace("\n", " ")
+                                  print(f"[llm-probe] ep={suffix} model={probe_model} ok=nonjson status={resp.status} ct={ct} latency_ms={dt} snippet={snippet}")
+                              done = True
+                              break
+                      except urllib.error.HTTPError as e:
                           dt = int((time.monotonic() - t0) * 1000)
-                          data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-                          actual = data.get("model", "")
-                          reply = ""
-                          if data.get("choices"):
-                              reply = str((data["choices"][0].get("message") or {}).get("content") or "").strip()[:40].replace("\n", " ")
-                          print(f"[llm-probe] model={probe_model} ok=true status={resp.status} latency_ms={dt} actual={actual} reply={reply}")
-                  except urllib.error.HTTPError as e:
-                      dt = int((time.monotonic() - t0) * 1000)
-                      raw = e.read().decode("utf-8", errors="ignore")[:180].replace("\n", " ")
-                      print(f"[llm-probe] model={probe_model} ok=false status={e.code} latency_ms={dt} detail={raw}")
-                  except Exception as e:
-                      dt = int((time.monotonic() - t0) * 1000)
-                      print(f"[llm-probe] model={probe_model} ok=false status=0 latency_ms={dt} detail={type(e).__name__}")
+                          raw = e.read().decode("utf-8", errors="ignore")[:180].replace("\n", " ")
+                          if e.code in (404, 405):
+                              continue
+                          print(f"[llm-probe] ep={suffix} model={probe_model} ok=false status={e.code} latency_ms={dt} detail={raw}")
+                          done = True
+                          break
+                      except Exception as e:
+                          dt = int((time.monotonic() - t0) * 1000)
+                          print(f"[llm-probe] ep={suffix} model={probe_model} ok=false status=0 latency_ms={dt} detail={type(e).__name__}")
+                          done = True
+                          break
+                  if not done:
+                      print(f"[llm-probe] model={probe_model} ok=false detail=no_json_endpoint")
           PY
           # 前端原先由 Docker Nginx 提供；先移除旧容器，释放 8091 给主机 Nginx。
           docker ps -aq --filter label=com.docker.compose.project=qingchuan --filter label=com.docker.compose.service=frontend | xargs -r docker rm -f
