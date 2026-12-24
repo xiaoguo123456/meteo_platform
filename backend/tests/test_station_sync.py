@@ -390,6 +390,15 @@ class StationSyncTestCase(unittest.TestCase):
                 self.assertEqual(sw.json()["model"], "gpt-5.8-luna")
                 self.assertEqual(llm_client.get_llm_config()["model"], "gpt-5.8-luna")
 
+                with patch.object(
+                    llm_client,
+                    "test_model",
+                    new=AsyncMock(return_value={"ok": True, "model": "gpt-6-luna", "status_code": 200, "latency_ms": 320, "reply": "OK"}),
+                ):
+                    tres = client.post("/api/admin/stations/model/test", json={"model": "gpt-6-luna"})
+                    self.assertEqual(tres.status_code, 200)
+                    self.assertTrue(tres.json()["ok"])
+
                 revert = client.post("/api/admin/stations/model", json={"model": ""})
                 self.assertEqual(revert.status_code, 200)
                 self.assertEqual(revert.json()["model"], "gpt-5.6-luna")

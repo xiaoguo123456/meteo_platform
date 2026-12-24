@@ -111,6 +111,69 @@ async def list_available_models(timeout: float = 15.0) -> list[str]:
     raise RuntimeError(f"查询模型列表失败：{last_err or '上游未返回 data 列表'}")
 
 
+async def test_model(model_name: str, timeout: float = 20.0) -> dict[str, Any]:
+    """向指定模型发送极简探测请求，验证当前 Key 是否支持该模型（含隐藏别名）。"""
+    import time
+
+    cfg = get_llm_config()
+    if not cfg["configured"]:
+        raise LlmNotConfiguredError("未配置大模型环境变量（NEWS_LLM_URL / NEWS_LLM_KEY）")
+    target = (model_name or "").strip() or cfg["model"]
+    payload = {
+        "model": target,
+        "temperature": 0,
+        "max_tokens": 16,
+        "messages": [{"role": "user", "content": "Reply with OK only."}],
+    }
+    headers = {
+        "Authorization": f"Bearer {cfg['key']}",
+        "Content-Type": "application/json",
+    }
+    endpoint = _endpoint_for(cfg["url"])
+    t0 = time.monotonic()
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.post(endpoint, headers=headers, json=payload)
+        dt_ms = int((time.monotonic() - t0) * 1000)
+        if resp.status_code >= 400:
+            err_msg = resp.text[:240]
+            try:
+                ebody = resp.json()
+                if isinstance(ebody, dict) and isinstance(ebody.get("error"), dict):
+                    err_msg = str(ebody["error"].get("message") or err_msg)[:240]
+            except ValueError:
+                pass
+            return {
+                "ok": False,
+                "model": target,
+                "status_code": resp.status_code,
+                "latency_ms": dt_ms,
+                "error": err_msg,
+            }
+        body = resp.json()
+        choices = body.get("choices") or []
+        reply = ""
+        if choices:
+            reply = str((choices[0].get("message") or {}).get("content") or "").strip()[:80]
+        actual_model = str(body.get("model") or target)
+        return {
+            "ok": True,
+            "model": target,
+            "actual_model": actual_model,
+            "status_code": resp.status_code,
+            "latency_ms": dt_ms,
+            "reply": reply,
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "model": target,
+            "status_code": 0,
+            "latency_ms": int((time.monotonic() - t0) * 1000),
+            "error": str(exc)[:240],
+        }
+
+
 def _parse_json_payload(raw_text: str) -> Any:
     text = _THINK_RE.sub("", raw_text or "").strip()
     m = _CODE_FENCE_RE.search(text)

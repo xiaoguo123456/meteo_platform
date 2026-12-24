@@ -91,6 +91,19 @@ def admin_stations_set_model(
     }
 
 
+@router.post("/model/test")
+async def admin_stations_test_model(
+    payload: ModelSwitchPayload,
+    response: Response,
+    _admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    vpp_auth.private(response)
+    try:
+        return await llm_client.test_model(payload.model)
+    except llm_client.LlmNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 @router.post("/sync")
 async def admin_stations_trigger_sync(
     payload: SyncTriggerPayload,

@@ -180,6 +180,8 @@ export default function AdminStationsTab({
   const [modelsInfo, setModelsInfo] = useState<ModelsResp | null>(null);
   const [selectedModel, setSelectedModel] = useState('');
   const [modelSaving, setModelSaving] = useState(false);
+  const [modelTesting, setModelTesting] = useState(false);
+  const [modelTestMsg, setModelTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   // 手动 AI 公告一键自动入库表单
   const [ingestUrl, setIngestUrl] = useState('');
@@ -277,6 +279,44 @@ export default function AdminStationsTab({
       setError(e instanceof Error ? e.message : '切换模型失败');
     } finally {
       setModelSaving(false);
+    }
+  };
+
+  const handleTestModel = async () => {
+    const target = selectedModel.trim();
+    if (!target) return;
+    setModelTesting(true);
+    setModelTestMsg(null);
+    setError('');
+    try {
+      const res = await mutateJson<{
+        ok: boolean;
+        model: string;
+        actual_model?: string;
+        status_code: number;
+        latency_ms: number;
+        reply?: string;
+        error?: string;
+      }>('/api/admin/stations/model/test', {
+        method: 'POST',
+        body: { model: target },
+        timeout: 25000,
+      });
+      if (res.ok) {
+        setModelTestMsg({
+          ok: true,
+          text: `连通成功 (${res.latency_ms}ms) · 返回模型：${res.actual_model || res.model} · 回复：${res.reply || 'OK'}`,
+        });
+      } else {
+        setModelTestMsg({
+          ok: false,
+          text: `调用失败 (HTTP ${res.status_code}, ${res.latency_ms}ms)：${res.error || '模型不可用'}`,
+        });
+      }
+    } catch (e) {
+      setModelTestMsg({ ok: false, text: e instanceof Error ? e.message : '测试失败' });
+    } finally {
+      setModelTesting(false);
     }
   };
 
@@ -405,9 +445,9 @@ export default function AdminStationsTab({
           </div>
           {modelsLoading ? (
             <div className="admin-sub-val">正在向网关查询可用模型…</div>
-          ) : modelsInfo ? (
+          ) : (
             <div className="admin-model-controls">
-              {modelsInfo.luna_models.length > 0 && (
+              {modelsInfo && modelsInfo.luna_models.length > 0 && (
                 <div className="admin-ingest-chips">
                   <span className="admin-sub-val" style={{ alignSelf: 'center' }}>
                     Luna 系列：
@@ -424,21 +464,32 @@ export default function AdminStationsTab({
                 </div>
               )}
               <div className="admin-row-actions">
-                <select
+                <input
                   className="admin-input"
+                  list="station-llm-models"
+                  placeholder="可直接输入任意模型名（如 gpt-6-luna）或从下拉选择"
                   value={selectedModel}
-                  onChange={(e) => setSelectedModel(e.target.value)}
-                >
-                  {modelsInfo.models.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
+                  onChange={(e) => {
+                    setSelectedModel(e.target.value);
+                    setModelTestMsg(null);
+                  }}
+                />
+                <datalist id="station-llm-models">
+                  {(modelsInfo?.models || []).map((m) => (
+                    <option key={m} value={m} />
                   ))}
-                </select>
+                </datalist>
+                <button
+                  className="admin-btn"
+                  disabled={modelTesting || !selectedModel.trim()}
+                  onClick={() => void handleTestModel()}
+                >
+                  {modelTesting ? '测试中…' : '测试连通'}
+                </button>
                 <button
                   className="admin-btn admin-btn-primary"
-                  disabled={modelSaving || !selectedModel}
-                  onClick={() => void handleSaveModel(selectedModel)}
+                  disabled={modelSaving || !selectedModel.trim()}
+                  onClick={() => void handleSaveModel(selectedModel.trim())}
                 >
                   {modelSaving ? '保存中…' : '应用所选模型'}
                 </button>
@@ -450,9 +501,12 @@ export default function AdminStationsTab({
                   恢复环境变量默认
                 </button>
               </div>
+              {modelTestMsg && (
+                <div className={modelTestMsg.ok ? 'admin-notice' : 'admin-error'}>
+                  {modelTestMsg.text}
+                </div>
+              )}
             </div>
-          ) : (
-            <div className="admin-sub-val">未能获取到上游模型列表，可直接使用环境变量默认模型。</div>
           )}
         </div>
       )}

@@ -202,6 +202,44 @@ jobs:
                   print(f"[llm-models] current={cur} total={len(found)} luna={','.join(luna) if luna else 'none'}")
               else:
                   print(f"[llm-models] current={cur} status=unavailable")
+              # 实测 gpt-6-luna 是否可调用（严禁打印任何 URL 或密钥）
+              import time, urllib.error
+              chat_ep = url.rstrip("/")
+              if not chat_ep.endswith("/chat/completions"):
+                  chat_ep = f"{chat_ep}/chat/completions"
+              for probe_model in ("gpt-6-luna",):
+                  t0 = time.monotonic()
+                  body_bytes = json.dumps({
+                      "model": probe_model,
+                      "temperature": 0,
+                      "max_tokens": 16,
+                      "messages": [{"role": "user", "content": "Reply OK only."}],
+                  }).encode("utf-8")
+                  req = urllib.request.Request(
+                      chat_ep,
+                      data=body_bytes,
+                      headers={
+                          "Authorization": f"Bearer {key}",
+                          "Content-Type": "application/json",
+                          "User-Agent": "QingchuanAudit/1.0",
+                      },
+                  )
+                  try:
+                      with urllib.request.urlopen(req, timeout=20) as resp:
+                          dt = int((time.monotonic() - t0) * 1000)
+                          data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                          actual = data.get("model", "")
+                          reply = ""
+                          if data.get("choices"):
+                              reply = str((data["choices"][0].get("message") or {}).get("content") or "").strip()[:40].replace("\n", " ")
+                          print(f"[llm-probe] model={probe_model} ok=true status={resp.status} latency_ms={dt} actual={actual} reply={reply}")
+                  except urllib.error.HTTPError as e:
+                      dt = int((time.monotonic() - t0) * 1000)
+                      raw = e.read().decode("utf-8", errors="ignore")[:180].replace("\n", " ")
+                      print(f"[llm-probe] model={probe_model} ok=false status={e.code} latency_ms={dt} detail={raw}")
+                  except Exception as e:
+                      dt = int((time.monotonic() - t0) * 1000)
+                      print(f"[llm-probe] model={probe_model} ok=false status=0 latency_ms={dt} detail={type(e).__name__}")
           PY
           # 前端原先由 Docker Nginx 提供；先移除旧容器，释放 8091 给主机 Nginx。
           docker ps -aq --filter label=com.docker.compose.project=qingchuan --filter label=com.docker.compose.service=frontend | xargs -r docker rm -f
