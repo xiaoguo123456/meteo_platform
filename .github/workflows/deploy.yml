@@ -92,19 +92,63 @@ jobs:
               -czf /tmp/qingchuan-release.tgz .
 
       - name: 上传并重建晴川观象
+        env:
+          BAIDU_MAP_AK: ${{ secrets.BAIDU_MAP_AK }}
         run: |
           set -eu
           : "${DEPLOY_PORT:=22}"
           : "${DEPLOY_PATH:=/opt/qingchuan}"
+          (
+            umask 077
+            : > /tmp/qingchuan-deploy.env
+            if [ -n "${OPEN_METEO_ORIGIN:-}" ]; then printf 'OPEN_METEO_ORIGIN=%s\n' "$OPEN_METEO_ORIGIN" >> /tmp/qingchuan-deploy.env; fi
+            if [ -n "${BAIDU_MAP_AK:-}" ]; then printf 'BAIDU_MAP_AK=%s\n' "$BAIDU_MAP_AK" >> /tmp/qingchuan-deploy.env; fi
+          )
           scp -i ~/.ssh/deploy_key -P "$DEPLOY_PORT" /tmp/qingchuan-release.tgz "$DEPLOY_USER@$DEPLOY_HOST:/tmp/qingchuan-release.tgz"
+          scp -i ~/.ssh/deploy_key -P "$DEPLOY_PORT" /tmp/qingchuan-deploy.env "$DEPLOY_USER@$DEPLOY_HOST:/tmp/qingchuan-deploy.env"
           # 以 sudo 执行，部署账号既可以是 root，也可以是有免密 sudo 的普通用户（如 ubuntu）。
-          ssh -i ~/.ssh/deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" "sudo DEPLOY_PATH='$DEPLOY_PATH' OPEN_METEO_ORIGIN='$OPEN_METEO_ORIGIN' bash -se" <<'EOF'
+          ssh -i ~/.ssh/deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" "sudo DEPLOY_PATH='$DEPLOY_PATH' bash -se" <<'EOF'
           set -eu
           install -d "$DEPLOY_PATH"
           tar --no-overwrite-dir -xzf /tmp/qingchuan-release.tgz -C "$DEPLOY_PATH"
           cd "$DEPLOY_PATH"
-          # 仓库外的部署变量写在 deploy/.env，compose 自动读取；打包内容不含此文件，不会被覆盖成空。
-          if [ -n "$OPEN_METEO_ORIGIN" ]; then printf 'OPEN_METEO_ORIGIN=%s\n' "$OPEN_METEO_ORIGIN" > deploy/.env; fi
+          # 合并写入 deploy/.env（保留已有的其他手动配置，仅覆盖本次非空部署变量），权限锁定 600。
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          target = Path("deploy/.env")
+          incoming = Path("/tmp/qingchuan-deploy.env")
+          merged = {}
+          order = []
+          for src in (target, incoming):
+              if not src.exists():
+                  continue
+              for raw in src.read_text(encoding="utf-8", errors="ignore").splitlines():
+                  line = raw.strip()
+                  if not line or line.startswith("#") or "=" not in line:
+                      continue
+                  k, v = line.split("=", 1)
+                  k = k.strip()
+                  if k not in merged:
+                      order.append(k)
+                  merged[k] = v
+          target.parent.mkdir(parents=True, exist_ok=True)
+          tmp = target.with_suffix(".env.tmp")
+          tmp.write_text("".join(f"{k}={merged[k]}\n" for k in order), encoding="utf-8")
+          os.chmod(tmp, 0o600)
+          tmp.replace(target)
+          PY
+          rm -f /tmp/qingchuan-deploy.env
+          # 仅审计各 env 文件是否存在及非空键名（严禁打印任何密钥明文值）。
+          for envf in .env deploy/.env backend/.env backend/.env.news; do
+            if [ -f "$envf" ]; then
+              keys=$(grep -E '^[A-Za-z_][A-Za-z0-9_]*=.+' "$envf" | cut -d= -f1 | paste -sd ',' - || true)
+              echo "[env-audit] $envf: present (keys=${keys:-none})"
+            else
+              echo "[env-audit] $envf: absent"
+            fi
+          done
           # 前端原先由 Docker Nginx 提供；先移除旧容器，释放 8091 给主机 Nginx。
           docker ps -aq --filter label=com.docker.compose.project=qingchuan --filter label=com.docker.compose.service=frontend | xargs -r docker rm -f
           docker compose -f deploy/compose.yml up -d --build --remove-orphans backend
@@ -202,4 +246,4 @@ jobs:
 
       - name: 清理临时密钥
         if: always()
-        run: rm -f ~/.ssh/deploy_key /tmp/qingchuan-release.tgz
+        run: rm -f ~/.ssh/deploy_key /tmp/qingchuan-release.tgz /tmp/qingchuan-deploy.env
