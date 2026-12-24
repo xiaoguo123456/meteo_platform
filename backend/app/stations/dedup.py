@@ -1,0 +1,458 @@
+"""四层零浪费去重漏斗（L1 规范化 URL + L2 清洗内容哈希与 64 位 SimHash + L3 跨媒体事件签名 + L4 规整表格规则直解）。"""
+from __future__ import annotations
+
+import hashlib
+import re
+from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+
+MIN_CAPACITY_KW = 5000.0
+MIN_CAPACITY_MW = 5.0
+
+# 仅去除不影响正文语义的追踪参数
+_TRACKING_PARAMS = frozenset(
+    {
+        "from",
+        "isappinstalled",
+        "spm",
+        "ref",
+        "referer",
+        "share",
+        "scene",
+        "nsukey",
+        "wxshare",
+        "source",
+        "channel",
+        "t",
+        "timestamp",
+    }
+)
+
+# 常见新闻导语/媒体署名/页脚套话（清洗后避免不同媒体转载因套话不同导致哈希失效）
+_BOILERPLATE_RE = re.compile(
+    r"(?:北极星(?:风力发电|太阳能光伏|电力|储能)?网讯?|索比光伏网讯?|世纪新能源网|维科网(?:风电|光伏)?|中国电力新闻网|中国能源报|国际能源网|记者[:：\s]*[\u4e00-\u9fa5]{2,4}|责任编辑[:：\s]*[\u4e00-\u9fa5]{2,4}|来源[:：\s]*[\u4e00-\u9fa5A-Za-z0-9\-_]+|原标题[:：\s]*|扫一扫在手机打开当前页|版权所有[\s\S]{0,80}$)",
+    re.IGNORECASE,
+)
+_PUNCT_WS_RE = re.compile(r"[^\u4e00-\u9fa5a-z0-9]+", re.IGNORECASE)
+_CAP_TOKEN_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(万千瓦|兆瓦|千瓦|gw|mw|kw)", re.IGNORECASE)
+_SYNTHETIC_OSM_RE = re.compile(r"(?:\(OSM-\d+\)|^OSM[-_:\s]?\d+$|^未命名)", re.IGNORECASE)
+
+# 省份全称及常见简称映射（供 L3 零 LLM 跨媒体事件签名抽取）
+_PROVINCE_ALIASES: tuple[tuple[str, str], ...] = (
+    ("内蒙古", "内蒙古自治区"),
+    ("蒙东", "内蒙古自治区"),
+    ("蒙西", "内蒙古自治区"),
+    ("新疆", "新疆维吾尔自治区"),
+    ("广西", "广西壮族自治区"),
+    ("宁夏", "宁夏回族自治区"),
+    ("西藏", "西藏自治区"),
+    ("黑龙江", "黑龙江省"),
+    ("辽宁", "辽宁省"),
+    ("吉林", "吉林省"),
+    ("河北", "河北省"),
+    ("山西", "山西省"),
+    ("山东", "山东省"),
+    ("江苏", "江苏省"),
+    ("浙江", "浙江省"),
+    ("安徽", "安徽省"),
+    ("福建", "福建省"),
+    ("江西", "江西省"),
+    ("河南", "河南省"),
+    ("湖北", "湖北省"),
+    ("湖南", "湖南省"),
+    ("广东", "广东省"),
+    ("海南", "海南省"),
+    ("四川", "四川省"),
+    ("贵州", "贵州省"),
+    ("云南", "云南省"),
+    ("陕西", "陕西省"),
+    ("甘肃", "甘肃省"),
+    ("青海", "青海省"),
+    ("北京", "北京市"),
+    ("天津", "天津市"),
+    ("上海", "上海市"),
+    ("重庆", "重庆市"),
+)
+
+_EVENT_STOPWORDS = frozenset(
+    {
+        "风电", "风电场", "风力发电", "风机", "海风", "海上风电", "陆上风电", "分散式风电", "集中式风电",
+        "光伏", "光伏电站", "光伏发电", "太阳能", "光热", "新能源", "发电", "项目", "工程", "基地",
+        "一期", "二期", "三期", "全容量", "全容", "顺利", "成功", "正式", "实现", "完成", "并网", "投产",
+        "送电", "发电成功", "并网发电", "首批", "首台", "机组", "全部", "最大", "首个", "中国", "国家",
+        "华能", "大唐", "华电", "国电投", "国家电投", "国家能源集团", "国能", "三峡", "三峡能源",
+        "中广核", "中节能", "中核", "中电建", "能建", "中国能建", "华润", "龙源", "协鑫", "晶科",
+        "有限公司", "有限责任公司", "分公司", "子公司", "集团", "公司", "电力", "能源", "万千瓦", "兆瓦",
+        "配储", "储能", "示范", "试点", "助力", "携手", "推进", "建设", "刷新", "纪录", "耗时",
+    }
+)
+
+_NON_RENEWABLE_RE = re.compile(
+    r"(?:火电|燃煤|燃气|热电|水电|抽水蓄能|核电|生物质|垃圾焚烧|余热|煤矸石|独立储能|共享储能|调峰储能|变电站|输变电|承装|承修|承试|供电类|售电)",
+    re.IGNORECASE,
+)
+_WIND_HINT_RE = re.compile(r"(?:风电|风力|风机|海风)")
+_SOLAR_HINT_RE = re.compile(r"(?:光伏|太阳能|光热|农光|渔光|牧光|沙戈荒光伏)")
+_TABLE_SKIP_ACTION_RE = re.compile(r"(?:注销|撤销|延续|登记事项变更|法定代表人|企业住所|住所变更|名称变更)")
+_BUREAU_PROVINCE_MAP: dict[str, str] = {
+    "新疆能源监管办": "新疆维吾尔自治区",
+    "山西能源监管办": "山西省",
+    "山东能源监管办": "山东省",
+    "甘肃能源监管办": "甘肃省",
+    "江苏能源监管办": "江苏省",
+    "浙江能源监管办": "浙江省",
+    "云南能源监管办": "云南省",
+    "四川能源监管办": "四川省",
+    "河南能源监管办": "河南省",
+    "湖南能源监管办": "湖南省",
+    "贵州能源监管办": "贵州省",
+    "福建能源监管办": "福建省",
+}
+
+
+def is_synthetic_or_unnamed(name: str) -> bool:
+    """识别无真实场站名的占位符名称（如 `(OSM-1595609758)`）。"""
+    clean = (name or "").strip()
+    if len(clean) < 3:
+        return True
+    if _SYNTHETIC_OSM_RE.search(clean):
+        return True
+    # 仅含「某省光伏电站/风电场」而无任何县区/项目名/业主名的空泛占位名
+    if re.fullmatch(r"[\u4e00-\u9fa5]{2,4}(?:省|市|自治区)?(?:光伏电站|风电场|光伏项目|风电项目)", clean):
+        return True
+    return False
+
+
+# ---------------- L1: Canonical URL Normalization ---------------- #
+
+
+def canonicalize_url(url: str) -> str:
+    """规范化 URL（统一 https、小写主机、剔除追踪参数与锚点、统一 index 路径），防止同文异链重复解析。"""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    parsed = urlparse(raw)
+    scheme = "https" if parsed.scheme.lower() in {"http", "https"} else parsed.scheme.lower()
+    netloc = (parsed.hostname or "").lower()
+    if parsed.port and not ((scheme == "https" and parsed.port == 443) or (scheme == "http" and parsed.port == 80)):
+        netloc = f"{netloc}:{parsed.port}"
+    path = re.sub(r"/{2,}", "/", parsed.path or "/")
+    path = re.sub(r"/index\.(?:html?|shtml)$", "/", path, flags=re.IGNORECASE)
+    if path != "/" and path.endswith("/"):
+        path = path[:-1]
+    clean_query_pairs = [
+        (k, v)
+        for k, v in parse_qsl(parsed.query, keep_blank_values=False)
+        if not k.lower().startswith("utm_") and k.lower() not in _TRACKING_PARAMS
+    ]
+    clean_query_pairs.sort()
+    query = urlencode(clean_query_pairs)
+    return urlunparse((scheme, netloc, path, "", query, ""))
+
+
+def canonical_url_hash(url: str) -> str:
+    norm = canonicalize_url(url)
+    return hashlib.sha256((norm or url.strip()).encode("utf-8")).hexdigest()[:32]
+
+
+# ---------------- L2: Cleaned Content Hash + 64-bit SimHash ---------------- #
+
+
+def normalize_for_fingerprint(text: str) -> str:
+    cleaned = _BOILERPLATE_RE.sub("", text or "")
+    cleaned = re.sub(r"https?://\S+", "", cleaned)
+    cleaned = re.sub(r"\b20\d{2}[-/年]\d{1,2}[-/月]\d{1,2}[日]?(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?", "", cleaned)
+    return _PUNCT_WS_RE.sub("", cleaned).lower()
+
+
+def content_sha256(text: str) -> str:
+    norm = normalize_for_fingerprint(text)
+    if len(norm) < 40:
+        return ""
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:32]
+
+
+def simhash64(text: str) -> int | None:
+    """基于确定性 blake2b 的 64-bit 汉字 3-gram + 容量词加权 SimHash，用于跨媒体洗稿/转载近似判重。"""
+    norm = normalize_for_fingerprint(text)
+    if len(norm) < 120:
+        return None
+    # 控制计算长度（前 3000 有效字符足够稳定表征正文主体）
+    sample = norm[:3000]
+    features: dict[str, int] = {}
+    for i in range(0, len(sample) - 2):
+        gram = sample[i : i + 3]
+        features[gram] = features.get(gram, 0) + 1
+    # 给文中的容量数值词赋予更高权重，避免不同容量但模板相近的短讯误判为重复
+    for m in _CAP_TOKEN_RE.finditer(text or ""):
+        tok = f"cap:{m.group(1)}{m.group(2).lower()}"
+        features[tok] = features.get(tok, 0) + 6
+
+    v = [0] * 64
+    for feat, weight in features.items():
+        h = int.from_bytes(hashlib.blake2b(feat.encode("utf-8"), digest_size=8).digest(), "big")
+        for bit in range(64):
+            if (h >> bit) & 1:
+                v[bit] += weight
+            else:
+                v[bit] -= weight
+    fp = 0
+    for bit in range(64):
+        if v[bit] > 0:
+            fp |= 1 << bit
+    return fp
+
+
+def simhash_to_hex(fp: int | None) -> str:
+    if fp is None:
+        return ""
+    return f"{fp:016x}"
+
+
+def hamming_distance_hex(h1: str, h2: str) -> int:
+    if not h1 or not h2 or len(h1) != 16 or len(h2) != 16:
+        return 64
+    try:
+        return (int(h1, 16) ^ int(h2, 16)).bit_count()
+    except ValueError:
+        return 64
+
+
+# ---------------- L3: Zero-LLM Cross-Media Event Signature ---------------- #
+
+
+def _extract_capacity_mw_from_text(text: str) -> float | None:
+    best: float | None = None
+    for m in _CAP_TOKEN_RE.finditer(text or ""):
+        try:
+            val = float(m.group(1))
+        except ValueError:
+            continue
+        unit = m.group(2).lower()
+        if unit == "gw":
+            mw = val * 1000.0
+        elif unit in {"mw", "兆瓦"}:
+            mw = val
+        elif unit == "万千瓦":
+            mw = val * 10.0
+        elif unit in {"kw", "千瓦"}:
+            mw = val / 1000.0
+        else:
+            continue
+        if MIN_CAPACITY_MW <= mw <= 15000.0:
+            best = round(mw, 1)
+            break
+    return best
+
+
+def _extract_province_from_text(text: str) -> str:
+    for alias, std in _PROVINCE_ALIASES:
+        if alias in (text or ""):
+            return std
+    return ""
+
+
+def _extract_geo_tokens(title: str, province: str) -> list[str]:
+    clean = re.sub(r"\d+(?:\.\d+)?\s*(?:GW|MW|kW|MWh|万千瓦|兆瓦|千瓦|台|期)", " ", title or "", flags=re.IGNORECASE)
+    if province:
+        for alias, std in _PROVINCE_ALIASES:
+            if std == province:
+                clean = clean.replace(alias, " ")
+        clean = clean.replace(province, " ")
+    chunks = re.findall(r"[\u4e00-\u9fa5]{2,}", clean)
+    tokens: list[str] = []
+    for ch in chunks:
+        # 剥除常见尾部通用词
+        stripped = ch
+        for sw in sorted(_EVENT_STOPWORDS, key=len, reverse=True):
+            if sw in stripped:
+                stripped = stripped.replace(sw, " ")
+        for piece in stripped.split():
+            if len(piece) >= 2 and piece not in _EVENT_STOPWORDS and piece not in tokens:
+                tokens.append(piece[:6])
+    return tokens[:6]
+
+
+def extract_event_signature(title: str, text: str = "") -> dict[str, Any] | None:
+    """为单项目并网快讯提取轻量事件签名（省份 + 类型 + 容量MW + 地名/项目核心词），用于 L3 跨媒体零 LLM 去重。"""
+    head = f"{title or ''}\n{(text or '')[:450]}"
+    has_wind = bool(_WIND_HINT_RE.search(title or ""))
+    has_solar = bool(_SOLAR_HINT_RE.search(title or ""))
+    # 若标题同时出现风光互补或多项目汇总，不做单项目事件签名跳过，避免漏抽多场站报道
+    if has_wind and has_solar:
+        return None
+    if not has_wind and not has_solar:
+        has_wind = bool(_WIND_HINT_RE.search(head))
+        has_solar = bool(_SOLAR_HINT_RE.search(head))
+        if has_wind == has_solar:
+            return None
+    stype = "wind" if has_wind else "solar"
+    cap_mw = _extract_capacity_mw_from_text(title or "") or _extract_capacity_mw_from_text((text or "")[:450])
+    if cap_mw is None:
+        return None
+    prov = _extract_province_from_text(title or "") or _extract_province_from_text((text or "")[:450])
+    if not prov:
+        return None
+    tokens = _extract_geo_tokens(title or "", prov)
+    if not tokens:
+        return None
+    return {
+        "province": prov,
+        "type": stype,
+        "capacity_mw": cap_mw,
+        "tokens": tokens,
+        "sig_str": f"{prov}|{stype}|{cap_mw:.1f}|{','.join(tokens)}",
+    }
+
+
+def event_signatures_match(sig_a: dict[str, Any] | None, sig_b_str: str) -> bool:
+    """判断两篇快讯是否指向同一中国新能源场站并网事件（同省 + 同类型 + 容量误差 <= 5% + 核心地名/项目词重合）。"""
+    if not sig_a or not sig_b_str:
+        return False
+    parts = sig_b_str.split("|", 3)
+    if len(parts) != 4:
+        return False
+    prov_b, type_b, cap_b_str, toks_b_str = parts
+    if sig_a["province"] != prov_b or sig_a["type"] != type_b:
+        return False
+    try:
+        cap_b = float(cap_b_str)
+    except ValueError:
+        return False
+    cap_a = float(sig_a["capacity_mw"])
+    if max(cap_a, cap_b) <= 0 or abs(cap_a - cap_b) / max(cap_a, cap_b) > 0.05:
+        return False
+    toks_b = [t for t in toks_b_str.split(",") if len(t) >= 2]
+    for ta in sig_a["tokens"]:
+        for tb in toks_b:
+            if ta == tb or (len(ta) >= 2 and (ta in tb or tb in ta)):
+                return True
+    return False
+
+
+# ---------------- L4: Zero-LLM Structured NEA Table Parser ---------------- #
+
+
+def _parse_row_capacity_kw(text: str) -> float | None:
+    """优先提取许可事项中的总容量/新建机组容量（kW）。"""
+    # 优先抓「总容量 XX MW」或「新建...容量 XX MW」
+    m_total = re.search(r"(?:总装机|总容量|装机容量|装机规模|容量)[^0-9]{0,6}(\d+(?:\.\d+)?)\s*(万千瓦|兆瓦|千瓦|gw|mw|kw)", text, re.IGNORECASE)
+    target_text = m_total.group(0) if m_total else text
+    mw = _extract_capacity_mw_from_text(target_text)
+    if mw is None:
+        return None
+    return round(mw * 1000.0, 1)
+
+
+def parse_structured_nea_table(
+    text: str,
+    bureau_name: str = "",
+) -> tuple[list[dict[str, Any]], bool]:
+    """L4 规则直解：尝试零 LLM 直接解析表头规范的能源局发电类电力业务许可表格。
+
+    返回 (items, needs_llm):
+    - 若整篇表格结构清晰且所有含容量的发电类行都能明确判定类型（风/光/非风光），returns (items, False) -> 省掉整次 LLM 调用！
+    - 若存在「新能源有限公司」等无法仅凭文字规则判断风/光的含容量行，或并非标准表格式公告，returns ([], True) -> 交由 LLM 精细解析。
+    """
+    lines = [ln.strip() for ln in (text or "").splitlines() if "|" in ln]
+    if len(lines) < 3:
+        return [], True
+
+    header_idx = -1
+    name_col = -1
+    cat_col = -1
+    action_col = -1
+    detail_col = -1
+    cap_col = -1
+    addr_col = -1
+
+    for idx, ln in enumerate(lines[:30]):
+        cells = [c.strip() for c in ln.split("|") if c.strip()]
+        if len(cells) < 3:
+            continue
+        joined = " ".join(cells)
+        if not any(k in joined for k in ("企业名称", "申请企业", "单位名称", "项目名称")):
+            continue
+        if not any(k in joined for k in ("许可事项", "装机", "容量", "机组", "申请事项", "许可内容")):
+            continue
+        header_idx = idx
+        for ci, h in enumerate(cells):
+            if name_col < 0 and any(k in h for k in ("项目名称", "企业名称", "申请企业", "单位名称")):
+                name_col = ci
+            elif cat_col < 0 and any(k in h for k in ("类别", "许可证类别", "业务类别")):
+                cat_col = ci
+            elif action_col < 0 and any(k in h for k in ("申请事项", "办理类型", "事项类型", "申请类型")):
+                action_col = ci
+            elif cap_col < 0 and any(k in h for k in ("装机容量", "装机规模", "总容量", "容量")):
+                cap_col = ci
+            elif detail_col < 0 and any(k in h for k in ("许可事项", "许可内容", "机组", "备注")):
+                detail_col = ci
+            elif addr_col < 0 and any(k in h for k in ("地址", "地区", "所在地", "市", "县")):
+                addr_col = ci
+        break
+
+    if header_idx < 0 or name_col < 0 or (detail_col < 0 and cap_col < 0):
+        return [], True
+
+    default_prov = _BUREAU_PROVINCE_MAP.get(bureau_name, "")
+    extracted: list[dict[str, Any]] = []
+    ambiguous_rows = 0
+    seen_data_rows = 0
+
+    for ln in lines[header_idx + 1 :]:
+        cells = [c.strip() for c in ln.split("|") if c.strip()]
+        if len(cells) <= name_col:
+            continue
+        # 跳过重复表头行
+        if any(k in cells[name_col] for k in ("企业名称", "项目名称", "单位名称")):
+            continue
+        seen_data_rows += 1
+        row_text = " | ".join(cells)
+        cat_txt = cells[cat_col] if 0 <= cat_col < len(cells) else ""
+        action_txt = cells[action_col] if 0 <= action_col < len(cells) else ""
+        detail_txt = cells[detail_col] if 0 <= detail_col < len(cells) else ""
+        cap_txt = cells[cap_col] if 0 <= cap_col < len(cells) else detail_txt
+        addr_txt = cells[addr_col] if 0 <= addr_col < len(cells) else ""
+        entity_name = cells[name_col]
+
+        if cat_txt and any(k in cat_txt for k in ("承装", "承修", "承试", "供电", "输电")):
+            continue
+        if _TABLE_SKIP_ACTION_RE.search(action_txt) and not re.search(r"新建|新增|扩建|投产", detail_txt):
+            continue
+        if _NON_RENEWABLE_RE.search(row_text) and not (_WIND_HINT_RE.search(row_text) or _SOLAR_HINT_RE.search(row_text)):
+            continue
+
+        cap_kw = _parse_row_capacity_kw(f"{cap_txt} {detail_txt} {entity_name}")
+        if cap_kw is None or cap_kw < MIN_CAPACITY_KW:
+            continue
+
+        has_wind = bool(_WIND_HINT_RE.search(row_text))
+        has_solar = bool(_SOLAR_HINT_RE.search(row_text))
+        if has_wind == has_solar:
+            # 含 5 MW+ 发电容量但行内没写清是风电还是光伏（如「XX新能源有限公司 69.98MW」），交 LLM 判断
+            ambiguous_rows += 1
+            continue
+
+        stype = "wind" if has_wind else "solar"
+        from .. import site_forecast
+
+        prov = site_forecast._normalize_province(_extract_province_from_text(f"{entity_name} {addr_txt} {detail_txt}") or default_prov)
+        extracted.append(
+            {
+                "name": entity_name[:140],
+                "type": stype,
+                "capacity_mw": round(cap_kw / 1000.0, 3),
+                "capacity_kw": cap_kw,
+                "province": prov,
+                "city": "",
+                "district": "",
+                "location_hint": addr_txt[:80],
+                "owner_name": entity_name[:100] if "公司" in entity_name else "",
+                "status": "operating",
+                "evidence": row_text[:140],
+            }
+        )
+
+    if seen_data_rows == 0 or ambiguous_rows > 0:
+        return [], True
+    return extracted, False

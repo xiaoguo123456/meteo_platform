@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .. import site_forecast
-from . import geocode, llm_client, sources, store
+from . import dedup, geocode, llm_client, sources, store
 
 SHANGHAI_TZ = timezone(timedelta(hours=8))
 
@@ -140,12 +140,12 @@ def _score_confidence(
     capacity_kw: float | None,
     coord_precision: str,
 ) -> float:
-    base = 0.72 if source in {"nea_license", "manual_llm"} else (0.68 if source == "osm" else 0.55)
+    base = 0.72 if source in {"nea_license", "nea_backfill", "news_grid", "manual_llm"} else (0.68 if source == "osm" else 0.55)
     if project_status == "operating":
         base += 0.1
     else:
         base -= 0.25
-    if capacity_kw is not None and capacity_kw >= 1000:
+    if capacity_kw is not None and capacity_kw >= dedup.MIN_CAPACITY_KW:
         base += 0.1
     else:
         base -= 0.22
@@ -163,6 +163,7 @@ QUALIFIED_PRECISIONS = {"exact_plant", "manual_verified", "baidu_poi", "baidu_to
 
 def _evaluate_qualification(
     *,
+    name: str = "",
     dedup_action: str,
     dedup_reason: str,
     project_status: str,
@@ -173,15 +174,19 @@ def _evaluate_qualification(
     province: str,
     precision: str,
 ) -> tuple[bool, str]:
-    """全自动入库质检门禁：在运 + 明确装机容量(>=1MW) + 中国境内区县级以上坐标 + 非重复才入库，否则自动排除并写明原因。"""
+    """全自动入库质检门禁：真实站名 + 在运 + 明确装机容量(>=5MW) + 中国境内区县级以上坐标 + 非重复才入库，否则自动排除并写明原因。"""
     if dedup_action == "duplicate":
         return False, dedup_reason or "与库内既有场站重合，自动排除"
+    if dedup.is_synthetic_or_unnamed(name):
+        return False, "缺少真实场站名称（禁止仅 OSM 编号或空泛占位名），自动排除"
     if stype not in {"wind", "solar"}:
         return False, f"非风电/光伏场站类型（{stype}），自动排除"
     if project_status != "operating":
         return False, f"项目状态为「{project_status}」（非在运/已并网），自动排除"
-    if cap_kw is None or float(cap_kw) < 1000.0:
-        return False, "缺少有效装机容量（需 ≥ 1 MW），自动排除"
+    if cap_kw is None:
+        return False, "缺少有效装机容量（需 ≥ 5 MW），自动排除"
+    if float(cap_kw) < dedup.MIN_CAPACITY_KW:
+        return False, f"装机容量仅 {float(cap_kw) / 1000.0:.2f} MW（低于 5 MW 集中式入库门槛），自动排除"
     if lat is None or lon is None or not geocode.is_in_china_bbox(float(lon), float(lat)):
         return False, "无法定位中国境内合法经纬度坐标，自动排除"
     if not province:
@@ -299,6 +304,7 @@ async def _process_candidate_record(
             match_dist = top_dist
 
     qualified, exclude_reason = _evaluate_qualification(
+        name=name,
         dedup_action=dedup_action,
         dedup_reason=llm_reason,
         project_status=project_status,
@@ -423,27 +429,45 @@ async def sync_osm(trigger_mode: str = "scheduled", lookback_days: int = 30) -> 
         return {"ok": False, "source": "osm", "message": str(exc)}
 
 
+def _event_exists_in_catalog(ev: dict[str, Any] | None, index: _SpatialIndex) -> dict[str, Any] | None:
+    """L3 存量目录快筛：单项目快讯若在现有 1.78 万库内已有同省同类型同容量(±5%)且核心地名高度重合的场站，直接跳过 LLM。"""
+    if not ev:
+        return None
+    prov = site_forecast._normalize_province(ev.get("province"))
+    stype = ev.get("type")
+    cap_kw = float(ev.get("capacity_mw") or 0.0) * 1000.0
+    tokens = ev.get("tokens") or []
+    if not prov or stype not in {"wind", "solar"} or cap_kw < dedup.MIN_CAPACITY_KW or not tokens:
+        return None
+    for st in index.by_province_type.get((prov, stype), ()):
+        st_cap = float(st.get("capacity_kw") or 0.0)
+        if st_cap <= 0 or abs(st_cap - cap_kw) / max(st_cap, cap_kw) > 0.05:
+            continue
+        st_name = str(st.get("name") or "")
+        # 需命中至少 1 个 2 字以上独立地名/项目核心词
+        if any(len(tok) >= 2 and tok in st_name for tok in tokens):
+            return st
+    return None
+
+
 async def sync_nea_licenses(
     trigger_mode: str = "scheduled",
-    max_docs: int = 10,
+    max_docs: int = 24,
     max_pages: int = 1,
     max_per_feed: int = 4,
     source_tag: str = "nea_license",
 ) -> dict[str, Any]:
     run_id = store.start_sync_run(source_tag, trigger_mode)
-    docs_scanned = llm_calls = auto_merged = excluded = att_parsed = 0
+    docs_scanned = llm_calls = auto_merged = excluded = att_parsed = dedup_saved = rule_parsed_docs = 0
     try:
-        if not llm_client.get_llm_config()["configured"]:
-            msg = "未配置大模型环境变量（NEWS_LLM_URL / NEWS_LLM_KEY），跳过能源局许可公告解析"
-            store.finish_sync_run(run_id, "skipped", 0, 0, 0, 0, 0, msg)
-            return {"ok": False, "source": source_tag, "message": msg}
-
+        llm_ready = llm_client.get_llm_config()["configured"]
         links = await sources.discover_nea_license_links(max_per_feed=max_per_feed, max_pages=max_pages)
         index = _SpatialIndex(site_forecast._all_stations())
         for link in links:
             if docs_scanned >= max_docs:
                 break
             url = link["url"]
+            # L1 规范化 URL 去重
             if store.is_document_processed(url):
                 continue
             try:
@@ -451,9 +475,9 @@ async def sync_nea_licenses(
                 title = link["title"] or page_title
                 if used_atts:
                     att_parsed += len(used_atts)
-                # 正文与附件均不含任何装机容量数值（如华东局无容量企业变更表），直接跳过不白耗大模型配额
+                # 正文与附件均不含任何装机容量数值（如无容量企业变更表），直接跳过不白耗大模型配额
                 has_renewable = any(k in clean_text for k in ("风电", "光伏", "太阳能", "新能源", "发电类", "机组"))
-                if len(clean_text) < 260 or not has_renewable or not sources.has_capacity_signal(clean_text):
+                if len(clean_text) < 200 or not has_renewable or not sources.has_capacity_signal(clean_text):
                     store.record_document(
                         source_tag,
                         url,
@@ -463,13 +487,42 @@ async def sync_nea_licenses(
                         error="无装机容量字段（跳过不耗配额）",
                     )
                     continue
-                docs_scanned += 1
-                extracted = await llm_client.extract_stations_from_text(
-                    title=title,
-                    text=clean_text,
-                    source_hint=f"国家能源局{link['bureau']}发电类电力业务许可公示",
-                )
-                llm_calls += 1
+
+                # L2 清洗正文精确哈希 + 64位 SimHash 近似去重
+                ch = dedup.content_sha256(clean_text)
+                sh = dedup.simhash_to_hex(dedup.simhash64(clean_text))
+                dup = store.find_duplicate_document(content_hash=ch, simhash_hex=sh)
+                if dup:
+                    dedup_saved += 1
+                    store.record_document(
+                        source_tag,
+                        url,
+                        title,
+                        extracted_count=0,
+                        status="ok",
+                        error=f"{dup['layer']} 重复公告（跳过不耗配额）",
+                        content_hash=ch,
+                        simhash_hex=sh,
+                    )
+                    continue
+
+                # L4 固定表头规则直解：规整风光许可清单 0 Token 提取，仅不规整表或含混名称回退 LLM
+                rule_items, needs_llm = dedup.parse_structured_nea_table(clean_text, bureau_name=link["bureau"])
+                if not needs_llm:
+                    docs_scanned += 1
+                    rule_parsed_docs += 1
+                    extracted = rule_items
+                else:
+                    if not llm_ready:
+                        continue
+                    docs_scanned += 1
+                    extracted = await llm_client.extract_stations_from_text(
+                        title=title,
+                        text=clean_text,
+                        source_hint=f"国家能源局{link['bureau']}发电类电力业务许可公示",
+                    )
+                    llm_calls += 1
+
                 for item in extracted:
                     item.update(
                         {
@@ -479,13 +532,21 @@ async def sync_nea_licenses(
                             "project_status": item.get("status") or "operating",
                         }
                     )
-                    outcome, info = await _process_candidate_record(item, index, allow_auto_merge=True, use_llm_disambig=True)
+                    outcome, info = await _process_candidate_record(item, index, allow_auto_merge=True, use_llm_disambig=llm_ready)
                     llm_calls += int(info.get("llm_calls") or 0)
                     if outcome == "auto_merged":
                         auto_merged += 1
                     else:
                         excluded += 1
-                store.record_document(source_tag, url, title, extracted_count=len(extracted), status="ok")
+                store.record_document(
+                    source_tag,
+                    url,
+                    title,
+                    extracted_count=len(extracted),
+                    status="ok",
+                    content_hash=ch,
+                    simhash_hex=sh,
+                )
             except llm_client.LlmQuotaExceededError as qerr:
                 store.finish_sync_run(run_id, "partial", docs_scanned, llm_calls, auto_merged, 0, excluded, str(qerr))
                 if auto_merged > 0:
@@ -497,7 +558,8 @@ async def sync_nea_licenses(
         if auto_merged > 0:
             site_forecast.reload_station_catalog()
         msg = (
-            f"发现 {len(links)} 篇许可公告，解析含容量公告 {docs_scanned} 篇（含附件 {att_parsed} 份）："
+            f"扫描 18 局/办发现 {len(links)} 篇公告，解析 {docs_scanned} 篇"
+            f"（附件 {att_parsed} 份 · 规则直解 {rule_parsed_docs} 篇 · 防重省流 {dedup_saved} 篇）："
             f"自动入库 {auto_merged}，自动排除 {excluded}"
         )
         store.finish_sync_run(run_id, "ok", docs_scanned, llm_calls, auto_merged, 0, excluded, msg)
@@ -508,6 +570,8 @@ async def sync_nea_licenses(
             "llm_calls": llm_calls,
             "auto_merged": auto_merged,
             "excluded": excluded,
+            "dedup_saved": dedup_saved,
+            "rule_parsed_docs": rule_parsed_docs,
             "message": msg,
         }
     except Exception as exc:
@@ -515,46 +579,116 @@ async def sync_nea_licenses(
         return {"ok": False, "source": source_tag, "message": str(exc)}
 
 
-async def sync_nea_backfill(trigger_mode: str = "manual", max_docs: int = 18, max_pages: int = 4) -> dict[str, Any]:
-    """2026 年历史许可公告多页回溯任务（含 PDF/DOCX/XLSX 附件抽取）。"""
+async def sync_nea_backfill(trigger_mode: str = "manual", max_docs: int = 36, max_pages: int = 4) -> dict[str, Any]:
+    """覆盖全国 18 局/办的 2026 历史许可公告多页回溯任务（含 PDF/DOCX/XLSX/XLS 附件抽取与 L1-L4 防重）。"""
     return await sync_nea_licenses(
         trigger_mode=trigger_mode,
         max_docs=max_docs,
         max_pages=max_pages,
-        max_per_feed=12,
+        max_per_feed=8,
         source_tag="nea_backfill",
     )
 
 
-async def sync_grid_news(trigger_mode: str = "scheduled", max_docs: int = 12, max_pages: int = 2) -> dict[str, Any]:
-    """采集北极星风电、索比光伏、世纪新能源等高产行业并网/投产快讯并全自动抽取入库。"""
+async def sync_grid_news(trigger_mode: str = "scheduled", max_docs: int = 20, max_pages: int = 2) -> dict[str, Any]:
+    """并发采集 9 个高产行业媒体并网/投产快讯，经 L1-L3 四层防重后仅对全新项目调用 LLM 抽取入库。"""
     run_id = store.start_sync_run("news_grid", trigger_mode)
-    docs_scanned = llm_calls = auto_merged = excluded = 0
+    docs_scanned = llm_calls = auto_merged = excluded = dedup_saved = 0
     try:
         if not llm_client.get_llm_config()["configured"]:
             msg = "未配置大模型环境变量，跳过行业并网快讯解析"
             store.finish_sync_run(run_id, "skipped", 0, 0, 0, 0, 0, msg)
             return {"ok": False, "source": "news_grid", "message": msg}
 
-        links = await sources.discover_grid_news_links(max_links=24, max_pages=max_pages)
+        links = await sources.discover_grid_news_links(max_links=48, max_pages=max_pages)
         index = _SpatialIndex(site_forecast._all_stations())
         for link in links:
             if docs_scanned >= max_docs:
                 break
             url = link["url"]
+            # L1 规范化 URL 去重
             if store.is_document_processed(url):
                 continue
+
+            # L3 标题级事件签名快筛（零 HTTP、零 LLM 拦截跨媒体重复报道）
+            title_ev = dedup.extract_event_signature(link["title"])
+            if title_ev:
+                dup_title = store.find_duplicate_document(event_sig=title_ev)
+                if dup_title:
+                    dedup_saved += 1
+                    store.record_document(
+                        "news_grid",
+                        url,
+                        link["title"],
+                        extracted_count=0,
+                        status="ok",
+                        error=f"L3 跨媒体同项目重复报道（跳过不耗配额：{dup_title['title'][:36]}）",
+                        event_sig=title_ev["sig_str"],
+                    )
+                    continue
+                cat_hit = _event_exists_in_catalog(title_ev, index)
+                if cat_hit:
+                    dedup_saved += 1
+                    store.record_document(
+                        "news_grid",
+                        url,
+                        link["title"],
+                        extracted_count=0,
+                        status="ok",
+                        error=f"L3 库内已有同省同容量场站「{cat_hit['name'][:24]}」（跳过不耗配额）",
+                        event_sig=title_ev["sig_str"],
+                    )
+                    continue
+
             try:
                 page_title, clean_text, _ = await sources.fetch_webpage_text(url)
                 title = link["title"] or page_title
                 if len(clean_text) < 200 or not sources.has_capacity_signal(clean_text):
                     store.record_document("news_grid", url, title, extracted_count=0, status="ok", error="正文无具体容量信息")
                     continue
+
+                # L2 清洗正文哈希 + 64位 SimHash + L3 正文事件签名联合判重
+                ch = dedup.content_sha256(clean_text)
+                sh = dedup.simhash_to_hex(dedup.simhash64(clean_text))
+                ev = title_ev or dedup.extract_event_signature(title, clean_text)
+                ev_str = ev["sig_str"] if ev else ""
+                dup = store.find_duplicate_document(content_hash=ch, simhash_hex=sh, event_sig=ev)
+                if dup:
+                    dedup_saved += 1
+                    store.record_document(
+                        "news_grid",
+                        url,
+                        title,
+                        extracted_count=0,
+                        status="ok",
+                        error=f"{dup['layer']} 重复/洗稿报道（跳过不耗配额：{dup['title'][:36]}）",
+                        content_hash=ch,
+                        simhash_hex=sh,
+                        event_sig=ev_str,
+                    )
+                    continue
+
+                cat_hit_body = _event_exists_in_catalog(ev, index) if ev and not title_ev else None
+                if cat_hit_body:
+                    dedup_saved += 1
+                    store.record_document(
+                        "news_grid",
+                        url,
+                        title,
+                        extracted_count=0,
+                        status="ok",
+                        error=f"L3 库内已有同场站「{cat_hit_body['name'][:24]}」（跳过不耗配额）",
+                        content_hash=ch,
+                        simhash_hex=sh,
+                        event_sig=ev_str,
+                    )
+                    continue
+
                 docs_scanned += 1
                 extracted = await llm_client.extract_stations_from_text(
                     title=title,
                     text=clean_text,
-                    source_hint=f"{link['media']}风电/光伏并网投产报道（仅提取中国境内已并网/送电/投产场站，忽略规划/在建/招标/海外项目）",
+                    source_hint=f"{link['media']}风电/光伏并网投产报道（仅提取中国境内 ≥ 5 MW 已并网/送电/投产场站，忽略规划/在建/招标/海外项目）",
                 )
                 llm_calls += 1
                 for item in extracted:
@@ -572,7 +706,16 @@ async def sync_grid_news(trigger_mode: str = "scheduled", max_docs: int = 12, ma
                         auto_merged += 1
                     else:
                         excluded += 1
-                store.record_document("news_grid", url, title, extracted_count=len(extracted), status="ok")
+                store.record_document(
+                    "news_grid",
+                    url,
+                    title,
+                    extracted_count=len(extracted),
+                    status="ok",
+                    content_hash=ch,
+                    simhash_hex=sh,
+                    event_sig=ev_str,
+                )
             except llm_client.LlmQuotaExceededError as qerr:
                 store.finish_sync_run(run_id, "partial", docs_scanned, llm_calls, auto_merged, 0, excluded, str(qerr))
                 if auto_merged > 0:
@@ -583,7 +726,10 @@ async def sync_grid_news(trigger_mode: str = "scheduled", max_docs: int = 12, ma
 
         if auto_merged > 0:
             site_forecast.reload_station_catalog()
-        msg = f"发现 {len(links)} 篇并网快讯，新解析 {docs_scanned} 篇：自动入库 {auto_merged}，自动排除 {excluded}"
+        msg = (
+            f"扫描 9 媒体发现 {len(links)} 篇并网快讯，新解析 {docs_scanned} 篇（防重省流 {dedup_saved} 篇）："
+            f"自动入库 {auto_merged}，自动排除 {excluded}"
+        )
         store.finish_sync_run(run_id, "ok", docs_scanned, llm_calls, auto_merged, 0, excluded, msg)
         return {
             "ok": True,
@@ -592,6 +738,7 @@ async def sync_grid_news(trigger_mode: str = "scheduled", max_docs: int = 12, ma
             "llm_calls": llm_calls,
             "auto_merged": auto_merged,
             "excluded": excluded,
+            "dedup_saved": dedup_saved,
             "message": msg,
         }
     except Exception as exc:
@@ -716,7 +863,15 @@ async def ingest_manual_document(
         )
 
     if source_url:
-        store.record_document("manual_llm", source_url, doc_title, extracted_count=len(extracted), status="ok")
+        store.record_document(
+            "manual_llm",
+            source_url,
+            doc_title,
+            extracted_count=len(extracted),
+            status="ok",
+            content_hash=dedup.content_sha256(doc_text),
+            simhash_hex=dedup.simhash_to_hex(dedup.simhash64(doc_text)),
+        )
     if auto_merged > 0:
         site_forecast.reload_station_catalog()
 
@@ -730,10 +885,9 @@ async def ingest_manual_document(
 
 
 def reconcile_legacy_pending() -> dict[str, int]:
-    """将历史遗留的 pending 记录按全自动质检规则一次性结算为 auto_merged 或 excluded，彻底消除人工待审。"""
+    """清理历史误入的 < 5 MW 或无真实站名（仅 OSM 编号）的记录，并结算历史遗留 pending 记录。"""
+    purged_ids = store.purge_unqualified_master_stations(dedup.MIN_CAPACITY_KW)
     legacy = store.list_candidates("pending", limit=200)
-    if not legacy:
-        return {"merged": 0, "excluded": 0}
     merged = excluded = 0
     for cand in legacy:
         prov = site_forecast._normalize_province(cand.get("province"))
@@ -742,6 +896,7 @@ def reconcile_legacy_pending() -> dict[str, int]:
         if not prov and lat is not None and lon is not None:
             prov = site_forecast._normalize_province(geocode.province_for_point(float(lon), float(lat)))
         qualified, reason = _evaluate_qualification(
+            name=str(cand.get("name") or ""),
             dedup_action=str(cand.get("dedup_action") or "new"),
             dedup_reason=str(cand.get("llm_reason") or ""),
             project_status=str(cand.get("project_status") or "operating"),
@@ -794,15 +949,17 @@ def reconcile_legacy_pending() -> dict[str, int]:
                 {"llm_reason": reason},
             )
             excluded += 1
-    if merged > 0:
+    if merged > 0 or purged_ids:
         site_forecast.reload_station_catalog()
-    return {"merged": merged, "excluded": excluded}
+    return {"merged": merged, "excluded": excluded, "purged": len(purged_ids)}
 
 
 async def run_sync(source: str = "all", trigger_mode: str = "manual") -> dict[str, Any]:
     if _sync_lock.locked():
         return {"ok": False, "message": "已有场站同步任务正在运行，请稍后刷新查看"}
     async with _sync_lock:
+        if store.purge_unqualified_master_stations(dedup.MIN_CAPACITY_KW):
+            site_forecast.reload_station_catalog()
         if source == "osm":
             return await sync_osm(trigger_mode=trigger_mode)
         if source == "nea_license":
@@ -824,6 +981,8 @@ async def run_sync(source: str = "all", trigger_mode: str = "manual") -> dict[st
 
 def sync_overview() -> dict[str, Any]:
     store.initialize()
+    if store.purge_unqualified_master_stations(dedup.MIN_CAPACITY_KW):
+        site_forecast.reload_station_catalog()
     summary = store.master_summary()
     if summary["candidates_by_status"].get("pending", 0) > 0:
         reconcile_legacy_pending()
@@ -852,6 +1011,11 @@ def sync_overview() -> dict[str, Any]:
             "total": merged_total + excluded_total,
         },
         "processed_documents": summary["processed_documents"],
+        "sources_coverage": {
+            "nea_bureaus": len(sources.NEA_LICENSE_FEEDS),
+            "news_portals": len(sources.NEWS_GRID_FEEDS),
+            "min_capacity_mw": dedup.MIN_CAPACITY_MW,
+        },
         "llm": {
             "configured": cfg["configured"],
             "model": cfg["model"] if cfg["configured"] else "",

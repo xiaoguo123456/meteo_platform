@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from app import site_forecast
 from app.main import app
-from app.stations import geocode, llm_client, pipeline, sources, store
+from app.stations import dedup, geocode, llm_client, pipeline, sources, store
 from app.vpp import auth as vpp_auth
 
 
@@ -550,6 +550,159 @@ class StationSyncTestCase(unittest.TestCase):
         self.assertEqual(solar_only.status_code, 200)
         self.assertEqual(len(solar_only.json()["items"]), 1)
         self.assertEqual(solar_only.json()["items"][0]["id"], "nea_license:xj-solar-200")
+
+    def test_five_mw_gate_and_unnamed_osm_purge(self) -> None:
+        # 1) 小于 5 MW 应被门禁自动排除
+        ok_small, reason_small = pipeline._evaluate_qualification(
+            name="某县屋顶分布式光伏电站",
+            dedup_action="new",
+            dedup_reason="",
+            project_status="operating",
+            stype="solar",
+            cap_kw=4350.0,
+            lat=21.71,
+            lon=108.44,
+            province="广西壮族自治区",
+            precision="exact_plant",
+        )
+        self.assertFalse(ok_small)
+        self.assertIn("5 MW", reason_small)
+
+        # 2) 无真实站名（OSM 编号占位名）即使 >= 5 MW 也必须被拒
+        ok_osm, reason_osm = pipeline._evaluate_qualification(
+            name="广西光伏电站 (OSM-1595609758)",
+            dedup_action="new",
+            dedup_reason="",
+            project_status="operating",
+            stype="solar",
+            cap_kw=50000.0,
+            lat=21.71,
+            lon=108.44,
+            province="广西壮族自治区",
+            precision="exact_plant",
+        )
+        self.assertFalse(ok_osm)
+        self.assertIn("真实场站名称", reason_osm)
+
+        # 3) 历史已入库的无名 OSM 站与 < 5 MW 站应由 purge_unqualified_master_stations 自动清理，合规 >= 5 MW 真名站保留
+        store.upsert_master_station(
+            {
+                "id": "osm:way1595609758",
+                "name": "广西光伏电站 (OSM-1595609758)",
+                "type": "solar",
+                "capacity_kw": 4350.0,
+                "latitude": 21.715,
+                "longitude": 108.447,
+                "province": "广西壮族自治区",
+                "source": "osm",
+                "coord_precision": "exact_plant",
+            }
+        )
+        store.upsert_master_station(
+            {
+                "id": "nea_license:valid-50mw",
+                "name": "钦州浦北50MW风电场",
+                "type": "wind",
+                "capacity_kw": 50000.0,
+                "latitude": 22.27,
+                "longitude": 109.55,
+                "province": "广西壮族自治区",
+                "source": "nea_license",
+                "coord_precision": "baidu_poi",
+            }
+        )
+        purged = store.purge_unqualified_master_stations(dedup.MIN_CAPACITY_KW)
+        self.assertEqual(purged, ["osm:way1595609758"])
+        remaining = {r["id"] for r in store.list_operating_master_stations()}
+        self.assertEqual(remaining, {"nea_license:valid-50mw"})
+
+    def test_four_layer_zero_waste_dedup_funnel(self) -> None:
+        # L1 规范化 URL：http/https、utm 追踪参数、锚点变化仍应命中已处理
+        base_url = "https://fd.bjx.com.cn/html/20261224/1001.shtml"
+        article_a = (
+            "北极星风力发电网讯：近日，华能集团位于内蒙古自治区巴彦淖尔市乌拉特中旗的300MW陆上风电项目顺利完成全部风机吊装与调试，"
+            "实现全容量并网发电。该项目总投资约18亿元，安装50台单机容量6MW风力发电机组，配套建设一座220千伏升压站及储能系统，"
+            "投产后预计年上网电量可达8.5亿千瓦时，每年可节约标准煤约26万吨，减少二氧化碳排放约70万吨，有力支撑蒙西电网绿色低碳转型。"
+        )
+        ch_a = dedup.content_sha256(article_a)
+        sh_a = dedup.simhash_to_hex(dedup.simhash64(article_a))
+        ev_a = dedup.extract_event_signature("内蒙古乌拉特中旗300MW风电项目全容量并网发电", article_a)
+        self.assertIsNotNone(ev_a)
+        store.record_document(
+            "news_grid",
+            base_url,
+            "内蒙古乌拉特中旗300MW风电项目全容量并网发电",
+            extracted_count=1,
+            status="ok",
+            content_hash=ch_a,
+            simhash_hex=sh_a,
+            event_sig=ev_a["sig_str"],
+        )
+        self.assertTrue(store.is_document_processed("http://fd.bjx.com.cn/html/20261224/1001.shtml?utm_source=wx&from=share#top"))
+
+        # L2 近似 SimHash：不同媒体洗稿转载（改导语与媒体署名）应被零 LLM 拦截
+        article_repost = (
+            "索比光伏网讯：来源：中国电力新闻网。近日，华能集团位于内蒙古自治区巴彦淖尔市乌拉特中旗的300MW陆上风电项目顺利完成全部风机吊装与调试，"
+            "实现全容量并网发电。该项目总投资约18亿元，安装50台单机容量6MW风力发电机组，配套建设一座220千伏升压站及储能系统，"
+            "投产后预计年上网电量可达8.5亿千瓦时，每年可节约标准煤约26万吨，减少二氧化碳排放约70万吨，有力支撑蒙西电网绿色低碳转型。责任编辑：张三"
+        )
+        sh_b = dedup.simhash_to_hex(dedup.simhash64(article_repost))
+        self.assertLessEqual(dedup.hamming_distance_hex(sh_a, sh_b), 6)
+        hit_l2 = store.find_duplicate_document(content_hash=dedup.content_sha256(article_repost), simhash_hex=sh_b)
+        self.assertIsNotNone(hit_l2)
+        self.assertIn(hit_l2["layer"], {"L2_exact", "L2_simhash"})
+
+        # L3 跨媒体同项目事件签名：完全不同措辞的另一篇快讯仍命中同省 + 同类型 + 同容量(30万千瓦=300MW) + 核心地名
+        ev_c = dedup.extract_event_signature("华能内蒙古乌拉特中旗30万千瓦风电场顺利投产送电")
+        self.assertIsNotNone(ev_c)
+        hit_l3 = store.find_duplicate_document(event_sig=ev_c)
+        self.assertIsNotNone(hit_l3)
+        self.assertEqual(hit_l3["layer"], "L3_event")
+
+        # L4 规则直解：表头规整且行内明确风/光类型的能源局表格 0 LLM 提取，自动跳过火电/承装/小于5MW
+        clean_table = "\n".join(
+            [
+                "| 序号 | 类别 | 企业名称 | 申请事项 | 许可事项 |",
+                "| 1 | 发电类企业 | 大唐酒泉瓜州风力发电有限公司 | 新申请 | 新建风电机组，总容量 200 MW |",
+                "| 2 | 发电类企业 | 国能肃州光伏发电有限公司 | 新申请 | 新建光伏发电单元，装机容量 15 万千瓦 |",
+                "| 3 | 发电类企业 | 某县屋顶光伏有限公司 | 新申请 | 新建光伏机组，总容量 2.5 MW |",
+                "| 4 | 发电类企业 | 某热电厂有限公司 | 新申请 | 新建燃煤火电机组，总容量 600 MW |",
+                "| 5 | 承装修试类企业 | 某电力安装公司 | 新申请 | 承装二级、承修二级 |",
+            ]
+        )
+        items, needs_llm = dedup.parse_structured_nea_table(clean_table, bureau_name="甘肃能源监管办")
+        self.assertFalse(needs_llm)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["type"], "wind")
+        self.assertEqual(items[0]["capacity_kw"], 200000.0)
+        self.assertEqual(items[1]["type"], "solar")
+        self.assertEqual(items[1]["capacity_kw"], 150000.0)
+        self.assertEqual(items[1]["province"], "甘肃省")
+
+        # 含混名称（仅写「新能源有限公司」且未标风/光）必须回退 LLM，不瞎猜
+        ambiguous_table = "\n".join(
+            [
+                "| 序号 | 类别 | 企业名称 | 申请事项 | 许可事项 |",
+                "| 1 | 发电类企业 | 兴化市天宿汇新能源有限公司 | 新申请 | 新建#1机组（容量69.98 MW）,总容量69.98 MW |",
+            ]
+        )
+        _, needs_llm_amb = dedup.parse_structured_nea_table(ambiguous_table, bureau_name="江苏能源监管办")
+        self.assertTrue(needs_llm_amb)
+
+    def test_expanded_sources_and_single_line_table_cleaner(self) -> None:
+        self.assertEqual(len(sources.NEA_LICENSE_FEEDS), 18)
+        self.assertEqual(len(sources.NEWS_GRID_FEEDS), 9)
+
+        # 验证 <td> 内嵌套 <p> 不会打断单行 <tr>
+        html = """
+        <table>
+          <tr><td><p>1</p></td><td><p>发电类企业</p></td><td><p>兴化风电有限公司</p></td><td><p>100 MW</p></td></tr>
+        </table>
+        """
+        _, text, _ = sources.html_to_clean_text(html)
+        lines = [ln for ln in text.splitlines() if "兴化风电有限公司" in ln]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("100 MW", lines[0])
 
 
 if __name__ == "__main__":

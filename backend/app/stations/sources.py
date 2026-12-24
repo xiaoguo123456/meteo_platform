@@ -39,23 +39,39 @@ OSM_CHINA_TILES: tuple[tuple[str, tuple[float, float, float, float]], ...] = (
     ("西南华南", (18.2, 97.5, 32.0, 117.5)),
 )
 
-# 国家能源局区域监管局及重点新能源省份监管办许可公告列表页（支持 PDF/DOCX/XLSX 附件自动抽取与历史翻页）
+# 国家能源局全部 18 个派出机构（6 大区域监管局 + 12 个省级监管办）发电类许可公告列表页，覆盖全国 31 省
 NEA_LICENSE_FEEDS: tuple[tuple[str, str], ...] = (
     ("东北能源监管局", "https://dbj.nea.gov.cn/dtyw/tzgg/index.html"),
     ("南方能源监管局", "https://nfj.nea.gov.cn/xwzx/tzgg/index.html"),
     ("华北能源监管局", "https://hbj.nea.gov.cn/xxgk/fdzdgknr/xxxkxxgk/xzxkjggk/index.html"),
     ("西北能源监管局", "https://xbj.nea.gov.cn/dtyw/tzgg/index.html"),
+    ("华东能源监管局", "https://hdj.nea.gov.cn/dtyw/tzgg/index.html"),
+    ("华中能源监管局", "https://hzj.nea.gov.cn/dtyw/tzgg/index.html"),
     ("新疆能源监管办", "https://xjb.nea.gov.cn/dtyw/tzgg/index.html"),
     ("山西能源监管办", "https://sxb.nea.gov.cn/dtyw/tzgg/index.html"),
-    ("华东能源监管局", "https://hdj.nea.gov.cn/dtyw/tzgg/index.html"),
+    ("山东能源监管办", "https://sdb.nea.gov.cn/zxbs/xzxkgs/index.html"),
+    ("甘肃能源监管办", "https://gsb.nea.gov.cn/xxgk/fdzdgknr/xzxk/index.html"),
+    ("江苏能源监管办", "https://jsb.nea.gov.cn/dtyw/gg/index.html"),
+    ("浙江能源监管办", "https://zjb.nea.gov.cn/dtyw/xkgsgg/index.html"),
+    ("云南能源监管办", "https://ynb.nea.gov.cn/dtyw/gsgg/index.html"),
+    ("四川能源监管办", "https://scb.nea.gov.cn/xxgk/xzxk/index.html"),
+    ("河南能源监管办", "https://henb.nea.gov.cn/dtyw/jggg/index.html"),
+    ("湖南能源监管办", "https://hunb.nea.gov.cn/dtyw/tzgg/gsgg/index.html"),
+    ("贵州能源监管办", "https://gzb.nea.gov.cn/dtyw/tzgg/index.html"),
+    ("福建能源监管办", "https://fjb.nea.gov.cn/dtyw/tzgg/index.html"),
 )
 
-# 行业高产并网快讯源（仅抓取含并网/投产/送电且带 MW/万千瓦/GW 容量的国内集中式风光报道）
+# 实测可达的无 WAF 高产行业并网快讯源（风电 + 光伏 + 风光配储 + 央媒电力新闻）
 NEWS_GRID_FEEDS: tuple[tuple[str, str, bool], ...] = (
     ("北极星风电项目", "https://fd.bjx.com.cn/xm/", True),
     ("北极星风电要闻", "https://fd.bjx.com.cn/yw/", True),
+    ("北极星储能项目", "https://chuneng.bjx.com.cn/xm/", True),
     ("索比光伏网", "https://news.solarbe.com/", False),
     ("世纪新能源网", "https://www.ne21.com/", False),
+    ("维科网风电", "https://windpower.ofweek.com/", False),
+    ("维科网光伏", "https://solar.ofweek.com/", False),
+    ("中国电力新闻网", "https://www.cpnn.com.cn/news/xny/", False),
+    ("中国能源报", "https://www.cnenergynews.cn/", False),
 )
 
 NEA_STATS_FEEDS: tuple[str, ...] = (
@@ -65,9 +81,43 @@ NEA_STATS_FEEDS: tuple[str, ...] = (
 
 _CAPACITY_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(万千瓦|兆瓦|千瓦|(?:gw|mw|kw|w)(?![a-zA-Z]))", re.IGNORECASE)
 _HAS_MW_SIGNAL_RE = re.compile(r"\d+(?:\.\d+)?\s*(?:GW|MW|万千瓦|兆瓦|千瓦|kW)", re.IGNORECASE)
-_LICENSE_KEYWORDS = ("电力业务许可", "行政许可公告", "行政许可通告", "准予许可", "发电类", "告知承诺制许可")
-_LICENSE_EXCLUDE = ("注销", "撤销", "承装", "修、试", "售电公司", "供电类", "提醒", "问答手册", "未持续保持", "登记事项变更")
+_LICENSE_KEYWORDS = (
+    "电力业务许可",
+    "行政许可公告",
+    "行政许可通告",
+    "行政许可决定",
+    "行政许可公示",
+    "许可公告",
+    "许可企业清单",
+    "审批结果公示",
+    "许可证办理情况",
+    "准予许可",
+    "发电类",
+    "告知承诺制许可",
+    "告知承诺许可",
+    "一般程序许可",
+    "一般流程许可",
+)
+_LICENSE_EXCLUDE = (
+    "注销",
+    "撤销",
+    "承装",
+    "修、试",
+    "修,试",
+    "售电公司",
+    "供电类",
+    "防范违规代办",
+    "责令",
+    "提醒",
+    "问答手册",
+    "不保持",
+    "未持续保持",
+    "登记事项变更",
+    "延续工作",
+    "行政处罚",
+)
 _NEWS_GRID_KEYWORDS = ("并网", "投产", "送电", "发电", "全容量", "全容并网", "首批机组", "首台机组")
+_NEWS_STRICT_GRID_KEYWORDS = ("并网", "投产", "送电", "全容量", "全容并网", "首批机组", "首台机组")
 _NEWS_RENEWABLE_KEYWORDS = ("风电", "风机", "光伏", "风光", "光热", "太阳能", "新能源", "海风")
 _NEWS_EXCLUDE = (
     "招标",
@@ -91,6 +141,11 @@ _NEWS_EXCLUDE = (
     "累计装机",
     "新增装机",
     "突破",
+    "出口",
+    "太空光伏",
+    "政策",
+    "补贴",
+    "电价",
     "哈萨克斯坦",
     "乌兹别克",
     "沙特",
@@ -115,7 +170,7 @@ _STATS_KEYWORDS = (
 
 
 class _HtmlCleaner(HTMLParser):
-    """把含表格的政务/新闻 HTML 转为干净结构化文本，保留行与单元格分隔，便于 LLM 精准抽取。"""
+    """把含表格的政务/新闻 HTML 转为干净结构化文本，保持每个表格行 `<tr>` 单行完整，便于零 LLM 规则直解与节省 Token。"""
 
     SKIP_TAGS = {"script", "style", "noscript", "svg", "nav", "footer", "header"}
     BLOCK_TAGS = {"p", "div", "li", "h1", "h2", "h3", "h4", "h5", "tr", "br", "section", "article"}
@@ -123,6 +178,7 @@ class _HtmlCleaner(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self._skip_depth = 0
+        self._cell_depth = 0
         self._in_title = False
         self.title = ""
         self.links: list[tuple[str, str]] = []
@@ -144,10 +200,14 @@ class _HtmlCleaner(HTMLParser):
             if href:
                 self._cur_href = href.strip()
                 self._cur_link_text = []
+        elif t == "tr":
+            self._chunks.append("\n")
         elif t in {"td", "th"}:
+            self._cell_depth += 1
             self._chunks.append(" | ")
         elif t in self.BLOCK_TAGS:
-            self._chunks.append("\n")
+            # 单元格内部的 <p>/<div>/<br> 不换行，确保一行 <tr> 完整保持在单行中
+            self._chunks.append(" " if self._cell_depth > 0 else "\n")
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
@@ -164,8 +224,12 @@ class _HtmlCleaner(HTMLParser):
                 self.links.append((self._cur_href, label))
             self._cur_href = None
             self._cur_link_text = []
-        elif t in self.BLOCK_TAGS:
+        elif t in {"td", "th"}:
+            self._cell_depth = max(0, self._cell_depth - 1)
+        elif t == "tr":
             self._chunks.append("\n")
+        elif t in self.BLOCK_TAGS:
+            self._chunks.append(" " if self._cell_depth > 0 else "\n")
 
     def handle_data(self, data: str) -> None:
         if self._skip_depth > 0:
@@ -341,23 +405,23 @@ async def fetch_osm_incremental(lookback_days: int = 30) -> list[dict[str, Any]]
         if not province:
             continue
         raw_name = str(
-            tags.get("name:zh") or tags.get("name:zh-Hans") or tags.get("name") or tags.get("operator") or ""
+            tags.get("name:zh") or tags.get("name:zh-Hans") or tags.get("name") or ""
         ).strip()
         cap_kw = (
             parse_capacity_kw(tags.get("plant:output:electricity") or tags.get("generator:output:electricity"))
             or parse_capacity_kw(raw_name)
         )
-        # 跳过既无名称又无数值容量的纯多边形轮廓，避免噪音灌入审核队列
-        if not raw_name and cap_kw is None:
+        # 严控 OSM 质量：必须同时具备真实场站名与 ≥ 5 MW 装机容量，彻底禁止无名 (OSM-xxxx) 占位站与小屋顶灌入
+        from . import dedup
+
+        if not raw_name or dedup.is_synthetic_or_unnamed(raw_name):
             continue
-        name = raw_name or (
-            f"{province.replace('省', '').replace('自治区', '').replace('维吾尔', '').replace('回族', '').replace('壮族', '')}"
-            f"{'光伏电站' if stype == 'solar' else '风电场'} (OSM-{elem.get('id')})"
-        )
+        if cap_kw is None or cap_kw < dedup.MIN_CAPACITY_KW:
+            continue
         osm_uid = f"{elem.get('type', 'way')}{elem.get('id')}"
         items.append(
             {
-                "name": name[:140],
+                "name": raw_name[:140],
                 "type": stype,
                 "capacity_kw": cap_kw,
                 "latitude": round(lat_f, 6),
@@ -456,13 +520,66 @@ def _extract_xlsx_text(data: bytes, max_rows: int = 180) -> str:
         return ""
 
 
+def _extract_xls_text(data: bytes, max_rows: int = 180) -> str:
+    try:
+        import xlrd
+    except ImportError:
+        return ""
+    try:
+        book = xlrd.open_workbook(file_contents=data)
+        lines: list[str] = []
+        for si in range(min(book.nsheets, 3)):
+            sheet = book.sheet_by_index(si)
+            for ri in range(min(sheet.nrows, max_rows)):
+                vals = []
+                for v in sheet.row_values(ri):
+                    s = str(v).strip()
+                    if s:
+                        if s.endswith(".0") and s[:-2].isdigit():
+                            s = s[:-2]
+                        vals.append(s)
+                if vals:
+                    lines.append(" | ".join(vals))
+        return "\n".join(lines)
+    except Exception:
+        return ""
+
+
+_BINARY_DOC_EXTS = (".pdf", ".docx", ".xlsx", ".xls")
+
+
+def _extract_binary_doc_text(url_path_lower: str, content: bytes) -> str:
+    if url_path_lower.endswith(".pdf"):
+        return _extract_pdf_text(content)
+    if url_path_lower.endswith(".docx"):
+        return _extract_docx_text(content)
+    if url_path_lower.endswith(".xlsx"):
+        return _extract_xlsx_text(content)
+    if url_path_lower.endswith(".xls"):
+        return _extract_xls_text(content)
+    return ""
+
+
 async def fetch_document_with_attachments(
     url: str,
     *,
     timeout: float = 18.0,
     max_attachments: int = 2,
 ) -> tuple[str, str, list[str]]:
-    """抓取公告网页正文；若页面附带 PDF/DOCX/XLSX 清单附件且正文信息不足，自动下载并拼接附件文本。"""
+    """抓取公告网页正文或直链 PDF/DOCX/XLSX/XLS 文档；若网页附带结构化清单附件且正文信息不足，自动下载并拼接附件文本。"""
+    low_direct = urlparse(url).path.lower()
+    if low_direct.endswith(_BINARY_DOC_EXTS):
+        _assert_public_http_url(url)
+        async with httpx.AsyncClient(headers=DEFAULT_HEADERS, follow_redirects=True, timeout=max(timeout, 22.0)) as client:
+            resp = await client.get(url)
+            _assert_public_http_url(str(resp.url))
+            resp.raise_for_status()
+            if len(resp.content) > 4 * 1024 * 1024:
+                raise ValueError("目标文档体积超过 4 MB")
+            final_low = urlparse(str(resp.url)).path.lower()
+            extracted = _extract_binary_doc_text(final_low if final_low.endswith(_BINARY_DOC_EXTS) else low_direct, resp.content)
+        return Path_name(url), extracted[:12000], ([url] if extracted.strip() else [])
+
     title, body_text, links = await fetch_webpage_text(url, timeout=timeout)
     used_attachments: list[str] = []
 
@@ -470,13 +587,13 @@ async def fetch_document_with_attachments(
     att_links: list[tuple[str, str]] = []
     for href, label in links:
         low = urlparse(href).path.lower()
-        if not low.endswith((".pdf", ".docx", ".xlsx")):
+        if not low.endswith(_BINARY_DOC_EXTS):
             continue
         if any(skip in label for skip in ("告知承诺书", "注销", "撤销", "承装")):
             continue
         att_links.append((href, label))
 
-    # 当正文缺少直出容量表或字数偏短时，自动下载解析同页 PDF/DOCX/XLSX 附件
+    # 当正文缺少直出容量表或字数偏短时，自动下载解析同页 PDF/DOCX/XLSX/XLS 附件
     need_att = bool(att_links) and (not has_capacity_signal(body_text) or len(body_text) < 900)
     if need_att:
         att_chunks: list[str] = []
@@ -490,14 +607,7 @@ async def fetch_document_with_attachments(
                     if len(resp.content) > 4 * 1024 * 1024:
                         continue
                     low = urlparse(str(resp.url)).path.lower()
-                    if low.endswith(".pdf"):
-                        extracted = _extract_pdf_text(resp.content)
-                    elif low.endswith(".docx"):
-                        extracted = _extract_docx_text(resp.content)
-                    elif low.endswith(".xlsx"):
-                        extracted = _extract_xlsx_text(resp.content)
-                    else:
-                        extracted = ""
+                    extracted = _extract_binary_doc_text(low, resp.content)
                     if extracted and len(extracted.strip()) >= 40:
                         att_chunks.append(f"【附件：{label or Path_name(href)}】\n{extracted[:9000]}")
                         used_attachments.append(href)
@@ -534,73 +644,106 @@ def _nea_page_url(base_index_url: str, page_idx: int) -> str:
     return base_index_url
 
 
-async def discover_nea_license_links(max_per_feed: int = 4, max_pages: int = 1) -> list[dict[str, str]]:
-    """发现全国各区域能源监管局及省级监管办的发电类电力业务许可公示链接（支持多页历史翻页）。"""
-    discovered: list[dict[str, str]] = []
+def _interleave_buckets(buckets: list[list[dict[str, str]]], max_total: int | None = None) -> list[dict[str, str]]:
+    """按信源轮询交错合并，确保全部 18 个能源局/9 个快讯媒体均能雨露均沾，不被前 2 个站点占满配额。"""
+    merged: list[dict[str, str]] = []
     seen_urls: set[str] = set()
-    pages = max(1, min(max_pages, 8))
-    for bureau_name, list_url in NEA_LICENSE_FEEDS:
-        picked = 0
-        for p in range(pages):
-            if picked >= max_per_feed:
-                break
-            page_url = _nea_page_url(list_url, p)
-            try:
-                _, _, links = await fetch_webpage_text(page_url, timeout=16.0)
-            except Exception:
-                break
-            page_hits = 0
-            for href, label in links:
-                if href in seen_urls or not _is_article_link(href, label):
-                    continue
-                if not any(kw in label for kw in _LICENSE_KEYWORDS):
-                    continue
-                if any(ex in label for ex in _LICENSE_EXCLUDE):
-                    continue
-                seen_urls.add(href)
-                discovered.append({"bureau": bureau_name, "url": href, "title": label})
-                picked += 1
-                page_hits += 1
-                if picked >= max_per_feed:
-                    break
-            if p > 0 and page_hits == 0:
-                break
-    return discovered
-
-
-async def discover_grid_news_links(max_links: int = 18, max_pages: int = 2) -> list[dict[str, str]]:
-    """从北极星风电、索比光伏、世纪新能源等高产行业媒体发现带精确 MW 容量的中国并网/投产快讯。"""
-    discovered: list[dict[str, str]] = []
-    seen_urls: set[str] = set()
-    pages = max(1, min(max_pages, 4))
-    for media_name, base_url, supports_paging in NEWS_GRID_FEEDS:
-        page_urls = [base_url]
-        if supports_paging and pages > 1:
-            for p in range(2, pages + 1):
-                page_urls.append(f"{base_url.rstrip('/')}/{p}/")
-        for list_url in page_urls:
-            if len(discovered) >= max_links:
-                return discovered
-            try:
-                _, _, links = await fetch_webpage_text(list_url, timeout=16.0)
-            except Exception:
+    max_len = max((len(b) for b in buckets), default=0)
+    for idx in range(max_len):
+        for b in buckets:
+            if idx >= len(b):
                 continue
-            for href, label in links:
-                if len(discovered) >= max_links:
-                    return discovered
-                if href in seen_urls or not _is_article_link(href, label):
+            item = b[idx]
+            u = item["url"]
+            if u in seen_urls:
+                continue
+            seen_urls.add(u)
+            merged.append(item)
+            if max_total is not None and len(merged) >= max_total:
+                return merged
+    return merged
+
+
+async def discover_nea_license_links(max_per_feed: int = 4, max_pages: int = 1) -> list[dict[str, str]]:
+    """并发发现全国 18 个区域能源监管局及省级监管办的发电类电力业务许可公示链接（轮询交错、支持多页历史翻页）。"""
+    pages = max(1, min(max_pages, 8))
+    sem = asyncio.Semaphore(6)
+
+    async def _scan_one(bureau_name: str, list_url: str) -> list[dict[str, str]]:
+        async with sem:
+            local: list[dict[str, str]] = []
+            local_seen: set[str] = set()
+            for p in range(pages):
+                if len(local) >= max_per_feed:
+                    break
+                page_url = _nea_page_url(list_url, p)
+                try:
+                    _, _, links = await fetch_webpage_text(page_url, timeout=14.0)
+                except Exception:
+                    break
+                page_hits = 0
+                for href, label in links:
+                    if href in local_seen or not _is_article_link(href, label):
+                        continue
+                    if not any(kw in label for kw in _LICENSE_KEYWORDS):
+                        continue
+                    if any(ex in label for ex in _LICENSE_EXCLUDE):
+                        continue
+                    local_seen.add(href)
+                    local.append({"bureau": bureau_name, "url": href, "title": label})
+                    page_hits += 1
+                    if len(local) >= max_per_feed:
+                        break
+                if p > 0 and page_hits == 0:
+                    break
+            return local
+
+    buckets = await asyncio.gather(*(_scan_one(name, url) for name, url in NEA_LICENSE_FEEDS))
+    return _interleave_buckets(list(buckets))
+
+
+async def discover_grid_news_links(max_links: int = 30, max_pages: int = 2) -> list[dict[str, str]]:
+    """并发从 9 个高产行业媒体发现中国风光并网/投产快讯（标题含 MW 优先，其次高确定性并网标题，按媒体轮询交错）。"""
+    pages = max(1, min(max_pages, 4))
+    sem = asyncio.Semaphore(6)
+
+    async def _scan_media(media_name: str, base_url: str, supports_paging: bool) -> list[dict[str, str]]:
+        async with sem:
+            priority_mw: list[dict[str, str]] = []
+            secondary_grid: list[dict[str, str]] = []
+            seen: set[str] = set()
+            page_urls = [base_url]
+            if supports_paging and pages > 1:
+                for p in range(2, pages + 1):
+                    page_urls.append(f"{base_url.rstrip('/')}/{p}/")
+            for list_url in page_urls:
+                try:
+                    _, _, links = await fetch_webpage_text(list_url, timeout=14.0)
+                except Exception:
                     continue
-                if not any(kw in label for kw in _NEWS_GRID_KEYWORDS):
-                    continue
-                if not any(rk in label for rk in _NEWS_RENEWABLE_KEYWORDS):
-                    continue
-                if not has_capacity_signal(label):
-                    continue
-                if any(ex in label for ex in _NEWS_EXCLUDE):
-                    continue
-                seen_urls.add(href)
-                discovered.append({"media": media_name, "url": href, "title": label})
-    return discovered
+                for href, label in links:
+                    if href in seen or not _is_article_link(href, label):
+                        continue
+                    if not any(rk in label for rk in _NEWS_RENEWABLE_KEYWORDS):
+                        continue
+                    if any(ex in label for ex in _NEWS_EXCLUDE):
+                        continue
+                    has_mw = has_capacity_signal(label)
+                    if has_mw:
+                        caps = [parse_capacity_kw(m.group(0)) for m in _CAPACITY_RE.finditer(label)]
+                        valid_caps = [c for c in caps if c is not None]
+                        if valid_caps and max(valid_caps) < 5000.0:
+                            continue
+                    if has_mw and any(kw in label for kw in _NEWS_GRID_KEYWORDS):
+                        seen.add(href)
+                        priority_mw.append({"media": media_name, "url": href, "title": label})
+                    elif any(kw in label for kw in _NEWS_STRICT_GRID_KEYWORDS):
+                        seen.add(href)
+                        secondary_grid.append({"media": media_name, "url": href, "title": label})
+            return priority_mw + secondary_grid[:6]
+
+    buckets = await asyncio.gather(*(_scan_media(m, u, p) for m, u, p in NEWS_GRID_FEEDS))
+    return _interleave_buckets(list(buckets), max_total=max_links)
 
 
 async def discover_nea_stats_links(max_links: int = 3) -> list[dict[str, str]]:

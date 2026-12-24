@@ -55,9 +55,9 @@ def get_llm_config() -> dict[str, Any]:
     except ValueError:
         daily_calls = 80
     try:
-        daily_tokens = max(1000, int(_pick("NEWS_LLM_DAILY_TOKENS", "LLM_DAILY_TOKENS", default="250000")))
+        daily_tokens = max(1000, int(_pick("NEWS_LLM_DAILY_TOKENS", "LLM_DAILY_TOKENS", default="450000")))
     except ValueError:
-        daily_tokens = 250000
+        daily_tokens = 450000
 
     return {
         "configured": bool(url and key and model),
@@ -369,7 +369,7 @@ _EXTRACT_SYSTEM = """你是中国电力行业新能源场站数据抽取专家�
 
 严格规则：
 1. 绝对不要编造经纬度，也不要编造原文未提及的容量（原文没写装机规模时 capacity_mw 填 null）。
-2. 容量统一换算为 MW（1万千瓦 = 10 MW，1GW = 1000 MW，1000kW = 1 MW）。
+2. 容量统一换算为 MW（1万千瓦 = 10 MW，1GW = 1000 MW，1000kW = 1 MW）；**仅提取装机容量 ≥ 5 MW 的集中式/规模化风电或光伏场站**，小于 5 MW 的零散屋顶分布式光伏直接跳过不要提取。
 3. status 判别铁律：
    - 仅当原文明确表明「已全容量并网 / 首批并网 / 投产发电 / 商业运行 / 准予发电类电力业务许可（新申请或增容变更）」时，才填 "operating"；
    - 仅「核准 / 备案 / 签约 / 中标 / 开工 / 吊装 / 建设中」填 "under_construction" 或 "planned"；

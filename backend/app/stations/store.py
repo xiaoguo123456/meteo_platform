@@ -197,6 +197,21 @@ def initialize() -> None:
                 c.execute("ALTER TABLE stations_master ADD COLUMN source_title TEXT DEFAULT ''")
             if "raw_excerpt" not in existing_cols:
                 c.execute("ALTER TABLE stations_master ADD COLUMN raw_excerpt TEXT DEFAULT ''")
+
+            # 兼容既有生产库：无损补充 L1-L3 四层防重指纹列（规范化 URL / 正文 SHA256 / 64位 SimHash / 事件签名）
+            doc_cols = {
+                row["name"] for row in c.execute("PRAGMA table_info(source_documents)").fetchall()
+            }
+            if "canonical_url_hash" not in doc_cols:
+                c.execute("ALTER TABLE source_documents ADD COLUMN canonical_url_hash TEXT DEFAULT ''")
+            if "content_hash" not in doc_cols:
+                c.execute("ALTER TABLE source_documents ADD COLUMN content_hash TEXT DEFAULT ''")
+            if "simhash" not in doc_cols:
+                c.execute("ALTER TABLE source_documents ADD COLUMN simhash TEXT DEFAULT ''")
+            if "event_sig" not in doc_cols:
+                c.execute("ALTER TABLE source_documents ADD COLUMN event_sig TEXT DEFAULT ''")
+            c.execute("CREATE INDEX IF NOT EXISTS idx_docs_canon ON source_documents(canonical_url_hash)")
+            c.execute("CREATE INDEX IF NOT EXISTS idx_docs_content ON source_documents(content_hash)")
         _initialized_paths.add(target)
 
 
@@ -205,18 +220,74 @@ def url_hash(url: str) -> str:
 
 
 def is_document_processed(url: str) -> bool:
+    """L1 URL 去重：同时检查原始 URL 哈希与规范化 URL 哈希，防同文异链重复解析。"""
+    from . import dedup
+
     initialize()
+    uh = url_hash(url)
+    ch = dedup.canonical_url_hash(url)
     with db() as c:
         row = c.execute(
-            "SELECT status, error FROM source_documents WHERE url_hash = ?",
-            (url_hash(url),),
+            "SELECT status, error FROM source_documents WHERE url_hash = ? OR canonical_url_hash = ? ORDER BY fetched_at DESC LIMIT 1",
+            (uh, ch),
         ).fetchone()
     if not row or row["status"] != "ok":
         return False
-    # 此前第一版因未支持附件解析而被标记为「仅附件」的公告，允许新版用 PDF/DOCX 解析器重跑一次
+    # 此前第一版因未支持附件解析而被标记为「仅附件」的公告，允许新版用 PDF/DOCX/XLS 解析器重跑一次
     if "仅附件" in (row["error"] or ""):
         return False
     return True
+
+
+def find_duplicate_document(
+    *,
+    content_hash: str = "",
+    simhash_hex: str = "",
+    event_sig: dict[str, Any] | None = None,
+    max_hamming: int = 6,
+    lookback_days: int = 90,
+) -> dict[str, Any] | None:
+    """L2 + L3 零 LLM 内容/事件去重：依次匹配清洗正文 SHA256、64位 SimHash 近似转载、以及跨媒体同项目事件签名。"""
+    from . import dedup
+
+    initialize()
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=max(1, lookback_days))).isoformat(timespec="seconds")
+    with db() as c:
+        if content_hash:
+            hit = c.execute(
+                "SELECT url, title FROM source_documents WHERE status = 'ok' AND content_hash = ? LIMIT 1",
+                (content_hash,),
+            ).fetchone()
+            if hit:
+                return {"layer": "L2_exact", "url": hit["url"], "title": hit["title"], "distance": 0}
+
+        if simhash_hex or event_sig:
+            rows = c.execute(
+                """
+                SELECT url, title, simhash, event_sig, fetched_at
+                FROM source_documents
+                WHERE status = 'ok'
+                  AND fetched_at >= ?
+                  AND (simhash != '' OR event_sig != '')
+                ORDER BY fetched_at DESC
+                LIMIT 2000
+                """,
+                (cutoff,),
+            ).fetchall()
+            if simhash_hex:
+                for r in rows:
+                    sh = r["simhash"] or ""
+                    if sh:
+                        dist = dedup.hamming_distance_hex(simhash_hex, sh)
+                        if dist <= max_hamming:
+                            return {"layer": "L2_simhash", "url": r["url"], "title": r["title"], "distance": dist}
+            if event_sig:
+                ev_cutoff = (datetime.now(timezone.utc) - timedelta(days=45)).isoformat(timespec="seconds")
+                for r in rows:
+                    es = r["event_sig"] or ""
+                    if es and (r["fetched_at"] or "") >= ev_cutoff and dedup.event_signatures_match(event_sig, es):
+                        return {"layer": "L3_event", "url": r["url"], "title": r["title"], "distance": 0}
+    return None
 
 
 def record_document(
@@ -227,17 +298,77 @@ def record_document(
     extracted_count: int = 0,
     status: str = "ok",
     error: str = "",
+    content_hash: str = "",
+    simhash_hex: str = "",
+    event_sig: str = "",
 ) -> None:
+    from . import dedup
+
     initialize()
+    uh = url_hash(url)
+    ch = dedup.canonical_url_hash(url)
     with db() as c:
         c.execute(
             """
             INSERT OR REPLACE INTO source_documents
-            (url_hash, source, url, title, published_at, fetched_at, extracted_count, status, error)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (url_hash, canonical_url_hash, source, url, title, published_at, fetched_at,
+             extracted_count, status, error, content_hash, simhash, event_sig)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (url_hash(url), source, url.strip(), title[:240], published_at[:40], now_iso(), extracted_count, status, error[:400]),
+            (
+                uh,
+                ch,
+                source,
+                url.strip(),
+                title[:240],
+                published_at[:40],
+                now_iso(),
+                extracted_count,
+                status,
+                error[:400],
+                (content_hash or "")[:32],
+                (simhash_hex or "")[:16],
+                (event_sig or "")[:200],
+            ),
         )
+
+
+def purge_unqualified_master_stations(min_capacity_kw: float = 5000.0) -> list[str]:
+    """清理历史误入主库的低于 5 MW 或无真实站名（仅 OSM 编号）的自动同步场站，并同步更新审计记录状态。"""
+    from . import dedup
+
+    initialize()
+    purged_ids: list[str] = []
+    ts = now_iso()
+    with db() as c:
+        rows = c.execute(
+            "SELECT id, name, capacity_kw, source FROM stations_master WHERE source != 'custom'"
+        ).fetchall()
+        for r in rows:
+            sid = str(r["id"])
+            name = str(r["name"] or "")
+            cap_kw = float(r["capacity_kw"] or 0.0)
+            bad_cap = cap_kw < min_capacity_kw
+            bad_name = dedup.is_synthetic_or_unnamed(name)
+            if not bad_cap and not bad_name:
+                continue
+            reasons = []
+            if bad_name:
+                reasons.append("无真实场站名称（仅 OSM 编号或空泛占位名）")
+            if bad_cap:
+                reasons.append(f"装机容量 {cap_kw / 1000.0:.2f} MW 低于 {min_capacity_kw / 1000.0:.0f} MW 集中式门槛")
+            reason_msg = "、".join(reasons) + "，已自动清理出主库"
+            c.execute("DELETE FROM stations_master WHERE id = ?", (sid,))
+            c.execute(
+                """
+                UPDATE station_candidates
+                SET review_status = 'excluded', llm_reason = ?, reviewed_at = ?
+                WHERE (name = ? OR source_id = ?) AND review_status IN ('auto_merged', 'approved')
+                """,
+                (reason_msg, ts, name, sid.split(":", 1)[-1]),
+            )
+            purged_ids.append(sid)
+    return purged_ids
 
 
 def list_operating_master_stations() -> list[dict[str, Any]]:

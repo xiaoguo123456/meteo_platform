@@ -551,7 +551,7 @@ export default function AdminStationsTab({
               className="admin-btn"
               disabled={Boolean(syncBusy) || Boolean(overview?.sync_running)}
               onClick={() => void triggerSync('nea_backfill')}
-              title="按多页回溯 7 大能源监管局 2026 历史发电业务许可公告及 PDF/DOCX 附件"
+              title="按多页回溯全国 18 个能源监管局/办 2026 历史发电业务许可公告及 PDF/DOCX/XLS 附件（含 L1–L4 防重）"
             >
               {syncBusy === 'nea_backfill' ? '启动中…' : '2026 历史回溯'}
             </button>
@@ -633,7 +633,7 @@ export default function AdminStationsTab({
         <div className="admin-card">
           <div className="admin-card-head">
             <h2 className="admin-card-title">AI 公告 / 并网新闻一键自动解析入库</h2>
-            <span className="admin-sub-val">全自动质检：容量 ≥1MW + 区县级以上坐标即入库</span>
+            <span className="admin-sub-val">全自动质检：真实站名 + 容量 ≥5MW + 区县级以上坐标即入库</span>
           </div>
 
           <div className="admin-ingest-form">
@@ -657,7 +657,7 @@ export default function AdminStationsTab({
             <textarea
               className="admin-textarea"
               rows={5}
-              placeholder="粘贴国家/省级能源局发电业务许可公示、电网并网快讯或风光项目清单。AI 自动提取并经百度定位转 WGS-84：在运、容量 ≥ 1 MW 且区县级以上坐标完整且不重复的场站直接入库；缺失关键字段或重复项自动排除并写入下方审计记录…"
+              placeholder="粘贴国家/省级能源局发电业务许可公示、电网并网快讯或风光项目清单。AI 自动提取并经百度定位转 WGS-84：具备真实站名、在运、容量 ≥ 5 MW 且区县级以上坐标完整且不重复的场站直接入库；缺失关键字段或重复项自动排除并写入下方审计记录…"
               value={ingestText}
               onChange={(e) => setIngestText(e.target.value)}
             />
