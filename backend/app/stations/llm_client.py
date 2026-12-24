@@ -375,7 +375,7 @@ _EXTRACT_SYSTEM = """你是中国电力行业新能源场站数据抽取专家�
    - 仅「核准 / 备案 / 签约 / 中标 / 开工 / 吊装 / 建设中」填 "under_construction" 或 "planned"；
    - 无法确定填 "unknown"。
 4. 如果文档是电力业务许可注销/撤销、售电公司公示、火电/水电/独立储能电站或与风光发电场站无关，返回 {"stations": []}。
-5. 同一篇文章若包含多个风电/光伏项目（如行政许可名单表格），请逐条全部提取。"""
+5. 同一篇文章若包含多个风电/光伏项目（如行政许可名单表格或同一基地的风光两期），请逐条全部提取；**但对于新闻报道，仅提取与文章【标题】直接对应的主体项目，严禁提取页面侧边栏、相关阅读、推荐文章或历史背景对比案例中顺带提及的其他场站！**"""
 
 
 async def extract_stations_from_text(
@@ -383,9 +383,9 @@ async def extract_stations_from_text(
     text: str,
     source_hint: str = "",
 ) -> list[dict[str, Any]]:
-    snippet = text.strip()[:12000]
+    snippet = text.strip()[:10000]
     user_prompt = f"来源类型：{source_hint or '公开新能源公告/快讯'}\n标题：{title.strip()}\n\n正文内容：\n{snippet}"
-    parsed, _ = await chat_json(_EXTRACT_SYSTEM, user_prompt, max_tokens=2800)
+    parsed, _ = await chat_json(_EXTRACT_SYSTEM, user_prompt, max_tokens=4096)
     raw_list = parsed.get("stations") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
     cleaned: list[dict[str, Any]] = []
     for item in raw_list or []:

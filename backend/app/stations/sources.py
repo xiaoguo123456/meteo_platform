@@ -154,9 +154,26 @@ _NEWS_EXCLUDE = (
     "智利",
     "越南",
     "印尼",
+    "苏门答腊",
+    "巴淡岛",
+    "马来西亚",
+    "泰国",
+    "菲律宾",
+    "印度",
+    "巴基斯坦",
+    "非洲",
+    "南非",
+    "埃及",
+    "中东",
+    "拉美",
+    "墨西哥",
+    "阿根廷",
+    "土耳其",
     "欧洲",
     "澳洲",
     "美国",
+    "日本",
+    "韩国",
     "海外",
     "境外",
 )
@@ -168,16 +185,85 @@ _STATS_KEYWORDS = (
     "风电太阳能发电新增装机",
 )
 
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\ufeff]")
+_LEADING_BADGE_RE = re.compile(r"^(?:\d+\s*图\s*|[·•▪■▶►\-—\s]+)+")
+_TRAILING_DATE_RE = re.compile(r"\s+20\d{2}-\d{2}-\d{2}$")
+
+_NEWS_TAIL_STOP_MARKERS = (
+    "相关阅读",
+    "相关新闻",
+    "延伸阅读",
+    "推荐阅读",
+    "热门推荐",
+    "猜你喜欢",
+    "新闻排行榜",
+    "最新活动",
+    "往期推荐",
+    "免责声明",
+    "版权声明",
+    "版权所有",
+    "扫一扫在手机打开当前页",
+    "上一篇：",
+    "上一篇:",
+    "下一篇：",
+    "下一篇:",
+    "责任编辑：",
+    "责任编辑:",
+)
+
+
+def clean_article_title(title: str) -> str:
+    """清洗列表抓取的标题噪声（如 `3图 `、前导圆点 `·`、零宽字符与尾部日期后缀）。"""
+    s = _ZERO_WIDTH_RE.sub("", title or "")
+    s = " ".join(s.split())
+    s = _LEADING_BADGE_RE.sub("", s)
+    s = _TRAILING_DATE_RE.sub("", s)
+    return s.strip()
+
+
+def extract_news_main_body(text: str, title: str = "") -> str:
+    """裁掉新闻页顶部导航菜单和底部侧边栏/相关阅读/版权声明，防止侧边栏推荐文章被 LLM 误抽为正文项目。"""
+    raw_lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    if not raw_lines:
+        return ""
+
+    # 1) 定位正文起点：优先从「当前位置」/「标题」/「发布时间」之后开始，过滤顶部几十行栏目导航
+    start_idx = 0
+    clean_t = clean_article_title(title)
+    t_prefix = clean_t[:12] if len(clean_t) >= 8 else ""
+    for i, ln in enumerate(raw_lines[:80]):
+        if "当前位置" in ln or (t_prefix and t_prefix in ln):
+            start_idx = i
+            break
+        if any(k in ln for k in ("发布时间", "来源：")) and i < 60:
+            start_idx = max(0, i - 1)
+            break
+
+    # 2) 截断正文终点：遇到责任编辑/版权声明/相关阅读/新闻排行榜立即截断
+    kept: list[str] = []
+    body_chars = 0
+    for ln in raw_lines[start_idx:]:
+        if body_chars >= 40 and any(mk in ln for mk in _NEWS_TAIL_STOP_MARKERS):
+            break
+        kept.append(ln)
+        body_chars += len(ln)
+        if body_chars >= 6500:
+            break
+
+    result = "\n".join(kept).strip()
+    return result if len(result) >= 40 else "\n".join(raw_lines[:80])
+
 
 class _HtmlCleaner(HTMLParser):
     """把含表格的政务/新闻 HTML 转为干净结构化文本，保持每个表格行 `<tr>` 单行完整，便于零 LLM 规则直解与节省 Token。"""
 
-    SKIP_TAGS = {"script", "style", "noscript", "svg", "nav", "footer", "header"}
+    SKIP_TAGS = {"script", "style", "noscript", "svg", "nav", "footer", "header", "aside"}
     BLOCK_TAGS = {"p", "div", "li", "h1", "h2", "h3", "h4", "h5", "tr", "br", "section", "article"}
 
     def __init__(self) -> None:
         super().__init__()
         self._skip_depth = 0
+        self._tr_depth = 0
         self._cell_depth = 0
         self._in_title = False
         self.title = ""
@@ -201,13 +287,14 @@ class _HtmlCleaner(HTMLParser):
                 self._cur_href = href.strip()
                 self._cur_link_text = []
         elif t == "tr":
+            self._tr_depth += 1
             self._chunks.append("\n")
         elif t in {"td", "th"}:
             self._cell_depth += 1
             self._chunks.append(" | ")
         elif t in self.BLOCK_TAGS:
-            # 单元格内部的 <p>/<div>/<br> 不换行，确保一行 <tr> 完整保持在单行中
-            self._chunks.append(" " if self._cell_depth > 0 else "\n")
+            # 表格行/单元格内部的 <p>/<div>/<br> 不换行，确保一行 <tr> 完整保持在单行中
+            self._chunks.append(" " if (self._tr_depth > 0 or self._cell_depth > 0) else "\n")
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
@@ -219,7 +306,7 @@ class _HtmlCleaner(HTMLParser):
         if t == "title":
             self._in_title = False
         elif t == "a" and self._cur_href is not None:
-            label = " ".join("".join(self._cur_link_text).split())
+            label = clean_article_title("".join(self._cur_link_text))
             if label:
                 self.links.append((self._cur_href, label))
             self._cur_href = None
@@ -227,9 +314,10 @@ class _HtmlCleaner(HTMLParser):
         elif t in {"td", "th"}:
             self._cell_depth = max(0, self._cell_depth - 1)
         elif t == "tr":
+            self._tr_depth = max(0, self._tr_depth - 1)
             self._chunks.append("\n")
         elif t in self.BLOCK_TAGS:
-            self._chunks.append(" " if self._cell_depth > 0 else "\n")
+            self._chunks.append(" " if (self._tr_depth > 0 or self._cell_depth > 0) else "\n")
 
     def handle_data(self, data: str) -> None:
         if self._skip_depth > 0:
@@ -239,6 +327,9 @@ class _HtmlCleaner(HTMLParser):
             return
         if self._cur_href is not None:
             self._cur_link_text.append(data)
+        if self._tr_depth > 0:
+            # 替换 <tr> 内部源码换行符为空格，防止 `<td>...\n</td>\n<td>` 拆断同一表格行
+            data = data.replace("\r", " ").replace("\n", " ")
         self._chunks.append(data)
 
     def cleaned_text(self) -> str:
@@ -254,7 +345,7 @@ class _HtmlCleaner(HTMLParser):
 def html_to_clean_text(html: str, base_url: str = "") -> tuple[str, str, list[tuple[str, str]]]:
     parser = _HtmlCleaner()
     parser.feed(html)
-    title = " ".join(parser.title.split())
+    title = clean_article_title(parser.title)
     resolved_links: list[tuple[str, str]] = []
     seen: set[str] = set()
     for href, label in parser.links:
@@ -449,11 +540,14 @@ def has_capacity_signal(text: str) -> bool:
 
 def _extract_pdf_text(data: bytes, max_pages: int = 12) -> str:
     try:
+        import logging
         from pypdf import PdfReader
+
+        logging.getLogger("pypdf").setLevel(logging.ERROR)
     except ImportError:
         return ""
     try:
-        reader = PdfReader(io.BytesIO(data))
+        reader = PdfReader(io.BytesIO(data), strict=False)
         chunks: list[str] = []
         for page in reader.pages[:max_pages]:
             txt = (page.extract_text() or "").strip()

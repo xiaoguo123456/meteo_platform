@@ -693,16 +693,45 @@ class StationSyncTestCase(unittest.TestCase):
         self.assertEqual(len(sources.NEA_LICENSE_FEEDS), 18)
         self.assertEqual(len(sources.NEWS_GRID_FEEDS), 9)
 
-        # 验证 <td> 内嵌套 <p> 不会打断单行 <tr>
+        # 验证 <tr> 内含源码换行符与 <p> 标签时仍保持完整单行
         html = """
         <table>
-          <tr><td><p>1</p></td><td><p>发电类企业</p></td><td><p>兴化风电有限公司</p></td><td><p>100 MW</p></td></tr>
+          <tr>
+            <td><p>1</p></td>
+            <td><p>发电类企业</p></td>
+            <td><p>兴化风电有限公司</p></td>
+            <td><p>100 MW</p></td>
+          </tr>
         </table>
         """
         _, text, _ = sources.html_to_clean_text(html)
         lines = [ln for ln in text.splitlines() if "兴化风电有限公司" in ln]
         self.assertEqual(len(lines), 1)
         self.assertIn("100 MW", lines[0])
+
+        # 验证真实短站名（如「云南洒谷风电场」）不被误判为省名占位词，仅拦截「广西光伏电站」类空泛省名占位词
+        self.assertFalse(dedup.is_synthetic_or_unnamed("云南洒谷风电场"))
+        self.assertTrue(dedup.is_synthetic_or_unnamed("广西光伏电站"))
+        self.assertTrue(dedup.is_synthetic_or_unnamed("广西光伏电站 (OSM-1595609758)"))
+
+        # 验证标题清洗与新闻正文侧边栏截断（防「相关阅读/新闻排行榜」被误抽）
+        self.assertEqual(sources.clean_article_title("3图 新疆油田阿勒泰吉木乃80万千瓦风光发电项目\u200c"), "新疆油田阿勒泰吉木乃80万千瓦风光发电项目")
+        self.assertEqual(sources.clean_article_title("·湖北省首个风光一体项目 2026-12-14"), "湖北省首个风光一体项目")
+        messy_news = "\n".join(
+            [
+                "首页",
+                "要闻",
+                "当前位置：首页 > 项目 > 正文",
+                "华能巴代光伏电站实现全容量并网投产",
+                "12月10日，华能澜沧江公司糯扎渡电厂水光一体化基地巴代光伏电站实现全容量并网投产，电站总装机240兆瓦，年均发电量3.74亿千瓦时。",
+                "责任编辑：肖舟",
+                "相关阅读",
+                "山东东营垦利100万千瓦海上光伏项目并网发电",
+            ]
+        )
+        trimmed = sources.extract_news_main_body(messy_news, title="华能巴代光伏电站实现全容量并网投产")
+        self.assertIn("240兆瓦", trimmed)
+        self.assertNotIn("东营垦利", trimmed)
 
 
 if __name__ == "__main__":

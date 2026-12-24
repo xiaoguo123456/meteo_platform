@@ -110,15 +110,22 @@ _BUREAU_PROVINCE_MAP: dict[str, str] = {
 }
 
 
+_PROVINCE_ONLY_PREFIXES = frozenset(
+    {alias for alias, _ in _PROVINCE_ALIASES}
+    | {std for _, std in _PROVINCE_ALIASES}
+    | {std.rstrip("省市") for _, std in _PROVINCE_ALIASES}
+)
+
+
 def is_synthetic_or_unnamed(name: str) -> bool:
-    """识别无真实场站名的占位符名称（如 `(OSM-1595609758)`）。"""
+    """识别无真实场站名的占位符名称（如 `(OSM-1595609758)` 或仅写「广西光伏电站」的省名占位词），不误杀真实短站名。"""
     clean = (name or "").strip()
     if len(clean) < 3:
         return True
     if _SYNTHETIC_OSM_RE.search(clean):
         return True
-    # 仅含「某省光伏电站/风电场」而无任何县区/项目名/业主名的空泛占位名
-    if re.fullmatch(r"[\u4e00-\u9fa5]{2,4}(?:省|市|自治区)?(?:光伏电站|风电场|光伏项目|风电项目)", clean):
+    m = re.fullmatch(r"([\u4e00-\u9fa5]{2,8})(?:光伏电站|风电场|光伏项目|风电项目)", clean)
+    if m and m.group(1) in _PROVINCE_ONLY_PREFIXES:
         return True
     return False
 

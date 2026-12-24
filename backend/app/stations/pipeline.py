@@ -472,7 +472,7 @@ async def sync_nea_licenses(
                 continue
             try:
                 page_title, clean_text, used_atts = await sources.fetch_document_with_attachments(url)
-                title = link["title"] or page_title
+                title = sources.clean_article_title(link["title"] or page_title)
                 if used_atts:
                     att_parsed += len(used_atts)
                 # 正文与附件均不含任何装机容量数值（如无容量企业变更表），直接跳过不白耗大模型配额
@@ -641,9 +641,10 @@ async def sync_grid_news(trigger_mode: str = "scheduled", max_docs: int = 20, ma
                     continue
 
             try:
-                page_title, clean_text, _ = await sources.fetch_webpage_text(url)
-                title = link["title"] or page_title
-                if len(clean_text) < 200 or not sources.has_capacity_signal(clean_text):
+                page_title, raw_text, _ = await sources.fetch_webpage_text(url)
+                title = sources.clean_article_title(link["title"] or page_title)
+                clean_text = sources.extract_news_main_body(raw_text, title=title)
+                if len(clean_text) < 100 or not sources.has_capacity_signal(clean_text):
                     store.record_document("news_grid", url, title, extracted_count=0, status="ok", error="正文无具体容量信息")
                     continue
 
