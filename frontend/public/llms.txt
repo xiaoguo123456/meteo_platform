@@ -39,7 +39,7 @@
    - Subcommands: `cities`, `weather`, `warnings`, `forecast`, `compare`, `archive`, `ensemble`, `elevation`, `spot-price`, `stations`, `power-forecast`, `models`, `auth`.
    - Remote MCP Server (https://meteo.weishenai.cn/api/mcp) with 9 read-only tools: `search_china_cities`, `get_city_weather`, `get_weather_warnings`, `get_weather_forecast`, `compare_nwp_models`, `get_spot_price`, `get_power_forecast`, `search_station`, `list_meteo_catalog`.
 
-5. **Renewable Energy & Electricity Trading Platform** (https://meteo.weishenai.cn/power-forecast/)
+6. **Renewable Energy & Electricity Trading Platform** (https://meteo.weishenai.cn/power-forecast/)
    - Himawari-9 geostationary satellite imagery (`/#observation`)
    - National wind & solar power outlook & station-level forecasts (`/#outlook`, `/#station`)
    - Provincial electricity spot clearing prices & VPP / energy storage arbitrage simulator (`/#price`, `/#vpp`)

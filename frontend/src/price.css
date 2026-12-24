@@ -267,7 +267,7 @@
 .price-tabs span { display: block; font: 500 11px/1.4 var(--font-mono); color: var(--text-3); margin-top: 2px; font-variant-numeric: tabular-nums; }
 .price-tabs button.active span { color: var(--brand); }
 
-.price-stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin: 0 0 20px; }
+.price-stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; margin: 0 0 20px; }
 .price-stats div {
   background: var(--bg-page);
   border: 1px solid var(--border-light);
@@ -275,9 +275,10 @@
   padding: 12px 14px;
 }
 .price-stats dt { font-size: 12px; color: var(--text-3); }
-.price-stats dd { margin: 6px 0 0; font: 600 22px/1.2 var(--font-mono); color: var(--text-1); font-variant-numeric: tabular-nums; }
+.price-stats dd { margin: 6px 0 0; font: 600 20px/1.2 var(--font-mono); color: var(--text-1); font-variant-numeric: tabular-nums; }
 .price-stats dd.negative { color: var(--danger); }
-.price-stats small { font-size: 11px; font-weight: 400; color: var(--text-3); margin-left: 6px; font-family: var(--font-sans); }
+.price-stats dd.spread { color: var(--brand); }
+.price-stats small { font-size: 11px; font-weight: 400; color: var(--text-3); margin-left: 5px; font-family: var(--font-sans); }
 
 .price-legend { display: flex; align-items: center; gap: 16px; font-size: 12px; color: var(--text-2); margin-bottom: 12px; }
 .price-legend span { display: flex; align-items: center; gap: 6px; }
@@ -317,9 +318,21 @@
 .price-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; margin-bottom: 18px; border-radius: 10px; background: var(--danger-soft); color: var(--danger); font-size: 13px; }
 .price-error button { flex: 0 0 auto; border: 1px solid currentColor; background: transparent; color: inherit; border-radius: 6px; padding: 5px 12px; font-size: 12px; font-weight: 500; cursor: pointer; transition: background-color .15s, color .15s; }
 .price-error button:hover { background: var(--danger); color: #fff; border-color: var(--danger); }
-.price-note { margin: 14px 0 0; font-size: 12px; color: var(--text-3); }
+.price-note { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; margin: 14px 0 0; font-size: 12px; color: var(--text-3); }
+.price-note-action {
+  border: 1px solid var(--brand-border);
+  background: var(--brand-soft);
+  color: var(--brand);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color .15s, color .15s;
+}
+.price-note-action:hover { background: var(--brand); color: #fff; }
 
-.price-section-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 14px; }
+.price-section-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 14px; }
 .price-section-head h2 { font: 600 16px/1.4 var(--font-sans); color: var(--text-1); margin: 0; }
 .price-section-head span { font-size: 12px; color: var(--text-3); }
 
@@ -344,7 +357,12 @@
 }
 .price-table tbody tr:hover td { background: var(--bg-hover); }
 .price-table th:first-child, .price-table td:first-child { text-align: left; font-family: var(--font-sans); }
+.price-table tr.has-curve { cursor: pointer; }
+.price-table tr.has-curve:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
 .price-table tr.has-curve td:first-child { font-weight: 600; color: var(--text-1); }
+.price-table tr.has-curve td:first-child::after { content: ' ↗'; font-size: 11px; font-weight: 400; color: var(--brand); opacity: .7; }
+.price-table tr.has-curve.active td { background: var(--brand-soft); }
+.price-table tr.has-curve.active td:first-child { color: var(--brand); }
 .price-table .bar-col { width: 38%; }
 .price-table td.bar-col > div { display: flex; align-items: center; gap: 10px; }
 .price-table td.bar-col b { font-weight: 500; min-width: 52px; color: var(--text-1); }
@@ -353,11 +371,13 @@
 .price-bar i.negative { background: var(--danger); }
 .price-source { font-size: 11px; color: var(--text-3); margin: 8px 0 0; }
 
+@media (max-width: 1080px) {
+  .price-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 @media (max-width: 900px) {
   .price-page { padding: 20px 20px 40px; }
   .price-heading { flex-direction: column; align-items: stretch; }
   .price-heading-side { justify-content: space-between; }
-  .price-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 680px) {
   .price-page { padding: 16px 16px 32px; }

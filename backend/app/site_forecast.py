@@ -59,9 +59,57 @@ def _http_client() -> httpx.AsyncClient:
 
 REGION_ORDER = ("西北", "华北", "东北", "华东", "华中", "华南", "西南", "其他")
 
+_PROVINCE_RULES: tuple[tuple[str, str], ...] = (
+    ("北京市", "北京市"), ("北京", "北京市"),
+    ("天津市", "天津市"), ("天津", "天津市"),
+    ("上海市", "上海市"), ("上海", "上海市"),
+    ("重庆市", "重庆市"), ("重庆", "重庆市"),
+    ("河北省", "河北省"), ("河北", "河北省"),
+    ("山西省", "山西省"), ("山西", "山西省"),
+    ("辽宁省", "辽宁省"), ("辽宁", "辽宁省"),
+    ("吉林省", "吉林省"), ("吉林", "吉林省"),
+    ("黑龙江省", "黑龙江省"), ("黑龙江", "黑龙江省"),
+    ("江苏省", "江苏省"), ("江苏", "江苏省"),
+    ("浙江省", "浙江省"), ("浙江", "浙江省"),
+    ("安徽省", "安徽省"), ("安徽", "安徽省"),
+    ("福建省", "福建省"), ("福建", "福建省"),
+    ("江西省", "江西省"), ("江西", "江西省"),
+    ("山东省", "山东省"), ("山东", "山东省"),
+    ("河南省", "河南省"), ("河南", "河南省"),
+    ("湖北省", "湖北省"), ("湖北", "湖北省"),
+    ("湖南省", "湖南省"), ("湖南", "湖南省"),
+    ("广东省", "广东省"), ("广东", "广东省"),
+    ("海南省", "海南省"), ("海南", "海南省"),
+    ("四川省", "四川省"), ("四川", "四川省"),
+    ("贵州省", "贵州省"), ("贵州", "贵州省"),
+    ("云南省", "云南省"), ("云南", "云南省"),
+    ("陕西省", "陕西省"), ("陕西", "陕西省"),
+    ("甘肃省", "甘肃省"), ("甘肃", "甘肃省"),
+    ("青海省", "青海省"), ("青海", "青海省"),
+    ("台湾省", "台湾省"), ("台湾", "台湾省"),
+    ("内蒙古自治区", "内蒙古自治区"), ("内蒙古", "内蒙古自治区"), ("内蒙", "内蒙古自治区"),
+    ("广西壮族自治区", "广西壮族自治区"), ("广西", "广西壮族自治区"),
+    ("西藏自治区", "西藏自治区"), ("西藏", "西藏自治区"),
+    ("宁夏回族自治区", "宁夏回族自治区"), ("宁夏", "宁夏回族自治区"),
+    ("新疆维吾尔自治区", "新疆维吾尔自治区"), ("新疆", "新疆维吾尔自治区"),
+    ("香港特别行政区", "香港特别行政区"), ("香港", "香港特别行政区"),
+    ("澳门特别行政区", "澳门特别行政区"), ("澳门", "澳门特别行政区"),
+)
+
+
+def _normalize_province(province: str | None) -> str:
+    """将非标省份写法（如「河北」「河北沧州孟村县」「陕西」）归一化为标准省级全称。"""
+    text = (province or "").strip()
+    if not text:
+        return ""
+    for prefix, canonical in _PROVINCE_RULES:
+        if text == prefix or text.startswith(prefix):
+            return canonical
+    return text
+
 
 def _region_for_province(province: str | None) -> str:
-    value = province or ""
+    value = _normalize_province(province)
     if any(item in value for item in ("新疆", "西藏", "青海", "甘肃", "宁夏", "陕西", "内蒙古")):
         return "西北"
     if any(item in value for item in ("北京", "天津", "河北", "山西", "山东")):
@@ -100,7 +148,7 @@ def _catalog_rows() -> tuple[dict[str, Any], ...]:
         name = item.get("name_local") or item.get("name") or "未命名站点"
         rows.append({
             "id": item["id"], "name": name, "short_name": name[:18],
-            "province": item.get("province") or "", "city": item.get("city") or "",
+            "province": _normalize_province(item.get("province")), "city": item.get("city") or "",
             "district": item.get("district") or "", "type": item["type"],
             "latitude": item["latitude"], "longitude": item["longitude"],
             "capacity_kw": item["capacity_kw"], "source": item.get("source"),
@@ -115,7 +163,15 @@ def _custom_rows() -> tuple[dict[str, Any], ...]:
     if not path.exists():
         return ()
     try:
-        return tuple(json.loads(path.read_text(encoding="utf-8")))
+        items = json.loads(path.read_text(encoding="utf-8"))
+        cleaned = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            row = dict(item)
+            row["province"] = _normalize_province(row.get("province"))
+            cleaned.append(row)
+        return tuple(cleaned)
     except (OSError, ValueError, TypeError):
         return ()
 
@@ -133,7 +189,8 @@ def list_stations(keyword: str = "", type_: str | None = None, province: str = "
     all_rows = _all_stations()
     counts = {"all": len(all_rows), "solar": sum(row["type"] == "solar" for row in all_rows), "wind": sum(row["type"] == "wind" for row in all_rows)}
     query = keyword.strip().lower()
-    filtered = [row for row in all_rows if (not type_ or row["type"] == type_) and (not province or row.get("province") == province) and (not query or query in " ".join(str(row.get(key, "")) for key in ("name", "short_name", "province", "city", "district")).lower())]
+    norm_province = _normalize_province(province)
+    filtered = [row for row in all_rows if (not type_ or row["type"] == type_) and (not norm_province or row.get("province") == norm_province) and (not query or query in " ".join(str(row.get(key, "")) for key in ("name", "short_name", "province", "city", "district")).lower())]
     if sort == "name":
         filtered.sort(key=lambda row: (row.get("name", ""), row["id"]))
     else:
@@ -174,6 +231,7 @@ def _station(station_id: str) -> dict[str, Any]:
 
 def create_station(payload: SiteCreate) -> dict[str, Any]:
     row = payload.model_dump()
+    row["province"] = _normalize_province(row.get("province"))
     row.update({"id": f"custom-{uuid4().hex[:12]}", "short_name": payload.name[:18], "is_custom": True})
     rows = [dict(item) for item in _custom_rows()]
     rows.append(row)
@@ -207,7 +265,12 @@ def _power(station: dict[str, Any], wind: float | None, radiation: float | None,
 
 
 def _iso(value: str | None) -> str | None:
-    return value.replace(" ", "T") + "+08:00" if value else None
+    if not value:
+        return None
+    text = value.replace(" ", "T")
+    if text.endswith("Z") or "+" in text[10:] or "-" in text[10:]:
+        return text
+    return text + "+08:00"
 
 
 def _satellite_latest(raw: dict[str, Any]) -> dict[str, Any]:
@@ -339,7 +402,7 @@ def _province_buckets(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
 
 
 async def _batch_model_weather(buckets: list[dict[str, Any]], model: str, hours: int) -> dict[str, dict[str, list[Any]]]:
-    """一次请求所有省份的天气，避免对 1.78 万个站点逐站请求。"""
+    """一次请求所有省份的天气，避免对 1.78 万个站点逐站请求；从当前北京时间整点向后切片。"""
     if not buckets:
         return {}
     settings = get_settings()
@@ -347,7 +410,7 @@ async def _batch_model_weather(buckets: list[dict[str, Any]], model: str, hours:
         "latitude": ",".join(f"{item['latitude']:.4f}" for item in buckets),
         "longitude": ",".join(f"{item['longitude']:.4f}" for item in buckets),
         "models": MODEL_PARAMS[model]["models"],
-        "forecast_days": max(2, math.ceil((hours + 1) / 24)),
+        "forecast_days": max(2, math.ceil((hours + 25) / 24)),
         "wind_speed_unit": "ms",
         "timezone": "Asia/Shanghai",
         "hourly": "wind_speed_10m,cloud_cover,shortwave_radiation",
@@ -359,10 +422,23 @@ async def _batch_model_weather(buckets: list[dict[str, Any]], model: str, hours:
     payloads = raw if isinstance(raw, list) else [raw]
     if len(payloads) != len(buckets):
         raise RuntimeError(f"{model.upper()} 全量区域天气返回数量异常")
+    now_cst = datetime.now(timezone(timedelta(hours=8))).replace(minute=0, second=0, microsecond=0)
+    now_prefix = now_cst.strftime("%Y-%m-%dT%H:00")
     result: dict[str, dict[str, list[Any]]] = {}
     for bucket, payload in zip(buckets, payloads):
         hourly = payload.get("hourly") or {}
-        result[bucket["province"]] = {key: list(hourly.get(key) or [])[:hours] for key in ("time", "wind_speed_10m", "cloud_cover", "shortwave_radiation")}
+        raw_times = list(hourly.get("time") or [])
+        start_idx = next((idx for idx, t in enumerate(raw_times) if str(t).replace(" ", "T")[:16] >= now_prefix), 0)
+        if len(raw_times) - start_idx < hours:
+            start_idx = max(0, len(raw_times) - hours)
+        end_idx = start_idx + hours
+        result[bucket["province"]] = {
+            "time": [_iso(str(t)) for t in raw_times[start_idx:end_idx]],
+            **{
+                key: list(hourly.get(key) or [])[start_idx:end_idx]
+                for key in ("wind_speed_10m", "cloud_cover", "shortwave_radiation")
+            },
+        }
     return result
 
 

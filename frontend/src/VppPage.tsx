@@ -446,11 +446,11 @@ const MODEL_COLORS:Record<ModelId,string>={naive:'#86909c',ridge:'#14c9c9',boost
 const ROLLING_NAMES:Record<ModelId,string>={naive:'日前价（基线）',ridge:'线性回归',boost:'梯度提升树',blend:'融合集成'};
 const clockText=(iso:string)=>iso.slice(11,16);
 
-function RollingPanel({data,tick}:{data:Overview;tick:number}){
+function RollingPanel({data,tick,apiBase='/api/vpp'}:{data:Overview;tick:number;apiBase?:string}){
   const [value,setValue]=useState<RollingDay|null>(null),[date,setDate]=useState(''),[cutoff,setCutoff]=useState(''),[hover,setHover]=useState<number|null>(null);
   useEffect(()=>{const abort=new AbortController();
-    fetchJson<RollingDay>('/api/vpp/rolling'+(date?`?date=${date}`:''),{signal:abort.signal}).then(setValue).catch(()=>{});
-    return()=>abort.abort();},[date,tick]);
+    fetchJson<RollingDay>(`${apiBase}/rolling`+(date?`?date=${date}`:''),{signal:abort.signal}).then(setValue).catch(()=>{});
+    return()=>abort.abort();},[date,tick,apiBase]);
   useEffect(()=>setCutoff(''),[value?.date]);
   const accuracy=data.rolling_accuracy;
   const models=data.models.filter(m=>value?.models[m.id]);
@@ -510,12 +510,12 @@ function RollingPanel({data,tick}:{data:Overview;tick:number}){
   </section>;
 }
 
-function ForecastPanel({data,tick,onChanged}:{data:Overview;tick:number;onChanged:()=>void}){
+function ForecastPanel({data,tick,onChanged,apiBase='/api/vpp',onSelectModel}:{data:Overview;tick:number;onChanged:()=>void;apiBase?:string;onSelectModel?:(m:ModelId)=>void}){
   const [value,setValue]=useState<ForecastDay|null>(null),[date,setDate]=useState(''),[kind,setKind]=useState<'real_time'|'day_ahead'>('day_ahead');
   const [hover,setHover]=useState<number|null>(null),[pending,setPending]=useState<ModelId|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   useEffect(()=>{const abort=new AbortController();
-    fetchJson<ForecastDay>('/api/vpp/forecast'+(date?`?date=${date}`:''),{signal:abort.signal}).then(setValue).catch(()=>{});
-    return()=>abort.abort();},[date,tick]);
+    fetchJson<ForecastDay>(`${apiBase}/forecast`+(date?`?date=${date}`:''),{signal:abort.signal}).then(setValue).catch(()=>{});
+    return()=>abort.abort();},[date,tick,apiBase]);
   const apply=async(event:FormEvent)=>{event.preventDefault();if(!pending)return;setBusy(true);setError('');
     try{await send('PUT','/api/vpp/model',{model:pending});setPending(null);onChanged();}
     catch(e){setError((e as Error).message);}finally{setBusy(false);}};
@@ -571,11 +571,11 @@ function ForecastPanel({data,tick,onChanged}:{data:Overview;tick:number;onChange
           <td className={daBest?'best':''}>{daMae==null?'—':daMae.toFixed(1)}{daBest&&'（最小）'}</td>
           <td className={imp!=null&&imp>0?'best':''}>{m.id==='naive'?'基线':imp==null?'—':`误差降 ${imp.toFixed(0)}%`}</td>
           <td className={rtBest?'best':''}>{rtMae==null?'—':rtMae.toFixed(1)}{rtBest&&'（最小）'}</td>
-          <td>{m.id===data.active_model?'采用中':<button onClick={()=>{setPending(m.id);setError('');}}>改用</button>}</td>
+          <td>{m.id===data.active_model?'采用中':<button onClick={()=>{if(onSelectModel)onSelectModel(m.id);else{setPending(m.id);setError('');}}}>{onSelectModel?'切换试算':'改用'}</button>}</td>
         </tr>;
       })}</tbody>
     </table></div>
-    {pending&&<form className="vpp-confirm" onSubmit={apply}>
+    {!onSelectModel&&pending&&<form className="vpp-confirm" onSubmit={apply}>
       <span>你的所有电厂改用{data.models.find(m=>m.id===pending)?.name}的预测：回放结果重算，已锁定的实盘计划不变。</span>
       <div className="vpp-switch"><button type="submit" disabled={busy}>确认</button><button type="button" disabled={busy} onClick={()=>setPending(null)}>取消</button></div>
       {error&&<span className="vpp-error" role="alert">{error}</span>}
@@ -780,29 +780,231 @@ function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
   </main>;
 }
 
-export default function VppPage({email,onRequireLogin,onRequireRegister,onAuthExpired}:{email:string|null|undefined;onRequireLogin:()=>void;onRequireRegister:()=>void;onAuthExpired:()=>void}){
-  if(email===undefined)return <main className="price-page vpp-page"><div className="price-empty">读取中…</div></main>;
-  if(email===null)return <main className="price-page vpp-page">
-    <header className="price-heading"><div>
-      <div className="price-eyebrow">江苏 · 独立储能模拟工作台</div>
-      <h1>储能虚拟电厂</h1>
-      <p>用江苏 1,837 座新能源场站气象预测电价，自动优化充放电并按真实电价记账，对比 AI 模型与基线多赚多少钱。</p>
-    </div></header>
-    <section className="price-card vpp-onboarding vpp-gate">
-      <div className="price-section-head">
-        <h2>登录后使用虚拟电厂工作台</h2>
-        <span>个人电厂参数与模拟账本仅对自己可见 · 其他模块无需登录</span>
+type DemoPreset='1mw2h'|'10mw20h'|'10mw40h';
+type DemoStrategy='rolling'|'fixed';
+type DemoOverview=Overview&{is_demo:boolean;preset:DemoPreset;policy:boolean;items_by_strategy:Record<DemoStrategy,Item[]>};
+
+const DEMO_PRESETS:{id:DemoPreset;label:string}[]=[
+  {id:'1mw2h',label:'1MW / 2MWh（2h 独立）'},
+  {id:'10mw20h',label:'10MW / 20MWh（2h 电网侧）'},
+  {id:'10mw40h',label:'10MW / 40MWh（4h 长时）'},
+];
+const DEMO_STRATEGIES:DemoStrategy[]=['rolling','fixed'];
+const vppDemoCache=new Map<string,DemoOverview>();
+
+function VppDemoApp({onRequireLogin,onRequireRegister}:{onRequireLogin:()=>void;onRequireRegister:()=>void}){
+  const [preset,setPreset]=useState<DemoPreset>('1mw2h'),[policy,setPolicy]=useState(false),[model,setModel]=useState<ModelId>('blend');
+  const [strategy,setStrategy]=useState<DemoStrategy>('rolling'),[startDate,setStartDate]=useState(''),[endDate,setEndDate]=useState('');
+  const [date,setDate]=useState(''),[day,setDay]=useState<DayDetail|null>(null);
+  const qs=new URLSearchParams({preset,policy:String(policy),model});
+  if(startDate)qs.set('start',startDate);
+  if(endDate)qs.set('end',endDate);
+  const queryKey=qs.toString();
+  const [data,setData]=useState<DemoOverview|null>(()=>vppDemoCache.get(queryKey)??null);
+  const [loading,setLoading]=useState(()=>!vppDemoCache.has(queryKey)),[error,setError]=useState(''),[retryKey,setRetryKey]=useState(0);
+
+  useEffect(()=>{
+    const cached=vppDemoCache.get(queryKey);
+    if(cached){setData(cached);setLoading(false);}else setLoading(true);
+    setError('');
+    const abort=new AbortController();
+    fetchJson<DemoOverview>(`/api/vpp/demo/overview?${queryKey}`,{signal:abort.signal,timeout:30000})
+      .then(v=>{vppDemoCache.set(queryKey,v);setData(v);setError('');})
+      .catch(e=>{if(!abort.signal.aborted)setError(e instanceof Error?e.message:'体验数据读取失败');})
+      .finally(()=>{if(!abort.signal.aborted)setLoading(false);});
+    return()=>abort.abort();
+  },[queryKey,retryKey]);
+
+  const plant=data?.plants[0]??null;
+  const cur=plant?.strategies[strategy];
+  const items=data?.items_by_strategy?.[strategy]??[];
+  const shown=items.some(i=>i.date===date)?date:items[items.length-1]?.date??'';
+
+  useEffect(()=>{
+    if(!shown){setDay(null);return;}
+    const abort=new AbortController();
+    const dayQs=new URLSearchParams({date:shown,strategy,preset,policy:String(policy),model});
+    fetchJson<DayDetail>(`/api/vpp/demo/day?${dayQs}`,{signal:abort.signal,timeout:20000})
+      .then(setDay)
+      .catch(()=>{});
+    return()=>abort.abort();
+  },[shown,strategy,preset,policy,model]);
+
+  const modelName=(id:ModelId)=>data?.models.find(m=>m.id===id)?.name??id;
+  const index=items.findIndex(i=>i.date===shown),item=items[index];
+  const activeMae=data?.accuracy.day_ahead.mae[model],naiveMae=data?.accuracy.day_ahead.mae.naive;
+  const maeDrop=activeMae!=null&&naiveMae!=null&&naiveMae>0?((naiveMae-activeMae)/naiveMae*100):null;
+  const minDate=data?.date_range?.first??data?.data.first??'';
+  const maxDate=data?.date_range?.last??data?.data.last??'';
+  const pickRecent=(n:number|null)=>{
+    if(n==null||!maxDate){setStartDate('');setEndDate('');return;}
+    const s=shiftIso(maxDate,-(n-1));
+    setStartDate(minDate&&s<minDate?minDate:s);
+    setEndDate(maxDate);
+  };
+
+  return <main className="price-page vpp-page">
+    <header className="price-heading vpp-heading">
+      <div className="vpp-title-block">
+        <div className="price-eyebrow">江苏 · 独立储能模拟工作台 · 免登录只读体验</div>
+        <h1>储能虚拟电厂</h1>
+        <p>用江苏 1,837 座新能源场站气象预测电价，自动优化充放电并按真实电价记账，对比 AI 模型与基线多赚多少钱。</p>
       </div>
-      <ol className="vpp-steps">
-        <li><b>3 秒建厂</b><span>内置 1MW/2MWh 等典型储能模板，可选叠加江苏 2026 政策参数</span></li>
-        <li><b>自动回放</b><span>基于真实江苏现货电价与气象预测，立刻生成每日充放电计划与收益</span></li>
-        <li><b>收益对比</b><span>直观对比 AI 模型、基线模型与传统午充晚放策略的超额增收</span></li>
-      </ol>
-      <div className="vpp-actions">
-        <button type="button" className="vpp-primary" onClick={onRequireLogin}>立即登录</button>
-        <button type="button" onClick={onRequireRegister}>注册新账号</button>
+      <div className="vpp-account">
+        <button type="button" className="vpp-primary" onClick={onRequireLogin}>登录保存自定义电厂</button>
+        <button type="button" onClick={onRequireRegister}>免费注册</button>
+      </div>
+    </header>
+
+    <section className="price-card vpp-demo-bar" aria-label="访客沙盒参数配置">
+      <div className="vpp-demo-bar-head">
+        <div className="vpp-demo-title">
+          <span className="vpp-demo-badge">只读体验沙盒</span>
+          <strong>实时回放江苏真实电力现货电价（最近 45 天样本）</strong>
+        </div>
+        <span className="vpp-demo-note">切换规模、政策或预测模型即时重算；登录后可保存多座自定义电厂与实盘账本</span>
+      </div>
+      <div className="vpp-demo-controls">
+        <div className="vpp-demo-group">
+          <span className="vpp-demo-label">储能规模</span>
+          <div className="vpp-switch">
+            {DEMO_PRESETS.map(p=><button key={p.id} type="button" className={preset===p.id?'active':''} aria-pressed={preset===p.id} onClick={()=>setPreset(p.id)}>{p.label}</button>)}
+          </div>
+        </div>
+        <div className="vpp-demo-group">
+          <span className="vpp-demo-label">收益口径</span>
+          <div className="vpp-switch">
+            <button type="button" className={!policy?'active':''} aria-pressed={!policy} onClick={()=>setPolicy(false)}>纯现货套利</button>
+            <button type="button" className={policy?'active':''} aria-pressed={policy} onClick={()=>setPolicy(true)}>含江苏 2026 政策</button>
+          </div>
+        </div>
+        <div className="vpp-demo-group">
+          <span className="vpp-demo-label">电价预测模型</span>
+          <div className="vpp-switch">
+            {(data?.models??[{id:'blend' as ModelId,name:'融合集成'},{id:'boost' as ModelId,name:'梯度提升树'},{id:'ridge' as ModelId,name:'线性回归'},{id:'naive' as ModelId,name:'照抄昨天'}]).map(m=>
+              <button key={m.id} type="button" className={model===m.id?'active':''} aria-pressed={model===m.id} onClick={()=>setModel(m.id)}>{m.name}</button>
+            )}
+          </div>
+        </div>
       </div>
     </section>
+
+    {error&&<div className="price-error"><span>{error}</span><button type="button" onClick={()=>setRetryKey(k=>k+1)}>重试</button></div>}
+    {!data&&loading?<div className="price-empty">正在加载江苏现货电价与虚拟电厂体验沙盒…</div>:data&&<div style={{opacity:loading?.68:1,transition:'opacity .15s ease'}}>
+      {plant&&cur&&<section className="price-card vpp-hero">
+        <div className="price-section-head">
+          <div>
+            <h2>{plant.params.name} · {STRATEGY_NAMES[strategy]}</h2>
+            <p className="vpp-strategy-hint">{STRATEGY_HINTS[strategy]}</p>
+          </div>
+          <div className="vpp-switch">
+            {DEMO_STRATEGIES.map(st=><button key={st} type="button" className={strategy===st?'active':''} aria-pressed={strategy===st} onClick={()=>setStrategy(st)}>{STRATEGY_NAMES[st]}</button>)}
+            <button type="button" className="vpp-link" onClick={onRequireLogin}>自定义参数（登录）</button>
+          </div>
+        </div>
+
+        <div className="vpp-range-bar">
+          <span className="vpp-range-label">统计区间</span>
+          <input type="date" aria-label="开始日期" value={startDate} min={minDate||undefined} max={endDate||maxDate||undefined} onChange={e=>setStartDate(e.target.value)}/>
+          <span className="vpp-range-sep">至</span>
+          <input type="date" aria-label="结束日期" value={endDate} min={startDate||minDate||undefined} max={maxDate||undefined} onChange={e=>setEndDate(e.target.value)}/>
+          <div className="vpp-switch">
+            <button type="button" className={!startDate&&!endDate?'active':''} onClick={()=>pickRecent(null)}>全部</button>
+            <button type="button" className={!!maxDate&&endDate===maxDate&&startDate===shiftIso(maxDate,-6)?'active':''} onClick={()=>pickRecent(7)}>近 7 天</button>
+            <button type="button" className={!!maxDate&&endDate===maxDate&&startDate===(minDate&&shiftIso(maxDate,-29)<minDate?minDate:shiftIso(maxDate,-29))?'active':''} onClick={()=>pickRecent(30)}>近 30 天</button>
+          </div>
+          {loading&&<span className="vpp-computing-tip">重算中…</span>}
+        </div>
+
+        <dl className="price-stats vpp-stats vpp-hero-stats">
+          <div>
+            <dt>比基线模型多赚</dt>
+            <dd className={(cur.summary.vs_naive_gain??0)<0?'negative':'best'}>{cur.summary.days?signedMoney(cur.summary.vs_naive_gain):(startDate||endDate?'无结算日':'暂无样本')}<small>{cur.summary.days?`元 / ${cur.summary.days} 天（vs 照抄昨天）`:''}</small></dd>
+          </div>
+          <div>
+            <dt>比传统午充晚放多赚</dt>
+            <dd className={(cur.summary.algo_gain??0)<0?'negative':'best'}>{cur.summary.days?signedMoney(cur.summary.algo_gain):(startDate||endDate?'无结算日':'暂无样本')}<small>{cur.summary.days?`元 / ${cur.summary.days} 天`:''}</small></dd>
+          </div>
+          <div>
+            <dt title="现货收益 + 补贴及爬坡/调频闲置补偿 − 线损系统运行费 − 损耗输配差额 + 容量电价等固定收入 − 损耗 − 运维">综合净收益</dt>
+            <dd className={cur.summary.net<0?'negative':''}>{money(cur.summary.days?cur.summary.net:null)}<small>元 · 回放 {cur.summary.days} 天</small></dd>
+          </div>
+          <div>
+            <dt>估算静态回本</dt>
+            <dd>{payback(cur.summary)}<small>总投资 {money(cur.summary.capex)} 元</small></dd>
+          </div>
+          <div>
+            <dt>当前预测模型</dt>
+            <dd className="text">{modelName(model)}<small>{maeDrop!=null&&maeDrop>0?`日前误差比基线降 ${maeDrop.toFixed(0)}%`:`共 ${data.accuracy.day_ahead.days} 天对比`}</small></dd>
+          </div>
+        </dl>
+
+        <ProfitAdvantage summary={cur.summary} strategy={strategy} modelName={modelName(model)} plant={plant} onSwitchPureSpot={()=>setPolicy(false)} switching={loading}/>
+        <DailyBars items={items} selectedDate={shown} onSelectDate={setDate} idleDay={plant.params.aux_price*plant.params.power_mw*24}/>
+        {!items.length&&<div className="price-chart-empty">{startDate||endDate?'所选时间区间内暂无已结算记录，请放宽日期或点击「全部」。':'当前环境暂无历史电价回放数据。'}</div>}
+      </section>}
+
+      {plant&&items.length>0&&<section className="price-card">
+        <div className="price-section-head"><h2>双策略横向对比 · {plant.params.name}</h2><span>统一口径对比，登录后可额外启用「阶梯报价」与多电厂对比</span></div>
+        <div className="price-table-wrap"><table className="price-table vpp-table">
+          <thead><tr><th>策略</th><th>现货收益</th><th>比基线模型多赚</th><th>比传统午充晚放</th><th>综合净收益</th><th>达理论上限</th><th>亏损天</th><th>估算回本</th></tr></thead>
+          <tbody>{DEMO_STRATEGIES.map(st=>{
+            const v=plant.strategies[st].compare,on=st===strategy;
+            const bestNet=Math.max(...DEMO_STRATEGIES.map(s=>plant.strategies[s].compare.days?plant.strategies[s].compare.net:-Infinity));
+            const top=v.days>0&&v.net===bestNet&&bestNet>-Infinity;
+            return <tr key={st} className={on?'selected':''}>
+              <td><button type="button" onClick={()=>setStrategy(st)} aria-pressed={on}>{STRATEGY_NAMES[st]}</button>{top&&<span className="vpp-top-tag">最赚</span>}</td>
+              <td>{money(v.days?v.revenue:null)}</td>
+              <td className={v.vs_naive_gain==null?'':v.vs_naive_gain>=0?'best':'negative'}>{v.days&&v.vs_naive_gain!=null?signedMoney(v.vs_naive_gain):'—'}</td>
+              <td className={v.algo_gain==null?'':v.algo_gain>=0?'best':'negative'}>{v.days&&v.algo_gain!=null?signedMoney(v.algo_gain):'—'}</td>
+              <td className={v.net<0?'negative':''}>{money(v.days?v.net:null)}</td>
+              <td>{percent(v.capture)}</td><td>{v.days?v.loss_days:'—'}</td><td>{payback(v)}</td>
+            </tr>;
+          })}</tbody>
+        </table></div>
+      </section>}
+
+      {plant&&cur&&<Economics plant={plant} summary={cur.summary} strategy={strategy} onOpenEdit={()=>setPolicy(true)}/>}
+
+      {plant&&item&&<section className="price-card">
+        <div className="price-section-head"><h2>{shortDate(item.date)}的充放电计划 <Kind kind={item.kind}/></h2>
+          <div className="vpp-switch"><button type="button" disabled={index<=0} onClick={()=>setDate(items[index-1].date)}>前一天</button>
+            <select aria-label="选择日期" value={shown} onChange={e=>setDate(e.target.value)}>{[...items].reverse().map(i=><option key={i.date} value={i.date}>{i.date}</option>)}</select>
+            <button type="button" disabled={index>=items.length-1} onClick={()=>setDate(items[index+1].date)}>后一天</button></div></div>
+        <dl className="price-stats vpp-stats">
+          <div><dt>状态</dt><dd className="text">{statusText(item)}</dd></div>
+          <div><dt>预计利润</dt><dd>{money(item.expected)}<small>元</small></dd></div>
+          <div><dt>实际利润</dt><dd className={(item.profit??0)<0?'negative':''}>{money(item.profit)}<small>元</small></dd></div>
+          <div><dt>理论上限</dt><dd>{money(item.optimal)}<small>元</small></dd></div>
+          <div><dt>放电量</dt><dd>{item.discharge_mwh.toFixed(2)}<small>MWh</small></dd></div>
+        </dl>
+        {day&&day.date===shown?<><DayChart key={`${day.date}-${day.strategy}-${preset}-${model}`} day={day}/>
+          <p className="price-note">事后回放：只使用当时应该已知的数据，严格屏蔽未来价格。采用{modelName(day.model)}的预测。{day.train_days>0&&`模型训练样本 ${day.train_days} 天。`}
+            {day.strategy==='rolling'&&` 双市场滚动：日前锁定合约收益 ${money(item.da_revenue)} 元，日内实时偏差调整收益 ${money(item.rt_revenue)} 元。`}</p></>:<div className="price-chart-empty">读取中…</div>}
+      </section>}
+
+      <ForecastPanel data={data} tick={0} onChanged={()=>{}} apiBase="/api/vpp/demo" onSelectModel={setModel}/>
+      <RollingPanel data={data} tick={0} apiBase="/api/vpp/demo"/>
+
+      <section className="price-card vpp-demo-cta">
+        <div>
+          <h2>登录解锁个人虚拟电厂工作台</h2>
+          <p>自定义任意充放电功率、电池效率、损耗与江苏政策参数，启用「阶梯报价」策略并持久化每日实盘锁定账本。</p>
+        </div>
+        <div className="vpp-actions" style={{marginTop:0}}>
+          <button type="button" className="vpp-primary" onClick={onRequireLogin}>立即登录</button>
+          <button type="button" onClick={onRequireRegister}>3 秒免费注册</button>
+        </div>
+      </section>
+
+      <p className="price-source">电价数据 {data.data.first??'—'} 至 {data.data.last??'—'}，共 {data.data.days} 天。IFS 集合预报已存 {data.ensemble.days} 天{data.ensemble.last?`（至 ${data.ensemble.last}）`:''}。气象数据基于江苏 1,837 座新能源场站装机加权聚类，来自自部署与 <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo</a>。<br/>
+        只读体验沙盒：基于公开江苏现货电价实时试算，按全省均价结算，不构成投资依据。电价来自第三方非公开接口，未经官方核验。</p>
+    </div>}
   </main>;
+}
+
+export default function VppPage({email,onRequireLogin,onRequireRegister,onAuthExpired}:{email:string|null|undefined;onRequireLogin:()=>void;onRequireRegister:()=>void;onAuthExpired:()=>void}){
+  if(email===undefined)return <main className="price-page vpp-page"><div className="price-empty">读取中…</div></main>;
+  if(email===null)return <VppDemoApp onRequireLogin={onRequireLogin} onRequireRegister={onRequireRegister}/>;
   return <VppApp key={email} email={email} onLogout={onAuthExpired}/>;
 }

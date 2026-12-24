@@ -230,6 +230,8 @@ const POWER_MODELS = [
 const ENSEMBLE_VARS = ['temperature_2m', 'wind_speed_100m', 'shortwave_radiation', 'precipitation'];
 
 const BAR_VARS = new Set(['precipitation', 'rain', 'snowfall']);
+const NON_NEGATIVE_VAR_RE =
+  /^(wind_speed|wind_gusts|precipitation|rain|snowfall|cloud_cover|relative_humidity|shortwave_radiation|direct_radiation|diffuse_radiation|direct_normal_irradiance|global_tilted_irradiance|terrestrial_radiation|visibility|uv_index|cape|snow_depth|soil_moisture)/;
 const MAX_FORECAST_DAYS = 14;
 
 function isoDateOffset(offsetDays: number): string {
@@ -1029,7 +1031,13 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
             {powerScope === 'region' ? (
               <>
                 <div className="oa-pg-section">
-                  <div className="oa-label">大区筛选（覆盖 17,842 场站）</div>
+                  <div className="oa-label">
+                    大区筛选（
+                    {powerResult?.station_count && !powerRegion
+                      ? `覆盖 ${powerResult.station_count.toLocaleString('zh-CN')} 场站`
+                      : '覆盖全量新能源场站'}
+                    ）
+                  </div>
                   <div className="oa-var-list">
                     {POWER_REGIONS.map((r) => (
                       <button
@@ -1090,7 +1098,7 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
                         setStationSearchInput(val);
                         if (!stationComposingRef.current) setStationSearchQuery(val);
                       }}
-                      placeholder="搜全国 17,842 场站，如 张北、酒泉、中卫…"
+                      placeholder="搜全国新能源场站，如 张北、酒泉、中卫…"
                     />
                     {stationHits.length > 0 && (
                       <div className="oa-city-dropdown">
@@ -1613,6 +1621,7 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
                         title={`${powerRegion || '全国'}新能源四模型集合功率预测（P10 / P50 / P90）`}
                         unit="MW"
                         times={targetSeries.map((pt) => pt.time)}
+                        minZero
                         series={[
                           { id: 'pf_p50', label: 'P50 中心预测', color: '#165DFF', values: targetSeries.map((pt) => Number((pt.p50_kw / 1000).toFixed(1))) },
                           { id: 'pf_p90', label: 'P90 上界', color: '#FF7D00', values: targetSeries.map((pt) => Number((pt.p90_kw / 1000).toFixed(1))) },
@@ -1689,6 +1698,7 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
                       title={`${powerResult.station?.short_name || powerResult.station?.name || powerStationId} · 逐时功率预测（${powerResult.model_name || powerModel.toUpperCase()}）`}
                       unit="MW"
                       times={powerResult.hourly.map((h) => h.time)}
+                      minZero
                       series={[
                         {
                           id: 'st_power',
@@ -1709,6 +1719,7 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
                         title={`${powerResult.station?.short_name || powerResult.station?.name || powerStationId} · 四模型功率对比`}
                         unit="MW"
                         times={base.map((h) => h.time)}
+                        minZero
                         series={keys.map((m, idx) => ({
                           id: `st_${m}`,
                           label: powerResult.forecasts?.[m]?.model_name || m.toUpperCase(),
@@ -1969,6 +1980,7 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
                   times={hourlyTimes}
                   series={blk.series}
                   barMode={blk.barMode}
+                  minZero={NON_NEGATIVE_VAR_RE.test(blk.varId)}
                 />
               ))}
             </div>

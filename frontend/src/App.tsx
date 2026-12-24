@@ -4,8 +4,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState, useRef } fro
 import PointForecast, { type ProvinceOutline } from './PointForecast';
 import type { OpenApiTab } from './OpenApiPage';
 import AuthModal from './AuthModal';
-import WeatherGlobe from './WeatherGlobe';
-import type { ProvinceShapes } from './WeatherGlobe';
+import WeatherGlobe, { type FocusTarget, type ProvinceShapes } from './WeatherGlobe';
 import { ESRI_CREDIT } from './basemap';
 import { cancelPendingFrames, ForecastRunExpiredError, loadFrame, slowLink } from './frameLoader';
 import type { Viewport } from './viewTiles';
@@ -22,8 +21,75 @@ const OpenApiPage=lazy(()=>import('./OpenApiPage'));
 const AdminPage=lazy(()=>import('./AdminPage'));
 
 type Batch={model:string;run_time:string|null;times:string[];field_times?:Record<string,string[]>;total:number;state:string;error:string|null;pending_run_time?:string|null;pending_cached?:number;pending_total?:number;pending_state?:string;pending_error?:string|null};
+type SearchCity={adcode?:string;name:string;display_name?:string;province?:string;latitude:number;longitude:number};
+type SearchStation={id:string;name:string;short_name?:string;province?:string;type:'wind'|'solar';latitude:number;longitude:number;capacity_kw:number};
 const formatTime=(iso:string|null|undefined)=>iso?new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(iso)).replace(/\//g,'-'):'—';
-function WeatherApp({observationMode}:{observationMode:boolean}) {
+
+function HomeQuickSearch({onLocate,onOpenStation}:{onLocate:(lon:number,lat:number,label:string)=>void;onOpenStation:(stationId:string)=>void}){
+ const [query,setQuery]=useState(''),[open,setOpen]=useState(false),[busy,setBusy]=useState(false);
+ const [cities,setCities]=useState<SearchCity[]>([]),[stations,setStations]=useState<SearchStation[]>([]);
+ const root=useRef<HTMLDivElement>(null);
+ useEffect(()=>{
+  const close=(e:PointerEvent)=>{if(!root.current?.contains(e.target as Node))setOpen(false);};
+  addEventListener('pointerdown',close);
+  return()=>removeEventListener('pointerdown',close);
+ },[]);
+ useEffect(()=>{
+  const q=query.trim();
+  if(!q){setCities([]);setStations([]);setBusy(false);return;}
+  const abort=new AbortController();
+  const timer=setTimeout(()=>{
+   setBusy(true);
+   Promise.all([
+    fetchJson<{cities?:SearchCity[]}>(`/api/v1/meteo/cities?${new URLSearchParams({q,limit:'5'})}`,{signal:abort.signal,timeout:8000,retries:0}).catch(()=>({cities:[]})),
+    fetchJson<{stations?:SearchStation[]}>(`/api/v1/meteo/stations?${new URLSearchParams({q,limit:'3'})}`,{signal:abort.signal,timeout:8000,retries:0}).catch(()=>({stations:[]})),
+   ]).then(([cRes,sRes])=>{
+    if(abort.signal.aborted)return;
+    setCities(cRes.cities||[]);
+    setStations(sRes.stations||[]);
+   }).finally(()=>{if(!abort.signal.aborted)setBusy(false);});
+  },240);
+  return()=>{clearTimeout(timer);abort.abort();};
+ },[query]);
+ const hasResults=cities.length>0||stations.length>0;
+ return <div className="home-search" ref={root} onKeyDown={e=>{if(e.key==='Escape')setOpen(false);}}>
+  <div className="home-search-box">
+   <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="7.2" cy="7.2" r="4.8" stroke="currentColor" strokeWidth="1.5"/><path d="M11 11l3 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/></svg>
+   <input
+    type="search"
+    value={query}
+    onFocus={()=>setOpen(true)}
+    onChange={e=>{setQuery(e.target.value);setOpen(true);}}
+    placeholder="搜全国 3,577 城或风光场站定位…"
+    aria-label="搜索城市或新能源场站"
+   />
+   {query&&<button type="button" className="home-search-clear" aria-label="清空搜索" onClick={()=>{setQuery('');setCities([]);setStations([]);}}>×</button>}
+  </div>
+  {open&&query.trim().length>0&&<div className="home-search-menu" role="listbox" aria-label="搜索结果">
+   {busy&&!hasResults?<div className="home-search-empty">正在检索…</div>:!hasResults?<div className="home-search-empty">未找到匹配的城市或场站</div>:<>
+    {cities.length>0&&<div className="home-search-group">
+     <div className="home-search-group-title">城市 / 区县</div>
+     {cities.map((c,i)=><button key={`${c.adcode||c.name}-${i}`} type="button" className="home-search-item" onClick={()=>{onLocate(c.longitude,c.latitude,c.display_name||c.name);setOpen(false);}}>
+      <strong>{c.display_name||c.name}</strong>
+      <span>{c.adcode||`${c.latitude.toFixed(2)}°N`}</span>
+     </button>)}
+    </div>}
+    {stations.length>0&&<div className="home-search-group">
+     <div className="home-search-group-title">新能源场站</div>
+     {stations.map(s=><div key={s.id} className="home-search-station-row">
+      <button type="button" className="home-search-item" onClick={()=>{onLocate(s.longitude,s.latitude,s.short_name||s.name);setOpen(false);}}>
+       <strong>{s.short_name||s.name}</strong>
+       <span>{s.province||''} · {s.type==='wind'?'风电':'光伏'} · {(s.capacity_kw/1000).toFixed(0)}MW</span>
+      </button>
+      <button type="button" className="home-search-jump" onClick={()=>{setOpen(false);onOpenStation(s.id);}}>功率</button>
+     </div>)}
+    </div>}
+   </>}
+  </div>}
+ </div>;
+}
+
+function WeatherApp({observationMode,onOpenStation}:{observationMode:boolean;onOpenStation:(stationId:string)=>void}) {
  const playbackWait=useRef(0);
  const batchRef=useRef<Batch|null>(null),refreshBatch=useRef<()=>Promise<void>>(async()=>{});
  const failedFrame=useRef(false),refreshedRun=useRef<string|null>(null);
@@ -32,18 +98,19 @@ function WeatherApp({observationMode}:{observationMode:boolean}) {
  // 分享链接只在打开页面时读取一次；之后页面状态实时写回地址栏。
  const shared=useRef(parseShare(location.hash,Object.keys(fields))).current;
  const pendingTime=useRef(shared.time),[shareNote,setShareNote]=useState('');
- const [point,setPoint]=useState<[number,number]|null>(shared.point??null),[highlight,setHighlight]=useState<ProvinceOutline|null>(null),[province,setProvince]=useState<string|null>(shared.province??null),[compare,setCompare]=useState(!!shared.compare);
+ const [point,setPoint]=useState<[number,number]|null>(shared.point??null),[pointLabel,setPointLabel]=useState<string|null>(null),[focusTarget,setFocusTarget]=useState<FocusTarget|null>(null),[highlight,setHighlight]=useState<ProvinceOutline|null>(null),[province,setProvince]=useState<string|null>(shared.province??null),[compare,setCompare]=useState(!!shared.compare);
  // 按省填色：格点色块换成省平均填色，并列出全国排行。
  const [byProvince,setByProvince]=useState(!!shared.byProvince),[shapes,setShapes]=useState<ProvinceShapes|null>(null),[rankOrder,setRankOrder]=useState<'high'|'low'>('high');
  const [provinceValues,setProvinceValues]=useState<{field:string;valid:string;values:Record<string,number[]>}|null>(null),[provinceError,setProvinceError]=useState('');
  // 控制面板可收起，截图时不遮挡地球；移动端首次访问默认收起以露出地球画面，桌面端默认展开。
  // 点击时直接写入，不依赖渲染后的副作用，紧接着刷新或跳转也不会丢。
  const [panelHidden,setPanelHiddenState]=useState(()=>{
+  if(typeof window!=='undefined'&&window.innerWidth<=740)return true;
   try{
    const saved=localStorage.getItem('home-panel-hidden');
    if(saved==='1'||saved==='0')return saved==='1';
   }catch{/* 隐私模式下不记忆 */}
-  return typeof window!=='undefined'&&window.innerWidth<=740;
+  return false;
  });
  const setPanelHidden=(value:boolean)=>{setPanelHiddenState(value);try{localStorage.setItem('home-panel-hidden',value?'1':'0');}catch{/* 隐私模式下不记忆 */}};
  const provinceValuesRef=useRef(provinceValues);provinceValuesRef.current=provinceValues;
@@ -115,8 +182,15 @@ function WeatherApp({observationMode}:{observationMode:boolean}) {
  // 各省对比时点地图直接打开所点省份的省平均；点到境外或海上仍看单点。先定位再打开，避免面板先闪一下单点。
  const handlePoint=(p:[number,number])=>{
   if(observationMode)return;
+  setPointLabel(null);
   if(!byProvince){setPoint(p);return;}
   fetchJson<{code:string}|null>(`/api/provinces/locate?longitude=${p[0]}&latitude=${p[1]}`).then(value=>{setPoint(p);setProvince(value?.code??null);}).catch(()=>setPoint(p));
+ };
+ const handleLocateSearch=(lon:number,lat:number,label:string)=>{
+  setProvince(null);
+  setPointLabel(label);
+  setPoint([lon,lat]);
+  setFocusTarget({lon,lat,zoom:1.35,seq:Date.now()});
  };
  const shareHash=()=>buildShare({model,field,time:valid,center:viewport?[-viewport.rotation[0],-viewport.rotation[1]]:undefined,zoom:viewport?viewport.radius/(Math.min(viewport.width,viewport.height)*.46):undefined,point:point??undefined,province:point?province??undefined:undefined,compare:!!point&&compare,byProvince});
  // 替换而非新增历史记录，拖动时间轴不会塞满浏览器后退列表；等链接里的时刻恢复后才开始写。
@@ -192,15 +266,16 @@ function WeatherApp({observationMode}:{observationMode:boolean}) {
  const status=error||syncError||slow||(loading?'正在加载预报…':!times.length?(batch?.state==='ready'?'当前模型未提供该要素数据':'该要素正在提前缓存…'):'');
 
  return <div className="app-shell"><main className="weather-workspace">
+  {!observationMode&&<HomeQuickSearch onLocate={handleLocateSearch} onOpenStation={onOpenStation}/>}
   {!observationMode&&<div className="home-mobile-quick" role="navigation" aria-label="快捷入口">
    <a href="#api-playground?tab=weather">查城市天气</a>
    <a href="#api-playground?tab=warnings">全国预警</a>
    <a href="#api-playground">API 调试</a>
   </div>}
-  <WeatherGlobe onPoint={handlePoint} satellite={observationMode?satellite:null} onViewChange={setViewport} grid={observationMode?null:grid} animated={!observationMode&&grid?.meta.field==='wind'} highlight={!observationMode&&point?highlight:null} colorize={observationMode||!byProvince} provinceFill={observationMode?null:provinceFill} initialView={shared.center||shared.zoom?{zoom:shared.zoom??1,rotation:shared.center?[-shared.center[0],-shared.center[1],0]:[-115,-12,0]}:undefined}/>
-  {!observationMode&&point&&displayedRun&&availableFields.length>0&&<PointForecast point={point} model={model} run={displayedRun} available={availableFields} province={province} onProvince={setProvince} compare={compare} onCompare={setCompare} onClose={()=>{setPoint(null);setProvince(null);setCompare(false);}} onHighlight={setHighlight}/>}
+  <WeatherGlobe onPoint={handlePoint} satellite={observationMode?satellite:null} onViewChange={setViewport} grid={observationMode?null:grid} animated={!observationMode&&grid?.meta.field==='wind'} highlight={!observationMode&&point?highlight:null} colorize={observationMode||!byProvince} provinceFill={observationMode?null:provinceFill} focusTarget={focusTarget} initialView={shared.center||shared.zoom?{zoom:shared.zoom??1,rotation:shared.center?[-shared.center[0],-shared.center[1],0]:[-115,-12,0]}:undefined}/>
+  {!observationMode&&point&&displayedRun&&availableFields.length>0&&<PointForecast point={point} pointLabel={pointLabel} initialField={field} model={model} run={displayedRun} available={availableFields} province={province} onProvince={setProvince} compare={compare} onCompare={setCompare} onClose={()=>{setPoint(null);setPointLabel(null);setProvince(null);setCompare(false);}} onHighlight={setHighlight}/>}
 
-  {!observationMode&&status&&<div role="status" className={`load-status ${error||syncError?'error':''}`}>{status}</div>}
+  {!observationMode&&status&&<div role="status" className={`load-status home-load-status ${error||syncError?'error':''}`}>{status}</div>}
   {observationMode?<div className="satellite-modules"><SatelliteObservationPanel onTexture={setSatellite}/></div>:panelHidden?<div className="control-pill" role="group" aria-label="预报控制（已收起）">
    <button className="pill-play" aria-label={playing?'暂停预报播放':'播放预报'} disabled={!canPlay} onClick={togglePlay}>{playing?'Ⅱ':'▶'}</button>
    <span className="pill-text"><b>{model.toUpperCase()} · {spec.label}{byProvince?' · 按省':''}</b><small>{time} 北京时间</small></span>
@@ -219,13 +294,13 @@ function WeatherApp({observationMode}:{observationMode:boolean}) {
    {/* 各省对比：按省填色与全国排行是同一件事，一个入口打开、一个 × 关闭，关闭即回到格点画面。 */}
    {!byProvince&&<button className="province-entry" onClick={()=>setByProvince(true)}><b>各省对比</b><span>按省平均填色 · 全国排行</span></button>}
    {byProvince&&<div className="rank-card"><div className="rank-head"><span>各省对比 · 省平均{spec.label}</span><div className="choice-row">{([['high','最高'],['low','最低']] as const).map(([value,label])=><button key={value} className={`choice ${rankOrder===value?'active':''}`} aria-pressed={rankOrder===value} onClick={()=>setRankOrder(value)}>{label}</button>)}<button className="rank-close" aria-label="关闭各省对比" onClick={()=>setByProvince(false)}>×</button></div></div>
-    {provinceError?<p className="rank-note">{provinceError}</p>:!ranking.length?<p className="rank-note">正在读取省平均…</p>:<ol>{ranking.map((item,i)=><li key={item.code}><button onClick={()=>{setPoint(item.label);setProvince(item.code);}}><b>{i+1}</b><span>{item.name}</span><em>{item.value.toFixed(field==='precipitation'?2:1)} {spec.unit}</em></button></li>)}</ol>}
+    {provinceError?<p className="rank-note">{provinceError}</p>:!ranking.length?<p className="rank-note">正在读取省平均…</p>:<ol>{ranking.map((item,i)=><li key={item.code}><button onClick={()=>{setPointLabel(null);setPoint(item.label);setProvince(item.code);setFocusTarget({lon:item.label[0],lat:item.label[1],seq:Date.now()});}}><b>{i+1}</b><span>{item.name}</span><em>{item.value.toFixed(field==='precipitation'?2:1)} {spec.unit}</em></button></li>)}</ol>}
     {/* GFS 温湿为 1000hPa，青藏高原等地该层在地面以下，数值为外推，排行最易误读。 */}
     {model==='gfs'&&['temperature','humidity'].includes(field)&&<p className="rank-note warn">GFS 为 1000hPa 层，高原省份为外推值，排行仅供参考</p>}</div>}
    {/* 分享链接改为手动复制地址栏（页面状态仍实时写入地址栏）；复制按钮与导出动图在国内网络较慢时暂不提供。 */}
    {shareNote&&<p className="share-note" role="status">{shareNote}</p>}
 
- </aside>}<div className="data-credit">{observationMode?'JMA · Himawari-9':`Open-Meteo S3 · ${grid?.meta.dx ?? (model==='grapes'?0.125:0.25)}°`} / <a href="https://www.arcgis.com/home/item.html?id=10df2279f9684e4a9f6a7f08febac2a9" target="_blank" rel="noreferrer">{ESRI_CREDIT}</a> · <a href="https://docs.gmt-china.org/latest/dataset/CN-border/" target="_blank" rel="noreferrer">省界：GMT / 全国地理信息资源目录服务系统</a></div>
+ </aside>}<div className="data-credit" title="地球全局视图使用轻量可视化切片网格，单点预报与 API 返回 0.125°–0.25° 高分辨率原始网格">{observationMode?'JMA · Himawari-9':`Open-Meteo S3 · 球面 ${grid?.meta.dx ?? (model==='grapes'?0.25:0.5)}°（单点/API 为原始高分辨）`} / <a href="https://www.arcgis.com/home/item.html?id=10df2279f9684e4a9f6a7f08febac2a9" target="_blank" rel="noreferrer">{ESRI_CREDIT}</a> · <a href="https://docs.gmt-china.org/latest/dataset/CN-border/" target="_blank" rel="noreferrer">省界：GMT / 全国地理信息资源目录服务系统</a></div>
  </main></div>;
 }
 
@@ -255,6 +330,8 @@ export default function App(){
  const [authOpen,setAuthOpen]=useState(false);
  const [authMode,setAuthMode]=useState<'login'|'register'>('login');
  const [openMenu,setOpenMenu]=useState<string|null>(null);
+ const [suppressedMenu,setSuppressedMenu]=useState<string|null>(null);
+ const [mobileNavOpen,setMobileNavOpen]=useState(false);
  useEffect(()=>{
   if(!openMenu)return;
   const close=(e:MouseEvent)=>{if(!(e.target as HTMLElement)?.closest('.nav-group'))setOpenMenu(null);};
@@ -262,9 +339,18 @@ export default function App(){
   return()=>document.removeEventListener('click',close);
  },[openMenu]);
  useEffect(()=>{
+  if(!mobileNavOpen)return;
+  const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape')setMobileNavOpen(false);};
+  document.addEventListener('keydown',onKey);
+  return()=>document.removeEventListener('keydown',onKey);
+ },[mobileNavOpen]);
+ useEffect(()=>{
   const abort=new AbortController();
-  fetchJson<{email:string;is_admin?:boolean}>('/api/auth/me',{signal:abort.signal,retries:1})
-   .then(v=>{setUserEmail(v.email);setIsAdmin(Boolean(v.is_admin));})
+  fetchJson<{authenticated?:boolean;email?:string|null;is_admin?:boolean}>('/api/auth/session',{signal:abort.signal,retries:1})
+   .then(v=>{
+    if(v.authenticated&&v.email){setUserEmail(v.email);setIsAdmin(Boolean(v.is_admin));}
+    else{setUserEmail(null);setIsAdmin(false);}
+   })
    .catch(()=>{if(!abort.signal.aborted){setUserEmail(null);setIsAdmin(false);}});
   return()=>abort.abort();
  },[]);
@@ -306,18 +392,22 @@ export default function App(){
   setUserEmail(null);
   setIsAdmin(false);
  };
- const navigate=(next:PageMode)=>{
+ const navigate=(next:PageMode,fromGroup?:string)=>{
   if(next==='api-playground'||next==='api-docs'||next==='api-ai')setLastApi(next);
   if(next==='outlook'||next==='station')setLastPower(next);
   if(next==='price'||next==='vpp')setLastTrading(next);
   setOpenMenu(null);
+  setMobileNavOpen(false);
+  if(fromGroup)setSuppressedMenu(fromGroup);
   location.hash=next==='home'?'':next;
   setMode(next);
  };
+ const jumpToStation=(stationId:string)=>{
+  try{sessionStorage.setItem('qc_jump_station_id',stationId);}catch{/* ignore */}
+  navigate('station');
+ };
  // 页面自身用 replaceState 写分享链接，不触发 hashchange；收到的 #home? 变化来自粘贴或前进后退，重新挂载首页以读取链接。
- useEffect(()=>{const changed=()=>{if(location.hash.startsWith('#home?'))setHomeKey(k=>k+1);const next=getMode();if(next==='api-playground'||next==='api-docs'||next==='api-ai')setLastApi(next);if(next==='outlook'||next==='station')setLastPower(next);if(next==='price'||next==='vpp')setLastTrading(next);setMode(next);};addEventListener('hashchange',changed);return()=>removeEventListener('hashchange',changed);},[]);
- // 窄屏导航横向滚动，当前栏目要滚进可视范围。
- useEffect(()=>{document.querySelector('.topbar .nav-item-active')?.scrollIntoView({block:'nearest',inline:'nearest'});},[mode]);
+ useEffect(()=>{const changed=()=>{if(location.hash.startsWith('#home?'))setHomeKey(k=>k+1);const next=getMode();if(next==='api-playground'||next==='api-docs'||next==='api-ai')setLastApi(next);if(next==='outlook'||next==='station')setLastPower(next);if(next==='price'||next==='vpp')setLastTrading(next);setMobileNavOpen(false);setOpenMenu(null);setMode(next);};addEventListener('hashchange',changed);return()=>removeEventListener('hashchange',changed);},[]);
  const isApi=mode==='api-playground'||mode==='api-docs'||mode==='api-ai';
  const isPower=mode==='outlook'||mode==='station';
  const isTrading=mode==='price'||mode==='vpp';
@@ -326,21 +416,33 @@ export default function App(){
  type NavEntry={id:string;title:string;active:boolean;onClick:()=>void;children?:{id:PageMode;title:string}[]};
  const navItems:NavEntry[]=[
   {id:'home',title:'首页',active:mode==='home',onClick:()=>navigate('home')},
-  {id:'api',title:'气象 API',active:isApi,onClick:()=>navigate(lastApi),children:[
+  {id:'api',title:'气象 API',active:isApi,onClick:()=>navigate(lastApi,'api'),children:[
    {id:'api-playground',title:'在线调试'},
    {id:'api-ai',title:'AI 接入'},
    {id:'api-docs',title:'开发文档'},
   ]},
   {id:'observation',title:'葵花卫星',active:mode==='observation',onClick:()=>navigate('observation')},
-  {id:'power',title:'功率预测',active:isPower,onClick:()=>navigate(lastPower),children:[
+  {id:'power',title:'功率预测',active:isPower,onClick:()=>navigate(lastPower,'power'),children:[
    {id:'outlook',title:'新能源态势'},
    {id:'station',title:'站点预测'},
   ]},
-  {id:'trading',title:'电力交易',active:isTrading,onClick:()=>navigate(lastTrading),children:[
+  {id:'trading',title:'电力交易',active:isTrading,onClick:()=>navigate(lastTrading,'trading'),children:[
    {id:'price',title:'现货电价'},
    {id:'vpp',title:'虚拟电厂'},
   ]},
  ];
+ const activePageLabel:Record<PageMode,string>={
+  home:'全球态势',
+  'api-playground':'在线调试',
+  'api-ai':'AI 接入',
+  'api-docs':'开发文档',
+  observation:'葵花卫星',
+  outlook:'新能源态势',
+  station:'站点预测',
+  price:'现货电价',
+  vpp:'虚拟电厂',
+  admin:'运营后台',
+ };
  return <>
   <header className={`topbar ${isGlobe?'topbar-overlay':'topbar-solid'}`}>
    <button className="brand-name" onClick={()=>navigate('home')} aria-label="返回首页">
@@ -351,6 +453,7 @@ export default function App(){
     </svg>
     <span>晴川观象</span>
    </button>
+   <span className="mobile-current-page" aria-hidden="true">{activePageLabel[mode]}</span>
    <nav aria-label="主导航">
     {navItems.map(item=>{
      if(!item.children){
@@ -358,14 +461,15 @@ export default function App(){
      }
      const activeSub=item.children.find(c=>c.id===mode);
      const isOpen=openMenu===item.id;
+     const isSuppressed=suppressedMenu===item.id;
      return (
-      <div key={item.id} className={`nav-group ${isOpen?'open':''}`}>
+      <div key={item.id} className={`nav-group ${isOpen?'open':''} ${isSuppressed?'suppressed':''}`} onMouseLeave={()=>{if(suppressedMenu===item.id)setSuppressedMenu(null);}}>
        <button
         className={`nav-item ${item.active?'nav-item-active':''}`}
         aria-current={item.active?'page':undefined}
         aria-expanded={isOpen}
         onClick={()=>{
-         // 移动端/触屏点击展开或收起子菜单；桌面端直接进入该模块
+         // 触屏点击展开或收起子菜单；桌面端直接进入该模块并收起下拉
          if(window.matchMedia('(max-width: 740px), (hover: none)').matches){
           setOpenMenu(prev=>prev===item.id?null:item.id);
          }else{
@@ -381,7 +485,7 @@ export default function App(){
        </button>
        <div className="nav-dropdown" role="menu">
         {item.children.map(sub=>(
-         <button key={sub.id} role="menuitem" className={`nav-dropdown-item ${mode===sub.id?'active':''}`} onClick={()=>navigate(sub.id)}>
+         <button key={sub.id} role="menuitem" className={`nav-dropdown-item ${mode===sub.id?'active':''}`} onClick={()=>navigate(sub.id,item.id)}>
           <span>{sub.title}</span>
          </button>
         ))}
@@ -397,9 +501,33 @@ export default function App(){
      <span className="topbar-email" title={userEmail}>{userEmail}</span>
      <button className="topbar-logout" onClick={handleLogout}>退出</button>
     </div>:userEmail===null&&<button className="topbar-login" onClick={()=>openAuth('login')}>登录</button>}
+    <button
+     type="button"
+     className={`mobile-menu-toggle ${mobileNavOpen?'open':''}`}
+     aria-label={mobileNavOpen?'关闭导航菜单':'打开导航菜单'}
+     aria-expanded={mobileNavOpen}
+     onClick={()=>setMobileNavOpen(v=>!v)}
+    >
+     {mobileNavOpen?<svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/></svg>:<svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/></svg>}
+    </button>
    </div>
   </header>
-  {isGlobe?<WeatherApp key={homeKey} observationMode={mode==='observation'}/>:<div className="page-body">
+  {mobileNavOpen&&<>
+   <div className="mobile-nav-backdrop" onClick={()=>setMobileNavOpen(false)} aria-hidden="true"/>
+   <nav className="mobile-nav-drawer" aria-label="移动端导航菜单">
+    {navItems.map(item=>(
+     <div key={item.id} className="mobile-nav-section">
+      {item.children?<>
+       <div className="mobile-nav-group-title">{item.title}</div>
+       <div className="mobile-nav-links">
+        {item.children.map(sub=><button key={sub.id} type="button" className={`mobile-nav-link ${mode===sub.id?'active':''}`} onClick={()=>navigate(sub.id)}>{sub.title}</button>)}
+       </div>
+      </>:<button type="button" className={`mobile-nav-link single ${item.active?'active':''}`} onClick={item.onClick}>{item.title}</button>}
+     </div>
+    ))}
+   </nav>
+  </>}
+  {isGlobe?<WeatherApp key={homeKey} observationMode={mode==='observation'} onOpenStation={jumpToStation}/>:<div className="page-body">
    <Suspense fallback={<div className="module-loading"><span/>正在加载页面…</div>}>
     {mode==='admin'?<AdminPage email={userEmail} isAdmin={isAdmin} onRequireLogin={()=>openAuth('login')} onBackHome={()=>navigate('home')}/>:isApi?<OpenApiPage tab={apiTab} email={userEmail} onNavigateTab={t=>navigate(`api-${t}` as PageMode)} onRequireLogin={()=>openAuth('login')} onAuthExpired={()=>{setUserEmail(null);setIsAdmin(false);}}/>:mode==='vpp'?<VppPage email={userEmail} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={()=>{setUserEmail(null);setIsAdmin(false);}}/>:mode==='price'?<PricePage/>:mode==='outlook'?<PowerOutlook/>:<StationForecast/>}
    </Suspense>

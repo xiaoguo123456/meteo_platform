@@ -13,6 +13,7 @@ interface Props {
   times: string[];
   series: ChartSeries[];
   barMode?: boolean;
+  minZero?: boolean;
 }
 
 const COLORS = ['#165DFF', '#00B42A', '#FF7D00', '#722ED1', '#F53F3F', '#0FC6C2'];
@@ -27,7 +28,7 @@ function fmtShortTime(iso: string): string {
   return iso.replace('T', ' ').slice(5, 16);
 }
 
-export default function OpenApiChart({ title, unit, times, series, barMode = false }: Props) {
+export default function OpenApiChart({ title, unit, times, series, barMode = false, minZero = false }: Props) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [hiddenIds, setHiddenIds] = useState<string[]>([]);
 
@@ -65,14 +66,19 @@ export default function OpenApiChart({ title, unit, times, series, barMode = fal
     if (!Number.isFinite(mn) || !Number.isFinite(mx)) {
       return { minVal: 0, maxVal: 10, ticks: [0, 2.5, 5, 7.5, 10] };
     }
+    const floorZero = (barMode || minZero) && mn >= 0;
     if (barMode && mn > 0) mn = 0;
     if (mx === mn) {
       mx = mn + 1;
-      mn = Math.max(0, mn - 1);
+      mn = floorZero ? 0 : Math.max(0, mn - 1);
     } else {
       const margin = (mx - mn) * 0.1;
       mx += margin;
-      if (!barMode || mn < 0) mn -= margin;
+      if (floorZero) {
+        mn = Math.max(0, mn - margin);
+      } else if (!barMode || mn < 0) {
+        mn -= margin;
+      }
     }
     const step = (mx - mn) / 4;
     return {
@@ -80,7 +86,7 @@ export default function OpenApiChart({ title, unit, times, series, barMode = fal
       maxVal: mx,
       ticks: [mn, mn + step, mn + step * 2, mn + step * 3, mx],
     };
-  }, [visibleSeries, barMode]);
+  }, [visibleSeries, barMode, minZero]);
 
   const count = times.length;
   const xOf = (i: number) => (count <= 1 ? padL : padL + (i / (count - 1)) * plotW);

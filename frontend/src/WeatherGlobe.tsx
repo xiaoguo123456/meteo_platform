@@ -7,11 +7,14 @@ import type { Viewport } from './viewTiles';
 export type ProvinceShapes={type:'FeatureCollection';features:{type:'Feature';properties:{code:string;name:string;label:[number,number]};geometry:unknown}[]};
 export type ProvinceFill={shapes:ProvinceShapes;colors:Record<string,string>};
 
-export default function WeatherGlobe({grid,animated,onViewChange,onPoint,satellite,highlight=null,initialView,colorize=true,provinceFill=null}:{grid:Grid|null;satellite:EarthTexture|null;animated:boolean;onViewChange:(view:Viewport)=>void;onPoint:(point:[number,number])=>void;highlight?:unknown;initialView?:{zoom:number;rotation:[number,number,number]};colorize?:boolean;provinceFill?:ProvinceFill|null}){
+export type FocusTarget={lon:number;lat:number;zoom?:number;seq:number};
+
+export default function WeatherGlobe({grid,animated,onViewChange,onPoint,satellite,highlight=null,initialView,colorize=true,provinceFill=null,focusTarget=null}:{grid:Grid|null;satellite:EarthTexture|null;animated:boolean;onViewChange:(view:Viewport)=>void;onPoint:(point:[number,number])=>void;highlight?:unknown;initialView?:{zoom:number;rotation:[number,number,number]};colorize?:boolean;provinceFill?:ProvinceFill|null;focusTarget?:FocusTarget|null}){
  const pointCallback=useRef(onPoint);pointCallback.current=onPoint;
  const highlightRef=useRef(highlight);highlightRef.current=highlight;
  const colorizeRef=useRef(colorize);const fillRef=useRef(provinceFill);fillRef.current=provinceFill;const redrawBase=useRef<()=>void>(()=>{});const updateColorize=useRef<(value:boolean)=>void>(()=>{});
  const redraw=useRef<()=>void>(()=>{});
+ const focusGlobe=useRef<(target:FocusTarget)=>void>(()=>{});
  const [renderError,setRenderError]=useState('');
  const viewCallback=useRef(onViewChange);viewCallback.current=onViewChange;
  const updateSatellite=useRef<(value:EarthTexture|null)=>void>(()=>{});
@@ -25,7 +28,7 @@ export default function WeatherGlobe({grid,animated,onViewChange,onPoint,satelli
   const container=host.current,bg=base.current,wind=lines.current,fg=map.current;
   const worker=new Worker(new URL('./wind.worker.ts',import.meta.url),{type:'module'});
   let width=0,height=0,radius=0,zoom=view.current.zoom,rotation:[number,number,number]=[...view.current.rotation],version=0,generation=0,busy=false,pending:any=null,vectors:Float32Array|null=null,frame=0,last=0,disposed=false;
-  const dpr=Math.min(window.devicePixelRatio||1,2);
+  let dpr=Math.min(window.devicePixelRatio||1,2);
   const raster=document.createElement('canvas');
   let coast:any=null,provinces:any=null,displayed:any=null;
   let rebuildTimer:ReturnType<typeof setTimeout>;
@@ -34,14 +37,23 @@ export default function WeatherGlobe({grid,animated,onViewChange,onPoint,satelli
   const samples:{model:string;field:string;time:string;totalMs:number;waitMs:number;buildMs:number}[]=[];
   let measuredFrames=0,measuredCost=0,measureStart=performance.now();
   let particles:{x:number;y:number;age:number}[]=[];
-  const drawMap=()=>{if(!displayed)return;const {rotation,radius,field}=displayed;const projected=geoOrthographic().rotate(rotation).translate([width/2,height/2]).scale(radius).clipAngle(90);mctx.clearRect(0,0,width,height);const path=geoPath(projected,mctx);mctx.beginPath();path(geoGraticule10());mctx.strokeStyle=field&&field!=='wind'?'rgba(47,77,89,.13)':'rgba(174,191,238,.18)';mctx.lineWidth=.55;mctx.stroke();if(coast){mctx.beginPath();path(coast);mctx.strokeStyle=field&&field!=='wind'?'rgba(47,77,89,.5)':'rgba(187,205,255,.8)';mctx.lineWidth=.65;mctx.stroke();}if(provinces){mctx.beginPath();path(provinces);mctx.strokeStyle=field&&field!=='wind'?'rgba(35,61,67,.65)':'rgba(221,233,245,.8)';mctx.lineWidth=.7;mctx.stroke();}
+  const drawMap=()=>{if(!displayed)return;const drawRotation=displayed.rotation;const drawRadius=displayed.width===width&&displayed.height===height?displayed.radius:radius;const {field}=displayed;const projected=geoOrthographic().rotate(drawRotation).translate([width/2,height/2]).scale(drawRadius).clipAngle(90);mctx.clearRect(0,0,width,height);const path=geoPath(projected,mctx);mctx.beginPath();path(geoGraticule10());mctx.strokeStyle=field&&field!=='wind'?'rgba(47,77,89,.13)':'rgba(174,191,238,.18)';mctx.lineWidth=.55;mctx.stroke();if(coast){mctx.beginPath();path(coast);mctx.strokeStyle=field&&field!=='wind'?'rgba(47,77,89,.5)':'rgba(187,205,255,.8)';mctx.lineWidth=.65;mctx.stroke();}if(provinces){mctx.beginPath();path(provinces);mctx.strokeStyle=field&&field!=='wind'?'rgba(35,61,67,.65)':'rgba(221,233,245,.8)';mctx.lineWidth=.7;mctx.stroke();}
    // 省平均选中的省份：浅色描边打底再叠强调色，只描边不填充，避免面环绕方向影响球面填色。
    if(highlightRef.current){mctx.beginPath();path(highlightRef.current as any);mctx.lineJoin='round';mctx.strokeStyle='rgba(255,255,255,.85)';mctx.lineWidth=4.5;mctx.stroke();mctx.strokeStyle='#165dff';mctx.lineWidth=2.2;mctx.stroke();}
-   mctx.beginPath();mctx.arc(width/2,height/2,radius,0,2*Math.PI);mctx.strokeStyle='#c9cdd4';mctx.stroke();};
+   mctx.beginPath();mctx.arc(width/2,height/2,drawRadius,0,2*Math.PI);mctx.strokeStyle='#c9cdd4';mctx.stroke();};
   // 底图栅格与按省填色同画在底层，风粒子与边界线仍在上层可见。
-  const drawBase=()=>{if(!displayed||!raster.width)return;bctx.clearRect(0,0,width,height);bctx.save();bctx.beginPath();bctx.arc(width/2,height/2,displayed.radius,0,Math.PI*2);bctx.clip();bctx.imageSmoothingEnabled=true;bctx.filter=displayed.coarse?'blur(2px)':'none';bctx.drawImage(raster,0,0,width,height);bctx.filter='none';
+  const drawBase=()=>{if(!displayed||!raster.width)return;bctx.clearRect(0,0,width,height);const drawRadius=displayed.width===width&&displayed.height===height?displayed.radius:radius;bctx.save();bctx.beginPath();bctx.arc(width/2,height/2,drawRadius,0,Math.PI*2);bctx.clip();bctx.imageSmoothingEnabled=true;bctx.filter=displayed.coarse?'blur(2px)':'none';
+   if(displayed.width===width&&displayed.height===height){
+    bctx.drawImage(raster,0,0,width,height);
+   }else{
+    // 视口尺寸变化等待 worker 重绘期间按等比居中缩放旧栅格，杜绝横向/纵向拉伸变形。
+    const scale=drawRadius/Math.max(1,displayed.radius);
+    const dw=raster.width*scale,dh=raster.height*scale;
+    bctx.drawImage(raster,(width-dw)/2,(height-dh)/2,dw,dh);
+   }
+   bctx.filter='none';
    const fill=fillRef.current;
-   if(fill){const path=geoPath(geoOrthographic().rotate(displayed.rotation).translate([width/2,height/2]).scale(displayed.radius).clipAngle(90),bctx);for(const feature of fill.shapes.features){const color=fill.colors[feature.properties.code];if(!color)continue;bctx.beginPath();path(feature as any);bctx.fillStyle=color;bctx.fill();}}
+   if(fill){const path=geoPath(geoOrthographic().rotate(displayed.rotation).translate([width/2,height/2]).scale(drawRadius).clipAngle(90),bctx);for(const feature of fill.shapes.features){const color=fill.colors[feature.properties.code];if(!color)continue;bctx.beginPath();path(feature as any);bctx.fillStyle=color;bctx.fill();}}
    bctx.restore();};
   const submit=()=>{if(busy||!pending||disposed)return;busy=true;worker.postMessage(pending);pending=null;};
   let reported='';
@@ -71,17 +83,25 @@ export default function WeatherGlobe({grid,animated,onViewChange,onPoint,satelli
   updateSatellite.current=value=>{generation++;worker.postMessage({satellite:value});request();};
   updateGrid.current=value=>{generation++;worker.postMessage({grid:value});request();};
   updateColorize.current=value=>{generation++;worker.postMessage({colorize:value});request();};
+  focusGlobe.current=target=>{
+   rotation=[-target.lon,Math.max(-85,Math.min(85,-target.lat)),0];
+   if(target.zoom!=null)zoom=Math.max(.65,Math.min(3,target.zoom));
+   clearTimeout(rebuildTimer);
+   request(false);
+  };
   redrawBase.current=drawBase;worker.postMessage({colorize:colorizeRef.current});
   const resize=()=>{
    const nextWidth=Math.max(1,Math.round(container.clientWidth)),nextHeight=Math.max(1,Math.round(container.clientHeight));
-   if(nextWidth===width&&nextHeight===height)return;
-   const previous=document.createElement('canvas');previous.width=bg.width;previous.height=bg.height;previous.getContext('2d')!.drawImage(bg,0,0);
-   width=nextWidth;height=nextHeight;
+   const nextDpr=Math.min(window.devicePixelRatio||1,2);
+   if(nextWidth===width&&nextHeight===height&&nextDpr===dpr)return;
+   width=nextWidth;height=nextHeight;dpr=nextDpr;
+   radius=Math.min(width*.46,height*.46)*zoom;
    [bg,wind,fg].forEach(c=>{c.width=Math.round(width*dpr);c.height=Math.round(height*dpr);c.getContext('2d')!.setTransform(dpr,0,0,dpr,0,0);});
-   bctx.drawImage(previous,0,0,width,height);rebuild();
+   ctx.clearRect(0,0,width,height);
+   drawBase();drawMap();rebuild();
   };
   loadEarthTexture().then(texture=>{if(disposed)return;worker.postMessage({texture});request();}).catch(()=>{if(!disposed)setRenderError('Esri 底图加载失败，请检查网络后刷新');});
-  const observer=new ResizeObserver(resize);observer.observe(container);resize();
+  const observer=new ResizeObserver(resize);observer.observe(container);window.addEventListener('resize',resize);resize();
   // 只加载海岸线，不将未经核验的国界冒充正式中国边界。
   const boundaryAbort=new AbortController();
   fetchJson('/coastline.geojson',{signal:boundaryAbort.signal,timeout:20000,retries:2}).then(c=>{if(!disposed){coast=c;drawMap();}}).catch(()=>{});
@@ -89,7 +109,7 @@ export default function WeatherGlobe({grid,animated,onViewChange,onPoint,satelli
   let drag:{x:number;y:number;r:[number,number,number]}|null=null;
   const down=(e:PointerEvent)=>{container.setPointerCapture(e.pointerId);drag={x:e.clientX,y:e.clientY,r:[...rotation]};};
   const move=(e:PointerEvent)=>{if(!drag)return;rotation=[drag.r[0]+(e.clientX-drag.x)*.3,Math.max(-85,Math.min(85,drag.r[1]-(e.clientY-drag.y)*.3)),0];rebuild();};
-  const up=(e:PointerEvent)=>{if(drag&&e.type==='pointerup'&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<5&&displayed){const rect=container.getBoundingClientRect(),px=e.clientX-rect.left,py=e.clientY-rect.top;if(Math.hypot(px-width/2,py-height/2)<=displayed.radius){const projected=geoOrthographic().rotate(displayed.rotation).translate([width/2,height/2]).scale(displayed.radius).clipAngle(90);const p=projected.invert!([px,py]);if(p)pointCallback.current(p);}}drag=null;clearTimeout(rebuildTimer);request();};const wheel=(e:WheelEvent)=>{e.preventDefault();zoom=Math.max(.65,Math.min(3,zoom*Math.exp(-e.deltaY*.001)));rebuild();};
+  const up=(e:PointerEvent)=>{if(drag&&e.type==='pointerup'&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<5&&displayed){const rect=container.getBoundingClientRect(),px=e.clientX-rect.left,py=e.clientY-rect.top;const activeRadius=displayed.width===width&&displayed.height===height?displayed.radius:radius;if(Math.hypot(px-width/2,py-height/2)<=activeRadius){const projected=geoOrthographic().rotate(displayed.rotation).translate([width/2,height/2]).scale(activeRadius).clipAngle(90);const p=projected.invert!([px,py]);if(p)pointCallback.current(p);}}drag=null;clearTimeout(rebuildTimer);request();};const wheel=(e:WheelEvent)=>{e.preventDefault();zoom=Math.max(.65,Math.min(3,zoom*Math.exp(-e.deltaY*.001)));rebuild();};
   const keydown=(e:KeyboardEvent)=>{if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','+','=','-'].includes(e.key)){e.preventDefault();if(e.key==='ArrowLeft')rotation[0]-=8;if(e.key==='ArrowRight')rotation[0]+=8;if(e.key==='ArrowUp')rotation[1]=Math.min(85,rotation[1]+8);if(e.key==='ArrowDown')rotation[1]=Math.max(-85,rotation[1]-8);if(e.key==='+'||e.key==='=')zoom=Math.min(3,zoom*1.15);if(e.key==='-')zoom=Math.max(.65,zoom/1.15);rebuild();}};
   container.addEventListener('keydown',keydown);
   container.addEventListener('pointerdown',down);container.addEventListener('pointermove',move);container.addEventListener('pointerup',up);container.addEventListener('pointercancel',up);container.addEventListener('wheel',wheel,{passive:false});
@@ -102,12 +122,13 @@ export default function WeatherGlobe({grid,animated,onViewChange,onPoint,satelli
    measuredFrames++;measuredCost+=performance.now()-started;if(now-measureStart>=2000){container.dataset.fps=(measuredFrames*1000/(now-measureStart)).toFixed(1);container.dataset.frameCostMs=(measuredCost/measuredFrames).toFixed(2);measuredFrames=0;measuredCost=0;measureStart=now;}
   };frame=requestAnimationFrame(tick);
   redraw.current=drawMap;
-  return()=>{boundaryAbort.abort();view.current={zoom,rotation};disposed=true;redraw.current=()=>{};redrawBase.current=()=>{};updateColorize.current=()=>{};clearTimeout(rebuildTimer);cancelAnimationFrame(frame);worker.terminate();observer.disconnect();container.removeEventListener('keydown',keydown);container.removeEventListener('pointerdown',down);container.removeEventListener('pointermove',move);container.removeEventListener('pointerup',up);container.removeEventListener('pointercancel',up);container.removeEventListener('wheel',wheel);};
+  return()=>{boundaryAbort.abort();view.current={zoom,rotation};disposed=true;redraw.current=()=>{};redrawBase.current=()=>{};updateColorize.current=()=>{};focusGlobe.current=()=>{};clearTimeout(rebuildTimer);cancelAnimationFrame(frame);worker.terminate();observer.disconnect();window.removeEventListener('resize',resize);container.removeEventListener('keydown',keydown);container.removeEventListener('pointerdown',down);container.removeEventListener('pointermove',move);container.removeEventListener('pointerup',up);container.removeEventListener('pointercancel',up);container.removeEventListener('wheel',wheel);};
  },[]);
  useEffect(()=>{updateGrid.current(grid);},[grid]);
  useEffect(()=>{updateSatellite.current(satellite);},[satellite]);
  useEffect(()=>{highlightRef.current=highlight;redraw.current();},[highlight]);
  useEffect(()=>{fillRef.current=provinceFill;redrawBase.current();},[provinceFill]);
  useEffect(()=>{colorizeRef.current=colorize;updateColorize.current(colorize);},[colorize]);
+ useEffect(()=>{if(focusTarget)focusGlobe.current(focusTarget);},[focusTarget?.seq]);
  return <div className="weather-globe" ref={host} tabIndex={0} aria-label="地球视图，方向键旋转，加减键缩放"><canvas ref={base}/><canvas ref={lines}/><canvas ref={map}/>{renderError&&<div role="alert" className="load-status error">{renderError}</div>}</div>;
 }

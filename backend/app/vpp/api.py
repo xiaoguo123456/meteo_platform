@@ -214,3 +214,266 @@ def delete(plant_id: int, user=Depends(current_user)):
     found(plant_id, user)
     store.delete_plant(user['id'], plant_id)
     return {'ok': True}
+
+
+# ── 免登录只读沙盒 Demo（仅读取公开的江苏现货电价与公共模型预测，不触碰任何用户表） ──────
+demo_router = APIRouter(prefix='/api/vpp/demo')
+_demo_plan_cache: dict[tuple, dict] = {}
+
+_DEMO_BASE_PARAMS = {
+    'charge_efficiency': 0.92,
+    'discharge_efficiency': 0.92,
+    'soc_min': 0.05,
+    'soc_max': 0.95,
+    'max_cycles': 1.0,
+    'degradation_cost': 50.0,
+    'capex_per_kwh': 800.0,
+    'om_rate': 0.02,
+    'capacity_price': 0.0,
+    'ancillary_income': 0.0,
+    'discharge_subsidy': 0.0,
+    'charge_fee': 0.0,
+    'transmission_fee': 0.0,
+    'aux_price': 0.0,
+}
+
+_DEMO_PRESETS: dict[str, dict] = {
+    '1mw2h': {'name': '示例 · 苏州 1MW/2MWh 储能', 'power_mw': 1.0, 'capacity_mwh': 2.0},
+    '10mw20h': {'name': '示例 · 盐城 10MW/20MWh 储能', 'power_mw': 10.0, 'capacity_mwh': 20.0},
+    '10mw40h': {'name': '示例 · 南通 10MW/40MWh 储能', 'power_mw': 10.0, 'capacity_mwh': 40.0},
+}
+_DEMO_STRATEGIES = ('rolling', 'fixed')
+
+
+def _demo_params(preset: str, policy: bool) -> dict:
+    tpl = _DEMO_PRESETS.get(preset) or _DEMO_PRESETS['1mw2h']
+    params = {**_DEMO_BASE_PARAMS, **tpl}
+    if policy:
+        duration = params['capacity_mwh'] / max(0.01, params['power_mw'])
+        params.update({
+            'capacity_price': round(165.0 * min(1.0, duration / 5.0), 1),
+            'ancillary_income': 40.0,
+            'charge_fee': 85.1,
+            'transmission_fee': 135.1,
+            'aux_price': 4.0,
+            'discharge_subsidy': 0.0,
+        })
+    return params
+
+
+def _build_demo_state(preset: str, policy: bool, model: str) -> dict:
+    store.initialize()
+    from ..price import store as price_store
+    today_str = service.beijing_now().date().isoformat()
+    cache_key = (preset, bool(policy), model, store.db_stamp(), price_store.db_stamp(), today_str)
+    if cache_key in _demo_plan_cache:
+        return _demo_plan_cache[cache_key]
+
+    params = _demo_params(preset, policy)
+    days = prices.load()
+    with store.db() as c:
+        all_rows = c.execute(
+            'SELECT * FROM forecasts WHERE model=? ORDER BY target_date',
+            (model,),
+        ).fetchall()
+    # 限制最多回放最近 45 天，确保访客沙盒毫秒级响应。
+    rows = all_rows[-45:]
+    row_by_date = {r['target_date']: r for r in rows}
+    naive_map = service._naive_map()
+    params_text = json.dumps(params, ensure_ascii=False)
+
+    items_by_strategy: dict[str, list[dict]] = {}
+    plans_by_strategy: dict[str, dict[str, dict]] = {}
+
+    for strategy in _DEMO_STRATEGIES:
+        carry_socs: dict[str, float] = {}
+        strat_items: list[dict] = []
+        strat_plans: dict[str, dict] = {}
+        for r in rows:
+            target_date = r['target_date']
+            da_pred = json.loads(r['day_ahead'])
+            prev_date = forecast.shift(target_date, -1)
+            next_date = forecast.shift(target_date, 1)
+            init_soc = carry_socs.get(prev_date, params['soc_min'])
+            tv = None
+            plan_price = da_pred
+            plan_meta: dict = {'init_soc': init_soc}
+            if strategy == 'fixed' and next_date in row_by_date:
+                next_price = json.loads(row_by_date[next_date]['day_ahead'])
+                tv = optimize.terminal_valuation(next_price, params)
+            elif strategy == 'rolling':
+                if model == 'naive':
+                    dart_spread = rolling.slot_spread_prior(days, target_date, lag=2)
+                else:
+                    rt_pred = json.loads(r['real_time'])
+                    dart_spread = [round(rv - dv, 2) for rv, dv in zip(rt_pred, da_pred)]
+                plan_price = [max(0.0, pv - sv) for pv, sv in zip(da_pred, dart_spread)]
+                plan_meta['dart_spread'] = dart_spread
+            charge, discharge = optimize.solve(plan_price, params, initial_soc=init_soc, terminal_value=tv)
+            end_soc = optimize.ending_soc(charge, discharge, params, initial_soc=init_soc)
+            carry_socs[target_date] = end_soc
+            plan_meta['end_soc'] = end_soc
+
+            fake_row = {
+                'target_date': target_date,
+                'strategy': strategy,
+                'kind': 'replay',
+                'created_at': r['created_at'],
+                'model': model,
+                'params': params_text,
+                'charge': json.dumps(charge),
+                'discharge': json.dumps(discharge),
+                'price': r['day_ahead'],
+                'market': 'day_ahead',
+                'meta': json.dumps(plan_meta),
+            }
+            strat_items.append(service.settle(fake_row, days, today_str, naive_forecasts=naive_map))
+            strat_plans[target_date] = {
+                'charge': charge,
+                'discharge': discharge,
+                'meta': plan_meta,
+                'row': r,
+            }
+        items_by_strategy[strategy] = strat_items
+        plans_by_strategy[strategy] = strat_plans
+
+    state = {
+        'params': params,
+        'today': today_str,
+        'days': days,
+        'items_by_strategy': items_by_strategy,
+        'plans_by_strategy': plans_by_strategy,
+    }
+    if len(_demo_plan_cache) > 24:
+        _demo_plan_cache.clear()
+    _demo_plan_cache[cache_key] = state
+    return state
+
+
+@demo_router.get('/overview')
+def demo_overview(
+    response: Response,
+    preset: Literal['1mw2h', '10mw20h', '10mw40h'] = Query('1mw2h'),
+    policy: bool = Query(False),
+    model: Literal['naive', 'ridge', 'boost', 'blend'] = Query('blend'),
+    start: str = Query('', pattern=r'^$|^\d{4}-\d{2}-\d{2}$'),
+    end: str = Query('', pattern=r'^$|^\d{4}-\d{2}-\d{2}$'),
+):
+    response.headers['Cache-Control'] = 'public, max-age=60'
+    state = _build_demo_state(preset, policy, model)
+    params = state['params']
+    today_str = state['today']
+    days = state['days']
+    raw_by = state['items_by_strategy']
+    all_settled = sorted({i['date'] for items in raw_by.values() for i in items if i['status'] == 'settled'})
+    filtered_by = {
+        st: [i for i in items if _in_range(i['date'], start, end)]
+        for st, items in raw_by.items()
+    }
+    dates_sets = [{i['date'] for i in items if i['status'] == 'settled'} for items in filtered_by.values()]
+    dates_sets = [d for d in dates_sets if d]
+    shared = set.intersection(*dates_sets) if dates_sets else set()
+
+    strategies_payload = {}
+    for name in service.STRATEGIES:
+        items = filtered_by.get(name, [])
+        strategies_payload[name] = {
+            'compare': service.summarize([i for i in items if i['date'] in shared], params),
+            'summary': service.summarize(items, params),
+            'live': service.summarize([], params),
+        }
+
+    plant_obj = {'id': 0, 'params': params, 'strategies': strategies_payload}
+    return {
+        'is_demo': True,
+        'preset': preset,
+        'policy': policy,
+        'plants': [plant_obj],
+        'items_by_strategy': filtered_by,
+        'models': [{'id': k, 'name': v} for k, v in forecast.MODELS.items()],
+        'active_model': model,
+        'accuracy': service.accuracy(today=today_str),
+        'rolling_accuracy': service.rolling_accuracy(today=today_str),
+        'data': service.coverage(days, today=today_str),
+        'date_range': {'first': all_settled[0] if all_settled else None, 'last': all_settled[-1] if all_settled else None},
+        'ensemble': ensemble.status(),
+        'status': service.STATUS,
+        'email': '',
+    }
+
+
+@demo_router.get('/day')
+def demo_day(
+    response: Response,
+    date: str = Query(pattern=r'^\d{4}-\d{2}-\d{2}$'),
+    strategy: Literal['rolling', 'fixed'] = Query('rolling'),
+    preset: Literal['1mw2h', '10mw20h', '10mw40h'] = Query('1mw2h'),
+    policy: bool = Query(False),
+    model: Literal['naive', 'ridge', 'boost', 'blend'] = Query('blend'),
+):
+    response.headers['Cache-Control'] = 'public, max-age=60'
+    state = _build_demo_state(preset, policy, model)
+    plan_info = state['plans_by_strategy'].get(strategy, {}).get(date)
+    if not plan_info:
+        raise HTTPException(404, '这一天没有示例计划')
+    params = state['params']
+    days = state['days']
+    actual = days.get(date)
+    charge = list(plan_info['charge'])
+    discharge = list(plan_info['discharge'])
+    da_charge, da_discharge = list(charge), list(discharge)
+    raw_meta = plan_info['meta']
+    init_soc = raw_meta.get('init_soc', params['soc_min'])
+    cleared = False
+    now_dt = service.beijing_now()
+    today_iso = now_dt.date().isoformat()
+    params_key = json.dumps(params, sort_keys=True)
+    if strategy == 'rolling' and actual and prices.complete(actual['day_ahead']):
+        saved_spread = raw_meta.get('dart_spread')
+        prior = tuple(saved_spread) if saved_spread else tuple(rolling.slot_spread_prior(days, date, lag=2))
+        if date < today_iso and prices.complete(actual['real_time']):
+            charge, discharge = (list(x) for x in service.rolling_schedule(
+                tuple(actual['day_ahead']), tuple(actual['real_time']), tuple(da_charge), tuple(da_discharge), params_key, init_soc, prior
+            ))
+            cleared = True
+        elif date == today_iso:
+            k_known = service.known_slots(actual['real_time'], now_dt)
+            charge, discharge = optimize.reoptimize_intraday(
+                actual['day_ahead'], actual['real_time'], da_charge, da_discharge, params,
+                initial_soc=init_soc, cutoff_limit=k_known, spread_prior=prior
+            )
+    predicted = plan_info['row']
+    return {
+        'date': date,
+        'strategy': strategy,
+        'bid': None,
+        'cleared': cleared,
+        'kind': 'replay',
+        'created_at': predicted['created_at'],
+        'model': model,
+        'market': 'day_ahead',
+        'params': params,
+        'init_soc': init_soc,
+        'da_charge': da_charge,
+        'da_discharge': da_discharge,
+        'train_days': predicted['train_days'],
+        'predicted': {k: json.loads(predicted[k]) for k in forecast.TARGETS},
+        'actual': {k: actual[k] if actual else [None] * prices.SLOTS for k in forecast.TARGETS},
+        'charge': charge,
+        'discharge': discharge,
+        'soc': optimize.soc_curve(charge, discharge, params, initial_soc=init_soc),
+    }
+
+
+@demo_router.get('/forecast')
+def demo_forecasts(response: Response, date: str = Query('', pattern=r'^$|^\d{4}-\d{2}-\d{2}$')):
+    response.headers['Cache-Control'] = 'public, max-age=60'
+    store.initialize()
+    return service.forecast_day(date)
+
+
+@demo_router.get('/rolling')
+def demo_rolling_forecast(response: Response, date: str = Query('', pattern=r'^$|^\d{4}-\d{2}-\d{2}$')):
+    response.headers['Cache-Control'] = 'public, max-age=60'
+    store.initialize()
+    return service.rolling_day(date)

@@ -192,6 +192,21 @@ def logout(request: Request, response: Response):
     return {'ok': True}
 
 
+@router.get('/session')
+def session_status(request: Request, response: Response):
+    """静默探测当前登录态：未登录返回 200 authenticated=false，避免未登录访问时控制台出现 401 报错。"""
+    private(response)
+    token = request.cookies.get(COOKIE)
+    if token:
+        store.initialize()
+        with store.db() as c:
+            row = c.execute('''SELECT u.id,u.email FROM sessions s JOIN users u ON u.id=s.user_id
+              WHERE s.token_hash=? AND s.expires_at>?''', (digest(token), now().isoformat())).fetchone()
+        if row:
+            return {'authenticated': True, 'email': row['email'], 'is_admin': is_admin_email(row['email'])}
+    return {'authenticated': False, 'email': None, 'is_admin': False}
+
+
 @router.get('/me')
 def me(response: Response, user=Depends(current_user)):
     private(response)

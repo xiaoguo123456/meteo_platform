@@ -14,6 +14,7 @@ const COLORS={day_ahead:'#165dff',real_time:'#ff7d00'};
 const STATE_TEXT:Record<Status['state'],string>={valid:'数据源正常',expired:'token 已失效',missing:'未配置 token',error:'上游请求异常',unchecked:'待检查'};
 const price=(v:number|null|undefined)=>v==null?'—':v.toFixed(1);
 const clock=(iso:string|null|undefined)=>iso?new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false,timeZone:'Asia/Shanghai'}).format(new Date(iso)):'—';
+const clockWithYear=(iso:string|null|undefined)=>iso?new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false,timeZone:'Asia/Shanghai'}).format(new Date(iso)).replace(/\//g,'-'):'—';
 const dayName=(s:string)=>new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',weekday:'short',timeZone:'Asia/Shanghai'}).format(new Date(`${s}T00:00:00+08:00`));
 // 按时段时长加权：重庆等省份 5 分钟和 15 分钟的点混在一起，简单平均会偏向 5 分钟时段。
 const mean=(slots:Slot[],key:'day_ahead'|'real_time')=>{let sum=0,weight=0;for(const s of slots){const v=s[key];if(v==null)continue;sum+=v*(s.end-s.start);weight+=s.end-s.start;}return weight?sum/weight:null;};
@@ -67,6 +68,7 @@ function Stats({province}:{province:Province}){
   const known=province.slots.filter(s=>s.day_ahead!=null);
   const max=known.reduce<Slot|null>((a,s)=>!a||s.day_ahead!>a.day_ahead!?s:a,null);
   const min=known.reduce<Slot|null>((a,s)=>!a||s.day_ahead!<a.day_ahead!?s:a,null);
+  const spread=max&&min?max.day_ahead!-min.day_ahead!:null;
   const negative=known.filter(s=>s.day_ahead!<0).reduce((a,s)=>a+s.end-s.start,0)/60;
   const rtCount=province.slots.filter(s=>s.real_time!=null).length;
   return <dl className="price-stats">
@@ -74,6 +76,7 @@ function Stats({province}:{province:Province}){
     <div><dt>实时均价</dt><dd>{price(mean(province.slots,'real_time'))}{rtCount>0&&rtCount<province.points&&<small>{rtCount}/{province.points} 点</small>}</dd></div>
     <div><dt>日前最高</dt><dd>{price(max?.day_ahead)}<small>{max?.label}</small></dd></div>
     <div><dt>日前最低</dt><dd className={min&&min.day_ahead!<0?'negative':''}>{price(min?.day_ahead)}<small>{min?.label}</small></dd></div>
+    <div><dt>日前峰谷价差</dt><dd className="spread">{price(spread)}<small>元/MWh</small></dd></div>
     <div><dt>日前负价时长</dt><dd>{negative%1?negative.toFixed(2):negative}<small>小时</small></dd></div>
   </dl>;
 }
@@ -214,6 +217,7 @@ export default function PricePage(){
   const [day,setDay]=useState<Day|null>(()=>priceDayCache.get('')??null);
   const [area,setArea]=useState(()=>{const cached=priceDayCache.get('');if(!cached)return '';return cached.provinces.some(p=>p.area_code===DEFAULT_AREA)?DEFAULT_AREA:cached.provinces[0]?.area_code??'';});
   const [error,setError]=useState(''),[loading,setLoading]=useState(()=>!priceDayCache.has('')),[tick,setTick]=useState(0);
+  const chartCardRef=useRef<HTMLElement>(null);
   useEffect(()=>{
     let lastRefresh=Date.now();
     const REFRESH_MS=30*60000;
@@ -238,6 +242,9 @@ export default function PricePage(){
   const curveCodes=useMemo(()=>new Set(day?.provinces.map(p=>p.area_code)),[day]);
   const top=Math.max(...(day?.averages??[]).map(a=>Math.abs(a.day_ahead??0)),1);
   const options=dates.some(d=>d.date===day?.date)||!day?dates:[{date:day.date,has_curve:false,has_average:false},...dates];
+  const latestCompletedDate=useMemo(()=>day?options.find(o=>o.date<day.date&&o.has_curve)?.date??null:null,[options,day]);
+  const lacksRealtime=Boolean(day?.is_today&&(!province||!province.slots.some(s=>s.real_time!=null))&&!day.averages.some(a=>a.real_time!=null));
+  const selectProvinceFromTable=(code:string)=>{setArea(code);chartCardRef.current?.scrollIntoView({behavior:'smooth',block:'nearest'});};
 
   return <main className="price-page">
     <header className="price-heading">
@@ -249,8 +256,8 @@ export default function PricePage(){
         {status&&<div className={`price-token price-token-${status.state}`} title={status.message||undefined}>
           <span className="price-token-dot"/>
           <div><strong>{STATE_TEXT[status.state]}</strong>
-            <small>{status.state==='valid'?<>预计 {clock(status.estimated_expire_at)} 失效 · 最近数据 {clock(status.last_data_at)}</>:
-              status.state==='expired'?<>{clock(status.checked_at)} 检测到失效，需要更新 token</>:
+            <small>{status.state==='valid'?<>预计 {clockWithYear(status.estimated_expire_at)} 失效 · 最近数据 {clock(status.last_data_at)}</>:
+              status.state==='expired'?<>{clockWithYear(status.checked_at)} 检测到失效，需要更新 token</>:
               status.state==='missing'?<>需要写入 token 后才能拉取</>:<>{status.message||'等待首次拉取'}</>}</small></div>
         </div>}
         {day&&<DatePicker options={options} value={day.date} onChange={setDate}/>}
@@ -259,7 +266,7 @@ export default function PricePage(){
 
     {error&&<div className="price-error"><span>{error}</span><button type="button" onClick={()=>setTick(t=>t+1)}>重试</button></div>}
     {!day&&loading?<div className="price-empty">读取中…</div>:day&&<>
-      {day.provinces.length?<section className="price-card">
+      {day.provinces.length?<section className="price-card" ref={chartCardRef}>
         <div className="price-card-toolbar">
           <div className="price-card-title">
             <h2>{province?.name??'分时出清曲线'}</h2>
@@ -272,20 +279,36 @@ export default function PricePage(){
           <div className="price-legend"><span><i style={{background:COLORS.day_ahead}}/>日前</span><span><i style={{background:COLORS.real_time}}/>实时</span>
             <em>{province.points} 点 · {province.resolution.join('/')} 分钟间隔 · 拉取于 {clock(province.fetched_at)}</em></div>
           <PriceChart province={province}/>
-          {day.is_today&&<p className="price-note">当天实时价可能含预出清值，以晚间最后一次拉取为准。</p>}
+          {day.is_today&&<div className="price-note">
+            <span>{lacksRealtime?'当天实时价尚未出清，目前仅展示日前出清曲线。':'当天实时价可能含预出清值，以晚间最后一次拉取为准。'}</span>
+            {latestCompletedDate&&<button type="button" className="price-note-action" onClick={()=>setDate(latestCompletedDate)}>查看最新完整日（{latestCompletedDate}，含实时价）</button>}
+          </div>}
         </>}
       </section>:<div className="price-empty">{day.is_today
         ?<>{dayName(day.date)}还没有分时曲线。{status?.state!=='valid'?'token 失效或未配置，暂时无法拉取。':'等待下一次拉取。'}</>
         :<>{dayName(day.date)}没有分时曲线：明细接口只能查当天，这一天没有在当天拉到。{day.averages.length>0&&'下面是各省日均价。'}</>}</div>}
 
       {day.averages.length>0&&<section className="price-card">
-        <div className="price-section-head"><h2>各省日均价</h2><span>{dayName(day.date)} · 按日前均价排序（元/MWh）</span></div>
+        <div className="price-section-head"><h2>各省日均价</h2><span>{dayName(day.date)} · 按日前均价排序（元/MWh）{curveCodes.size>0?' · 点击有曲线省份切换上方分时图':''}</span></div>
         <div className="price-table-wrap"><table className="price-table">
           <thead><tr><th>地区</th><th className="bar-col">日前均价</th><th>实时均价</th><th>光伏机制价</th><th>风电机制价</th></tr></thead>
-          <tbody>{day.averages.map(a=><tr key={a.area_code} className={curveCodes.has(a.area_code)?'has-curve':''}>
-            <td>{a.area_name}</td>
-            <td className="bar-col"><div><span className="price-bar"><i className={(a.day_ahead??0)<0?'negative':''} style={{width:`${Math.abs(a.day_ahead??0)/top*100}%`}}/></span><b>{price(a.day_ahead)}</b></div></td>
-            <td>{price(a.real_time)}</td><td>{price(a.solar_mechanism_price)}</td><td>{price(a.wind_mechanism_price)}</td></tr>)}</tbody>
+          <tbody>{day.averages.map(a=>{
+            const clickable=curveCodes.has(a.area_code);
+            const active=clickable&&a.area_code===area;
+            return <tr
+              key={a.area_code}
+              className={`${clickable?'has-curve':''}${active?' active':''}`}
+              tabIndex={clickable?0:undefined}
+              aria-selected={clickable?active:undefined}
+              title={clickable?'点击切换上方分时出清曲线':undefined}
+              onClick={clickable?()=>selectProvinceFromTable(a.area_code):undefined}
+              onKeyDown={clickable?e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();selectProvinceFromTable(a.area_code);}}:undefined}
+            >
+              <td>{a.area_name}</td>
+              <td className="bar-col"><div><span className="price-bar"><i className={(a.day_ahead??0)<0?'negative':''} style={{width:`${Math.abs(a.day_ahead??0)/top*100}%`}}/></span><b>{price(a.day_ahead)}</b></div></td>
+              <td>{price(a.real_time)}</td><td>{price(a.solar_mechanism_price)}</td><td>{price(a.wind_mechanism_price)}</td>
+            </tr>;
+          })}</tbody>
         </table></div>
       </section>}
     </>}

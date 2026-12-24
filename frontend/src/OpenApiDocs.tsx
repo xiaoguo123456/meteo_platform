@@ -251,19 +251,25 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
                   <td><code>GET /api/v1/meteo/spot-price</code></td>
                   <td><span className="oa-tag oa-tag-blue">Token</span></td>
                   <td><code>date</code> (YYYY-MM-DD), <code>province</code> / <code>area_code</code>, <code>include_slots</code></td>
-                  <td>中国 29 省电力现货日前与实时出清电价（元/MWh），含峰谷价差、均价与分时曲线（可用日期见 <code>/spot-price/dates</code>）</td>
+                  <td>中国 29 省电力现货日前与实时出清电价（元/MWh），含峰谷价差、均价与分时曲线</td>
+                </tr>
+                <tr>
+                  <td><code>GET /api/v1/meteo/spot-price/dates</code></td>
+                  <td><span className="oa-tag oa-tag-green">公开</span></td>
+                  <td>无</td>
+                  <td>查询现货电价可用交易日列表及各日是否包含分时曲线 / 日均价</td>
                 </tr>
                 <tr>
                   <td><code>GET /api/v1/meteo/stations</code></td>
                   <td><span className="oa-tag oa-tag-green">公开</span></td>
                   <td><code>q</code> / <code>keyword</code>, <code>type</code> (wind/solar), <code>province</code>, <code>limit</code></td>
-                  <td>检索全国 17,842 个风电与光伏新能源场站目录，返回 <code>id</code>、坐标与装机容量</td>
+                  <td>检索全国全量风电与光伏新能源场站目录（17,800+ 场站），返回 <code>id</code>、坐标与装机容量</td>
                 </tr>
                 <tr>
                   <td><code>GET /api/v1/meteo/power-forecast</code></td>
                   <td><span className="oa-tag oa-tag-blue">Token</span></td>
                   <td><code>station_id</code>, <code>model</code> (ifs/aifs/gfs/grapes/all), <code>region</code>, <code>hours</code> (6-48)</td>
-                  <td>传 <code>station_id</code> 返回单站 14 天多模型功率与发电量预测；留空返回全国 17,842 场站七大区域出力与 6 小时爬坡预警</td>
+                  <td>传 <code>station_id</code> 返回单站 14 天多模型功率与发电量预测；留空返回全国新能源场站七大区域出力与 6 小时爬坡预警</td>
                 </tr>
                 <tr>
                   <td><code>GET /api/v1/meteo/models</code></td>
