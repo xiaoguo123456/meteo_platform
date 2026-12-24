@@ -118,6 +118,8 @@ const SOURCE_LABELS: Record<string, string> = {
   all: '全源同步',
   osm: 'OSM 增量',
   nea_license: '能源局许可',
+  nea_backfill: '2026 历史回溯',
+  news_grid: '行业并网快讯',
   nea_stats: '能源局月报',
   manual_llm: 'AI 公告解析',
   custom: '人工录入',
@@ -225,7 +227,9 @@ export default function AdminStationsTab({
     return () => window.clearInterval(timer);
   }, [overview?.sync_running, loadAll]);
 
-  const triggerSync = async (source: 'all' | 'osm' | 'nea_license' | 'nea_stats') => {
+  const triggerSync = async (
+    source: 'all' | 'osm' | 'nea_license' | 'nea_backfill' | 'news_grid' | 'nea_stats',
+  ) => {
     setSyncBusy(source);
     setError('');
     setNotice('');
@@ -532,16 +536,31 @@ export default function AdminStationsTab({
             <button
               className="admin-btn"
               disabled={Boolean(syncBusy) || Boolean(overview?.sync_running)}
-              onClick={() => void triggerSync('osm')}
+              onClick={() => void triggerSync('nea_license')}
             >
-              {syncBusy === 'osm' ? '启动中…' : 'OSM 增量'}
+              {syncBusy === 'nea_license' ? '启动中…' : '能源局许可'}
             </button>
             <button
               className="admin-btn"
               disabled={Boolean(syncBusy) || Boolean(overview?.sync_running)}
-              onClick={() => void triggerSync('nea_license')}
+              onClick={() => void triggerSync('news_grid')}
             >
-              {syncBusy === 'nea_license' ? '启动中…' : '能源局许可'}
+              {syncBusy === 'news_grid' ? '启动中…' : '并网快讯'}
+            </button>
+            <button
+              className="admin-btn"
+              disabled={Boolean(syncBusy) || Boolean(overview?.sync_running)}
+              onClick={() => void triggerSync('nea_backfill')}
+              title="按多页回溯 7 大能源监管局 2026 历史发电业务许可公告及 PDF/DOCX 附件"
+            >
+              {syncBusy === 'nea_backfill' ? '启动中…' : '2026 历史回溯'}
+            </button>
+            <button
+              className="admin-btn"
+              disabled={Boolean(syncBusy) || Boolean(overview?.sync_running)}
+              onClick={() => void triggerSync('osm')}
+            >
+              {syncBusy === 'osm' ? '启动中…' : 'OSM 增量'}
             </button>
             <button
               className="admin-btn"

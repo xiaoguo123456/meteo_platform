@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import ipaddress
 import re
+import xml.etree.ElementTree as ET
+import zipfile
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from typing import Any
@@ -36,13 +39,23 @@ OSM_CHINA_TILES: tuple[tuple[str, tuple[float, float, float, float]], ...] = (
     ("西南华南", (18.2, 97.5, 32.0, 117.5)),
 )
 
-# 国家能源局区域监管局公开行政许可公告列表页（优先收录正文含直出表格的监管局）
+# 国家能源局区域监管局及重点新能源省份监管办许可公告列表页（支持 PDF/DOCX/XLSX 附件自动抽取与历史翻页）
 NEA_LICENSE_FEEDS: tuple[tuple[str, str], ...] = (
     ("东北能源监管局", "https://dbj.nea.gov.cn/dtyw/tzgg/index.html"),
-    ("华东能源监管局", "https://hdj.nea.gov.cn/dtyw/tzgg/index.html"),
+    ("南方能源监管局", "https://nfj.nea.gov.cn/xwzx/tzgg/index.html"),
     ("华北能源监管局", "https://hbj.nea.gov.cn/xxgk/fdzdgknr/xxxkxxgk/xzxkjggk/index.html"),
     ("西北能源监管局", "https://xbj.nea.gov.cn/dtyw/tzgg/index.html"),
-    ("南方能源监管局", "https://nfj.nea.gov.cn/xwzx/tzgg/index.html"),
+    ("新疆能源监管办", "https://xjb.nea.gov.cn/dtyw/tzgg/index.html"),
+    ("山西能源监管办", "https://sxb.nea.gov.cn/dtyw/tzgg/index.html"),
+    ("华东能源监管局", "https://hdj.nea.gov.cn/dtyw/tzgg/index.html"),
+)
+
+# 行业高产并网快讯源（仅抓取含并网/投产/送电且带 MW/万千瓦/GW 容量的国内集中式风光报道）
+NEWS_GRID_FEEDS: tuple[tuple[str, str, bool], ...] = (
+    ("北极星风电项目", "https://fd.bjx.com.cn/xm/", True),
+    ("北极星风电要闻", "https://fd.bjx.com.cn/yw/", True),
+    ("索比光伏网", "https://news.solarbe.com/", False),
+    ("世纪新能源网", "https://www.ne21.com/", False),
 )
 
 NEA_STATS_FEEDS: tuple[str, ...] = (
@@ -51,8 +64,47 @@ NEA_STATS_FEEDS: tuple[str, ...] = (
 )
 
 _CAPACITY_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(万千瓦|兆瓦|千瓦|(?:gw|mw|kw|w)(?![a-zA-Z]))", re.IGNORECASE)
+_HAS_MW_SIGNAL_RE = re.compile(r"\d+(?:\.\d+)?\s*(?:GW|MW|万千瓦|兆瓦|千瓦|kW)", re.IGNORECASE)
 _LICENSE_KEYWORDS = ("电力业务许可", "行政许可公告", "行政许可通告", "准予许可", "发电类", "告知承诺制许可")
-_LICENSE_EXCLUDE = ("注销", "撤销", "承装", "修、试", "售电公司", "供电类", "提醒", "问答手册")
+_LICENSE_EXCLUDE = ("注销", "撤销", "承装", "修、试", "售电公司", "供电类", "提醒", "问答手册", "未持续保持", "登记事项变更")
+_NEWS_GRID_KEYWORDS = ("并网", "投产", "送电", "发电", "全容量", "全容并网", "首批机组", "首台机组")
+_NEWS_RENEWABLE_KEYWORDS = ("风电", "风机", "光伏", "风光", "光热", "太阳能", "新能源", "海风")
+_NEWS_EXCLUDE = (
+    "招标",
+    "中标",
+    "候选",
+    "废止",
+    "撤销",
+    "签约",
+    "开工",
+    "核准",
+    "备案",
+    "规划",
+    "十五五",
+    "产线",
+    "电池",
+    "组件",
+    "逆变器",
+    "整机",
+    "吊装",
+    "单月",
+    "累计装机",
+    "新增装机",
+    "突破",
+    "哈萨克斯坦",
+    "乌兹别克",
+    "沙特",
+    "阿联酋",
+    "巴西",
+    "智利",
+    "越南",
+    "印尼",
+    "欧洲",
+    "澳洲",
+    "美国",
+    "海外",
+    "境外",
+)
 _STATS_KEYWORDS = (
     "全国电力工业统计数据",
     "全国电力统计数据",
@@ -326,6 +378,141 @@ async def fetch_osm_incremental(lookback_days: int = 30) -> list[dict[str, Any]]
     return items
 
 
+def has_capacity_signal(text: str) -> bool:
+    """判断清洗后的正文或附件中是否包含明确的装机容量数值表达，避免对无容量空表白耗 LLM 配额。"""
+    return bool(_HAS_MW_SIGNAL_RE.search(text or ""))
+
+
+def _extract_pdf_text(data: bytes, max_pages: int = 12) -> str:
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        return ""
+    try:
+        reader = PdfReader(io.BytesIO(data))
+        chunks: list[str] = []
+        for page in reader.pages[:max_pages]:
+            txt = (page.extract_text() or "").strip()
+            if txt:
+                chunks.append(txt)
+        return "\n".join(chunks)
+    except Exception:
+        return ""
+
+
+def _extract_docx_text(data: bytes) -> str:
+    """用标准库 zipfile + ElementTree 提取 DOCX 段落与表格行，零额外依赖。"""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            xml_bytes = zf.read("word/document.xml")
+        root = ET.fromstring(xml_bytes)
+        lines: list[str] = []
+        # 先提取表格行（能源局许可清单多在表格里）
+        for tbl in root.iter():
+            if not tbl.tag.endswith("}tbl"):
+                continue
+            for tr in tbl:
+                if not tr.tag.endswith("}tr"):
+                    continue
+                cells: list[str] = []
+                for tc in tr:
+                    if not tc.tag.endswith("}tc"):
+                        continue
+                    cell_txt = "".join(t.text or "" for t in tc.iter() if t.tag.endswith("}t")).strip()
+                    cells.append(" ".join(cell_txt.split()))
+                if any(cells):
+                    lines.append(" | ".join(cells))
+        if lines:
+            return "\n".join(lines)
+        # 兜底提取普通段落
+        for p in root.iter():
+            if p.tag.endswith("}p"):
+                txt = "".join(t.text or "" for t in p.iter() if t.tag.endswith("}t")).strip()
+                if txt:
+                    lines.append(" ".join(txt.split()))
+        return "\n".join(lines)
+    except Exception:
+        return ""
+
+
+def _extract_xlsx_text(data: bytes, max_rows: int = 180) -> str:
+    try:
+        from openpyxl import load_workbook
+    except ImportError:
+        return ""
+    try:
+        wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        lines: list[str] = []
+        for ws in wb.worksheets[:3]:
+            for idx, row in enumerate(ws.iter_rows(values_only=True)):
+                if idx >= max_rows:
+                    break
+                vals = [str(v).strip() for v in row if v is not None and str(v).strip()]
+                if vals:
+                    lines.append(" | ".join(vals))
+        wb.close()
+        return "\n".join(lines)
+    except Exception:
+        return ""
+
+
+async def fetch_document_with_attachments(
+    url: str,
+    *,
+    timeout: float = 18.0,
+    max_attachments: int = 2,
+) -> tuple[str, str, list[str]]:
+    """抓取公告网页正文；若页面附带 PDF/DOCX/XLSX 清单附件且正文信息不足，自动下载并拼接附件文本。"""
+    title, body_text, links = await fetch_webpage_text(url, timeout=timeout)
+    used_attachments: list[str] = []
+
+    # 筛选页面上的结构化文档附件（跳过告知承诺书/压缩包等无关文件）
+    att_links: list[tuple[str, str]] = []
+    for href, label in links:
+        low = urlparse(href).path.lower()
+        if not low.endswith((".pdf", ".docx", ".xlsx")):
+            continue
+        if any(skip in label for skip in ("告知承诺书", "注销", "撤销", "承装")):
+            continue
+        att_links.append((href, label))
+
+    # 当正文缺少直出容量表或字数偏短时，自动下载解析同页 PDF/DOCX/XLSX 附件
+    need_att = bool(att_links) and (not has_capacity_signal(body_text) or len(body_text) < 900)
+    if need_att:
+        att_chunks: list[str] = []
+        async with httpx.AsyncClient(headers=DEFAULT_HEADERS, follow_redirects=True, timeout=22.0) as client:
+            for href, label in att_links[:max_attachments]:
+                try:
+                    _assert_public_http_url(href)
+                    resp = await client.get(href)
+                    _assert_public_http_url(str(resp.url))
+                    resp.raise_for_status()
+                    if len(resp.content) > 4 * 1024 * 1024:
+                        continue
+                    low = urlparse(str(resp.url)).path.lower()
+                    if low.endswith(".pdf"):
+                        extracted = _extract_pdf_text(resp.content)
+                    elif low.endswith(".docx"):
+                        extracted = _extract_docx_text(resp.content)
+                    elif low.endswith(".xlsx"):
+                        extracted = _extract_xlsx_text(resp.content)
+                    else:
+                        extracted = ""
+                    if extracted and len(extracted.strip()) >= 40:
+                        att_chunks.append(f"【附件：{label or Path_name(href)}】\n{extracted[:9000]}")
+                        used_attachments.append(href)
+                except Exception:
+                    continue
+        if att_chunks:
+            body_text = f"{body_text}\n\n" + "\n\n".join(att_chunks)
+
+    return title, body_text, used_attachments
+
+
+def Path_name(url: str) -> str:
+    return urlparse(url).path.rsplit("/", 1)[-1] or "attachment"
+
+
 def _is_article_link(href: str, label: str) -> bool:
     """剔除栏目导航页（index.html/目录页）与过短菜单项，仅保留具体公告文章链接。"""
     clean_label = label.strip()
@@ -337,28 +524,82 @@ def _is_article_link(href: str, label: str) -> bool:
     return True
 
 
-async def discover_nea_license_links(max_per_feed: int = 3) -> list[dict[str, str]]:
-    """发现各区域能源监管局最新的发电类电力业务许可公示链接。"""
+def _nea_page_url(base_index_url: str, page_idx: int) -> str:
+    if page_idx <= 0:
+        return base_index_url
+    if base_index_url.endswith("index.html"):
+        return base_index_url[:-10] + f"index_{page_idx}.html"
+    if base_index_url.endswith("index.htm"):
+        return base_index_url[:-9] + f"index_{page_idx}.htm"
+    return base_index_url
+
+
+async def discover_nea_license_links(max_per_feed: int = 4, max_pages: int = 1) -> list[dict[str, str]]:
+    """发现全国各区域能源监管局及省级监管办的发电类电力业务许可公示链接（支持多页历史翻页）。"""
     discovered: list[dict[str, str]] = []
     seen_urls: set[str] = set()
+    pages = max(1, min(max_pages, 8))
     for bureau_name, list_url in NEA_LICENSE_FEEDS:
-        try:
-            _, _, links = await fetch_webpage_text(list_url, timeout=16.0)
-        except Exception:
-            continue
         picked = 0
-        for href, label in links:
-            if href in seen_urls or not _is_article_link(href, label):
-                continue
-            if not any(kw in label for kw in _LICENSE_KEYWORDS):
-                continue
-            if any(ex in label for ex in _LICENSE_EXCLUDE):
-                continue
-            seen_urls.add(href)
-            discovered.append({"bureau": bureau_name, "url": href, "title": label})
-            picked += 1
+        for p in range(pages):
             if picked >= max_per_feed:
                 break
+            page_url = _nea_page_url(list_url, p)
+            try:
+                _, _, links = await fetch_webpage_text(page_url, timeout=16.0)
+            except Exception:
+                break
+            page_hits = 0
+            for href, label in links:
+                if href in seen_urls or not _is_article_link(href, label):
+                    continue
+                if not any(kw in label for kw in _LICENSE_KEYWORDS):
+                    continue
+                if any(ex in label for ex in _LICENSE_EXCLUDE):
+                    continue
+                seen_urls.add(href)
+                discovered.append({"bureau": bureau_name, "url": href, "title": label})
+                picked += 1
+                page_hits += 1
+                if picked >= max_per_feed:
+                    break
+            if p > 0 and page_hits == 0:
+                break
+    return discovered
+
+
+async def discover_grid_news_links(max_links: int = 18, max_pages: int = 2) -> list[dict[str, str]]:
+    """从北极星风电、索比光伏、世纪新能源等高产行业媒体发现带精确 MW 容量的中国并网/投产快讯。"""
+    discovered: list[dict[str, str]] = []
+    seen_urls: set[str] = set()
+    pages = max(1, min(max_pages, 4))
+    for media_name, base_url, supports_paging in NEWS_GRID_FEEDS:
+        page_urls = [base_url]
+        if supports_paging and pages > 1:
+            for p in range(2, pages + 1):
+                page_urls.append(f"{base_url.rstrip('/')}/{p}/")
+        for list_url in page_urls:
+            if len(discovered) >= max_links:
+                return discovered
+            try:
+                _, _, links = await fetch_webpage_text(list_url, timeout=16.0)
+            except Exception:
+                continue
+            for href, label in links:
+                if len(discovered) >= max_links:
+                    return discovered
+                if href in seen_urls or not _is_article_link(href, label):
+                    continue
+                if not any(kw in label for kw in _NEWS_GRID_KEYWORDS):
+                    continue
+                if not any(rk in label for rk in _NEWS_RENEWABLE_KEYWORDS):
+                    continue
+                if not has_capacity_signal(label):
+                    continue
+                if any(ex in label for ex in _NEWS_EXCLUDE):
+                    continue
+                seen_urls.add(href)
+                discovered.append({"media": media_name, "url": href, "title": label})
     return discovered
 
 

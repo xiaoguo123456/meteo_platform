@@ -529,7 +529,7 @@ export default function App(){
   </>}
   {isGlobe?<WeatherApp key={homeKey} observationMode={mode==='observation'} onOpenStation={jumpToStation}/>:<div className="page-body">
    <Suspense fallback={<div className="module-loading"><span/>正在加载页面…</div>}>
-    {mode==='admin'?<AdminPage email={userEmail} isAdmin={isAdmin} onRequireLogin={()=>openAuth('login')} onBackHome={()=>navigate('home')}/>:isApi?<OpenApiPage tab={apiTab} email={userEmail} onNavigateTab={t=>navigate(`api-${t}` as PageMode)} onRequireLogin={()=>openAuth('login')} onAuthExpired={()=>{setUserEmail(null);setIsAdmin(false);}}/>:mode==='vpp'?<VppPage email={userEmail} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={()=>{setUserEmail(null);setIsAdmin(false);}}/>:mode==='price'?<PricePage/>:mode==='outlook'?<PowerOutlook/>:<StationForecast/>}
+    {mode==='admin'?<AdminPage email={userEmail} isAdmin={isAdmin} onRequireLogin={()=>openAuth('login')} onBackHome={()=>navigate('home')}/>:isApi?<OpenApiPage tab={apiTab} email={userEmail} onNavigateTab={t=>navigate(`api-${t}` as PageMode)} onRequireLogin={()=>openAuth('login')} onAuthExpired={()=>{setUserEmail(null);setIsAdmin(false);}}/>:mode==='vpp'?<VppPage email={userEmail} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={()=>{setUserEmail(null);setIsAdmin(false);}}/>:mode==='price'?<PricePage/>:mode==='outlook'?<PowerOutlook onOpenStation={jumpToStation}/>:<StationForecast/>}
    </Suspense>
   </div>}
   <AuthModal open={authOpen} initialMode={authMode} onClose={()=>setAuthOpen(false)} onSuccess={(em,adm)=>{setUserEmail(em);setIsAdmin(Boolean(adm));}}/>

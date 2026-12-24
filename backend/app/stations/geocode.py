@@ -220,25 +220,118 @@ async def _query_baidu_once(address: str, city_hint: str = "") -> dict[str, Any]
     }
 
 
+async def _query_baidu_place(query: str, region: str) -> dict[str, Any] | None:
+    """调用百度地点检索 Place API v2 查找发电企业/风电场/光伏电站精确 POI（自动转 WGS-84 并写入 SQLite 缓存）。"""
+    ak = baidu_ak()
+    q = query.strip()[:60]
+    reg = (region or "全国").strip()[:30]
+    if not ak or not q:
+        return None
+    cache_key = f"baidu_place:{reg}|{q}"
+    cached = store.get_geocode_cache(cache_key)
+    if cached:
+        if cached["latitude"] is None or cached["longitude"] is None:
+            return None
+        return cached
+
+    params = {
+        "query": q,
+        "region": reg,
+        "city_limit": "true" if reg != "全国" else "false",
+        "output": "json",
+        "ak": ak,
+        "ret_coordtype": "gcj02ll",
+        "page_size": 3,
+    }
+    async with httpx.AsyncClient(timeout=12.0) as client:
+        resp = await client.get("https://api.map.baidu.com/place/v2/search", params=params)
+        resp.raise_for_status()
+        body = resp.json()
+
+    if body.get("status") != 0:
+        store.put_geocode_cache(cache_key, None, None, precision="none", provider="baidu_place")
+        return None
+
+    results = body.get("results") or []
+    picked = None
+    for item in results:
+        loc = item.get("location") or {}
+        if loc.get("lng") is None or loc.get("lat") is None:
+            continue
+        wgs_lon, wgs_lat = gcj02_to_wgs84(float(loc["lng"]), float(loc["lat"]))
+        if not is_in_china_bbox(wgs_lon, wgs_lat):
+            continue
+        prov = province_for_point(wgs_lon, wgs_lat)
+        if not prov:
+            continue
+        picked = {
+            "latitude": wgs_lat,
+            "longitude": wgs_lon,
+            "province": prov,
+            "city": str(item.get("city") or "").strip(),
+            "district": str(item.get("area") or "").strip(),
+            "precision": "baidu_poi",
+            "provider": "baidu_place",
+        }
+        break
+
+    if not picked:
+        store.put_geocode_cache(cache_key, None, None, precision="none", provider="baidu_place")
+        return None
+
+    store.put_geocode_cache(
+        cache_key,
+        picked["latitude"],
+        picked["longitude"],
+        province=picked["province"],
+        city=picked["city"],
+        district=picked["district"],
+        precision=picked["precision"],
+        provider=picked["provider"],
+    )
+    return picked
+
+
 async def geocode_station(
     name: str,
     province: str = "",
     city: str = "",
     district: str = "",
     location_hint: str = "",
+    owner_name: str = "",
 ) -> dict[str, Any]:
-    """多级百度地理编码落位（精确场址 → 乡镇/区县），自动转换为 WGS-84 并校验省界一致性。"""
+    """多级百度定位（Place POI 精准检索 → Geocoding 场址/乡镇/区县），自动转 WGS-84 并校验省界一致性。"""
     if not baidu_ak():
         return {"latitude": None, "longitude": None, "precision": "none", "province": province}
 
+    # 1) 优先用百度 Place API v2 搜具体场站/地点/业主 POI（可把只有地市名的企业直接落到区县/厂区级）
+    poi_region = city or province or "全国"
+    clean_name = name.replace("有限公司", "").replace("有限责任公司", "").replace("发电项目", "").strip()
+    # 去掉括号里的机组编号（如"（#YD17-#YD48风电机组）"），提高 POI 命中率
+    short_q = clean_name.split("（")[0].split("(")[0].strip()
+    poi_queries: list[str] = []
+    for cand_q in (location_hint, short_q, owner_name):
+        cq = (cand_q or "").strip()
+        if len(cq) >= 3 and cq not in poi_queries:
+            poi_queries.append(cq)
+    for pq in poi_queries[:2]:
+        try:
+            hit = await _query_baidu_place(pq, poi_region)
+        except Exception:
+            continue
+        if not hit:
+            continue
+        if province and hit.get("province") and hit["province"][:2] != province[:2]:
+            continue
+        return hit
+
+    # 2) 回退到多级百度地理编码 v3（精确场址 → 乡镇 → 区县）
     queries: list[tuple[str, str]] = []
     prefix = "".join(p for p in (province, city, district) if p and p not in location_hint)
     if location_hint:
         queries.append((f"{prefix}{location_hint}", city or province))
-    # 去掉过于冗长的括号/容量词缀，提高地理编码命中率
-    clean_name = name.replace("有限公司", "").replace("发电项目", "").replace("新能源", "").strip()
-    if clean_name:
-        addr = clean_name if (province and province[:2] in clean_name) else f"{prefix}{clean_name}"
+    if short_q:
+        addr = short_q if (province and province[:2] in short_q) else f"{prefix}{short_q}"
         queries.append((addr, city or province))
     if province and (district or city):
         queries.append((f"{province}{city}{district}", city or province))

@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import os
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -117,18 +119,39 @@ class StationSyncTestCase(unittest.TestCase):
         self.assertEqual(geocode.province_for_point(139.69, 35.68), "")  # 境外（东京）
 
     def test_geocode_baidu_api_uses_sqlite_cache(self) -> None:
-        mock_resp = MagicMock()
-        mock_resp.raise_for_status.return_value = None
-        mock_resp.json.return_value = {
-            "status": 0,
-            "result": {
-                "location": {"lng": 116.403874, "lat": 39.914885},
-                "level": "电力设施",
-                "comprehension": 85,
-            },
-        }
+        def make_resp(url: str, params: dict | None = None):
+            resp = MagicMock()
+            resp.raise_for_status.return_value = None
+            if "place/v2/search" in url:
+                q = (params or {}).get("query", "")
+                if "延庆" in q:
+                    resp.json.return_value = {
+                        "status": 0,
+                        "results": [
+                            {
+                                "name": "延庆风电场",
+                                "location": {"lng": 116.403874, "lat": 39.914885},
+                                "city": "北京市",
+                                "area": "延庆区",
+                            }
+                        ],
+                    }
+                else:
+                    resp.json.return_value = {"status": 0, "results": []}
+            else:
+                resp.json.return_value = {
+                    "status": 0,
+                    "result": {
+                        "location": {"lng": 116.403874, "lat": 39.914885},
+                        "level": "电力设施",
+                        "comprehension": 85,
+                    },
+                }
+            return resp
+
+        mock_get = AsyncMock(side_effect=make_resp)
         mock_client = AsyncMock()
-        mock_client.__aenter__.return_value.get = AsyncMock(return_value=mock_resp)
+        mock_client.__aenter__.return_value.get = mock_get
 
         with patch.dict(os.environ, {"BAIDU_MAP_AK": "test-dummy-ak"}):
             with patch("app.stations.geocode.httpx.AsyncClient", return_value=mock_client):
@@ -137,9 +160,10 @@ class StationSyncTestCase(unittest.TestCase):
 
         self.assertEqual(res1["precision"], "baidu_poi")
         self.assertEqual(res1["province"], "北京市")
+        self.assertEqual(res1["district"], "延庆区")
         self.assertEqual(res1["latitude"], res2["latitude"])
         # 第二次调用必须命中 SQLite 缓存，仅发起 1 次 HTTP 请求
-        self.assertEqual(mock_client.__aenter__.return_value.get.await_count, 1)
+        self.assertEqual(mock_get.await_count, 1)
 
     def test_sources_html_table_capacity_and_ssrf_guard(self) -> None:
         html = """
@@ -258,7 +282,14 @@ class StationSyncTestCase(unittest.TestCase):
             },
         ]
 
-        async def fake_geocode(name: str, province: str = "", city: str = "", district: str = "", location_hint: str = ""):
+        async def fake_geocode(
+            name: str,
+            province: str = "",
+            city: str = "",
+            district: str = "",
+            location_hint: str = "",
+            owner_name: str = "",
+        ):
             if "张北" in name:
                 return {"latitude": 41.45, "longitude": 114.72, "province": "河北省", "precision": "baidu_poi"}
             if "康保" in name:
@@ -404,6 +435,121 @@ class StationSyncTestCase(unittest.TestCase):
                 self.assertEqual(revert.json()["model"], "gpt-5.6-luna")
         finally:
             app.dependency_overrides.pop(vpp_auth.require_admin, None)
+
+    def test_sources_docx_capacity_signal_and_news_discovery(self) -> None:
+        self.assertTrue(sources.has_capacity_signal("大唐新疆200MW风电项目全容量并网"))
+        self.assertTrue(sources.has_capacity_signal("装机规模 15 万千瓦光伏电站"))
+        self.assertFalse(sources.has_capacity_signal("关于准予华东某电力公司变更法定代表人的决定"))
+
+        self.assertEqual(
+            sources._nea_page_url("https://dbj.nea.gov.cn/dtyw/tzgg/index.html", 0),
+            "https://dbj.nea.gov.cn/dtyw/tzgg/index.html",
+        )
+        self.assertEqual(
+            sources._nea_page_url("https://dbj.nea.gov.cn/dtyw/tzgg/index.html", 2),
+            "https://dbj.nea.gov.cn/dtyw/tzgg/index_2.html",
+        )
+
+        # 构造内存中的标准 DOCX XML 表格，验证附件文本提取
+        buf = io.BytesIO()
+        doc_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            "<w:body><w:tbl><w:tr>"
+            "<w:tc><w:p><w:r><w:t>国能哈密新能源有限公司</w:t></w:r></w:p></w:tc>"
+            "<w:tc><w:p><w:r><w:t>300MW风电项目</w:t></w:r></w:p></w:tc>"
+            "</w:tr></w:tbl></w:body></w:document>"
+        )
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("word/document.xml", doc_xml.encode("utf-8"))
+        extracted = sources._extract_docx_text(buf.getvalue())
+        self.assertIn("国能哈密新能源有限公司", extracted)
+        self.assertIn("300MW风电项目", extracted)
+
+        # 验证仅保留已并网/投运的中国风光项目快讯，排除招标、开工及海外报道
+        fake_links = [
+            ("https://fd.bjx.com.cn/html/20261224/1001.shtml", "内蒙古300MW风电项目全容量并网发电"),
+            ("https://fd.bjx.com.cn/html/20261224/1002.shtml", "某省500MW风电项目启动风机招标采购"),
+            ("https://fd.bjx.com.cn/html/20261224/1003.shtml", "沙特800MW光伏电站并网发电"),
+        ]
+        with patch.object(
+            sources,
+            "fetch_webpage_text",
+            new=AsyncMock(return_value=("北极星风电", "", fake_links)),
+        ):
+            with patch.object(
+                sources,
+                "NEWS_GRID_FEEDS",
+                [("北极星风电", "https://fd.bjx.com.cn/xm/", True)],
+            ):
+                links = asyncio.run(sources.discover_grid_news_links(max_links=10, max_pages=1))
+        self.assertEqual(len(links), 1)
+        self.assertIn("内蒙古300MW风电项目全容量并网发电", links[0]["title"])
+
+    def test_public_new_stations_feed_api(self) -> None:
+        store.upsert_master_station(
+            {
+                "id": "news_grid:nm-wind-300",
+                "name": "巴彦淖尔300MW风电场",
+                "type": "wind",
+                "capacity_kw": 300000.0,
+                "latitude": 40.75,
+                "longitude": 107.39,
+                "province": "内蒙古自治区",
+                "city": "巴彦淖尔市",
+                "district": "乌拉特中旗",
+                "owner_name": "华能内蒙古新能源",
+                "source": "news_grid",
+                "source_id": "bjx-1001",
+                "source_url": "https://fd.bjx.com.cn/html/20261224/1001.shtml",
+                "source_title": "内蒙古300MW风电项目全容量并网发电",
+                "raw_excerpt": "位于巴彦淖尔市乌拉特中旗的300MW风电项目于今日实现全容量并网。",
+                "coord_precision": "baidu_poi",
+                "confidence": 0.94,
+            }
+        )
+        store.upsert_master_station(
+            {
+                "id": "nea_license:xj-solar-200",
+                "name": "哈密伊州200MW光伏电站",
+                "type": "solar",
+                "capacity_kw": 200000.0,
+                "latitude": 42.83,
+                "longitude": 93.51,
+                "province": "新疆维吾尔自治区",
+                "city": "哈密市",
+                "district": "伊州区",
+                "owner_name": "国电投新疆能源",
+                "source": "nea_license",
+                "source_id": "xj-01",
+                "source_url": "https://xjb.nea.gov.cn/demo.html",
+                "source_title": "新疆能源监管办2026年电力业务许可公告",
+                "raw_excerpt": "准予国电投新疆能源200MW光伏项目发电业务许可。",
+                "coord_precision": "baidu_county",
+                "confidence": 0.91,
+            }
+        )
+
+        # 未登录即可公开访问每日新增场站播报接口
+        client = TestClient(app)
+        resp = client.get("/api/stations/new-feed?days=30&limit=20")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["summary"]["total_synced_count"], 2)
+        self.assertEqual(body["summary"]["total_synced_capacity_mw"], 500.0)
+        self.assertGreaterEqual(len(body["by_day"]), 1)
+        by_id = {item["id"]: item for item in body["items"]}
+        wind_item = by_id["news_grid:nm-wind-300"]
+        self.assertEqual(wind_item["source_label"], "行业并网快讯")
+        self.assertEqual(wind_item["source_url"], "https://fd.bjx.com.cn/html/20261224/1001.shtml")
+        self.assertIn("全容量并网", wind_item["raw_excerpt"])
+        self.assertEqual(wind_item["capacity_mw"], 300.0)
+
+        # 类型筛选
+        solar_only = client.get("/api/stations/new-feed?type=solar")
+        self.assertEqual(solar_only.status_code, 200)
+        self.assertEqual(len(solar_only.json()["items"]), 1)
+        self.assertEqual(solar_only.json()["items"][0]["id"], "nea_license:xj-solar-200")
 
 
 if __name__ == "__main__":

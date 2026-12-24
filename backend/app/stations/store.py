@@ -189,6 +189,14 @@ def initialize() -> None:
                 );
                 """
             )
+            # 兼容既有生产库：无损补充 source_title 与 raw_excerpt 溯源字段，供用户端播报展示信息源
+            existing_cols = {
+                row["name"] for row in c.execute("PRAGMA table_info(stations_master)").fetchall()
+            }
+            if "source_title" not in existing_cols:
+                c.execute("ALTER TABLE stations_master ADD COLUMN source_title TEXT DEFAULT ''")
+            if "raw_excerpt" not in existing_cols:
+                c.execute("ALTER TABLE stations_master ADD COLUMN raw_excerpt TEXT DEFAULT ''")
         _initialized_paths.add(target)
 
 
@@ -200,10 +208,15 @@ def is_document_processed(url: str) -> bool:
     initialize()
     with db() as c:
         row = c.execute(
-            "SELECT status FROM source_documents WHERE url_hash = ?",
+            "SELECT status, error FROM source_documents WHERE url_hash = ?",
             (url_hash(url),),
         ).fetchone()
-    return bool(row and row["status"] == "ok")
+    if not row or row["status"] != "ok":
+        return False
+    # 此前第一版因未支持附件解析而被标记为「仅附件」的公告，允许新版用 PDF/DOCX 解析器重跑一次
+    if "仅附件" in (row["error"] or ""):
+        return False
+    return True
 
 
 def record_document(
@@ -235,7 +248,8 @@ def list_operating_master_stations() -> list[dict[str, Any]]:
             """
             SELECT id, name, short_name, type, capacity_kw, latitude, longitude,
                    province, city, district, owner_name, source, source_url,
-                   coord_precision, confidence, updated_at
+                   source_title, raw_excerpt, coord_precision, confidence,
+                   created_at, updated_at
             FROM stations_master
             WHERE status = 'operating'
             """
@@ -256,9 +270,12 @@ def list_operating_master_stations() -> list[dict[str, Any]]:
                 "capacity_kw": float(r["capacity_kw"]),
                 "source": r["source"],
                 "source_url": r["source_url"] or "",
+                "source_title": r["source_title"] or "",
+                "raw_excerpt": r["raw_excerpt"] or "",
                 "owner_name": r["owner_name"] or None,
                 "coord_precision": r["coord_precision"],
                 "confidence": float(r["confidence"]),
+                "created_at": r["created_at"],
                 "updated_at": r["updated_at"],
                 "is_synced": True,
             }
@@ -277,10 +294,14 @@ def upsert_master_station(record: dict[str, Any]) -> dict[str, Any]:
         "source": record.get("source", "manual"),
         "source_id": record.get("source_id", ""),
         "source_url": record.get("source_url", ""),
+        "source_title": (record.get("source_title", "") or "")[:200],
         "updated_at": ts,
     }
     with db() as c:
-        existing = c.execute("SELECT sources_json, created_at FROM stations_master WHERE id = ?", (sid,)).fetchone()
+        existing = c.execute(
+            "SELECT sources_json, created_at, source_title, raw_excerpt FROM stations_master WHERE id = ?",
+            (sid,),
+        ).fetchone()
         sources: list[dict[str, Any]] = []
         if existing:
             try:
@@ -294,13 +315,16 @@ def upsert_master_station(record: dict[str, Any]) -> dict[str, Any]:
             sources.append(source_entry)
         sources = sources[-10:]
         created_at = existing["created_at"] if existing else ts
+        source_title = (record.get("source_title") or (existing["source_title"] if existing else "") or "")[:200]
+        raw_excerpt = (record.get("raw_excerpt") or (existing["raw_excerpt"] if existing else "") or "")[:360]
         c.execute(
             """
             INSERT OR REPLACE INTO stations_master (
                 id, name, short_name, type, capacity_kw, latitude, longitude,
                 province, city, district, owner_name, status, source, source_id,
-                source_url, coord_precision, confidence, sources_json, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                source_url, source_title, raw_excerpt, coord_precision, confidence,
+                sources_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 sid,
@@ -318,6 +342,8 @@ def upsert_master_station(record: dict[str, Any]) -> dict[str, Any]:
                 record.get("source", "manual") or "manual",
                 record.get("source_id", "") or "",
                 record.get("source_url", "") or "",
+                source_title,
+                raw_excerpt,
                 record.get("coord_precision", "unknown") or "unknown",
                 float(record.get("confidence", 0.85)),
                 json.dumps(sources, ensure_ascii=False),
@@ -630,4 +656,145 @@ def master_summary() -> dict[str, Any]:
         "master_total": sum(int(r["cnt"]) for r in by_src),
         "candidates_by_status": {r["review_status"]: int(r["cnt"]) for r in cand},
         "processed_documents": int(docs_cnt),
+    }
+
+
+SOURCE_PUBLIC_LABELS: dict[str, str] = {
+    "nea_license": "国家能源局发电业务许可",
+    "nea_backfill": "国家能源局发电业务许可",
+    "news_grid": "行业并网快讯",
+    "osm": "OpenStreetMap 实测地图",
+    "manual_llm": "官方公告 AI 收录",
+    "custom": "平台核验收录",
+}
+
+
+def _iso_to_cn_day(iso_str: str | None) -> str:
+    if not iso_str:
+        return today_cn()
+    try:
+        dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(SHANGHAI_TZ).strftime("%Y-%m-%d")
+    except ValueError:
+        return iso_str[:10] if len(iso_str) >= 10 else today_cn()
+
+
+def list_new_stations_feed(days: int = 30, limit: int = 60, stype: str | None = None) -> dict[str, Any]:
+    """面向公开用户端的「每日新增场站播报」数据集：按北京时间日期分组，附带完整场站参数与信息来源溯源。"""
+    initialize()
+    lim = max(1, min(limit, 120))
+    now_cn = datetime.now(SHANGHAI_TZ)
+    today_str = now_cn.strftime("%Y-%m-%d")
+    week_cutoff = (now_cn - timedelta(days=6)).strftime("%Y-%m-%d")
+    window_cutoff = (now_cn - timedelta(days=max(1, min(days, 180)) - 1)).strftime("%Y-%m-%d")
+
+    with db() as c:
+        rows = c.execute(
+            """
+            SELECT m.id, m.name, m.short_name, m.type, m.capacity_kw, m.latitude, m.longitude,
+                   m.province, m.city, m.district, m.owner_name, m.source, m.source_url,
+                   m.source_title, m.raw_excerpt, m.coord_precision, m.confidence,
+                   m.sources_json, m.created_at, m.updated_at,
+                   (SELECT c1.source_title FROM station_candidates c1
+                    WHERE c1.name = m.name AND c1.review_status IN ('auto_merged', 'approved')
+                    ORDER BY c1.id DESC LIMIT 1) AS cand_title,
+                   (SELECT c2.raw_excerpt FROM station_candidates c2
+                    WHERE c2.name = m.name AND c2.review_status IN ('auto_merged', 'approved')
+                    ORDER BY c2.id DESC LIMIT 1) AS cand_excerpt
+            FROM stations_master m
+            WHERE m.status = 'operating'
+            ORDER BY m.created_at DESC, m.updated_at DESC
+            """
+        ).fetchall()
+        last_run = c.execute(
+            "SELECT finished_at FROM sync_runs WHERE status = 'ok' AND finished_at IS NOT NULL ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+
+    today_count = 0
+    today_kw = 0.0
+    week_count = 0
+    week_kw = 0.0
+    total_count = len(rows)
+    total_kw = 0.0
+    filtered_items: list[dict[str, Any]] = []
+
+    for r in rows:
+        cap_kw = float(r["capacity_kw"] or 0.0)
+        total_kw += cap_kw
+        day = _iso_to_cn_day(r["created_at"] or r["updated_at"])
+        if day == today_str:
+            today_count += 1
+            today_kw += cap_kw
+        if day >= week_cutoff:
+            week_count += 1
+            week_kw += cap_kw
+        if stype in {"wind", "solar"} and r["type"] != stype:
+            continue
+        if day < window_cutoff and len(filtered_items) >= 20:
+            continue
+        try:
+            sources_list = json.loads(r["sources_json"] or "[]")
+        except ValueError:
+            sources_list = []
+        src_code = r["source"] or "manual_llm"
+        filtered_items.append(
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "short_name": r["short_name"] or r["name"][:18],
+                "type": r["type"],
+                "capacity_kw": cap_kw,
+                "capacity_mw": round(cap_kw / 1000.0, 2),
+                "latitude": float(r["latitude"]),
+                "longitude": float(r["longitude"]),
+                "province": r["province"] or "",
+                "city": r["city"] or "",
+                "district": r["district"] or "",
+                "owner_name": r["owner_name"] or "",
+                "coord_precision": r["coord_precision"] or "unknown",
+                "confidence": float(r["confidence"] or 0.85),
+                "source": src_code,
+                "source_label": SOURCE_PUBLIC_LABELS.get(src_code, "公开来源自动收录"),
+                "source_url": r["source_url"] or "",
+                "source_title": r["source_title"] or r["cand_title"] or "",
+                "raw_excerpt": r["raw_excerpt"] or r["cand_excerpt"] or "",
+                "sources": sources_list,
+                "added_day": day,
+                "created_at": r["created_at"],
+                "updated_at": r["updated_at"],
+            }
+        )
+
+    sliced = filtered_items[:lim]
+    by_day_map: dict[str, dict[str, Any]] = {}
+    for item in sliced:
+        d = item["added_day"]
+        grp = by_day_map.setdefault(
+            d,
+            {"day": d, "count": 0, "wind_count": 0, "solar_count": 0, "capacity_mw": 0.0, "items": []},
+        )
+        grp["count"] += 1
+        if item["type"] == "wind":
+            grp["wind_count"] += 1
+        else:
+            grp["solar_count"] += 1
+        grp["capacity_mw"] = round(grp["capacity_mw"] + item["capacity_mw"], 2)
+        grp["items"].append(item)
+
+    by_day = [by_day_map[k] for k in sorted(by_day_map.keys(), reverse=True)]
+    return {
+        "summary": {
+            "today": today_str,
+            "today_count": today_count,
+            "today_capacity_mw": round(today_kw / 1000.0, 1),
+            "week_count": week_count,
+            "week_capacity_mw": round(week_kw / 1000.0, 1),
+            "total_synced_count": total_count,
+            "total_synced_capacity_mw": round(total_kw / 1000.0, 1),
+            "latest_sync_at": last_run["finished_at"] if last_run else None,
+        },
+        "by_day": by_day,
+        "items": sliced,
     }

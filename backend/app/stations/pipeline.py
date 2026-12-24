@@ -17,6 +17,8 @@ SHANGHAI_TZ = timezone(timedelta(hours=8))
 SOURCE_PRIORITY: dict[str, int] = {
     "custom": 100,
     "nea_license": 90,
+    "nea_backfill": 90,
+    "news_grid": 86,
     "manual_llm": 85,
     "gem": 80,
     "osm": 70,
@@ -218,12 +220,17 @@ async def _process_candidate_record(
             city=city,
             district=district,
             location_hint=location_hint,
+            owner_name=str(raw.get("owner_name") or ""),
         )
         lat = geo_res.get("latitude")
         lon = geo_res.get("longitude")
         precision = str(geo_res.get("precision") or "none")
         if not province and geo_res.get("province"):
             province = site_forecast._normalize_province(geo_res["province"])
+        if not city and geo_res.get("city"):
+            city = str(geo_res["city"]).strip()
+        if not district and geo_res.get("district"):
+            district = str(geo_res["district"]).strip()
     elif not province:
         province = site_forecast._normalize_province(geocode.province_for_point(float(lon), float(lat)))
 
@@ -364,6 +371,8 @@ async def _process_candidate_record(
             "source": source,
             "source_id": raw.get("source_id", "") or "",
             "source_url": raw.get("source_url", "") or "",
+            "source_title": raw.get("source_title", "") or "",
+            "raw_excerpt": raw.get("raw_excerpt") or raw.get("evidence") or "",
             "coord_precision": precision,
             "confidence": confidence,
         }
@@ -414,16 +423,22 @@ async def sync_osm(trigger_mode: str = "scheduled", lookback_days: int = 30) -> 
         return {"ok": False, "source": "osm", "message": str(exc)}
 
 
-async def sync_nea_licenses(trigger_mode: str = "scheduled", max_docs: int = 6) -> dict[str, Any]:
-    run_id = store.start_sync_run("nea_license", trigger_mode)
-    docs_scanned = llm_calls = auto_merged = excluded = 0
+async def sync_nea_licenses(
+    trigger_mode: str = "scheduled",
+    max_docs: int = 10,
+    max_pages: int = 1,
+    max_per_feed: int = 4,
+    source_tag: str = "nea_license",
+) -> dict[str, Any]:
+    run_id = store.start_sync_run(source_tag, trigger_mode)
+    docs_scanned = llm_calls = auto_merged = excluded = att_parsed = 0
     try:
         if not llm_client.get_llm_config()["configured"]:
             msg = "未配置大模型环境变量（NEWS_LLM_URL / NEWS_LLM_KEY），跳过能源局许可公告解析"
             store.finish_sync_run(run_id, "skipped", 0, 0, 0, 0, 0, msg)
-            return {"ok": False, "source": "nea_license", "message": msg}
+            return {"ok": False, "source": source_tag, "message": msg}
 
-        links = await sources.discover_nea_license_links(max_per_feed=3)
+        links = await sources.discover_nea_license_links(max_per_feed=max_per_feed, max_pages=max_pages)
         index = _SpatialIndex(site_forecast._all_stations())
         for link in links:
             if docs_scanned >= max_docs:
@@ -432,16 +447,21 @@ async def sync_nea_licenses(trigger_mode: str = "scheduled", max_docs: int = 6) 
             if store.is_document_processed(url):
                 continue
             try:
-                page_title, clean_text, _ = await sources.fetch_webpage_text(url)
+                page_title, clean_text, used_atts = await sources.fetch_document_with_attachments(url)
                 title = link["title"] or page_title
-                # 跳过仅挂 PDF/RAR 附件、网页正文无发电企业/装机表格的公告，节省大模型配额
-                has_inline_signal = (
-                    len(clean_text) >= 450
-                    and any(k in clean_text for k in ("发电类", "风电", "光伏", "太阳能", "MW", "千瓦", "兆瓦", "新能源"))
-                    and ("|" in clean_text or "详见附件" not in clean_text)
-                )
-                if not has_inline_signal:
-                    store.record_document("nea_license", url, title, extracted_count=0, status="ok", error="正文无直出明细表（仅附件）")
+                if used_atts:
+                    att_parsed += len(used_atts)
+                # 正文与附件均不含任何装机容量数值（如华东局无容量企业变更表），直接跳过不白耗大模型配额
+                has_renewable = any(k in clean_text for k in ("风电", "光伏", "太阳能", "新能源", "发电类", "机组"))
+                if len(clean_text) < 260 or not has_renewable or not sources.has_capacity_signal(clean_text):
+                    store.record_document(
+                        source_tag,
+                        url,
+                        title,
+                        extracted_count=0,
+                        status="ok",
+                        error="无装机容量字段（跳过不耗配额）",
+                    )
                     continue
                 docs_scanned += 1
                 extracted = await llm_client.extract_stations_from_text(
@@ -453,7 +473,7 @@ async def sync_nea_licenses(trigger_mode: str = "scheduled", max_docs: int = 6) 
                 for item in extracted:
                     item.update(
                         {
-                            "source": "nea_license",
+                            "source": source_tag,
                             "source_url": url,
                             "source_title": title,
                             "project_status": item.get("status") or "operating",
@@ -465,22 +485,25 @@ async def sync_nea_licenses(trigger_mode: str = "scheduled", max_docs: int = 6) 
                         auto_merged += 1
                     else:
                         excluded += 1
-                store.record_document("nea_license", url, title, extracted_count=len(extracted), status="ok")
+                store.record_document(source_tag, url, title, extracted_count=len(extracted), status="ok")
             except llm_client.LlmQuotaExceededError as qerr:
                 store.finish_sync_run(run_id, "partial", docs_scanned, llm_calls, auto_merged, 0, excluded, str(qerr))
                 if auto_merged > 0:
                     site_forecast.reload_station_catalog()
-                return {"ok": True, "source": "nea_license", "message": str(qerr), "auto_merged": auto_merged, "excluded": excluded}
+                return {"ok": True, "source": source_tag, "message": str(qerr), "auto_merged": auto_merged, "excluded": excluded}
             except Exception as err:
-                store.record_document("nea_license", url, link["title"], status="error", error=str(err))
+                store.record_document(source_tag, url, link["title"], status="error", error=str(err))
 
         if auto_merged > 0:
             site_forecast.reload_station_catalog()
-        msg = f"发现 {len(links)} 篇许可公告，解析新公告 {docs_scanned} 篇：自动入库 {auto_merged}，自动排除 {excluded}"
+        msg = (
+            f"发现 {len(links)} 篇许可公告，解析含容量公告 {docs_scanned} 篇（含附件 {att_parsed} 份）："
+            f"自动入库 {auto_merged}，自动排除 {excluded}"
+        )
         store.finish_sync_run(run_id, "ok", docs_scanned, llm_calls, auto_merged, 0, excluded, msg)
         return {
             "ok": True,
-            "source": "nea_license",
+            "source": source_tag,
             "docs_scanned": docs_scanned,
             "llm_calls": llm_calls,
             "auto_merged": auto_merged,
@@ -489,7 +512,91 @@ async def sync_nea_licenses(trigger_mode: str = "scheduled", max_docs: int = 6) 
         }
     except Exception as exc:
         store.finish_sync_run(run_id, "error", docs_scanned, llm_calls, auto_merged, 0, excluded, str(exc))
-        return {"ok": False, "source": "nea_license", "message": str(exc)}
+        return {"ok": False, "source": source_tag, "message": str(exc)}
+
+
+async def sync_nea_backfill(trigger_mode: str = "manual", max_docs: int = 18, max_pages: int = 4) -> dict[str, Any]:
+    """2026 年历史许可公告多页回溯任务（含 PDF/DOCX/XLSX 附件抽取）。"""
+    return await sync_nea_licenses(
+        trigger_mode=trigger_mode,
+        max_docs=max_docs,
+        max_pages=max_pages,
+        max_per_feed=12,
+        source_tag="nea_backfill",
+    )
+
+
+async def sync_grid_news(trigger_mode: str = "scheduled", max_docs: int = 12, max_pages: int = 2) -> dict[str, Any]:
+    """采集北极星风电、索比光伏、世纪新能源等高产行业并网/投产快讯并全自动抽取入库。"""
+    run_id = store.start_sync_run("news_grid", trigger_mode)
+    docs_scanned = llm_calls = auto_merged = excluded = 0
+    try:
+        if not llm_client.get_llm_config()["configured"]:
+            msg = "未配置大模型环境变量，跳过行业并网快讯解析"
+            store.finish_sync_run(run_id, "skipped", 0, 0, 0, 0, 0, msg)
+            return {"ok": False, "source": "news_grid", "message": msg}
+
+        links = await sources.discover_grid_news_links(max_links=24, max_pages=max_pages)
+        index = _SpatialIndex(site_forecast._all_stations())
+        for link in links:
+            if docs_scanned >= max_docs:
+                break
+            url = link["url"]
+            if store.is_document_processed(url):
+                continue
+            try:
+                page_title, clean_text, _ = await sources.fetch_webpage_text(url)
+                title = link["title"] or page_title
+                if len(clean_text) < 200 or not sources.has_capacity_signal(clean_text):
+                    store.record_document("news_grid", url, title, extracted_count=0, status="ok", error="正文无具体容量信息")
+                    continue
+                docs_scanned += 1
+                extracted = await llm_client.extract_stations_from_text(
+                    title=title,
+                    text=clean_text,
+                    source_hint=f"{link['media']}风电/光伏并网投产报道（仅提取中国境内已并网/送电/投产场站，忽略规划/在建/招标/海外项目）",
+                )
+                llm_calls += 1
+                for item in extracted:
+                    item.update(
+                        {
+                            "source": "news_grid",
+                            "source_url": url,
+                            "source_title": title,
+                            "project_status": item.get("status") or "operating",
+                        }
+                    )
+                    outcome, info = await _process_candidate_record(item, index, allow_auto_merge=True, use_llm_disambig=True)
+                    llm_calls += int(info.get("llm_calls") or 0)
+                    if outcome == "auto_merged":
+                        auto_merged += 1
+                    else:
+                        excluded += 1
+                store.record_document("news_grid", url, title, extracted_count=len(extracted), status="ok")
+            except llm_client.LlmQuotaExceededError as qerr:
+                store.finish_sync_run(run_id, "partial", docs_scanned, llm_calls, auto_merged, 0, excluded, str(qerr))
+                if auto_merged > 0:
+                    site_forecast.reload_station_catalog()
+                return {"ok": True, "source": "news_grid", "message": str(qerr), "auto_merged": auto_merged, "excluded": excluded}
+            except Exception as err:
+                store.record_document("news_grid", url, link["title"], status="error", error=str(err))
+
+        if auto_merged > 0:
+            site_forecast.reload_station_catalog()
+        msg = f"发现 {len(links)} 篇并网快讯，新解析 {docs_scanned} 篇：自动入库 {auto_merged}，自动排除 {excluded}"
+        store.finish_sync_run(run_id, "ok", docs_scanned, llm_calls, auto_merged, 0, excluded, msg)
+        return {
+            "ok": True,
+            "source": "news_grid",
+            "docs_scanned": docs_scanned,
+            "llm_calls": llm_calls,
+            "auto_merged": auto_merged,
+            "excluded": excluded,
+            "message": msg,
+        }
+    except Exception as exc:
+        store.finish_sync_run(run_id, "error", docs_scanned, llm_calls, auto_merged, 0, excluded, str(exc))
+        return {"ok": False, "source": "news_grid", "message": str(exc)}
 
 
 async def sync_nea_stats(trigger_mode: str = "scheduled") -> dict[str, Any]:
@@ -565,7 +672,7 @@ async def ingest_manual_document(
     doc_title = title.strip()
     doc_text = text.strip()
     if source_url and not doc_text:
-        fetched_title, fetched_text, _ = await sources.fetch_webpage_text(source_url)
+        fetched_title, fetched_text, _ = await sources.fetch_document_with_attachments(source_url)
         doc_title = doc_title or fetched_title
         doc_text = fetched_text
     if not doc_text or len(doc_text) < 12:
@@ -668,6 +775,8 @@ def reconcile_legacy_pending() -> dict[str, int]:
                     "source": cand["source"],
                     "source_id": cand.get("source_id") or f"cand-{cand['id']}",
                     "source_url": cand.get("source_url") or "",
+                    "source_title": cand.get("source_title") or "",
+                    "raw_excerpt": cand.get("raw_excerpt") or "",
                     "coord_precision": str(cand.get("coord_precision") or "unknown"),
                     "confidence": float(cand.get("confidence") or 0.85),
                 }
@@ -698,11 +807,16 @@ async def run_sync(source: str = "all", trigger_mode: str = "manual") -> dict[st
             return await sync_osm(trigger_mode=trigger_mode)
         if source == "nea_license":
             return await sync_nea_licenses(trigger_mode=trigger_mode)
+        if source == "nea_backfill":
+            return await sync_nea_backfill(trigger_mode=trigger_mode)
+        if source == "news_grid":
+            return await sync_grid_news(trigger_mode=trigger_mode)
         if source == "nea_stats":
             return await sync_nea_stats(trigger_mode=trigger_mode)
         results = [
-            await sync_osm(trigger_mode=trigger_mode),
             await sync_nea_licenses(trigger_mode=trigger_mode),
+            await sync_grid_news(trigger_mode=trigger_mode),
+            await sync_osm(trigger_mode=trigger_mode),
             await sync_nea_stats(trigger_mode=trigger_mode),
         ]
         return {"ok": any(r.get("ok") for r in results), "source": "all", "results": results}

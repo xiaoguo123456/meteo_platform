@@ -2,23 +2,42 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Literal
+from typing import Any, Literal, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from ..vpp import auth as vpp_auth
 from . import llm_client, pipeline, store
 
 router = APIRouter(prefix="/api/admin/stations", tags=["admin-stations"])
+public_router = APIRouter(tags=["stations-public"])
 
 # 持有后台手动同步任务引用，防止执行期间被 GC 提前回收
 _background_tasks: set[asyncio.Task[Any]] = set()
 
 
 class SyncTriggerPayload(BaseModel):
-    source: Literal["all", "osm", "nea_license", "nea_stats"] = "all"
+    source: Literal["all", "osm", "nea_license", "nea_backfill", "news_grid", "nea_stats"] = "all"
+
+
+@public_router.get("/api/stations/new-feed")
+def public_new_stations_feed(
+    days: int = Query(default=30, ge=1, le=180),
+    limit: int = Query(default=60, ge=1, le=120),
+    type: Optional[str] = Query(default=None, pattern="^(wind|solar)$"),
+) -> JSONResponse:
+    """公开用户端「每日新增场站播报」接口：返回按日分组的自动收录场站与信息来源溯源。"""
+    payload = store.list_new_stations_feed(days=days, limit=limit, stype=type)
+    return JSONResponse(
+        payload,
+        headers={
+            "Cache-Control": "public, max-age=60, s-maxage=120, stale-while-revalidate=60",
+            "CDN-Cache-Control": "max-age=120, stale-while-revalidate=60",
+        },
+    )
 
 
 class ManualIngestPayload(BaseModel):
