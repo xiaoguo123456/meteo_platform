@@ -6,6 +6,7 @@ export type StationSourceTrace = {
   source?: string;
   source_id?: string;
   source_url?: string;
+  updated_at?: string;
   at?: string;
 };
 
@@ -297,11 +298,12 @@ function StationDetailModal({
                 {traces.map((t, idx) => {
                   const label = SOURCE_CODE_LABELS[t.source || ''] || t.source || '公开来源';
                   const linkOk = isHttpUrl(t.source_url);
+                  const traceTs = t.updated_at || t.at;
                   return (
-                    <div key={`${t.source || 's'}-${t.at || idx}-${idx}`} className="nsf-trace-item">
+                    <div key={`${t.source || 's'}-${traceTs || idx}-${idx}`} className="nsf-trace-item">
                       <span className={`nsf-src-dot ${sourceTone(t.source || '')}`} />
                       <span className="nsf-trace-name">{label}</span>
-                      <span className="nsf-trace-time">{fmtShortTime(t.at)}</span>
+                      <span className="nsf-trace-time">{fmtShortTime(traceTs)}</span>
                       {linkOk && (
                         <a
                           href={t.source_url}
@@ -531,7 +533,7 @@ export default function NewStationsFeed({ variant = 'full', onOpenStation }: Pro
                 >
                   <i className={latestItem.type} />
                   <span>
-                    最新：{latestItem.short_name}（{fmtCapacity(latestItem.capacity_mw)} ·{' '}
+                    最新：{latestItem.name}（{fmtCapacity(latestItem.capacity_mw)} ·{' '}
                     {latestItem.province || '中国'}）
                   </span>
                   <em>查看出处 ›</em>
