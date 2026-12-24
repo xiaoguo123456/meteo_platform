@@ -1,6 +1,7 @@
 """公开结构化/半结构化场站数据源采集器（OSM Overpass 增量 + 能源局发电许可公告 + 能源局月报统计 + 通用网页解析）。"""
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import re
 from datetime import datetime, timedelta, timezone
@@ -18,31 +19,47 @@ DEFAULT_HEADERS = {
     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.7",
 }
 
+# 优先使用高可用多槽位镜像，避免单一公网 Overpass 网关 504
 OVERPASS_ENDPOINTS = (
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
     "https://overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter",
+    "https://overpass.openstreetmap.fr/api/interpreter",
 )
 
-# 国家能源局区域监管局公开行政许可公告列表页（低频礼貌采集）
+# 将全国拆分为 6 个紧凑区域切片，避免单次大范围 bbox 触发 Overpass 估算超限 / 504 超时
+OSM_CHINA_TILES: tuple[tuple[str, tuple[float, float, float, float]], ...] = (
+    ("西北疆甘", (36.0, 73.5, 49.2, 102.0)),
+    ("青宁蒙西", (34.0, 96.0, 44.5, 112.0)),
+    ("华北蒙东", (36.0, 112.0, 46.5, 123.0)),
+    ("东北三省", (40.5, 120.0, 53.5, 135.1)),
+    ("华东华中", (26.5, 109.0, 36.0, 123.0)),
+    ("西南华南", (18.2, 97.5, 32.0, 117.5)),
+)
+
+# 国家能源局区域监管局公开行政许可公告列表页（优先收录正文含直出表格的监管局）
 NEA_LICENSE_FEEDS: tuple[tuple[str, str], ...] = (
-    ("华东能源监管局", "https://hdj.nea.gov.cn/xxgk/fdzdgknr/xzxksx/index.html"),
-    ("华东能源监管局通知", "https://hdj.nea.gov.cn/dtyw/tzgg/index.html"),
+    ("东北能源监管局", "https://dbj.nea.gov.cn/dtyw/tzgg/index.html"),
+    ("华东能源监管局", "https://hdj.nea.gov.cn/dtyw/tzgg/index.html"),
     ("华北能源监管局", "https://hbj.nea.gov.cn/xxgk/fdzdgknr/xxxkxxgk/xzxkjggk/index.html"),
-    ("西北能源监管局", "https://xbj.nea.gov.cn/xxgk/fdzdgknr/xzxk/index.html"),
-    ("东北能源监管局", "https://dbj.nea.gov.cn/xxgk/fdzdgknr/xzxk/index.html"),
-    ("南方能源监管局", "https://nfj.nea.gov.cn/xxgk/fdzdgknr/xzxk/index.html"),
+    ("西北能源监管局", "https://xbj.nea.gov.cn/dtyw/tzgg/index.html"),
+    ("南方能源监管局", "https://nfj.nea.gov.cn/xwzx/tzgg/index.html"),
 )
 
 NEA_STATS_FEEDS: tuple[str, ...] = (
-    "https://www.nea.gov.cn/xwzx/index.htm",
-    "https://www.nea.gov.cn/sjzz/fzs/index.htm",
     "https://www.nea.gov.cn/sjzz/xny/index.htm",
+    "https://www.nea.gov.cn/xwzx/index.htm",
 )
 
 _CAPACITY_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(万千瓦|兆瓦|千瓦|(?:gw|mw|kw|w)(?![a-zA-Z]))", re.IGNORECASE)
-_LICENSE_KEYWORDS = ("电力业务许可", "行政许可公告", "准予许可", "发电类", "告知承诺制许可")
-_LICENSE_EXCLUDE = ("注销", "撤销", "承装", "修、试", "售电公司", "供电类")
-_STATS_KEYWORDS = ("全国电力工业统计数据", "全国电力统计数据", "可再生能源并网运行情况")
+_LICENSE_KEYWORDS = ("电力业务许可", "行政许可公告", "行政许可通告", "准予许可", "发电类", "告知承诺制许可")
+_LICENSE_EXCLUDE = ("注销", "撤销", "承装", "修、试", "售电公司", "供电类", "提醒", "问答手册")
+_STATS_KEYWORDS = (
+    "全国电力工业统计数据",
+    "全国电力统计数据",
+    "可再生能源并网运行情况",
+    "风光累计装机",
+    "风电太阳能发电新增装机",
+)
 
 
 class _HtmlCleaner(HTMLParser):
@@ -197,32 +214,63 @@ async def fetch_webpage_text(url: str, timeout: float = 18.0) -> tuple[str, str,
     return html_to_clean_text(html, str(resp.url))
 
 
-async def fetch_osm_incremental(lookback_days: int = 14) -> list[dict[str, Any]]:
-    """通过 Overpass API 轻量增量抓取近 N 天内中国境内新增/变更的 OSM 风光场站（零大文件内存负担）。"""
-    since_iso = (datetime.now(timezone.utc) - timedelta(days=max(1, min(lookback_days, 90)))).strftime("%Y-%m-%dT%H:%M:%SZ")
+async def _query_overpass_tile(
+    client: httpx.AsyncClient,
+    bbox: tuple[float, float, float, float],
+    since_iso: str,
+    endpoints: list[str],
+) -> tuple[list[dict[str, Any]], str] | None:
+    s, w, n, e = bbox
     query = (
-        f'[out:json][timeout:45];\n'
-        f'(\n'
-        f'  nwr["power"="plant"]["plant:source"~"solar|wind"](newer:"{since_iso}")(18.0,73.5,53.8,135.2);\n'
-        f');\n'
-        f'out center tags;\n'
+        f"[out:json][timeout:18];\n"
+        f"(\n"
+        f'  way["power"="plant"]["plant:source"="wind"](newer:"{since_iso}")({s},{w},{n},{e});\n'
+        f'  way["power"="plant"]["plant:source"="solar"](newer:"{since_iso}")({s},{w},{n},{e});\n'
+        f");\n"
+        f"out center tags 50;\n"
     )
-    last_err: Exception | None = None
-    data: dict[str, Any] | None = None
-    async with httpx.AsyncClient(headers={"User-Agent": "QingchuanMeteo/1.2 (+https://meteo.weishenai.cn)"}, timeout=55.0) as client:
-        for endpoint in OVERPASS_ENDPOINTS:
-            try:
-                resp = await client.post(endpoint, data={"data": query})
-                resp.raise_for_status()
-                data = resp.json()
-                break
-            except Exception as exc:
-                last_err = exc
-    if data is None:
-        raise RuntimeError(f"OSM Overpass 增量查询失败：{last_err}")
+    for ep in endpoints:
+        try:
+            resp = await client.post(ep, data={"data": query})
+            resp.raise_for_status()
+            body = resp.json()
+            return list(body.get("elements") or []), ep
+        except Exception:
+            continue
+    return None
+
+
+async def fetch_osm_incremental(lookback_days: int = 30) -> list[dict[str, Any]]:
+    """通过 Overpass API 按紧凑区域切片轻量增量抓取近 N 天中国境内新增/变更的 OSM 风光场站。"""
+    since_iso = (datetime.now(timezone.utc) - timedelta(days=max(1, min(lookback_days, 90)))).strftime("%Y-%m-%dT%H:%M:%SZ")
+    endpoints = list(OVERPASS_ENDPOINTS)
+    raw_elements: dict[str, dict[str, Any]] = {}
+    tiles_ok = 0
+
+    async with httpx.AsyncClient(
+        headers={"User-Agent": "QingchuanMeteo/1.2 (+https://meteo.weishenai.cn)"},
+        timeout=26.0,
+    ) as client:
+        for idx, (_region_label, bbox) in enumerate(OSM_CHINA_TILES):
+            if idx > 0:
+                await asyncio.sleep(0.6)
+            hit = await _query_overpass_tile(client, bbox, since_iso, endpoints)
+            if hit is None:
+                continue
+            elems, winner_ep = hit
+            tiles_ok += 1
+            # 把最快响应的镜像排到首位，减少后续切片失败重试
+            if winner_ep != endpoints[0]:
+                endpoints = [winner_ep] + [ep for ep in endpoints if ep != winner_ep]
+            for el in elems:
+                uid = f"{el.get('type', 'way')}:{el.get('id')}"
+                raw_elements[uid] = el
+
+    if tiles_ok == 0:
+        raise RuntimeError("OSM Overpass 全部公网镜像暂不可用或网关超时，已跳过本次 OSM 增量")
 
     items: list[dict[str, Any]] = []
-    for elem in data.get("elements") or []:
+    for elem in raw_elements.values():
         tags = elem.get("tags") or {}
         src_tag = str(tags.get("plant:source") or tags.get("generator:source") or "").lower()
         stype = "solar" if "solar" in src_tag else ("wind" if "wind" in src_tag else "")
@@ -236,17 +284,25 @@ async def fetch_osm_incremental(lookback_days: int = 14) -> list[dict[str, Any]]
         lat_f, lon_f = float(lat), float(lon)
         if not is_in_china_bbox(lon_f, lat_f):
             continue
-        # 严格用本地省界多边形剔除 bbox 框进来的境外场站
+        # 严格用本地省界多边形剔除切片边界框进来的境外场站
         province = province_for_point(lon_f, lat_f)
         if not province:
             continue
-        name = (
-            str(tags.get("name:zh") or tags.get("name:zh-Hans") or tags.get("name") or tags.get("operator") or "").strip()
+        raw_name = str(
+            tags.get("name:zh") or tags.get("name:zh-Hans") or tags.get("name") or tags.get("operator") or ""
+        ).strip()
+        cap_kw = (
+            parse_capacity_kw(tags.get("plant:output:electricity") or tags.get("generator:output:electricity"))
+            or parse_capacity_kw(raw_name)
         )
-        if not name:
-            name = f"{province.replace('省', '').replace('自治区', '').replace('维吾尔', '').replace('回族', '').replace('壮族', '')}{'光伏电站' if stype == 'solar' else '风电场'} (OSM-{elem.get('id')})"
-        cap_kw = parse_capacity_kw(tags.get("plant:output:electricity") or tags.get("generator:output:electricity"))
-        osm_uid = f"{elem.get('type', 'n')}{elem.get('id')}"
+        # 跳过既无名称又无数值容量的纯多边形轮廓，避免噪音灌入审核队列
+        if not raw_name and cap_kw is None:
+            continue
+        name = raw_name or (
+            f"{province.replace('省', '').replace('自治区', '').replace('维吾尔', '').replace('回族', '').replace('壮族', '')}"
+            f"{'光伏电站' if stype == 'solar' else '风电场'} (OSM-{elem.get('id')})"
+        )
+        osm_uid = f"{elem.get('type', 'way')}{elem.get('id')}"
         items.append(
             {
                 "name": name[:140],
@@ -270,6 +326,17 @@ async def fetch_osm_incremental(lookback_days: int = 14) -> list[dict[str, Any]]
     return items
 
 
+def _is_article_link(href: str, label: str) -> bool:
+    """剔除栏目导航页（index.html/目录页）与过短菜单项，仅保留具体公告文章链接。"""
+    clean_label = label.strip()
+    if len(clean_label) < 8:
+        return False
+    path = urlparse(href).path.lower().rstrip("/")
+    if not path or path.endswith(("index.html", "index.htm", "index.shtml")):
+        return False
+    return True
+
+
 async def discover_nea_license_links(max_per_feed: int = 3) -> list[dict[str, str]]:
     """发现各区域能源监管局最新的发电类电力业务许可公示链接。"""
     discovered: list[dict[str, str]] = []
@@ -281,7 +348,7 @@ async def discover_nea_license_links(max_per_feed: int = 3) -> list[dict[str, st
             continue
         picked = 0
         for href, label in links:
-            if href in seen_urls:
+            if href in seen_urls or not _is_article_link(href, label):
                 continue
             if not any(kw in label for kw in _LICENSE_KEYWORDS):
                 continue
@@ -305,7 +372,7 @@ async def discover_nea_stats_links(max_links: int = 3) -> list[dict[str, str]]:
         except Exception:
             continue
         for href, label in links:
-            if href in seen_urls:
+            if href in seen_urls or not _is_article_link(href, label):
                 continue
             if any(kw in label for kw in _STATS_KEYWORDS):
                 seen_urls.add(href)

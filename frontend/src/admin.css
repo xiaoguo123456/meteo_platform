@@ -581,6 +581,7 @@
 
 .admin-cell-wrap {
   white-space: normal !important;
+  overflow-wrap: anywhere;
   line-height: 1.45;
   max-width: 320px;
 }

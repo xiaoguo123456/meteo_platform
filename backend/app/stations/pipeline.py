@@ -320,7 +320,7 @@ async def _process_candidate_record(
     return "queued", {"candidate_id": cand_id, "llm_calls": llm_called}
 
 
-async def sync_osm(trigger_mode: str = "scheduled", lookback_days: int = 14) -> dict[str, Any]:
+async def sync_osm(trigger_mode: str = "scheduled", lookback_days: int = 30) -> dict[str, Any]:
     run_id = store.start_sync_run("osm", trigger_mode)
     auto_merged = queued = skipped = llm_calls = 0
     try:
@@ -354,7 +354,7 @@ async def sync_nea_licenses(trigger_mode: str = "scheduled", max_docs: int = 6) 
             store.finish_sync_run(run_id, "skipped", 0, 0, 0, 0, 0, msg)
             return {"ok": False, "source": "nea_license", "message": msg}
 
-        links = await sources.discover_nea_license_links(max_per_feed=2)
+        links = await sources.discover_nea_license_links(max_per_feed=3)
         index = _SpatialIndex(site_forecast._all_stations())
         for link in links:
             if docs_scanned >= max_docs:
@@ -362,10 +362,19 @@ async def sync_nea_licenses(trigger_mode: str = "scheduled", max_docs: int = 6) 
             url = link["url"]
             if store.is_document_processed(url):
                 continue
-            docs_scanned += 1
             try:
                 page_title, clean_text, _ = await sources.fetch_webpage_text(url)
                 title = link["title"] or page_title
+                # 跳过仅挂 PDF/RAR 附件、网页正文无发电企业/装机表格的公告，节省大模型配额
+                has_inline_signal = (
+                    len(clean_text) >= 450
+                    and any(k in clean_text for k in ("发电类", "风电", "光伏", "太阳能", "MW", "千瓦", "兆瓦", "新能源"))
+                    and ("|" in clean_text or "详见附件" not in clean_text)
+                )
+                if not has_inline_signal:
+                    store.record_document("nea_license", url, title, extracted_count=0, status="ok", error="正文无直出明细表（仅附件）")
+                    continue
+                docs_scanned += 1
                 extracted = await llm_client.extract_stations_from_text(
                     title=title,
                     text=clean_text,

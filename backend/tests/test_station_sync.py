@@ -172,6 +172,15 @@ class StationSyncTestCase(unittest.TestCase):
         with self.assertRaises(ValueError):
             sources._assert_public_http_url("file:///etc/passwd")
 
+        self.assertFalse(sources._is_article_link("https://hdj.nea.gov.cn/xxgk/index.html", "电力业务许可与监管"))
+        self.assertFalse(sources._is_article_link("https://hdj.nea.gov.cn/a.html", "行政许可"))
+        self.assertTrue(
+            sources._is_article_link(
+                "https://dbj.nea.gov.cn/dtyw/tzgg/202612/t20261217_314595.html",
+                "2026年第48期电力业务许可公告",
+            )
+        )
+
     def test_llm_json_parsing_and_quota_guard(self) -> None:
         raw = '<think>分析中...</think>\n```json\n{"stations": [{"name": "测试风场", "type": "wind"}]}\n```'
         parsed = llm_client._parse_json_payload(raw)
