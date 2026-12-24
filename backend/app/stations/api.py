@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from ..vpp import auth as vpp_auth
-from . import llm_client, pipeline, store
+from . import distributed_pv, llm_client, pipeline, store
 
 router = APIRouter(prefix="/api/admin/stations", tags=["admin-stations"])
 public_router = APIRouter(tags=["stations-public"])
@@ -36,6 +36,19 @@ def public_new_stations_feed(
         headers={
             "Cache-Control": "public, max-age=60, s-maxage=120, stale-while-revalidate=60",
             "CDN-Cache-Control": "max-age=120, stale-while-revalidate=60",
+        },
+    )
+
+
+@public_router.get("/api/distributed-pv/overview")
+def public_distributed_pv_overview() -> JSONResponse:
+    """独立分布式光伏 31 省台账接口（国家能源局官方口径，与集中式场站目录严格隔离）。"""
+    payload = distributed_pv.get_overview()
+    return JSONResponse(
+        payload,
+        headers={
+            "Cache-Control": "public, max-age=300, s-maxage=1800, stale-while-revalidate=600",
+            "CDN-Cache-Control": "max-age=1800, stale-while-revalidate=600",
         },
     )
 

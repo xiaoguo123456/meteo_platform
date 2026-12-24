@@ -484,6 +484,23 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
     cache_key = (hours, "full-catalog")
     rows = _all_stations()
     buckets = _province_buckets(rows)
+    from .stations import distributed_pv as dpv_mod
+
+    dpv_overview = dpv_mod.get_overview()
+    dpv_by_province = {item["province"]: item for item in dpv_overview.get("provinces") or []}
+    # 确保 31 省分布式光伏都有对应省气象点（不改变集中式 bucket 的容量/站数）
+    for dpv_prov, dpv_item in dpv_by_province.items():
+        if dpv_prov not in buckets:
+            buckets[dpv_prov] = {
+                "province": dpv_prov,
+                "station_count": 0,
+                "capacity_kw": 0.0,
+                "wind_capacity_kw": 0.0,
+                "solar_capacity_kw": 0.0,
+                "latitude": float(dpv_item.get("latitude") or 35.0),
+                "longitude": float(dpv_item.get("longitude") or 105.0),
+                "region": _region_for_province(dpv_prov),
+            }
     bucket_list = list(buckets.values())
     model_ids = tuple(MODEL_PARAMS)
     reads = await asyncio.gather(*(_batch_model_weather(bucket_list, model, hours) for model in model_ids), return_exceptions=True)
@@ -505,6 +522,11 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
     province_model_series: dict[str, dict[str, dict[str, tuple[float, float]]]] = {
         bucket["province"]: {model: {} for model in weather_by_model} for bucket in bucket_list
     }
+    # 独立分布式光伏四模型序列（与集中式风光严格分离，采用 0.92 屋顶固定倾角与朝向综合折减系数）
+    dist_region_model_series: dict[str, dict[str, dict[str, float]]] = {region: {model: {} for model in weather_by_model} for region in REGION_ORDER}
+    dist_province_model_series: dict[str, dict[str, dict[str, float]]] = {
+        prov: {model: {} for model in weather_by_model} for prov in dpv_by_province
+    }
     for model, province_weather in weather_by_model.items():
         for bucket in bucket_list:
             weather = province_weather.get(bucket["province"])
@@ -512,23 +534,30 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
                 continue
             region = bucket["region"]
             province_name = bucket["province"]
+            dpv_item = dpv_by_province.get(province_name)
+            dpv_eff_kw = float(dpv_item["distributed_kw"]) * 0.92 if dpv_item else 0.0
             times = weather.get("time") or []
             for index, timestamp in enumerate(times[:hours]):
                 wind = weather.get("wind_speed_10m", [])[index] if index < len(weather.get("wind_speed_10m", [])) else None
                 cloud = weather.get("cloud_cover", [])[index] if index < len(weather.get("cloud_cover", [])) else None
                 radiation = weather.get("shortwave_radiation", [])[index] if index < len(weather.get("shortwave_radiation", [])) else None
-                wind_power = _power({"type": "wind", "capacity_kw": bucket["wind_capacity_kw"]}, wind, None, None) or 0.0
-                solar_power = _power({"type": "solar", "capacity_kw": bucket["solar_capacity_kw"]}, None, radiation, cloud) or 0.0
-                power = wind_power + solar_power
-                region_model_series[region][model][timestamp] = region_model_series[region][model].get(timestamp, 0.0) + power
-                prev_w, prev_s = province_model_series[province_name][model].get(timestamp, (0.0, 0.0))
-                province_model_series[province_name][model][timestamp] = (prev_w + wind_power, prev_s + solar_power)
+                if bucket["capacity_kw"] > 0:
+                    wind_power = _power({"type": "wind", "capacity_kw": bucket["wind_capacity_kw"]}, wind, None, None) or 0.0
+                    solar_power = _power({"type": "solar", "capacity_kw": bucket["solar_capacity_kw"]}, None, radiation, cloud) or 0.0
+                    power = wind_power + solar_power
+                    region_model_series[region][model][timestamp] = region_model_series[region][model].get(timestamp, 0.0) + power
+                    prev_w, prev_s = province_model_series[province_name][model].get(timestamp, (0.0, 0.0))
+                    province_model_series[province_name][model][timestamp] = (prev_w + wind_power, prev_s + solar_power)
+                if dpv_eff_kw > 0:
+                    dpv_power = _power({"type": "solar", "capacity_kw": dpv_eff_kw}, None, radiation, cloud) or 0.0
+                    dist_region_model_series[region][model][timestamp] = dist_region_model_series[region][model].get(timestamp, 0.0) + dpv_power
+                    dist_province_model_series[province_name][model][timestamp] = dist_province_model_series[province_name][model].get(timestamp, 0.0) + dpv_power
                 if timestamp not in all_times:
                     all_times.append(timestamp)
 
     all_times = sorted(all_times)[:hours]
     for region in REGION_ORDER:
-        region_buckets_list = region_buckets[region]
+        region_buckets_list = [item for item in region_buckets[region] if item["capacity_kw"] > 0]
         if not region_buckets_list:
             continue
         capacity = sum(item["capacity_kw"] for item in region_buckets_list)
@@ -546,7 +575,7 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
 
     for bucket in sorted(bucket_list, key=lambda item: item["capacity_kw"], reverse=True):
         province_name = bucket["province"]
-        if not province_name or province_name == "未标注":
+        if not province_name or province_name == "未标注" or bucket["capacity_kw"] <= 0:
             continue
         capacity = bucket["capacity_kw"]
         p_series: list[dict[str, Any]] = []
@@ -582,6 +611,102 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
                 "series": p_series,
             })
 
+    # 构建完全独立的分布式光伏区域/省/全国 24h 集合预测
+    dist_region_payloads: list[dict[str, Any]] = []
+    for region in REGION_ORDER:
+        reg_dpvs = [item for item in dpv_overview.get("provinces") or [] if item["region"] == region]
+        if not reg_dpvs:
+            continue
+        reg_cap_kw = sum(float(item["distributed_kw"]) for item in reg_dpvs)
+        reg_series: list[dict[str, Any]] = []
+        for timestamp in all_times:
+            vals = [dist_region_model_series[region][model][timestamp] for model in weather_by_model if timestamp in dist_region_model_series[region][model]]
+            if not vals:
+                continue
+            low, center, high, confidence = _ensemble(vals, max(reg_cap_kw, 1.0))
+            ramp = 0.0 if not reg_series else round(center - reg_series[-1]["p50_kw"], 1)
+            reg_series.append({"time": timestamp, "p10_kw": low, "p50_kw": center, "p90_kw": high, "ramp_kw": ramp, "confidence": confidence})
+        if reg_series:
+            dist_region_payloads.append({
+                "region": region,
+                "province_count": len(reg_dpvs),
+                "capacity_kw": round(reg_cap_kw, 1),
+                "distributed_pv_gw": round(reg_cap_kw / 1e6, 2),
+                "household_gw": round(sum(float(i["household_pv_gw"]) for i in reg_dpvs), 2),
+                "commercial_gw": round(sum(float(i["commercial_pv_gw"]) for i in reg_dpvs), 2),
+                "series": reg_series,
+            })
+
+    dist_province_payloads: list[dict[str, Any]] = []
+    for dpv_item in dpv_overview.get("provinces") or []:
+        prov_name = dpv_item["province"]
+        d_cap_kw = float(dpv_item["distributed_kw"])
+        dp_series: list[dict[str, Any]] = []
+        for timestamp in all_times:
+            vals = [dist_province_model_series[prov_name][model][timestamp] for model in weather_by_model if timestamp in dist_province_model_series.get(prov_name, {}).get(model, {})]
+            if not vals:
+                continue
+            _, center, _, confidence = _ensemble(vals, max(d_cap_kw, 1.0))
+            dp_series.append({"time": timestamp, "p50_kw": center, "confidence": confidence})
+        dist_province_payloads.append({
+            "province": prov_name,
+            "region": dpv_item["region"],
+            "distributed_pv_gw": dpv_item["distributed_pv_gw"],
+            "household_pv_gw": dpv_item["household_pv_gw"],
+            "commercial_pv_gw": dpv_item["commercial_pv_gw"],
+            "centralized_pv_gw": dpv_item["centralized_pv_gw"],
+            "total_pv_gw": dpv_item["total_pv_gw"],
+            "distributed_share_pct": dpv_item["distributed_share_pct"],
+            "household_share_pct": dpv_item["household_share_pct"],
+            "ytd_new_distributed_gw": dpv_item["ytd_new_distributed_gw"],
+            "capacity_kw": round(d_cap_kw, 1),
+            "current_kw": round(dp_series[0]["p50_kw"], 1) if dp_series else 0.0,
+            "peak_kw": round(max((pt["p50_kw"] for pt in dp_series), default=0.0), 1),
+            "series": dp_series,
+        })
+
+    dist_totals_series: list[dict[str, Any]] = []
+    for timestamp in all_times:
+        pts_d = [next((it for it in reg["series"] if it["time"] == timestamp), None) for reg in dist_region_payloads]
+        pts_d = [it for it in pts_d if it]
+        if not pts_d:
+            continue
+        dist_totals_series.append({
+            "time": timestamp,
+            "p10_kw": round(sum(it["p10_kw"] for it in pts_d), 1),
+            "p50_kw": round(sum(it["p50_kw"] for it in pts_d), 1),
+            "p90_kw": round(sum(it["p90_kw"] for it in pts_d), 1),
+            "confidence": round(sum(it["confidence"] for it in pts_d) / len(pts_d)),
+        })
+    for idx, item in enumerate(dist_totals_series):
+        item["ramp_kw"] = 0.0 if idx == 0 else round(item["p50_kw"] - dist_totals_series[idx - 1]["p50_kw"], 1)
+
+    dpv_summary = dpv_overview["summary"]
+    distributed_pv_payload = {
+        "period": dpv_overview["period"],
+        "source_title": dpv_overview["source_title"],
+        "source_url": dpv_overview["source_url"],
+        "isolated_from_centralized": True,
+        "province_count": dpv_summary["province_count"],
+        "capacity_kw": dpv_summary["distributed_capacity_kw"],
+        "total_distributed_gw": dpv_summary["total_distributed_gw"],
+        "household_gw": dpv_summary["household_gw"],
+        "commercial_gw": dpv_summary["commercial_gw"],
+        "household_share_pct": dpv_summary["household_share_pct"],
+        "commercial_share_pct": dpv_summary["commercial_share_pct"],
+        "distributed_share_of_pv_pct": dpv_summary["distributed_share_of_pv_pct"],
+        "ytd_new_distributed_gw": dpv_summary["ytd_new_distributed_gw"],
+        "ytd_new_household_gw": dpv_summary["ytd_new_household_gw"],
+        "ytd_new_commercial_gw": dpv_summary["ytd_new_commercial_gw"],
+        "current_kw": round(dist_totals_series[0]["p50_kw"], 1) if dist_totals_series else 0.0,
+        "next_ramp_kw": round(dist_totals_series[1]["ramp_kw"], 1) if len(dist_totals_series) > 1 else 0.0,
+        "peak_kw": round(max((it["p50_kw"] for it in dist_totals_series), default=0.0), 1),
+        "confidence": dist_totals_series[0]["confidence"] if dist_totals_series else 0,
+        "series": dist_totals_series,
+        "regions": dist_region_payloads,
+        "provinces": dist_province_payloads,
+    }
+
     totals: list[dict[str, Any]] = []
     for timestamp in all_times:
         points = [next((item for item in region["series"] if item["time"] == timestamp), None) for region in region_payloads]
@@ -606,7 +731,26 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
     capacity_kw = sum(float(item.get("capacity_kw") or 0.0) for item in rows)
     total_current = totals[0]["p50_kw"] if totals else 0.0
     next_ramp = totals[1]["ramp_kw"] if len(totals) > 1 else 0.0
-    result = {"generated_at": datetime.now(timezone.utc).isoformat(), "hours": hours, "models": [{"id": key, "name": value["name"]} for key, value in MODEL_PARAMS.items()], "station_count": len(rows), "errors": errors[:12], "totals": {"capacity_kw": round(capacity_kw, 1), "current_kw": round(total_current, 1), "next_ramp_kw": round(next_ramp, 1), "peak_kw": round(max((item["p50_kw"] for item in totals), default=0.0), 1), "confidence": totals[0]["confidence"] if totals else 0, "series": totals}, "alerts": alerts[:8], "regions": region_payloads, "provinces": province_payloads, "stations": []}
+    result = {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "hours": hours,
+        "models": [{"id": key, "name": value["name"]} for key, value in MODEL_PARAMS.items()],
+        "station_count": len(rows),
+        "errors": errors[:12],
+        "totals": {
+            "capacity_kw": round(capacity_kw, 1),
+            "current_kw": round(total_current, 1),
+            "next_ramp_kw": round(next_ramp, 1),
+            "peak_kw": round(max((item["p50_kw"] for item in totals), default=0.0), 1),
+            "confidence": totals[0]["confidence"] if totals else 0,
+            "series": totals,
+        },
+        "distributed_pv": distributed_pv_payload,
+        "alerts": alerts[:8],
+        "regions": region_payloads,
+        "provinces": province_payloads,
+        "stations": [],
+    }
     _POWER_OUTLOOK_CACHE[cache_key] = (time.monotonic(), result)
     return result
 

@@ -88,8 +88,23 @@ _EVENT_STOPWORDS = frozenset(
 )
 
 _NON_RENEWABLE_RE = re.compile(
-    r"(?:火电|燃煤|燃气|热电|水电|抽水蓄能|核电|生物质|垃圾焚烧|余热|煤矸石|独立储能|共享储能|调峰储能|变电站|输变电|承装|承修|承试|供电类|售电)",
+    r"(?:火电|燃煤|燃气|热电|水电|抽水蓄能|核电|生物质|垃圾焚烧|余热|煤矸石|独立储能|共享储能|调峰储能|变电站|输变电|承装|承修|承试|供电类|售电|上大压小)",
     re.IGNORECASE,
+)
+# 明确为风电/光伏本体项目的正向词（用于保护“水光互补光伏”“核电温排区海上光伏”“煤电公司300MW光伏”等真实新能源项目；用 光热(?!电) 避免“瑞光热电”误匹配）
+_EXPLICIT_WS_PROJECT_RE = re.compile(
+    r"(?:风电|风力|风机|海风|光伏|光热(?!电)|太阳能|水光互补|风光互补|农光|渔光|牧光|林光)"
+)
+# 即使出现少量关联词也属于明确非风光电源的强特征词（如燃煤“上大压小”、抽蓄、垃圾焚烧、独立储能）
+_HARD_NON_RENEWABLE_RE = re.compile(
+    r"(?:上大压小|抽水蓄能|垃圾焚烧|垃圾发电|煤矸石发电|煤层气发电|独立储能电站|共享储能电站|电化学储能电站|燃煤机组|超超临界|火电机组|汽轮发电机组|水轮发电机组|燃气轮机)"
+)
+# 当名称中缺乏明确风/光本体词时，命中以下传统电源/水电/煤电关键词即判定为非风光误入
+_SOFT_NON_RENEWABLE_NAME_RE = re.compile(
+    r"(?:热电|火电|煤电|燃煤|燃气|燃机|水电|核电|生物质|余热|背压|煤矸石|瓦斯发电|沼气发电|大渡河|枕头坝|中煤广元|西柏坡.*发电|石洞口.*电厂|抽蓄)"
+)
+_SOFT_NON_RENEWABLE_EVIDENCE_RE = re.compile(
+    r"(?:燃煤|煤电|火电|热电联产|超超临界|背压机组|汽轮机|水轮机|抽水蓄能|核电机组|生物质发电|垃圾焚烧|燃气轮机|上大压小|煤矸石)"
 )
 _WIND_HINT_RE = re.compile(r"(?:风电|风力|风机|海风)")
 _SOLAR_HINT_RE = re.compile(r"(?:光伏|太阳能|光热|农光|渔光|牧光|沙戈荒光伏)")
@@ -128,6 +143,25 @@ def is_synthetic_or_unnamed(name: str) -> bool:
     if m and m.group(1) in _PROVINCE_ONLY_PREFIXES:
         return True
     return False
+
+
+def is_non_renewable_station(name: str, evidence: str = "") -> tuple[bool, str]:
+    """硬拦截误标的火电/煤电/热电/水电/核电/独立储能等非风光项目，同时放行水光互补/煤电厂配建光伏等真实风光场站。"""
+    n = (name or "").strip()
+    ev = (evidence or "").strip()
+    has_explicit_ws = bool(_EXPLICIT_WS_PROJECT_RE.search(n))
+    m_hard = _HARD_NON_RENEWABLE_RE.search(n)
+    if m_hard and not (has_explicit_ws and m_hard.group(0) != "上大压小"):
+        return True, f"命中非风光电源特征「{m_hard.group(0)}」"
+    if not has_explicit_ws:
+        m_name = _SOFT_NON_RENEWABLE_NAME_RE.search(n)
+        if m_name:
+            return True, f"项目名称命中传统电源/非风光词「{m_name.group(0)}」且无风光标识"
+        if ev and not _EXPLICIT_WS_PROJECT_RE.search(ev):
+            m_ev = _SOFT_NON_RENEWABLE_EVIDENCE_RE.search(ev)
+            if m_ev:
+                return True, f"原文依据命中传统电源/非风光词「{m_ev.group(0)}」"
+    return False, ""
 
 
 # ---------------- L1: Canonical URL Normalization ---------------- #

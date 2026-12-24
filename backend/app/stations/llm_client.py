@@ -447,7 +447,9 @@ _EXTRACT_SYSTEM = """你是中国电力行业新能源场站数据抽取专家�
    - 仅当原文明确表明「已全容量并网 / 首批并网 / 投产发电 / 商业运行 / 准予发电类电力业务许可（新申请或增容变更）」时，才填 "operating"；
    - 仅「核准 / 备案 / 签约 / 中标 / 开工 / 吊装 / 建设中」填 "under_construction" 或 "planned"；
    - 无法确定填 "unknown"。
-4. 如果文档是电力业务许可注销/撤销、售电公司公示、火电/水电/独立储能电站或与风光发电场站无关，返回 {"stations": []}。
+4. **严格排除非风光电源，严禁凭空猜测电源类型**：
+   - 如果文档是电力业务许可注销/撤销、售电公司公示、承装（修、试）许可、或涉及火电/燃煤/热电/“上大压小”煤电/水电/抽水蓄能/核电/燃气/生物质/垃圾焚烧/独立储能电站，返回 {"stations": []} 或跳过该行；
+   - **当许可表格仅给出企业名和容量（如“中煤XX能源有限公司 1000MW”“XX发电有限公司 660MW”“大渡河XX发电有限公司 200MW”），既无“风电/光伏/太阳能/新能源”字样又无明确风光证据时，一律跳过，绝不强行猜成 wind 或 solar！**
 5. 同一篇文章若包含多个风电/光伏项目（如行政许可名单表格或同一基地的风光两期），请逐条全部提取；**但对于新闻报道，仅提取与文章【标题】直接对应的主体项目，严禁提取页面侧边栏、相关阅读、推荐文章或历史背景对比案例中顺带提及的其他场站！**"""
 
 
@@ -509,14 +511,14 @@ async def extract_stations_from_images(
     extra_text: str = "",
 ) -> list[dict[str, Any]]:
     """对扫描版红头文件 PDF 页面图片执行多模态直接识图抽取（适配 DeepSeek V4 Flash 等视觉模型）。"""
-    imgs = [u for u in (image_data_urls or []) if isinstance(u, str) and u.startswith("data:image/")][:6]
+    imgs = [u for u in (image_data_urls or []) if isinstance(u, str) and u.startswith("data:image/")][:8]
     if not imgs:
         return []
     intro = (
         f"来源类型：{source_hint or '国家能源局发电类电力业务许可扫描公告'}\n"
         f"标题：{title.strip()}\n"
         f"说明：以下共 {len(imgs)} 张图片为官方行政许可公告扫描件页面。"
-        "请逐页识别表格中「发电类」的风电/光伏项目（跳过承装修试、供电类、火电/热电/水电、注销/撤销/登记变更及 < 5 MW 项），"
+        "请逐页识别表格中明确为「发电类」的风电/光伏项目（严禁把火电/燃煤/热电/“上大压小”/水电/抽水蓄能/核电或无法确认电源类型的传统电厂猜成风电或光伏；跳过承装修试、供电类、注销/撤销/登记变更及 < 5 MW 项），"
         "严格返回 JSON 对象 {\"stations\": [...]}。"
     )
     if extra_text.strip():
@@ -554,6 +556,38 @@ async def extract_nea_stats_from_text(title: str, text: str) -> dict[str, Any]:
     parsed, _ = await chat_json(_NEA_STATS_SYSTEM, f"标题：{title.strip()}\n\n正文：\n{snippet}", max_tokens=1800)
     if not isinstance(parsed, dict):
         return {"period": None, "national": None, "provinces": []}
+    return parsed
+
+
+_NEA_DIST_PV_TABLE_SYSTEM = """你是中国国家能源局《光伏发电建设情况》分省统计表识图专家。请精确识别图片中 31 个省（区、市）的光伏装机统计表（通常单位为「万千瓦」），统一换算为 GW（1 万千瓦 = 0.01 GW），仅返回严格合法 JSON：
+{
+  "period": "YYYY-MM（如 2026年一季度->2026-03、上半年->2026-06、前三季度->2026-09、2026年全年->2026-12）",
+  "provinces": [
+    {
+      "province": "江苏省",
+      "total_pv_gw": 102.48,
+      "centralized_pv_gw": 31.51,
+      "distributed_pv_gw": 70.97,
+      "household_pv_gw": 25.06,
+      "ytd_new_distributed_gw": 6.95,
+      "ytd_new_household_gw": 2.78
+    }
+  ]
+}
+注意：跳过「总计」行，只输出 31 个省级行政区，保留 3 位小数，绝不编造数字。"""
+
+
+async def extract_distributed_pv_table_from_image(title: str, image_data_url: str) -> dict[str, Any]:
+    """对国家能源局《光伏发电建设情况》分省统计表 PNG 图片执行识图提取，自动更新全国 31 省独立分布式光伏台账。"""
+    if not image_data_url or not image_data_url.startswith("data:image/"):
+        return {"period": None, "provinces": []}
+    parts: list[dict[str, Any]] = [
+        {"type": "text", "text": f"标题：{title.strip()}\n请精确识别图片中各省累计并网容量与当年新增并网容量（集中式、分布式、户用），统一换算为 GW。"},
+        {"type": "image_url", "image_url": {"url": image_data_url, "detail": "high"}},
+    ]
+    parsed, _ = await chat_json(_NEA_DIST_PV_TABLE_SYSTEM, parts, max_tokens=4096, timeout=90.0)
+    if not isinstance(parsed, dict):
+        return {"period": None, "provinces": []}
     return parsed
 
 

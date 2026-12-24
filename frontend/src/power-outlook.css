@@ -207,3 +207,197 @@
   .outlook-station-ramp { font-size: 10px; }
   .outlook-station-confidence { font-size: 9px; }
 }
+
+/* 全国新能源口径切换 & 独立分布式光伏台账 */
+.outlook-heading-right { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.outlook-scope-switch {
+  display: inline-flex;
+  background: var(--bg-page);
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  padding: 3px;
+  gap: 2px;
+}
+.outlook-scope-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 5px 11px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all .15s ease;
+  white-space: nowrap;
+}
+.outlook-scope-btn:hover { color: var(--text-1); }
+.outlook-scope-btn.active {
+  background: var(--bg-surface);
+  color: var(--brand);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .07);
+}
+.outlook-scope-btn.dpv-active {
+  background: #fff7e8;
+  color: #d25f00;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(210, 95, 0, .12);
+}
+.outlook-kpi-sub {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-3);
+  font-style: normal;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dpv-card { border-top: 3px solid #ff7d00; }
+.dpv-kicker { color: #d25f00; }
+.dpv-head { align-items: center; }
+.dpv-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.dpv-period-badge {
+  font-size: 11px;
+  font-weight: 500;
+  color: #b45309;
+  background: #fff7e8;
+  border: 1px solid #ffe4ba;
+  padding: 3px 9px;
+  border-radius: 999px;
+}
+.dpv-source-link {
+  font-size: 12px;
+  color: var(--brand);
+  text-decoration: none;
+  font-weight: 500;
+}
+.dpv-source-link:hover { text-decoration: underline; }
+.dpv-desc {
+  margin: 10px 0 16px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+.dpv-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.dpv-kpi {
+  padding: 14px 16px;
+  border-radius: 8px;
+  background: var(--bg-page);
+  border: 1px solid var(--border-light);
+}
+.dpv-kpi-accent {
+  background: #fffcf7;
+  border-color: #ffe4ba;
+}
+.dpv-kpi span { display: block; font-size: 11px; color: var(--text-3); }
+.dpv-kpi strong {
+  display: block;
+  margin-top: 6px;
+  font: 600 20px var(--font-mono);
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+.dpv-kpi-accent strong { color: #d25f00; }
+.dpv-kpi small { font: 400 11px var(--font-sans); color: var(--text-3); }
+.dpv-kpi em {
+  display: block;
+  margin-top: 4px;
+  font-style: normal;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.dpv-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.dpv-region-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+.dpv-tab {
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-2);
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.dpv-tab:hover { border-color: #ff9a2e; color: #d25f00; }
+.dpv-tab.active {
+  background: #fff7e8;
+  border-color: #ff9a2e;
+  color: #d25f00;
+  font-weight: 600;
+}
+.dpv-legend { display: flex; align-items: center; gap: 12px; font-size: 11px; color: var(--text-2); }
+.dpv-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.dpv-dot-comm, .dpv-dot-house { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+.dpv-dot-comm { background: #ff7d00; }
+.dpv-dot-house { background: #f7ba1e; }
+
+.dpv-table-wrap { margin-top: 0; }
+.dpv-table td { vertical-align: middle; }
+.dpv-rank { font-family: var(--font-mono); color: var(--text-3); font-size: 11px; width: 42px; }
+.dpv-prov-name { font-size: 13px; color: var(--text-1); margin-right: 6px; }
+.dpv-reg-tag {
+  font-size: 10px;
+  color: var(--text-3);
+  background: var(--bg-page);
+  border: 1px solid var(--border-light);
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+.dpv-bar-cell { min-width: 170px; }
+.dpv-stack-track {
+  height: 7px;
+  background: #f2f3f5;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.dpv-stack-bar { display: flex; height: 100%; border-radius: 999px; overflow: hidden; }
+.dpv-bar-comm { background: #ff7d00; display: block; height: 100%; }
+.dpv-bar-house { background: #f7ba1e; display: block; height: 100%; }
+.dpv-sub-split { display: block; margin-top: 3px; font-size: 10px; color: var(--text-3); }
+.dpv-share-pill {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: #b45309;
+  background: #fff7e8;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+.dpv-ytd { font-family: var(--font-mono); font-size: 12px; color: #009a29; font-weight: 500; }
+.dpv-mw { color: #d25f00; }
+.dpv-expand-bar { display: flex; justify-content: center; margin-top: 12px; }
+.dpv-expand-btn {
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 6px 16px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.dpv-expand-btn:hover { border-color: #ff9a2e; color: #d25f00; }
+
+@media (max-width: 900px) {
+  .dpv-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .outlook-heading-right { align-items: flex-start; }
+}
+@media (max-width: 620px) {
+  .dpv-kpi-grid { grid-template-columns: 1fr; }
+  .outlook-scope-switch { width: 100%; justify-content: space-between; }
+  .outlook-scope-btn { flex: 1; padding: 5px 6px; font-size: 11px; }
+}

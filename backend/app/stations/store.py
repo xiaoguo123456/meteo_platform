@@ -197,6 +197,24 @@ def initialize() -> None:
                     created_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_sync_logs_run ON sync_logs(run_id, id DESC);
+
+                CREATE TABLE IF NOT EXISTS distributed_pv_provinces (
+                    period TEXT NOT NULL,
+                    province TEXT NOT NULL,
+                    total_pv_gw REAL NOT NULL DEFAULT 0,
+                    centralized_pv_gw REAL NOT NULL DEFAULT 0,
+                    distributed_pv_gw REAL NOT NULL DEFAULT 0,
+                    household_pv_gw REAL NOT NULL DEFAULT 0,
+                    commercial_pv_gw REAL NOT NULL DEFAULT 0,
+                    ytd_new_distributed_gw REAL NOT NULL DEFAULT 0,
+                    ytd_new_household_gw REAL NOT NULL DEFAULT 0,
+                    ytd_new_commercial_gw REAL NOT NULL DEFAULT 0,
+                    source_title TEXT DEFAULT '',
+                    source_url TEXT DEFAULT '',
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (period, province)
+                );
+                CREATE INDEX IF NOT EXISTS idx_dist_pv_period ON distributed_pv_provinces(period DESC, distributed_pv_gw DESC);
                 """
             )
             # 兼容既有生产库：无损补充 source_title 与 raw_excerpt 溯源字段，供用户端播报展示信息源
@@ -243,9 +261,12 @@ def is_document_processed(url: str) -> bool:
         ).fetchone()
     if not row or row["status"] != "ok":
         return False
-    # 此前因未支持附件、括号单位 300(MW)、表头单位(MW)或扫描件 PDF 识图而被误跳过的旧版公告，放开重跑一次（新版会打 [v2] 标记不再重复扫描）
+    # 此前因未支持附件、括号单位 300(MW)、表头单位(MW)或扫描件 PDF 识图而被误跳过的旧版公告，放开重跑一次（新版会打 [v3] 标记不再重复扫描）
     err = row["error"] or ""
     if "仅附件" in err or err == "无装机容量字段（跳过不耗配额）":
+        return False
+    # 浙江能源监管办此前因仅抓取前 2 份附件漏掉发电类企业 PDF，放开旧版 [v2] 跳过记录重跑一次
+    if "zjb.nea.gov.cn" in (url or "").lower() and "[v2]" in err and "[v3]" not in err:
         return False
     return True
 
@@ -345,7 +366,7 @@ def record_document(
 
 
 def purge_unqualified_master_stations(min_capacity_kw: float = 5000.0) -> list[str]:
-    """清理历史误入主库的低于 5 MW 或无真实站名（仅 OSM 编号）的自动同步场站，并同步更新审计记录状态。"""
+    """清理历史误入主库的低于 5 MW、无真实站名、或非风光电源（煤电/热电/水电/核电/抽蓄等）自动同步记录，并同步更新审计状态。"""
     from . import dedup
 
     initialize()
@@ -353,17 +374,21 @@ def purge_unqualified_master_stations(min_capacity_kw: float = 5000.0) -> list[s
     ts = now_iso()
     with db() as c:
         rows = c.execute(
-            "SELECT id, name, capacity_kw, source FROM stations_master WHERE source != 'custom'"
+            "SELECT id, name, capacity_kw, source, raw_excerpt FROM stations_master WHERE source != 'custom'"
         ).fetchall()
         for r in rows:
             sid = str(r["id"])
             name = str(r["name"] or "")
             cap_kw = float(r["capacity_kw"] or 0.0)
+            excerpt = str(r["raw_excerpt"] or "")
             bad_cap = cap_kw < min_capacity_kw
             bad_name = dedup.is_synthetic_or_unnamed(name)
-            if not bad_cap and not bad_name:
+            bad_non_ren, non_ren_reason = dedup.is_non_renewable_station(name, excerpt)
+            if not bad_cap and not bad_name and not bad_non_ren:
                 continue
             reasons = []
+            if bad_non_ren:
+                reasons.append(non_ren_reason)
             if bad_name:
                 reasons.append("无真实场站名称（仅 OSM 编号或空泛占位名）")
             if bad_cap:
@@ -380,6 +405,43 @@ def purge_unqualified_master_stations(min_capacity_kw: float = 5000.0) -> list[s
             )
             purged_ids.append(sid)
     return purged_ids
+
+
+def restore_shrunken_base_stations(base_cap_map: dict[str, float]) -> list[dict[str, Any]]:
+    """恢复因许可变更/分期机组覆盖而被改小的基座存量站（gem:*/wri:*），防止 500 MW 大站被 50 MW 分期覆盖丢容。"""
+    if not base_cap_map:
+        return []
+    initialize()
+    restored: list[dict[str, Any]] = []
+    ts = now_iso()
+    with db() as c:
+        rows = c.execute(
+            "SELECT id, name, capacity_kw, source FROM stations_master WHERE source != 'custom'"
+        ).fetchall()
+        for r in rows:
+            sid = str(r["id"])
+            base_kw = base_cap_map.get(sid)
+            if base_kw is None or base_kw <= 0:
+                continue
+            cur_kw = float(r["capacity_kw"] or 0.0)
+            if cur_kw >= base_kw * 0.98:
+                continue
+            name = str(r["name"] or "")
+            reason_msg = (
+                f"许可变更/分期容量（{cur_kw / 1000.0:.1f} MW）小于既有基座整站容量（{base_kw / 1000.0:.1f} MW），"
+                "已自动回退保留基座完整装机容量"
+            )
+            c.execute("DELETE FROM stations_master WHERE id = ?", (sid,))
+            c.execute(
+                """
+                UPDATE station_candidates
+                SET review_status = 'excluded', llm_reason = ?, reviewed_at = ?
+                WHERE (matched_station_id = ? OR name = ?) AND review_status IN ('auto_merged', 'approved')
+                """,
+                (reason_msg, ts, sid, name),
+            )
+            restored.append({"id": sid, "name": name, "old_mw": round(cur_kw / 1000.0, 2), "base_mw": round(base_kw / 1000.0, 2)})
+    return restored
 
 
 def list_operating_master_stations() -> list[dict[str, Any]]:
@@ -1045,4 +1107,90 @@ def list_new_stations_feed(days: int = 30, limit: int = 60, stype: str | None = 
         },
         "by_day": by_day,
         "items": sliced,
+    }
+
+
+def upsert_distributed_pv_provinces(
+    period: str,
+    provinces: list[dict[str, Any]],
+    *,
+    source_title: str = "",
+    source_url: str = "",
+) -> int:
+    """独立写入/更新国家能源局各省分布式光伏装机台账（与集中式场站 stations_master 严格隔离）。"""
+    initialize()
+    ts = now_iso()
+    written = 0
+    with db() as c:
+        for row in provinces:
+            prov = str(row.get("province") or "").strip()
+            if not prov:
+                continue
+            dist_gw = max(0.0, float(row.get("distributed_pv_gw") or 0.0))
+            house_gw = max(0.0, min(dist_gw, float(row.get("household_pv_gw") or 0.0)))
+            comm_raw = row.get("commercial_pv_gw")
+            comm_gw = max(0.0, float(comm_raw)) if comm_raw is not None else round(max(0.0, dist_gw - house_gw), 4)
+            cent_gw = max(0.0, float(row.get("centralized_pv_gw") or 0.0))
+            tot_raw = row.get("total_pv_gw")
+            tot_gw = max(dist_gw, float(tot_raw)) if tot_raw is not None else round(cent_gw + dist_gw, 4)
+            ytd_dist = float(row.get("ytd_new_distributed_gw") or 0.0)
+            ytd_house = float(row.get("ytd_new_household_gw") or 0.0)
+            ytd_comm_raw = row.get("ytd_new_commercial_gw")
+            ytd_comm = float(ytd_comm_raw) if ytd_comm_raw is not None else round(max(0.0, ytd_dist - ytd_house), 4)
+            c.execute(
+                """
+                INSERT OR REPLACE INTO distributed_pv_provinces (
+                    period, province, total_pv_gw, centralized_pv_gw, distributed_pv_gw,
+                    household_pv_gw, commercial_pv_gw, ytd_new_distributed_gw,
+                    ytd_new_household_gw, ytd_new_commercial_gw, source_title, source_url, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    period.strip(),
+                    prov,
+                    round(tot_gw, 4),
+                    round(cent_gw, 4),
+                    round(dist_gw, 4),
+                    round(house_gw, 4),
+                    round(comm_gw, 4),
+                    round(ytd_dist, 4),
+                    round(ytd_house, 4),
+                    round(ytd_comm, 4),
+                    (source_title or "")[:200],
+                    (source_url or "")[:500],
+                    ts,
+                ),
+            )
+            written += 1
+    return written
+
+
+def latest_distributed_pv_provinces() -> dict[str, Any] | None:
+    """读取最新一期 31 省独立分布式光伏台账；若库内尚未写入则返回 None（调用方可回退到内置权威基线）。"""
+    initialize()
+    with db() as c:
+        row = c.execute("SELECT period FROM distributed_pv_provinces ORDER BY period DESC LIMIT 1").fetchone()
+        if not row:
+            return None
+        period = str(row["period"])
+        rows = c.execute(
+            """
+            SELECT period, province, total_pv_gw, centralized_pv_gw, distributed_pv_gw,
+                   household_pv_gw, commercial_pv_gw, ytd_new_distributed_gw,
+                   ytd_new_household_gw, ytd_new_commercial_gw, source_title, source_url, updated_at
+            FROM distributed_pv_provinces
+            WHERE period = ?
+            ORDER BY distributed_pv_gw DESC
+            """,
+            (period,),
+        ).fetchall()
+    if not rows:
+        return None
+    items = [dict(r) for r in rows]
+    return {
+        "period": period,
+        "source_title": items[0].get("source_title") or "",
+        "source_url": items[0].get("source_url") or "",
+        "updated_at": items[0].get("updated_at") or "",
+        "provinces": items,
     }

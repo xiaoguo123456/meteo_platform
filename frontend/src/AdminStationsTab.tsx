@@ -69,6 +69,13 @@ type StationSyncOverview = {
     national: CalibrationRow | null;
     provinces: CalibrationRow[];
   };
+  distributed_pv?: {
+    period: string;
+    total_distributed_gw: number;
+    household_gw: number;
+    commercial_gw: number;
+    province_count: number;
+  };
   recent_runs: SyncRunRow[];
 };
 
@@ -100,20 +107,6 @@ type AuditRecordRow = {
   review_status: 'auto_merged' | 'excluded' | 'approved' | 'rejected' | 'pending';
   created_at: string;
   reviewed_at: string | null;
-};
-
-type IngestResult = {
-  ok: boolean;
-  extracted_count: number;
-  auto_merged: number;
-  excluded: number;
-  items: {
-    name: string;
-    type: string;
-    capacity_mw?: number | null;
-    outcome: string;
-    reason?: string;
-  }[];
 };
 
 type ModelsResp = {
@@ -227,13 +220,6 @@ export default function AdminStationsTab({
   const [quotaCalls, setQuotaCalls] = useState('25000');
   const [quotaTokens, setQuotaTokens] = useState('100000000');
   const [quotaSaving, setQuotaSaving] = useState(false);
-
-  // 手动 AI 公告一键自动入库表单
-  const [ingestUrl, setIngestUrl] = useState('');
-  const [ingestTitle, setIngestTitle] = useState('');
-  const [ingestText, setIngestText] = useState('');
-  const [ingestBusy, setIngestBusy] = useState(false);
-  const [ingestResult, setIngestResult] = useState<IngestResult | null>(null);
 
   const loadAll = useCallback(
     async (silent = false) => {
@@ -416,41 +402,11 @@ export default function AdminStationsTab({
     }
   };
 
-  const handleIngest = async () => {
-    if (!ingestUrl.trim() && ingestText.trim().length < 12) {
-      setError('请粘贴公告/新闻正文（至少 12 个字）或填写公告网页链接');
-      return;
-    }
-    setIngestBusy(true);
-    setError('');
-    setNotice('');
-    setIngestResult(null);
-    try {
-      const res = await mutateJson<IngestResult>('/api/admin/stations/ingest', {
-        method: 'POST',
-        body: {
-          title: ingestTitle.trim(),
-          url: ingestUrl.trim(),
-          text: ingestText.trim(),
-        },
-        timeout: 90000,
-      });
-      setIngestResult(res);
-      setNotice(
-        `AI 全自动解析完成：识别 ${res.extracted_count} 座，自动入库 ${res.auto_merged} 座，自动排除 ${res.excluded} 座`,
-      );
-      await loadAll(true);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'AI 解析失败');
-    } finally {
-      setIngestBusy(false);
-    }
-  };
-
   const autoMergedCount = overview?.candidates.auto_merged ?? 0;
   const excludedCount = overview?.candidates.excluded ?? 0;
   const totalRecordsCount = overview?.candidates.total ?? autoMergedCount + excludedCount;
   const natCal = overview?.calibration?.national;
+  const distPv = overview?.distributed_pv;
 
   return (
     <div className="admin-stations-wrap">
@@ -523,9 +479,11 @@ export default function AdminStationsTab({
             </span>
           </span>
           <span className="admin-kpi-sub">
-            {natCal
-              ? `能源局 ${natCal.period}：风 ${natCal.wind_gw ?? '—'} / 光 ${natCal.solar_gw ?? '—'} GW`
-              : '每日北京时间 03:30 自动增量同步'}
+            {distPv
+              ? `独立分布式光伏 ${distPv.total_distributed_gw.toFixed(1)} GW（${distPv.period} · ${distPv.province_count} 省）`
+              : natCal
+                ? `能源局 ${natCal.period}：风 ${natCal.wind_gw ?? '—'} / 光 ${natCal.solar_gw ?? '—'} GW`
+                : '每日北京时间 03:30 自动增量同步'}
           </span>
         </div>
       </div>
@@ -642,188 +600,112 @@ export default function AdminStationsTab({
         </div>
       )}
 
-      {/* 中部两列：左同步控制台，右 AI 公告一键自动入库 */}
-      <div className="admin-grid-2">
-        <div className="admin-card">
-          <div className="admin-card-head">
-            <h2 className="admin-card-title">多源自动同步控制台</h2>
-            <span className={`admin-badge ${overview?.sync_running ? 'admin-badge-blue' : 'admin-badge-gray'}`}>
-              {overview?.sync_running ? '同步执行中…' : '定时调度：每日 03:30'}
-            </span>
-          </div>
-
-          <div className="admin-sync-actions">
-            <button
-              className="admin-btn admin-btn-primary"
-              disabled={Boolean(syncBusy) || Boolean(overview?.sync_running)}
-              onClick={() => void triggerSync('all')}
-            >
-              {syncBusy === 'all' ? '启动中…' : '立即全源同步'}
-            </button>
-            <button
-              className="admin-btn"
-              disabled={Boolean(syncBusy) || Boolean(overview?.sync_running)}
-              onClick={() => void triggerSync('nea_license')}
-            >
-              {syncBusy === 'nea_license' ? '启动中…' : '能源局许可'}
-            </button>
-            <button
-              className="admin-btn"
-              disabled={Boolean(syncBusy) || Boolean(overview?.sync_running)}
-              onClick={() => void triggerSync('news_grid')}
-            >
-              {syncBusy === 'news_grid' ? '启动中…' : '并网快讯'}
-            </button>
-            <button
-              className="admin-btn"
-              disabled={Boolean(syncBusy) || Boolean(overview?.sync_running)}
-              onClick={() => void triggerSync('nea_backfill')}
-              title="按多页回溯全国 18 个能源监管局/办近期历史发电业务许可公告及 PDF/DOCX/XLS 附件（含 L1–L4 防重）"
-            >
-              {syncBusy === 'nea_backfill' ? '启动中…' : '历史许可回溯'}
-            </button>
-            <button
-              className="admin-btn"
-              disabled={Boolean(syncBusy) || Boolean(overview?.sync_running)}
-              onClick={() => void triggerSync('osm')}
-            >
-              {syncBusy === 'osm' ? '启动中…' : 'OSM 增量'}
-            </button>
-            <button
-              className="admin-btn"
-              disabled={Boolean(syncBusy) || Boolean(overview?.sync_running)}
-              onClick={() => void triggerSync('nea_stats')}
-            >
-              {syncBusy === 'nea_stats' ? '启动中…' : '能源局月报'}
-            </button>
-          </div>
-
-          <div className="admin-table-wrap">
-            <table className="admin-table">
-              <thead>
-                <tr>
-                  <th>数据源</th>
-                  <th>状态</th>
-                  <th>扫描</th>
-                  <th>入库 / 排除</th>
-                  <th>说明</th>
-                  <th>时间</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(overview?.recent_runs || []).length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="admin-empty">
-                      暂无同步日志，可点击上方按钮立即触发一次多源自动同步
-                    </td>
-                  </tr>
-                ) : (
-                  (overview?.recent_runs || []).slice(0, 10).map((run) => {
-                    const statusMeta = RUN_STATUS_META[run.status] || {
-                      label: run.status,
-                      badge: 'admin-badge-gray',
-                    };
-                    return (
-                      <tr key={run.id}>
-                        <td>
-                          <span>{SOURCE_LABELS[run.source] || run.source}</span>
-                          <span className="admin-sub-val" style={{ marginLeft: 4 }}>
-                            {run.trigger_mode === 'manual' ? '手动' : '定时'}
-                          </span>
-                        </td>
-                        <td>
-                          <span className={`admin-badge ${statusMeta.badge}`}>{statusMeta.label}</span>
-                        </td>
-                        <td>{run.docs_scanned}</td>
-                        <td>
-                          +{run.auto_merged} / {run.skipped + run.queued_review}
-                        </td>
-                        <td className="admin-cell-wrap" title={run.message}>
-                          {run.message || '—'}
-                        </td>
-                        <td>{fmtDateTime(run.finished_at || run.started_at)}</td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+      {/* 全宽：多源自动同步控制台 */}
+      <div className="admin-card">
+        <div className="admin-card-head">
+          <h2 className="admin-card-title">多源自动同步控制台</h2>
+          <span className={`admin-badge ${overview?.sync_running ? 'admin-badge-blue' : 'admin-badge-gray'}`}>
+            {overview?.sync_running ? '同步执行中…' : '定时调度：每日 03:30'}
+          </span>
         </div>
 
-        <div className="admin-card">
-          <div className="admin-card-head">
-            <h2 className="admin-card-title">AI 公告 / 并网新闻一键自动解析入库</h2>
-            <span className="admin-sub-val">全自动质检：真实站名 + 容量 ≥5MW + 区县级以上坐标即入库</span>
-          </div>
+        <div className="admin-sync-actions">
+          <button
+            className="admin-btn admin-btn-primary"
+            disabled={Boolean(syncBusy) || Boolean(overview?.sync_running)}
+            onClick={() => void triggerSync('all')}
+          >
+            {syncBusy === 'all' ? '启动中…' : '立即全源同步'}
+          </button>
+          <button
+            className="admin-btn"
+            disabled={Boolean(syncBusy) || Boolean(overview?.sync_running)}
+            onClick={() => void triggerSync('nea_license')}
+          >
+            {syncBusy === 'nea_license' ? '启动中…' : '能源局许可'}
+          </button>
+          <button
+            className="admin-btn"
+            disabled={Boolean(syncBusy) || Boolean(overview?.sync_running)}
+            onClick={() => void triggerSync('news_grid')}
+          >
+            {syncBusy === 'news_grid' ? '启动中…' : '并网快讯'}
+          </button>
+          <button
+            className="admin-btn"
+            disabled={Boolean(syncBusy) || Boolean(overview?.sync_running)}
+            onClick={() => void triggerSync('nea_backfill')}
+            title="按多页回溯全国 18 个能源监管局/办近期历史发电业务许可公告及 PDF/DOCX/XLS 附件（含 L1–L4 防重）"
+          >
+            {syncBusy === 'nea_backfill' ? '启动中…' : '历史许可回溯'}
+          </button>
+          <button
+            className="admin-btn"
+            disabled={Boolean(syncBusy) || Boolean(overview?.sync_running)}
+            onClick={() => void triggerSync('osm')}
+          >
+            {syncBusy === 'osm' ? '启动中…' : 'OSM 增量'}
+          </button>
+          <button
+            className="admin-btn"
+            disabled={Boolean(syncBusy) || Boolean(overview?.sync_running)}
+            onClick={() => void triggerSync('nea_stats')}
+            title="同步国家能源局月度装机统计及 31 省独立分布式光伏装机台账"
+          >
+            {syncBusy === 'nea_stats' ? '启动中…' : '能源局月报/分布式'}
+          </button>
+        </div>
 
-          <div className="admin-ingest-form">
-            <div className="admin-ingest-row">
-              <input
-                className="admin-input"
-                type="url"
-                placeholder="公告或新闻网页链接（可选，留空则仅解析下方正文）"
-                value={ingestUrl}
-                onChange={(e) => setIngestUrl(e.target.value)}
-              />
-              <input
-                className="admin-input"
-                type="text"
-                placeholder="公告标题（可选）"
-                value={ingestTitle}
-                onChange={(e) => setIngestTitle(e.target.value)}
-              />
-            </div>
-
-            <textarea
-              className="admin-textarea"
-              rows={5}
-              placeholder="粘贴国家/省级能源局发电业务许可公示、电网并网快讯或风光项目清单。AI 自动提取并经百度定位转 WGS-84：具备真实站名、在运、容量 ≥ 5 MW 且区县级以上坐标完整且不重复的场站直接入库；缺失关键字段或重复项自动排除并写入下方审计记录…"
-              value={ingestText}
-              onChange={(e) => setIngestText(e.target.value)}
-            />
-
-            <div className="admin-ingest-foot">
-              <span className="admin-sub-val">
-                无需人工审核 · 合格场站将即时热更新至全站目录与功率预测
-              </span>
-
-              <button
-                className="admin-btn admin-btn-primary"
-                disabled={ingestBusy || !overview?.llm.configured}
-                onClick={() => void handleIngest()}
-              >
-                {ingestBusy ? 'AI 解析与自动质检中…' : 'AI 解析并自动入库'}
-              </button>
-            </div>
-
-            {ingestResult && (
-              <div className="admin-ingest-result">
-                <div className="admin-ingest-summary">
-                  识别 <strong>{ingestResult.extracted_count}</strong> 座 · 自动入库{' '}
-                  <strong style={{ color: '#009a29' }}>{ingestResult.auto_merged}</strong> · 自动排除{' '}
-                  <strong>{ingestResult.excluded}</strong>
-                </div>
-                {ingestResult.items.length > 0 && (
-                  <div className="admin-ingest-chips">
-                    {ingestResult.items.map((it, idx) => (
-                      <span
-                        key={`${it.name}-${idx}`}
-                        className={`admin-badge ${
-                          it.outcome === 'auto_merged' ? 'admin-badge-green' : 'admin-badge-gray'
-                        }`}
-                        title={it.reason || ''}
-                      >
-                        {it.type === 'wind' ? '风' : '光'} · {it.name}
-                        {it.capacity_mw ? ` ${it.capacity_mw}MW` : ''}（
-                        {it.outcome === 'auto_merged' ? '已自动入库' : '已自动排除'}）
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+        <div className="admin-table-wrap">
+          <table className="admin-table">
+            <thead>
+              <tr>
+                <th>数据源</th>
+                <th>状态</th>
+                <th>扫描</th>
+                <th>入库 / 排除</th>
+                <th>说明</th>
+                <th>时间</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(overview?.recent_runs || []).length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="admin-empty">
+                    暂无同步日志，可点击上方按钮立即触发一次多源自动同步
+                  </td>
+                </tr>
+              ) : (
+                (overview?.recent_runs || []).slice(0, 10).map((run) => {
+                  const statusMeta = RUN_STATUS_META[run.status] || {
+                    label: run.status,
+                    badge: 'admin-badge-gray',
+                  };
+                  return (
+                    <tr key={run.id}>
+                      <td>
+                        <span>{SOURCE_LABELS[run.source] || run.source}</span>
+                        <span className="admin-sub-val" style={{ marginLeft: 4 }}>
+                          {run.trigger_mode === 'manual' ? '手动' : '定时'}
+                        </span>
+                      </td>
+                      <td>
+                        <span className={`admin-badge ${statusMeta.badge}`}>{statusMeta.label}</span>
+                      </td>
+                      <td>{run.docs_scanned}</td>
+                      <td>
+                        +{run.auto_merged} / {run.skipped + run.queued_review}
+                      </td>
+                      <td className="admin-cell-wrap" title={run.message}>
+                        {run.message || '—'}
+                      </td>
+                      <td>{fmtDateTime(run.finished_at || run.started_at)}</td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
 

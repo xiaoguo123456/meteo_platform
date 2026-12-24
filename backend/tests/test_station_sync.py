@@ -700,7 +700,7 @@ class StationSyncTestCase(unittest.TestCase):
         self.assertTrue(needs_llm_amb)
 
     def test_expanded_sources_and_single_line_table_cleaner(self) -> None:
-        self.assertEqual(len(sources.NEA_LICENSE_FEEDS), 18)
+        self.assertGreaterEqual(len(sources.NEA_LICENSE_FEEDS), 18)
         self.assertEqual(len(sources.NEWS_GRID_FEEDS), 9)
 
         # 验证 <tr> 内含源码换行符与 <p> 标签时仍保持完整单行
@@ -1145,6 +1145,183 @@ class StationSyncTestCase(unittest.TestCase):
         self.assertAlmostEqual(float(updated_cand["latitude"]), 26.84, places=2)
         masters = store.list_operating_master_stations()
         self.assertTrue(any(m["name"] == "修文县高仓风电场" for m in masters))
+
+    def test_non_renewable_guard_and_purge(self) -> None:
+        # 1) 真实误入的煤电/水电/热电必须被拦截
+        for bad_name in (
+            "中煤广元能源有限公司",
+            "国家电投贵州金元织金“上大压小”异地改建项目",
+            "国能大渡河枕头坝发电有限公司",
+            "山东淄博瑞光热电有限公司",
+            "河北建投西柏坡第三发电有限责任公司",
+        ):
+            is_bad, _ = dedup.is_non_renewable_station(bad_name)
+            self.assertTrue(is_bad, f"Expected {bad_name} to be flagged as non-renewable")
+
+        # 2) 真实水光互补/核电温排区海上光伏/煤电厂配建光伏/粤水电风电必须放行
+        for good_name in (
+            "毛尔盖水电站42万KW水光互补项目（光伏）",
+            "中广核宁德核电温排区200MW海上光伏",
+            "国网能源和丰煤电有限公司300MW光伏项目",
+            "阿瓦提县粤水电能源有限公司400MW光伏",
+            "威宁县象鼻岭水电站水风光互补风电场",
+        ):
+            is_bad, reason = dedup.is_non_renewable_station(good_name)
+            self.assertFalse(is_bad, f"False positive on {good_name}: {reason}")
+
+        # 3) purge_unqualified_master_stations 自动清掉已入库的非风光误入站
+        store.upsert_master_station(
+            {
+                "id": "nea_backfill:coal-1000",
+                "name": "中煤广元能源有限公司",
+                "type": "wind",
+                "capacity_kw": 1000000.0,
+                "latitude": 32.43,
+                "longitude": 105.84,
+                "province": "四川省",
+                "source": "nea_backfill",
+                "coord_precision": "baidu_county",
+            }
+        )
+        store.upsert_master_station(
+            {
+                "id": "nea_backfill:real-pv-200",
+                "name": "中广核宁德核电温排区200MW海上光伏",
+                "type": "solar",
+                "capacity_kw": 200000.0,
+                "latitude": 27.04,
+                "longitude": 120.28,
+                "province": "福建省",
+                "source": "nea_backfill",
+                "coord_precision": "baidu_county",
+            }
+        )
+        purged = store.purge_unqualified_master_stations(dedup.MIN_CAPACITY_KW)
+        self.assertIn("nea_backfill:coal-1000", purged)
+        self.assertNotIn("nea_backfill:real-pv-200", purged)
+
+    def test_no_shrink_on_update_capacity_and_base_restore(self) -> None:
+        # 1) 分期小容量（50 MW）命中已有 500 MW 大站时，不得覆盖改小，应判 duplicate 保留原容量
+        base_station = {
+            "id": "gem:L100001018964",
+            "name": "三峡新能源新疆达坂城风电场",
+            "type": "wind",
+            "capacity_kw": 500000.0,
+            "latitude": 43.36,
+            "longitude": 88.31,
+            "province": "新疆维吾尔自治区",
+            "source": "gem",
+        }
+        idx = pipeline._SpatialIndex([base_station])
+        outcome, info = asyncio.run(
+            pipeline._process_candidate_record(
+                {
+                    "name": "三峡新能源新疆达坂城风电有限公司50MW扩建",
+                    "type": "wind",
+                    "capacity_kw": 50000.0,
+                    "latitude": 43.361,
+                    "longitude": 88.311,
+                    "province": "新疆维吾尔自治区",
+                    "source": "nea_backfill",
+                    "coord_precision": "baidu_town",
+                    "project_status": "operating",
+                },
+                idx,
+                allow_auto_merge=True,
+                use_llm_disambig=False,
+            )
+        )
+        self.assertEqual(outcome, "excluded")
+        self.assertIn("保留更大整站容量", info["reason"])
+
+        # 2) restore_shrunken_base_stations 自动回退已被改小的 gem:* 覆盖，同时保留真正扩容的 gem:*
+        store.upsert_master_station(
+            {
+                "id": "gem:L100001018964",
+                "name": "三峡新能源新疆达坂城风电有限公司50MW",
+                "type": "wind",
+                "capacity_kw": 50000.0,
+                "latitude": 43.36,
+                "longitude": 88.31,
+                "province": "新疆维吾尔自治区",
+                "source": "nea_backfill",
+                "coord_precision": "baidu_town",
+            }
+        )
+        store.upsert_master_station(
+            {
+                "id": "gem:L100000803313",
+                "name": "吴忠第六十五光伏电站",
+                "type": "solar",
+                "capacity_kw": 1000000.0,
+                "latitude": 37.99,
+                "longitude": 106.20,
+                "province": "宁夏回族自治区",
+                "source": "nea_backfill",
+                "coord_precision": "baidu_town",
+            }
+        )
+        restored = store.restore_shrunken_base_stations(
+            {"gem:L100001018964": 500000.0, "gem:L100000803313": 30000.0}
+        )
+        self.assertEqual([r["id"] for r in restored], ["gem:L100001018964"])
+        remaining_ids = {m["id"] for m in store.list_operating_master_stations()}
+        self.assertNotIn("gem:L100001018964", remaining_ids)
+        self.assertIn("gem:L100000803313", remaining_ids)
+
+    def test_zhejiang_priority_attachments_and_hbj_compaction(self) -> None:
+        # 1) 浙江办 20+ 附件列表：跳过前排承装企业，精准挑出第 6 行的发电类企业 PDF
+        zjb_body = "\n".join(
+            [
+                "| 1 | 宁波恒信工程检测有限公司 | 承装（修、试）类企业 | 许可事项变更",
+                "| 2 | 宁波冬日机电设备有限公司 | 承装（修、试）类企业 | 登记事项变更",
+                "| 6 | 宁波枫林绿色能源开发有限公司 | 发电类企业 | 许可事项变更",
+                "| 20 | 宁波中华纸业有限公司 | 发电类企业 | 主动注销",
+            ]
+        )
+        atts = [
+            ("https://zjb.nea.gov.cn/p1.pdf", "准予宁波恒信工程检测有限公司行政许可的决定.pdf"),
+            ("https://zjb.nea.gov.cn/p2.pdf", "准予宁波冬日机电设备有限公司行政许可的决定.pdf"),
+            ("https://zjb.nea.gov.cn/p6.pdf", "准予宁波枫林绿色能源开发有限公司行政许可的决定.pdf"),
+            ("https://zjb.nea.gov.cn/p20.pdf", "准予宁波中华纸业有限公司行政许可的决定.pdf"),
+        ]
+        picked = sources._select_priority_attachments(zjb_body, atts, max_attachments=6)
+        self.assertEqual([u for u, _ in picked], ["https://zjb.nea.gov.cn/p6.pdf"])
+
+        # 2) 华北局大表精简：剔除“3 级 3 级 3 级”承装修试行，保留发电类容量行
+        hbj_raw = "\n".join(
+            [
+                "华北能源监管局行政许可公告（2026年第50期）",
+                "一、电力业务许可审批企业名单",
+                "序号 单位名称 许可类型 容量（MW） 许可证号",
+                "2 邯郸市宏强风力发电有限公司 新申请 50 1910326-01770",
+                "1 天津市国为电力科技有限公司 新申请 3 级 3 级 3 级 1-2-00210-2026",
+                "2 河北满谷建筑工程有限公司 新申请 3 级 3 级 3 级 1-3-00760-2026",
+            ]
+        )
+        compacted = sources.compact_nea_license_text(hbj_raw)
+        self.assertIn("邯郸市宏强风力发电有限公司", compacted)
+        self.assertNotIn("河北满谷建筑工程有限公司", compacted)
+        self.assertNotIn("天津市国为电力科技有限公司", compacted)
+
+    def test_independent_distributed_pv_dataset_and_api(self) -> None:
+        from app.stations import distributed_pv
+
+        client = TestClient(app)
+        resp = client.get("/api/distributed-pv/overview")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertTrue(body["isolated_from_centralized"])
+        self.assertEqual(body["period"], "2026-09")
+        self.assertEqual(body["summary"]["province_count"], 31)
+        self.assertAlmostEqual(body["summary"]["total_distributed_gw"], 598.64, delta=0.1)
+        self.assertAlmostEqual(body["summary"]["household_gw"], 245.26, delta=0.1)
+        self.assertAlmostEqual(body["summary"]["commercial_gw"], 353.39, delta=0.1)
+        # 严禁混入集中式 stations_master
+        self.assertEqual(len(store.list_operating_master_stations()), 0)
+        # 江苏居全国分布式第一
+        self.assertEqual(body["provinces"][0]["province"], "江苏省")
+        self.assertGreater(body["provinces"][0]["distributed_pv_gw"], 70.0)
 
 
 if __name__ == "__main__":
