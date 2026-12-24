@@ -94,6 +94,9 @@ jobs:
       - name: 上传并重建晴川观象
         env:
           BAIDU_MAP_AK: ${{ secrets.BAIDU_MAP_AK }}
+          NEWS_LLM_URL: ${{ secrets.NEWS_LLM_URL }}
+          NEWS_LLM_MODEL: ${{ secrets.NEWS_LLM_MODEL }}
+          NEWS_LLM_KEY: ${{ secrets.NEWS_LLM_KEY }}
         run: |
           set -eu
           : "${DEPLOY_PORT:=22}"
@@ -103,6 +106,9 @@ jobs:
             : > /tmp/qingchuan-deploy.env
             if [ -n "${OPEN_METEO_ORIGIN:-}" ]; then printf 'OPEN_METEO_ORIGIN=%s\n' "$OPEN_METEO_ORIGIN" >> /tmp/qingchuan-deploy.env; fi
             if [ -n "${BAIDU_MAP_AK:-}" ]; then printf 'BAIDU_MAP_AK=%s\n' "$BAIDU_MAP_AK" >> /tmp/qingchuan-deploy.env; fi
+            if [ -n "${NEWS_LLM_URL:-}" ]; then printf 'NEWS_LLM_URL=%s\n' "$NEWS_LLM_URL" >> /tmp/qingchuan-deploy.env; fi
+            if [ -n "${NEWS_LLM_MODEL:-}" ]; then printf 'NEWS_LLM_MODEL=%s\n' "$NEWS_LLM_MODEL" >> /tmp/qingchuan-deploy.env; fi
+            if [ -n "${NEWS_LLM_KEY:-}" ]; then printf 'NEWS_LLM_KEY=%s\n' "$NEWS_LLM_KEY" >> /tmp/qingchuan-deploy.env; fi
           )
           scp -i ~/.ssh/deploy_key -P "$DEPLOY_PORT" /tmp/qingchuan-release.tgz "$DEPLOY_USER@$DEPLOY_HOST:/tmp/qingchuan-release.tgz"
           scp -i ~/.ssh/deploy_key -P "$DEPLOY_PORT" /tmp/qingchuan-deploy.env "$DEPLOY_USER@$DEPLOY_HOST:/tmp/qingchuan-deploy.env"
@@ -112,51 +118,86 @@ jobs:
           install -d "$DEPLOY_PATH"
           tar --no-overwrite-dir -xzf /tmp/qingchuan-release.tgz -C "$DEPLOY_PATH"
           cd "$DEPLOY_PATH"
-          # 合并写入 deploy/.env（保留已有的其他手动配置，透传宿主机 backend/.env.news 的 LLM 配置，并覆盖本次非空部署变量），权限锁定 600。
+          # 合并写入 deploy/.env 与 backend/.env.news（保留原有配额与手动配置，并应用最新非空部署变量），权限锁定 600。
           python3 - <<'PY'
-          import os
+          import os, sqlite3
           from pathlib import Path
 
           target = Path("deploy/.env")
           news_env = Path("backend/.env.news")
           incoming = Path("/tmp/qingchuan-deploy.env")
-          merged = {}
-          order = []
+          llm_keys = {
+              "NEWS_LLM_URL",
+              "NEWS_LLM_MODEL",
+              "NEWS_LLM_KEY",
+              "NEWS_LLM_DAILY_CALLS",
+              "NEWS_LLM_DAILY_TOKENS",
+          }
 
-          def load_env(src: Path, allow_keys: set[str] | None = None) -> None:
+          def parse_env(src: Path) -> list[tuple[str, str]]:
               if not src.exists():
-                  return
+                  return []
+              out = []
               for raw in src.read_text(encoding="utf-8", errors="ignore").splitlines():
                   line = raw.strip()
                   if not line or line.startswith("#") or "=" not in line:
                       continue
                   k, v = line.split("=", 1)
                   k = k.strip()
-                  if allow_keys is not None and k not in allow_keys:
-                      continue
-                  if not v.strip():
+                  if v.strip():
+                      out.append((k, v))
+              return out
+
+          def write_env_file(dest: Path, items: dict[str, str], order: list[str]) -> None:
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              tmp = dest.with_suffix(dest.suffix + ".tmp")
+              tmp.write_text("".join(f"{k}={items[k]}\n" for k in order if k in items), encoding="utf-8")
+              os.chmod(tmp, 0o600)
+              tmp.replace(dest)
+
+          old_target = dict(parse_env(target))
+          inc_pairs = parse_env(incoming)
+          inc_map = dict(inc_pairs)
+
+          # 1) 同步更新 deploy/.env
+          merged: dict[str, str] = {}
+          order: list[str] = []
+          for pairs, allow in ((parse_env(target), None), (parse_env(news_env), llm_keys), (inc_pairs, None)):
+              for k, v in pairs:
+                  if allow is not None and k not in allow:
                       continue
                   if k not in merged:
                       order.append(k)
                   merged[k] = v
+          write_env_file(target, merged, order)
 
-          load_env(target)
-          load_env(
-              news_env,
-              {
-                  "NEWS_LLM_URL",
-                  "NEWS_LLM_MODEL",
-                  "NEWS_LLM_KEY",
-                  "NEWS_LLM_DAILY_CALLS",
-                  "NEWS_LLM_DAILY_TOKENS",
-              },
-          )
-          load_env(incoming)
-          target.parent.mkdir(parents=True, exist_ok=True)
-          tmp = target.with_suffix(".env.tmp")
-          tmp.write_text("".join(f"{k}={merged[k]}\n" for k in order), encoding="utf-8")
-          os.chmod(tmp, 0o600)
-          tmp.replace(target)
+          # 2) 若本次部署更新了 NEWS_LLM_*，同步写入宿主机 backend/.env.news 保持一致
+          if any(k in inc_map for k in ("NEWS_LLM_URL", "NEWS_LLM_MODEL", "NEWS_LLM_KEY")):
+              news_merged: dict[str, str] = {}
+              news_order: list[str] = []
+              for k, v in parse_env(news_env):
+                  if k not in news_merged:
+                      news_order.append(k)
+                  news_merged[k] = v
+              for k in ("NEWS_LLM_URL", "NEWS_LLM_MODEL", "NEWS_LLM_KEY"):
+                  if k in inc_map:
+                      if k not in news_merged:
+                          news_order.append(k)
+                      news_merged[k] = inc_map[k]
+              write_env_file(news_env, news_merged, news_order)
+
+          # 3) 若 NEWS_LLM_URL 或 NEWS_LLM_MODEL 发生切换，清除旧的 UI 模型覆盖项，防止跨网关残留失效模型名
+          if (
+              old_target.get("NEWS_LLM_URL") != merged.get("NEWS_LLM_URL")
+              or old_target.get("NEWS_LLM_MODEL") != merged.get("NEWS_LLM_MODEL")
+          ):
+              dbp = Path("data/stations/stations.sqlite")
+              if dbp.exists():
+                  try:
+                      with sqlite3.connect(dbp) as conn:
+                          conn.execute("DELETE FROM station_settings WHERE key = 'llm_model_override'")
+                  except Exception:
+                      pass
           PY
           rm -f /tmp/qingchuan-deploy.env
           # 仅审计各 env 文件是否存在及非空键名（严禁打印任何密钥明文值）。
@@ -168,7 +209,7 @@ jobs:
               echo "[env-audit] $envf: absent"
             fi
           done
-          # 仅核对当前配置模型及可用 luna 系列模型名（严禁打印任何 URL 或密钥）。
+          # 轻量确认 LLM 模型配置生效（严禁打印任何 URL 或密钥）。
           python3 - <<'PY' || true
           import json, urllib.request
           from pathlib import Path
@@ -185,7 +226,6 @@ jobs:
               if base.endswith("/chat/completions"):
                   base = base[: -len("/chat/completions")]
               eps = [f"{base}/models"] + ([f"{base}/v1/models"] if not base.endswith("/v1") else [])
-              found = None
               for ep in eps:
                   try:
                       req = urllib.request.Request(ep, headers={"Authorization": f"Bearer {key}", "User-Agent": "QingchuanAudit/1.0"})
@@ -193,82 +233,11 @@ jobs:
                           body = json.loads(resp.read().decode("utf-8", errors="ignore"))
                           data = body.get("data") if isinstance(body, dict) else body
                           if isinstance(data, list):
-                              found = sorted({str(m.get("id")).strip() for m in data if isinstance(m, dict) and m.get("id")})
+                              ids = sorted({str(m.get("id")).strip() for m in data if isinstance(m, dict) and m.get("id")})
+                              print(f"[llm-audit] model={cur} available_count={len(ids)} configured_present={cur in ids}")
                               break
                   except Exception:
                       continue
-              if found is not None:
-                  luna = [m for m in found if "luna" in m.lower()]
-                  print(f"[llm-models] current={cur} total={len(found)} luna={','.join(luna) if luna else 'none'}")
-              else:
-                  print(f"[llm-models] current={cur} status=unavailable")
-              # 实测当前配置模型与 gpt-6-luna 是否可调用（严禁打印任何 URL 或密钥）
-              import time, urllib.error
-              u = url.rstrip("/")
-              if u.endswith("/chat/completions"):
-                  chat_eps = [("/chat/completions", u)]
-              elif u.endswith("/v1"):
-                  chat_eps = [("/v1/chat/completions", f"{u}/chat/completions")]
-              else:
-                  chat_eps = [("/v1/chat/completions", f"{u}/v1/chat/completions"), ("/chat/completions", f"{u}/chat/completions")]
-              probe_list = []
-              for m in (cur, "gpt-6-luna"):
-                  if m and m not in probe_list:
-                      probe_list.append(m)
-              for probe_model in probe_list:
-                  done = False
-                  for suffix, chat_ep in chat_eps:
-                      t0 = time.monotonic()
-                      body_bytes = json.dumps({
-                          "model": probe_model,
-                          "temperature": 0,
-                          "max_tokens": 16,
-                          "stream": False,
-                          "messages": [{"role": "user", "content": "Reply OK only."}],
-                      }).encode("utf-8")
-                      req = urllib.request.Request(
-                          chat_ep,
-                          data=body_bytes,
-                          headers={
-                              "Authorization": f"Bearer {key}",
-                              "Content-Type": "application/json",
-                              "User-Agent": "QingchuanAudit/1.0",
-                          },
-                      )
-                      try:
-                          with urllib.request.urlopen(req, timeout=20) as resp:
-                              dt = int((time.monotonic() - t0) * 1000)
-                              ct = (resp.headers.get("Content-Type") or "").split(";")[0].strip()
-                              raw_txt = resp.read().decode("utf-8", errors="ignore").strip()
-                              if "text/html" in ct.lower() or raw_txt.startswith(("<!doctype", "<html")):
-                                  continue
-                              try:
-                                  data = json.loads(raw_txt)
-                                  actual = data.get("model", "")
-                                  reply = ""
-                                  if data.get("choices"):
-                                      reply = str((data["choices"][0].get("message") or {}).get("content") or "").strip()[:40].replace("\n", " ")
-                                  print(f"[llm-probe] ep={suffix} model={probe_model} ok=true status={resp.status} ct={ct} latency_ms={dt} actual={actual} reply={reply}")
-                              except Exception:
-                                  snippet = raw_txt[:140].replace("\n", " ")
-                                  print(f"[llm-probe] ep={suffix} model={probe_model} ok=nonjson status={resp.status} ct={ct} latency_ms={dt} snippet={snippet}")
-                              done = True
-                              break
-                      except urllib.error.HTTPError as e:
-                          dt = int((time.monotonic() - t0) * 1000)
-                          raw = e.read().decode("utf-8", errors="ignore")[:180].replace("\n", " ")
-                          if e.code in (404, 405):
-                              continue
-                          print(f"[llm-probe] ep={suffix} model={probe_model} ok=false status={e.code} latency_ms={dt} detail={raw}")
-                          done = True
-                          break
-                      except Exception as e:
-                          dt = int((time.monotonic() - t0) * 1000)
-                          print(f"[llm-probe] ep={suffix} model={probe_model} ok=false status=0 latency_ms={dt} detail={type(e).__name__}")
-                          done = True
-                          break
-                  if not done:
-                      print(f"[llm-probe] model={probe_model} ok=false detail=no_json_endpoint")
           PY
           # 前端原先由 Docker Nginx 提供；先移除旧容器，释放 8091 给主机 Nginx。
           docker ps -aq --filter label=com.docker.compose.project=qingchuan --filter label=com.docker.compose.service=frontend | xargs -r docker rm -f

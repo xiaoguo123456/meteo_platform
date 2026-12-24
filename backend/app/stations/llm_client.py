@@ -44,7 +44,7 @@ def get_llm_config() -> dict[str, Any]:
 
     url = _pick("NEWS_LLM_URL", "LLM_BASE_URL")
     key = _pick("NEWS_LLM_KEY", "LLM_API_KEY")
-    env_model = _pick("NEWS_LLM_MODEL", "LLM_MODEL", default="deepseek-chat")
+    env_model = _pick("NEWS_LLM_MODEL", "LLM_MODEL", default="deepseek-flash")
     try:
         override_model = store.get_setting("llm_model_override", "").strip()
     except Exception:
@@ -180,7 +180,7 @@ async def test_model(model_name: str, timeout: float = 20.0) -> dict[str, Any]:
     payload = {
         "model": target,
         "temperature": 0,
-        "max_tokens": 16,
+        "max_tokens": 128,
         "stream": False,
         "messages": [{"role": "user", "content": "Reply with OK only."}],
     }
@@ -287,8 +287,8 @@ async def chat_json(
     user_prompt: str,
     *,
     temperature: float = 0.0,
-    max_tokens: int = 2400,
-    timeout: float = 45.0,
+    max_tokens: int = 4096,
+    timeout: float = 60.0,
 ) -> tuple[Any, dict[str, int]]:
     cfg = get_llm_config()
     if not cfg["configured"]:
