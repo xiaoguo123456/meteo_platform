@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchJson, mutateJson } from './net';
 
 type SyncRunRow = {
@@ -15,6 +15,17 @@ type SyncRunRow = {
   skipped: number;
   message: string;
 };
+
+type SyncLogRow = {
+  id: number;
+  run_id: number;
+  source: string;
+  level: 'info' | 'ok' | 'skip' | 'warn' | 'error';
+  message: string;
+  created_at: string;
+};
+
+type LogFilter = 'all' | 'ok' | 'warn' | 'skip';
 
 type CalibrationRow = {
   period: string;
@@ -123,6 +134,16 @@ const SOURCE_LABELS: Record<string, string> = {
   nea_stats: '能源局月报',
   manual_llm: 'AI 公告解析',
   custom: '人工录入',
+  system: '系统',
+};
+
+const RUN_STATUS_META: Record<string, { label: string; badge: string }> = {
+  ok: { label: '完成', badge: 'admin-badge-green' },
+  running: { label: '运行中', badge: 'admin-badge-blue' },
+  interrupted: { label: '已中断', badge: 'admin-badge-amber' },
+  partial: { label: '配额熔断', badge: 'admin-badge-amber' },
+  error: { label: '失败', badge: 'admin-badge-red' },
+  skipped: { label: '已跳过', badge: 'admin-badge-gray' },
 };
 
 const PRECISION_LABELS: Record<string, { label: string; tone: string }> = {
@@ -155,6 +176,21 @@ function fmtDateTime(iso?: string | null): string {
   }
 }
 
+function fmtLogTime(iso?: string | null): string {
+  if (!iso) return '--:--:--';
+  try {
+    return new Intl.DateTimeFormat('zh-CN', {
+      timeZone: 'Asia/Shanghai',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).format(new Date(iso));
+  } catch {
+    return iso.slice(11, 19) || '--:--:--';
+  }
+}
+
 function fmtCompactNum(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
@@ -169,6 +205,10 @@ export default function AdminStationsTab({
   const [overview, setOverview] = useState<StationSyncOverview | null>(null);
   const [statusFilter, setStatusFilter] = useState<AuditFilter>('all');
   const [records, setRecords] = useState<AuditRecordRow[]>([]);
+  const [logs, setLogs] = useState<SyncLogRow[]>([]);
+  const [logsOpen, setLogsOpen] = useState(true);
+  const [logFilter, setLogFilter] = useState<LogFilter>('all');
+  const logBoxRef = useRef<HTMLDivElement | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -199,15 +239,19 @@ export default function AdminStationsTab({
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const [ov, cand] = await Promise.all([
+        const [ov, cand, logRes] = await Promise.all([
           fetchJson<StationSyncOverview>('/api/admin/stations/sync-overview', { cache: 'no-store' }),
           fetchJson<{ items: AuditRecordRow[] }>(
             `/api/admin/stations/candidates?status=${statusFilter}&limit=100`,
             { cache: 'no-store' },
           ),
+          fetchJson<{ items: SyncLogRow[] }>('/api/admin/stations/logs?limit=160', { cache: 'no-store' }).catch(
+            () => ({ items: [] }),
+          ),
         ]);
         setOverview(ov);
         setRecords(cand.items || []);
+        setLogs(logRes.items || []);
         setError('');
       } catch (e) {
         setError(e instanceof Error ? e.message : '加载场站同步数据失败');
@@ -226,9 +270,19 @@ export default function AdminStationsTab({
     if (!overview?.sync_running) return;
     const timer = window.setInterval(() => {
       void loadAll(true);
-    }, 4000);
+    }, 2500);
     return () => window.clearInterval(timer);
   }, [overview?.sync_running, loadAll]);
+
+  const logAutoFollowRef = useRef(true);
+
+  useEffect(() => {
+    const el = logBoxRef.current;
+    if (!el || !logsOpen) return;
+    if (logAutoFollowRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [logs, logsOpen, logFilter]);
 
   const triggerSync = async (
     source: 'all' | 'osm' | 'nea_license' | 'nea_backfill' | 'news_grid' | 'nea_stats',
@@ -664,39 +718,33 @@ export default function AdminStationsTab({
                     </td>
                   </tr>
                 ) : (
-                  (overview?.recent_runs || []).slice(0, 10).map((run) => (
-                    <tr key={run.id}>
-                      <td>
-                        <span>{SOURCE_LABELS[run.source] || run.source}</span>
-                        <span className="admin-sub-val" style={{ marginLeft: 4 }}>
-                          {run.trigger_mode === 'manual' ? '手动' : '定时'}
-                        </span>
-                      </td>
-                      <td>
-                        <span
-                          className={`admin-badge ${
-                            run.status === 'ok'
-                              ? 'admin-badge-green'
-                              : run.status === 'running'
-                                ? 'admin-badge-blue'
-                                : run.status === 'error'
-                                  ? 'admin-badge-red'
-                                  : 'admin-badge-gray'
-                          }`}
-                        >
-                          {run.status}
-                        </span>
-                      </td>
-                      <td>{run.docs_scanned}</td>
-                      <td>
-                        +{run.auto_merged} / {run.skipped + run.queued_review}
-                      </td>
-                      <td className="admin-cell-wrap" title={run.message}>
-                        {run.message || '—'}
-                      </td>
-                      <td>{fmtDateTime(run.finished_at || run.started_at)}</td>
-                    </tr>
-                  ))
+                  (overview?.recent_runs || []).slice(0, 10).map((run) => {
+                    const statusMeta = RUN_STATUS_META[run.status] || {
+                      label: run.status,
+                      badge: 'admin-badge-gray',
+                    };
+                    return (
+                      <tr key={run.id}>
+                        <td>
+                          <span>{SOURCE_LABELS[run.source] || run.source}</span>
+                          <span className="admin-sub-val" style={{ marginLeft: 4 }}>
+                            {run.trigger_mode === 'manual' ? '手动' : '定时'}
+                          </span>
+                        </td>
+                        <td>
+                          <span className={`admin-badge ${statusMeta.badge}`}>{statusMeta.label}</span>
+                        </td>
+                        <td>{run.docs_scanned}</td>
+                        <td>
+                          +{run.auto_merged} / {run.skipped + run.queued_review}
+                        </td>
+                        <td className="admin-cell-wrap" title={run.message}>
+                          {run.message || '—'}
+                        </td>
+                        <td>{fmtDateTime(run.finished_at || run.started_at)}</td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -777,6 +825,85 @@ export default function AdminStationsTab({
             )}
           </div>
         </div>
+      </div>
+
+      {/* 全宽：实时同步日志终端面板 */}
+      <div className="admin-card">
+        <div className="admin-card-head">
+          <div className="admin-log-toolbar">
+            <h2 className="admin-card-title">实时同步日志</h2>
+            {overview?.sync_running ? (
+              <span className="admin-badge admin-badge-blue">
+                <span className="admin-live-dot" />
+                后台运行中 · 每 2.5 秒自动刷新
+              </span>
+            ) : (
+              <span className="admin-badge admin-badge-gray">空闲 · 最近 {logs.length} 条</span>
+            )}
+          </div>
+          <div className="admin-log-toolbar">
+            <div className="admin-metric-pills">
+              {(
+                [
+                  ['all', '全部'],
+                  ['ok', '入库/完成'],
+                  ['warn', '排除/告警'],
+                  ['skip', '防重省流'],
+                ] as [LogFilter, string][]
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  className={`admin-metric-pill ${logFilter === k ? 'active' : ''}`}
+                  onClick={() => setLogFilter(k)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <button className="admin-btn" onClick={() => void loadAll(true)}>
+              刷新日志
+            </button>
+            <button className="admin-btn" onClick={() => setLogsOpen((v) => !v)}>
+              {logsOpen ? '收起' : '展开'}
+            </button>
+          </div>
+        </div>
+
+        {logsOpen && (() => {
+          const visibleLogs = logs.filter((entry) => {
+            if (logFilter === 'all') return true;
+            if (logFilter === 'ok') return entry.level === 'ok';
+            if (logFilter === 'warn') return entry.level === 'warn' || entry.level === 'error';
+            if (logFilter === 'skip') return entry.level === 'skip';
+            return true;
+          });
+          return (
+            <div
+              ref={logBoxRef}
+              className="admin-log-console"
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                logAutoFollowRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+              }}
+            >
+              {visibleLogs.length === 0 ? (
+                <div className="admin-log-empty">
+                  {logs.length === 0
+                    ? '暂无实时运行日志，点击上方任意同步按钮即可查看后台逐篇扫描、防重与入库明细'
+                    : '当前筛选条件下暂无日志记录'}
+                </div>
+              ) : (
+                visibleLogs.map((entry) => (
+                  <div key={entry.id} className={`admin-log-line level-${entry.level}`}>
+                    <span className="admin-log-time">{fmtLogTime(entry.created_at)}</span>
+                    <span className="admin-log-src">[{SOURCE_LABELS[entry.source] || entry.source}]</span>
+                    <span className="admin-log-msg">{entry.message}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       {/* 底部全宽：只读自动入库与排除审计记录 */}

@@ -250,10 +250,15 @@ def list_station_points() -> dict[str, Any]:
 
 
 def _station(station_id: str) -> dict[str, Any]:
-    try:
-        return next(item for item in _all_stations() if item["id"] == station_id)
-    except StopIteration as exc:
-        raise ValueError("站点不存在") from exc
+    for item in _all_stations():
+        if item["id"] == station_id:
+            return item
+    # 后台同步任务实时写入新场站后，若内存缓存尚未刷新，自动热重载一次再检索，杜绝播报点击 404
+    reload_station_catalog()
+    for item in _all_stations():
+        if item["id"] == station_id:
+            return item
+    raise ValueError("站点不存在")
 
 
 def create_station(payload: SiteCreate) -> dict[str, Any]:

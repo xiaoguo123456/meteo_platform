@@ -187,6 +187,16 @@ def initialize() -> None:
                     value TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS sync_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id INTEGER NOT NULL DEFAULT 0,
+                    source TEXT NOT NULL DEFAULT '',
+                    level TEXT NOT NULL DEFAULT 'info',
+                    message TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_sync_logs_run ON sync_logs(run_id, id DESC);
                 """
             )
             # 兼容既有生产库：无损补充 source_title 与 raw_excerpt 溯源字段，供用户端播报展示信息源
@@ -696,6 +706,81 @@ def finish_sync_run(
             """,
             (now_iso(), status, docs_scanned, llm_calls, auto_merged, queued_review, skipped, message[:500], run_id),
         )
+
+
+def update_sync_run_progress(
+    run_id: int,
+    *,
+    docs_scanned: int = 0,
+    llm_calls: int = 0,
+    auto_merged: int = 0,
+    skipped: int = 0,
+    message: str = "",
+) -> None:
+    """运行中实时刷新 sync_runs 进度，避免长回溯期间后台表格一直显示 0 / +0 / —。"""
+    initialize()
+    with db() as c:
+        c.execute(
+            """
+            UPDATE sync_runs
+            SET docs_scanned = ?, llm_calls = ?, auto_merged = ?, skipped = ?, message = ?
+            WHERE id = ? AND status = 'running'
+            """,
+            (docs_scanned, llm_calls, auto_merged, skipped, message[:500], run_id),
+        )
+
+
+def mark_interrupted_runs() -> int:
+    """服务重启时把残留的 running 记录修正为 interrupted，说明已解析数据已安全保留可断点续跑。"""
+    initialize()
+    with db() as c:
+        cur = c.execute(
+            """
+            UPDATE sync_runs
+            SET status = 'interrupted',
+                finished_at = COALESCE(finished_at, ?),
+                message = CASE
+                    WHEN message IS NOT NULL AND message != '' THEN message || '（服务重启中断，已入库场站与已读公告已保留，可重新触发续跑）'
+                    ELSE '服务重启中断（已入库场站与已读公告已保留，可重新触发续跑）'
+                END
+            WHERE status = 'running'
+            """,
+            (now_iso(),),
+        )
+        return int(cur.rowcount or 0)
+
+
+def append_sync_log(run_id: int, source: str, message: str, level: str = "info") -> int:
+    """追加一条实时同步日志，自动裁剪仅保留最近 600 条防止表体积膨胀。"""
+    initialize()
+    lvl = level if level in {"info", "ok", "skip", "warn", "error"} else "info"
+    with db() as c:
+        cur = c.execute(
+            "INSERT INTO sync_logs (run_id, source, level, message, created_at) VALUES (?, ?, ?, ?, ?)",
+            (int(run_id), (source or "")[:32], lvl, (message or "")[:500], now_iso()),
+        )
+        row_id = int(cur.lastrowid)
+        if row_id % 50 == 0:
+            c.execute("DELETE FROM sync_logs WHERE id <= ?", (row_id - 600,))
+        return row_id
+
+
+def list_sync_logs(limit: int = 120, run_id: int | None = None) -> list[dict[str, Any]]:
+    """按时间正序返回最近 N 条同步日志，便于后台终端面板自上而下阅读。"""
+    initialize()
+    lim = max(1, min(limit, 300))
+    with db() as c:
+        if run_id is not None:
+            rows = c.execute(
+                "SELECT * FROM sync_logs WHERE run_id = ? ORDER BY id DESC LIMIT ?",
+                (int(run_id), lim),
+            ).fetchall()
+        else:
+            rows = c.execute(
+                "SELECT * FROM sync_logs ORDER BY id DESC LIMIT ?",
+                (lim,),
+            ).fetchall()
+    return [dict(r) for r in reversed(rows)]
 
 
 def recent_sync_runs(limit: int = 20) -> list[dict[str, Any]]:

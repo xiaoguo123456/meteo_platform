@@ -72,6 +72,22 @@ def admin_stations_audit_records(
     return {"status": status, "count": len(items), "items": items}
 
 
+@router.get("/logs")
+def admin_stations_sync_logs(
+    response: Response,
+    limit: int = Query(120, ge=10, le=300),
+    run_id: Optional[int] = Query(default=None, ge=0),
+    _admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    vpp_auth.private(response)
+    items = store.list_sync_logs(limit=limit, run_id=run_id)
+    return {
+        "sync_running": pipeline._sync_lock.locked(),
+        "count": len(items),
+        "items": items,
+    }
+
+
 @router.get("/models")
 async def admin_stations_models(
     response: Response,

@@ -756,9 +756,108 @@
   gap: 10px;
 }
 
+/* 实时同步日志终端面板 */
+.admin-log-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.admin-live-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #165dff;
+  margin-right: 6px;
+  animation: admin-live-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes admin-live-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.8); }
+}
+
+.admin-log-console {
+  background: #0f172a;
+  color: #e2e8f0;
+  border-radius: 8px;
+  border: 1px solid #1e293b;
+  padding: 10px 12px;
+  max-height: 290px;
+  overflow-y: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-log-empty {
+  color: #94a3b8;
+  text-align: center;
+  padding: 20px 8px;
+}
+
+.admin-log-line {
+  display: grid;
+  grid-template-columns: 62px 86px 1fr;
+  gap: 8px;
+  padding: 2px 0;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+  align-items: baseline;
+}
+
+.admin-log-line:last-child {
+  border-bottom: none;
+}
+
+.admin-log-time {
+  color: #64748b;
+  white-space: nowrap;
+}
+
+.admin-log-src {
+  color: #93c5fd;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.admin-log-msg {
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+.admin-log-line.level-ok .admin-log-msg {
+  color: #4ade80;
+}
+
+.admin-log-line.level-warn .admin-log-msg {
+  color: #fbbf24;
+}
+
+.admin-log-line.level-error .admin-log-msg {
+  color: #f87171;
+}
+
+.admin-log-line.level-skip .admin-log-msg {
+  color: #94a3b8;
+}
+
+.admin-log-line.level-info .admin-log-msg {
+  color: #e2e8f0;
+}
+
 @media (max-width: 900px) {
   .admin-ingest-row,
   .admin-edit-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .admin-log-line {
+    grid-template-columns: 56px 1fr;
+  }
+  .admin-log-src {
+    display: none;
   }
 }

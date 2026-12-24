@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -292,6 +293,31 @@ async def _query_baidu_place(query: str, region: str) -> dict[str, Any] | None:
     return picked
 
 
+_UTILITY_PREFIX_RE = re.compile(
+    r"(?:有限责任公司|自治区|自治州|有限公司|国家电投|国家能源|中国电建|中国能建|"
+    r"能源开发|新能源|国电投|中广核|中节能|中电建|华电|华能|大唐|国能|三峡|华润|"
+    r"中核|电建|能建|龙源|京能|申能|浙能|粤电|鲁能|国投|中煤|晋能|深能|协合|"
+    r"金风|远景|明阳|阳光|正泰|天合|特变|能源|电力|发电|集团|中国|国家|省|"
+    r"黑龙江|内蒙古|吉林|辽宁|河北|山西|江苏|浙江|安徽|福建|江西|山东|河南|"
+    r"湖北|湖南|广东|广西|海南|四川|贵州|云南|西藏|陕西|甘肃|青海|宁夏|新疆)"
+)
+_NON_ADMIN_ZONE_SUFFIXES = (
+    "工业区", "开发区", "示范区", "高新区", "经开区", "保税区", "风景区", "服务区",
+    "作业区", "采矿区", "生态区", "功能区", "产业区", "园区", "厂区", "场区", "片区", "风区",
+)
+
+
+def _infer_place_from_name(name: str) -> str:
+    """从站名/企业名中剥离央国企与省名简称后提取明确的县/市/旗/区地名（如「华电榆树市能源有限公司」→「榆树市」）。"""
+    cleaned = _UTILITY_PREFIX_RE.sub(" ", name or "")
+    matches = re.findall(r"((?:(?![省市县旗区])[\u4e00-\u9fa5]){2,5}(?:自治县|自治旗|市|县|旗|区))", cleaned)
+    for token in reversed(matches):
+        if token.endswith(_NON_ADMIN_ZONE_SUFFIXES) or token.endswith("公司"):
+            continue
+        return token
+    return ""
+
+
 async def geocode_station(
     name: str,
     province: str = "",
@@ -300,12 +326,14 @@ async def geocode_station(
     location_hint: str = "",
     owner_name: str = "",
 ) -> dict[str, Any]:
-    """多级百度定位（Place POI 精准检索 → Geocoding 场址/乡镇/区县），自动转 WGS-84 并校验省界一致性。"""
+    """多级百度定位（Place POI 精准检索 → Geocoding 场址/乡镇/区县），自动转 WGS-84 并校验省界与县市一致性。"""
     if not baidu_ak():
         return {"latitude": None, "longitude": None, "precision": "none", "province": province}
 
-    # 1) 优先用百度 Place API v2 搜具体场站/地点/业主 POI（可把只有地市名的企业直接落到区县/厂区级）
-    poi_region = city or province or "全国"
+    # 1) 优先用百度 Place API v2 搜具体场站/地点/业主 POI（优先用区县/地市或站名自带地名限定范围，防跨省漂移或误定到省会总部）
+    inferred_place = "" if (district or city) else _infer_place_from_name(name)
+    expected_place = district or city or inferred_place
+    poi_region = expected_place or province or "全国"
     clean_name = name.replace("有限公司", "").replace("有限责任公司", "").replace("发电项目", "").strip()
     # 去掉括号里的机组编号（如"（#YD17-#YD48风电机组）"），提高 POI 命中率
     short_q = clean_name.split("（")[0].split("(")[0].strip()
@@ -314,6 +342,16 @@ async def geocode_station(
         cq = (cand_q or "").strip()
         if len(cq) >= 3 and cq not in poi_queries:
             poi_queries.append(cq)
+
+    def _matches_expected_place(hit: dict[str, Any]) -> bool:
+        if province and hit.get("province") and hit["province"][:2] != province[:2]:
+            return False
+        if expected_place and len(expected_place) >= 2 and (hit.get("district") or hit.get("city")):
+            tok = expected_place[:2]
+            if tok not in (hit.get("district") or "") and tok not in (hit.get("city") or ""):
+                return False
+        return True
+
     for pq in poi_queries[:2]:
         try:
             hit = await _query_baidu_place(pq, poi_region)
@@ -321,7 +359,7 @@ async def geocode_station(
             continue
         if not hit:
             continue
-        if province and hit.get("province") and hit["province"][:2] != province[:2]:
+        if not _matches_expected_place(hit):
             continue
         return hit
 
@@ -333,8 +371,10 @@ async def geocode_station(
     if short_q:
         addr = short_q if (province and province[:2] in short_q) else f"{prefix}{short_q}"
         queries.append((addr, city or province))
-    if province and (district or city):
+    if district or city:
         queries.append((f"{province}{city}{district}", city or province))
+    elif inferred_place:
+        queries.append((f"{province}{inferred_place}", province or inferred_place))
 
     best: dict[str, Any] | None = None
     rank = {"baidu_poi": 4, "baidu_town": 3, "baidu_county": 2, "baidu_city": 1, "baidu_province": 0, "none": -1}
@@ -345,8 +385,8 @@ async def geocode_station(
             continue
         if not hit:
             continue
-        # 若提取出了省份，优先采纳落在本省境内的坐标，防同名地名串省
-        if province and hit.get("province") and hit["province"][:2] != province[:2]:
+        # 若提取出了省份或区县/地名，拒绝串省或落入省会总部的漂移结果
+        if not _matches_expected_place(hit):
             continue
         if best is None or rank.get(hit["precision"], 0) > rank.get(best["precision"], 0):
             best = hit

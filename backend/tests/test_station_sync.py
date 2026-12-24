@@ -742,6 +742,152 @@ class StationSyncTestCase(unittest.TestCase):
         self.assertIn("240兆瓦", trimmed)
         self.assertNotIn("东营垦利", trimmed)
 
+    def test_station_lookup_auto_reloads_newly_synced_station(self) -> None:
+        # 先预热目录缓存，模拟服务运行期间后台任务新写入了一座场站
+        site_forecast.reload_station_catalog()
+        _ = site_forecast._all_stations()
+
+        new_id = "nea_backfill:live-hot-001"
+        store.upsert_master_station(
+            {
+                "id": new_id,
+                "name": "吉林白城镇赉200MW风电场",
+                "type": "wind",
+                "capacity_kw": 200000.0,
+                "latitude": 45.84,
+                "longitude": 123.20,
+                "province": "吉林省",
+                "city": "白城市",
+                "district": "镇赉县",
+                "source": "nea_backfill",
+                "coord_precision": "baidu_county",
+            }
+        )
+        # 不手工调 reload_station_catalog()，直接查 _station 应自动热重载并命中，绝不报「站点不存在」
+        found = site_forecast._station(new_id)
+        self.assertEqual(found["id"], new_id)
+        self.assertEqual(found["name"], "吉林白城镇赉200MW风电场")
+
+        with self.assertRaises(ValueError):
+            site_forecast._station("nea_backfill:definitely-missing")
+
+    def test_sync_progress_logs_interrupted_recovery_and_api(self) -> None:
+        run_id = store.start_sync_run("nea_backfill", "manual")
+        store.update_sync_run_progress(
+            run_id,
+            docs_scanned=12,
+            llm_calls=9,
+            auto_merged=4,
+            skipped=7,
+            message="进度 30/240 · 已解析 12/240 篇",
+        )
+        store.append_sync_log(run_id, "nea_backfill", "启动历史许可多页回溯…", "info")
+        store.append_sync_log(run_id, "nea_backfill", "✓ 入库：吉林白城镇赉200MW风电场", "ok")
+        store.append_sync_log(run_id, "nea_backfill", "防重省流（L2_exact）· 某重复公告", "skip")
+
+        runs = store.recent_sync_runs(5)
+        self.assertEqual(runs[0]["id"], run_id)
+        self.assertEqual(runs[0]["status"], "running")
+        self.assertEqual(runs[0]["docs_scanned"], 12)
+        self.assertEqual(runs[0]["auto_merged"], 4)
+        self.assertIn("12/240", runs[0]["message"])
+
+        logs = store.list_sync_logs(limit=20, run_id=run_id)
+        self.assertEqual(len(logs), 3)
+        self.assertEqual([item["level"] for item in logs], ["info", "ok", "skip"])
+
+        app.dependency_overrides[vpp_auth.require_admin] = lambda: {"id": 1, "role": "admin"}
+        try:
+            client = TestClient(app)
+            # 访问 sync-overview（锁空闲时）应自动把重启残留的 running 修正为 interrupted
+            ov = client.get("/api/admin/stations/sync-overview")
+            self.assertEqual(ov.status_code, 200)
+            self.assertEqual(ov.json()["recent_runs"][0]["status"], "interrupted")
+            self.assertIn("服务重启中断", ov.json()["recent_runs"][0]["message"])
+
+            res = client.get(f"/api/admin/stations/logs?limit=50&run_id={run_id}")
+            self.assertEqual(res.status_code, 200)
+            body = res.json()
+            self.assertFalse(body["sync_running"])
+            self.assertEqual(body["count"], 3)
+            self.assertIn("入库", body["items"][1]["message"])
+        finally:
+            app.dependency_overrides.pop(vpp_auth.require_admin, None)
+
+    def test_geocode_rejects_cross_province_and_hq_office_drift(self) -> None:
+        self.assertEqual(geocode._infer_place_from_name("华电榆树市能源有限公司"), "榆树市")
+        self.assertEqual(geocode._infer_place_from_name("大唐吉林省白城市镇赉县光伏电站"), "镇赉县")
+        self.assertEqual(geocode._infer_place_from_name("国家电投阿巴嘎旗风电场"), "阿巴嘎旗")
+        self.assertEqual(geocode._infer_place_from_name("某省经济开发区光伏电站"), "")
+
+        # 场景 1：镇赉分公司 POI 漂移到长春市朝阳区总部 → 必须被拒绝并回退到镇赉县坐标
+        hq_hit = {
+            "latitude": 43.88,
+            "longitude": 125.29,
+            "province": "吉林省",
+            "city": "长春市",
+            "district": "朝阳区",
+            "precision": "baidu_poi",
+        }
+        county_hit = {
+            "latitude": 45.84,
+            "longitude": 123.20,
+            "province": "吉林省",
+            "city": "白城市",
+            "district": "镇赉县",
+            "precision": "baidu_county",
+        }
+
+        async def fake_geo_once(addr: str, city_hint: str = ""):
+            if "镇赉" in addr:
+                return county_hit
+            return hq_hit
+
+        with patch.object(geocode, "baidu_ak", return_value="test-ak"), patch.object(
+            geocode, "_query_baidu_place", new=AsyncMock(return_value=hq_hit)
+        ), patch.object(geocode, "_query_baidu_once", side_effect=fake_geo_once):
+            res = asyncio.run(
+                geocode.geocode_station(
+                    name="华能吉林发电有限公司镇赉分公司",
+                    province="吉林省",
+                    city="白城市",
+                    district="镇赉县",
+                )
+            )
+        self.assertEqual(res["district"], "镇赉县")
+        self.assertAlmostEqual(res["latitude"], 45.84, places=2)
+
+        # 场景 2：华电榆树市能源有限公司无显式 district 时自动推断「榆树市」，拒绝跨省飘到包头市
+        wrong_prov_hit = {
+            "latitude": 40.66,
+            "longitude": 109.84,
+            "province": "内蒙古自治区",
+            "city": "包头市",
+            "district": "昆都仑区",
+            "precision": "baidu_poi",
+        }
+        yushu_hit = {
+            "latitude": 44.83,
+            "longitude": 126.55,
+            "province": "吉林省",
+            "city": "长春市",
+            "district": "榆树市",
+            "precision": "baidu_county",
+        }
+        with patch.object(geocode, "baidu_ak", return_value="test-ak"), patch.object(
+            geocode, "_query_baidu_place", new=AsyncMock(return_value=wrong_prov_hit)
+        ), patch.object(geocode, "_query_baidu_once", new=AsyncMock(return_value=yushu_hit)):
+            res2 = asyncio.run(
+                geocode.geocode_station(
+                    name="华电榆树市能源有限公司",
+                    province="",
+                    city="",
+                    district="",
+                )
+            )
+        self.assertEqual(res2["district"], "榆树市")
+        self.assertEqual(res2["province"], "吉林省")
+
 
 if __name__ == "__main__":
     unittest.main()
