@@ -276,59 +276,79 @@ class StationSyncTestCase(unittest.TestCase):
                 pipeline.ingest_manual_document(
                     title="张家口新能源并网公告",
                     text="张北新能源一期风电场 150MW 全容量并网，康保牧光互补光伏电站并网，既有测试风电场 100MW。",
-                    auto_approve=True,
                 )
             )
             self.assertEqual(res["extracted_count"], 3)
             self.assertEqual(res["auto_merged"], 1)
-            self.assertEqual(res["queued_review"], 1)
-            self.assertEqual(res["skipped"], 1)
+            self.assertEqual(res["excluded"], 2)
 
-            # 自动入库的张北风电应立即出现在全站目录 _all_stations() 中
+            # 合格的张北风电直接自动入库；缺容量的康保光伏与重合的既有风电均自动排除并写入只读审计记录
             all_names = {s["name"] for s in site_forecast._all_stations()}
             self.assertIn("张北新能源一期风电场", all_names)
             self.assertNotIn("康保牧光互补光伏电站", all_names)
 
-            # 管理员补齐容量并审核通过康保光伏后，也应立即热更新进 _all_stations()
-            pending = store.list_candidates("pending")
-            self.assertEqual(len(pending), 1)
-            cand_id = pending[0]["id"]
-            with self.assertRaises(ValueError):
-                # 缺少容量时直接通过应被拦截
-                pipeline.review_candidate(cand_id, "approve")
+            merged_records = store.list_candidates("auto_merged")
+            excluded_records = store.list_candidates("excluded")
+            self.assertEqual(len(merged_records), 1)
+            self.assertEqual(len(excluded_records), 2)
+            reasons = " | ".join(r["llm_reason"] for r in excluded_records)
+            self.assertIn("缺少有效装机容量", reasons)
+            self.assertIn("重合", reasons)
 
-            reviewed = pipeline.review_candidate(
-                cand_id,
-                "approve",
-                overrides={"capacity_kw": 80000.0, "latitude": 41.852, "longitude": 114.615},
+            # 模拟历史遗留 pending 记录（1 条合格、1 条缺坐标），reconcile_legacy_pending 应自动结算清零
+            store.add_candidate(
+                {
+                    "name": "尚义县示范光伏电站",
+                    "type": "solar",
+                    "capacity_kw": 80000.0,
+                    "province": "河北省",
+                    "latitude": 41.08,
+                    "longitude": 113.97,
+                    "coord_precision": "baidu_county",
+                    "project_status": "operating",
+                    "source": "nea_license",
+                    "review_status": "pending",
+                }
             )
-            self.assertEqual(reviewed["review_status"], "approved")
-            all_names_after = {s["name"] for s in site_forecast._all_stations()}
-            self.assertIn("康保牧光互补光伏电站", all_names_after)
-
-            # 概览统计校验（含内置精选站点 + 1 个模拟基座站 + 2 个新入库场站）
+            store.add_candidate(
+                {
+                    "name": "未定位规划项目",
+                    "type": "wind",
+                    "capacity_kw": 50000.0,
+                    "province": "河北省",
+                    "latitude": None,
+                    "longitude": None,
+                    "coord_precision": "none",
+                    "project_status": "operating",
+                    "source": "nea_license",
+                    "review_status": "pending",
+                }
+            )
             ov = pipeline.sync_overview()
             self.assertEqual(ov["catalog"]["synced_master_count"], 2)
             self.assertEqual(ov["catalog"]["total_stations"], len(site_forecast.STATIONS) + 3)
+            self.assertEqual(ov["candidates"]["auto_merged"], 2)
+            self.assertEqual(ov["candidates"]["excluded"], 3)
+            self.assertEqual(store.list_candidates("pending"), [])
 
-    def test_admin_api_auth_and_endpoints(self) -> None:
+    def test_admin_api_auth_audit_and_model_switch(self) -> None:
         client = TestClient(app)
         # 未登录禁止访问
         unauth = client.get("/api/admin/stations/sync-overview")
         self.assertEqual(unauth.status_code, 401)
 
-        # 管理员身份可正常访问概览、候选列表与审核驳回
-        cand_id = store.add_candidate(
+        store.add_candidate(
             {
-                "name": "待审核示范光伏电站",
+                "name": "自动排除示例项目",
                 "type": "solar",
-                "capacity_kw": 50000.0,
+                "capacity_kw": None,
                 "province": "山东省",
                 "latitude": 36.65,
                 "longitude": 117.12,
                 "coord_precision": "baidu_county",
                 "source": "nea_license",
-                "review_status": "pending",
+                "llm_reason": "缺少有效装机容量（需 ≥ 1 MW），自动排除",
+                "review_status": "excluded",
             }
         )
         app.dependency_overrides[vpp_auth.require_admin] = lambda: {
@@ -342,18 +362,37 @@ class StationSyncTestCase(unittest.TestCase):
             body = ov.json()
             self.assertIn("catalog", body)
             self.assertIn("llm", body)
-            self.assertEqual(body["candidates"].get("pending"), 1)
+            self.assertEqual(body["candidates"].get("excluded"), 1)
 
-            cands = client.get("/api/admin/stations/candidates?status=pending")
+            cands = client.get("/api/admin/stations/candidates?status=excluded")
             self.assertEqual(cands.status_code, 200)
             self.assertEqual(cands.json()["count"], 1)
 
-            rej = client.post(
-                f"/api/admin/stations/candidates/{cand_id}/review",
-                json={"action": "reject"},
-            )
-            self.assertEqual(rej.status_code, 200)
-            self.assertEqual(rej.json()["review_status"], "rejected")
+            with patch.dict(
+                os.environ,
+                {
+                    "NEWS_LLM_URL": "https://llm.example.com/v1",
+                    "NEWS_LLM_KEY": "test-key",
+                    "NEWS_LLM_MODEL": "gpt-5.6-luna",
+                },
+            ):
+                with patch.object(
+                    llm_client,
+                    "list_available_models",
+                    new=AsyncMock(return_value=["gpt-5.6-luna", "gpt-5.8-luna", "deepseek-chat"]),
+                ):
+                    mres = client.get("/api/admin/stations/models")
+                    self.assertEqual(mres.status_code, 200)
+                    self.assertEqual(mres.json()["luna_models"], ["gpt-5.6-luna", "gpt-5.8-luna"])
+
+                sw = client.post("/api/admin/stations/model", json={"model": "gpt-5.8-luna"})
+                self.assertEqual(sw.status_code, 200)
+                self.assertEqual(sw.json()["model"], "gpt-5.8-luna")
+                self.assertEqual(llm_client.get_llm_config()["model"], "gpt-5.8-luna")
+
+                revert = client.post("/api/admin/stations/model", json={"model": ""})
+                self.assertEqual(revert.status_code, 200)
+                self.assertEqual(revert.json()["model"], "gpt-5.6-luna")
         finally:
             app.dependency_overrides.pop(vpp_auth.require_admin, None)
 

@@ -737,6 +737,25 @@
   gap: 8px;
 }
 
+.admin-link-btn {
+  border: none;
+  background: transparent;
+  color: #165dff;
+  font-size: 12px;
+  padding: 0 2px;
+  cursor: pointer;
+}
+
+.admin-link-btn:hover {
+  text-decoration: underline;
+}
+
+.admin-model-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 @media (max-width: 900px) {
   .admin-ingest-row,
   .admin-edit-grid {

@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { fetchJson, mutateJson } from './net';
 
 type SyncRunRow = {
@@ -36,11 +36,16 @@ type StationSyncOverview = {
     synced_master_count: number;
     master_by_source: { source: string; count: number; capacity_gw: number }[];
   };
-  candidates: Record<string, number>;
+  candidates: {
+    auto_merged?: number;
+    excluded?: number;
+    total?: number;
+  };
   processed_documents: number;
   llm: {
     configured: boolean;
     model: string;
+    env_default_model?: string;
     calls_today: number;
     calls_limit: number;
     tokens_today: number;
@@ -56,7 +61,7 @@ type StationSyncOverview = {
   recent_runs: SyncRunRow[];
 };
 
-type CandidateRow = {
+type AuditRecordRow = {
   id: number;
   dedup_action: string;
   matched_station_id: string;
@@ -81,7 +86,7 @@ type CandidateRow = {
   raw_excerpt: string;
   llm_reason: string;
   confidence: number;
-  review_status: 'pending' | 'auto_merged' | 'approved' | 'rejected';
+  review_status: 'auto_merged' | 'excluded' | 'approved' | 'rejected' | 'pending';
   created_at: string;
   reviewed_at: string | null;
 };
@@ -90,8 +95,7 @@ type IngestResult = {
   ok: boolean;
   extracted_count: number;
   auto_merged: number;
-  queued_review: number;
-  skipped: number;
+  excluded: number;
   items: {
     name: string;
     type: string;
@@ -101,35 +105,33 @@ type IngestResult = {
   }[];
 };
 
-type CandidateStatusFilter = 'pending' | 'auto_merged' | 'approved' | 'rejected' | 'all';
-
-type EditDraft = {
-  name: string;
-  type: 'wind' | 'solar';
-  capacity_mw: string;
-  province: string;
-  city: string;
-  district: string;
-  latitude: string;
-  longitude: string;
+type ModelsResp = {
+  current: string;
+  env_default: string;
+  luna_models: string[];
+  models: string[];
 };
+
+type AuditFilter = 'all' | 'auto_merged' | 'excluded';
 
 const SOURCE_LABELS: Record<string, string> = {
   all: '全源同步',
   osm: 'OSM 增量',
   nea_license: '能源局许可',
   nea_stats: '能源局月报',
-  manual_llm: 'AI 手动解析',
+  manual_llm: 'AI 公告解析',
   custom: '人工录入',
 };
 
 const PRECISION_LABELS: Record<string, { label: string; tone: string }> = {
   exact_plant: { label: '厂区坐标', tone: 'green' },
-  manual_verified: { label: '人工核验', tone: 'green' },
+  manual_verified: { label: '核验坐标', tone: 'green' },
   baidu_poi: { label: '百度 POI', tone: 'green' },
   baidu_town: { label: '乡镇级', tone: 'blue' },
-  baidu_county: { label: '区县级', tone: 'amber' },
-  none: { label: '待定位', tone: 'red' },
+  baidu_county: { label: '区县级', tone: 'blue' },
+  baidu_city: { label: '地市级（过粗）', tone: 'amber' },
+  baidu_province: { label: '省级（过粗）', tone: 'red' },
+  none: { label: '未定位', tone: 'red' },
   unknown: { label: '未知', tone: 'gray' },
 };
 
@@ -163,8 +165,8 @@ export default function AdminStationsTab({
   refreshNonce?: number;
 }) {
   const [overview, setOverview] = useState<StationSyncOverview | null>(null);
-  const [statusFilter, setStatusFilter] = useState<CandidateStatusFilter>('pending');
-  const [candidates, setCandidates] = useState<CandidateRow[]>([]);
+  const [statusFilter, setStatusFilter] = useState<AuditFilter>('all');
+  const [records, setRecords] = useState<AuditRecordRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -172,18 +174,19 @@ export default function AdminStationsTab({
   // 手动触发同步状态
   const [syncBusy, setSyncBusy] = useState<string | null>(null);
 
-  // 手动 AI 公告抽取表单
+  // 大模型列表探测与切换
+  const [modelsOpen, setModelsOpen] = useState(false);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [modelsInfo, setModelsInfo] = useState<ModelsResp | null>(null);
+  const [selectedModel, setSelectedModel] = useState('');
+  const [modelSaving, setModelSaving] = useState(false);
+
+  // 手动 AI 公告一键自动入库表单
   const [ingestUrl, setIngestUrl] = useState('');
   const [ingestTitle, setIngestTitle] = useState('');
   const [ingestText, setIngestText] = useState('');
-  const [autoApprove, setAutoApprove] = useState(false);
   const [ingestBusy, setIngestBusy] = useState(false);
   const [ingestResult, setIngestResult] = useState<IngestResult | null>(null);
-
-  // 候选行内编辑与审核
-  const [busyCandId, setBusyCandId] = useState<number | null>(null);
-  const [editingId, setEditingId] = useState<number | null>(null);
-  const [draft, setDraft] = useState<EditDraft | null>(null);
 
   const loadAll = useCallback(
     async (silent = false) => {
@@ -191,13 +194,13 @@ export default function AdminStationsTab({
       try {
         const [ov, cand] = await Promise.all([
           fetchJson<StationSyncOverview>('/api/admin/stations/sync-overview', { cache: 'no-store' }),
-          fetchJson<{ items: CandidateRow[] }>(
-            `/api/admin/stations/candidates?status=${statusFilter}&limit=80`,
+          fetchJson<{ items: AuditRecordRow[] }>(
+            `/api/admin/stations/candidates?status=${statusFilter}&limit=100`,
             { cache: 'no-store' },
           ),
         ]);
         setOverview(ov);
-        setCandidates(cand.items || []);
+        setRecords(cand.items || []);
         setError('');
       } catch (e) {
         setError(e instanceof Error ? e.message : '加载场站同步数据失败');
@@ -212,7 +215,6 @@ export default function AdminStationsTab({
     void loadAll();
   }, [loadAll, refreshNonce]);
 
-  // 当后台同步任务处于运行态时，每 4 秒静默刷新一次进度
   useEffect(() => {
     if (!overview?.sync_running) return;
     const timer = window.setInterval(() => {
@@ -240,6 +242,44 @@ export default function AdminStationsTab({
     }
   };
 
+  const handleOpenModels = async () => {
+    if (modelsOpen) {
+      setModelsOpen(false);
+      return;
+    }
+    setModelsOpen(true);
+    setModelsLoading(true);
+    setError('');
+    try {
+      const res = await fetchJson<ModelsResp>('/api/admin/stations/models', { cache: 'no-store' });
+      setModelsInfo(res);
+      setSelectedModel(res.current || '');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '拉取可用模型列表失败');
+    } finally {
+      setModelsLoading(false);
+    }
+  };
+
+  const handleSaveModel = async (targetModel: string) => {
+    setModelSaving(true);
+    setError('');
+    try {
+      const res = await mutateJson<{ ok: boolean; model: string }>('/api/admin/stations/model', {
+        method: 'POST',
+        body: { model: targetModel },
+        timeout: 15000,
+      });
+      setNotice(`场站 AI 解析模型已切换为 ${res.model}`);
+      setModelsOpen(false);
+      await loadAll(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '切换模型失败');
+    } finally {
+      setModelSaving(false);
+    }
+  };
+
   const handleIngest = async () => {
     if (!ingestUrl.trim() && ingestText.trim().length < 12) {
       setError('请粘贴公告/新闻正文（至少 12 个字）或填写公告网页链接');
@@ -256,15 +296,13 @@ export default function AdminStationsTab({
           title: ingestTitle.trim(),
           url: ingestUrl.trim(),
           text: ingestText.trim(),
-          auto_approve: autoApprove,
         },
         timeout: 90000,
       });
       setIngestResult(res);
       setNotice(
-        `抽取完成：识别 ${res.extracted_count} 座场站，自动入库 ${res.auto_merged}，进入待复核 ${res.queued_review}，重复跳过 ${res.skipped}`,
+        `AI 全自动解析完成：识别 ${res.extracted_count} 座，自动入库 ${res.auto_merged} 座，自动排除 ${res.excluded} 座`,
       );
-      if (res.queued_review > 0) setStatusFilter('pending');
       await loadAll(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'AI 解析失败');
@@ -273,102 +311,9 @@ export default function AdminStationsTab({
     }
   };
 
-  const openEditor = (c: CandidateRow) => {
-    setEditingId(c.id);
-    setDraft({
-      name: c.name,
-      type: c.type,
-      capacity_mw: c.capacity_kw ? String(Number((c.capacity_kw / 1000).toFixed(3))) : '',
-      province: c.province || '',
-      city: c.city || '',
-      district: c.district || '',
-      latitude: c.latitude !== null ? String(c.latitude) : '',
-      longitude: c.longitude !== null ? String(c.longitude) : '',
-    });
-  };
-
-  const handleQuickReview = async (c: CandidateRow, action: 'approve' | 'reject') => {
-    if (action === 'approve') {
-      const missingCap = !c.capacity_kw || c.capacity_kw <= 0;
-      const missingCoord = c.latitude === null || c.longitude === null;
-      if (missingCap || missingCoord) {
-        openEditor(c);
-        setError('该候选缺少容量或经纬度，请先在下方行内编辑补齐后再通过入库');
-        return;
-      }
-    }
-    setBusyCandId(c.id);
-    setError('');
-    try {
-      await mutateJson(`/api/admin/stations/candidates/${c.id}/review`, {
-        method: 'POST',
-        body: { action },
-        timeout: 20000,
-      });
-      setNotice(action === 'approve' ? `场站「${c.name}」已审核通过并热更新至全站目录` : `已驳回候选「${c.name}」`);
-      if (editingId === c.id) {
-        setEditingId(null);
-        setDraft(null);
-      }
-      await loadAll(true);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '审核操作失败');
-    } finally {
-      setBusyCandId(null);
-    }
-  };
-
-  const handleSaveAndApprove = async (c: CandidateRow) => {
-    if (!draft) return;
-    const capMw = Number(draft.capacity_mw);
-    const lat = Number(draft.latitude);
-    const lon = Number(draft.longitude);
-    if (!draft.name.trim()) {
-      setError('场站名称不能为空');
-      return;
-    }
-    if (!Number.isFinite(capMw) || capMw <= 0) {
-      setError('请输入有效的装机容量（MW）');
-      return;
-    }
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
-      setError('请输入合法的经纬度（WGS-84）');
-      return;
-    }
-    setBusyCandId(c.id);
-    setError('');
-    try {
-      await mutateJson(`/api/admin/stations/candidates/${c.id}/review`, {
-        method: 'POST',
-        body: {
-          action: 'approve',
-          name: draft.name.trim(),
-          type: draft.type,
-          capacity_kw: Math.round(capMw * 1000 * 10) / 10,
-          province: draft.province.trim(),
-          city: draft.city.trim(),
-          district: draft.district.trim(),
-          latitude: lat,
-          longitude: lon,
-          coord_precision: 'manual_verified',
-        },
-        timeout: 20000,
-      });
-      setNotice(`已修正并通过「${draft.name.trim()}」，站点目录与功率预测已即时生效`);
-      setEditingId(null);
-      setDraft(null);
-      await loadAll(true);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '保存并审核失败');
-    } finally {
-      setBusyCandId(null);
-    }
-  };
-
-  const pendingCount = overview?.candidates.pending ?? 0;
   const autoMergedCount = overview?.candidates.auto_merged ?? 0;
-  const approvedCount = overview?.candidates.approved ?? 0;
-  const rejectedCount = overview?.candidates.rejected ?? 0;
+  const excludedCount = overview?.candidates.excluded ?? 0;
+  const totalRecordsCount = overview?.candidates.total ?? autoMergedCount + excludedCount;
   const natCal = overview?.calibration?.national;
 
   return (
@@ -391,12 +336,20 @@ export default function AdminStationsTab({
         </div>
 
         <div className="admin-kpi">
-          <span className="admin-kpi-label">待人工复核候选</span>
-          <span className="admin-kpi-val" style={{ color: pendingCount > 0 ? '#d97706' : '#1d2129' }}>
-            {overview ? pendingCount : '—'}
+          <span className="admin-kpi-label">AI 全自动质检入库 / 排除</span>
+          <span className="admin-kpi-val">
+            {overview ? (
+              <>
+                <span style={{ color: '#009a29' }}>{autoMergedCount}</span>
+                <span style={{ color: '#c9cdd4', margin: '0 6px', fontWeight: 400 }}>/</span>
+                <span style={{ color: '#4e5969' }}>{excludedCount}</span>
+              </>
+            ) : (
+              '—'
+            )}
           </span>
           <span className="admin-kpi-sub">
-            自动入库 {autoMergedCount} · 已审核 {approvedCount} · 已处理公告 {overview?.processed_documents ?? 0} 篇
+            全自动零人工审核 · 累计处理公告 {overview?.processed_documents ?? 0} 篇
           </span>
         </div>
 
@@ -405,7 +358,7 @@ export default function AdminStationsTab({
           <span className="admin-kpi-val">
             {overview ? `${overview.llm.calls_today} / ${overview.llm.calls_limit}` : '—'}
           </span>
-          <span className="admin-kpi-sub">
+          <span className="admin-kpi-sub" style={{ flexWrap: 'wrap' }}>
             <span className={`admin-badge ${overview?.llm.configured ? 'admin-badge-green' : 'admin-badge-red'}`}>
               {overview?.llm.configured ? overview.llm.model || '已配置' : '未配置'}
             </span>
@@ -414,12 +367,17 @@ export default function AdminStationsTab({
                 Token {fmtCompactNum(overview.llm.tokens_today)} / {fmtCompactNum(overview.llm.tokens_limit)}
               </span>
             )}
+            {overview?.llm.configured && (
+              <button className="admin-link-btn" onClick={() => void handleOpenModels()}>
+                {modelsOpen ? '收起模型' : '切换模型'}
+              </button>
+            )}
           </span>
         </div>
 
         <div className="admin-kpi">
           <span className="admin-kpi-label">百度地理编码 &amp; 能源局校准</span>
-          <span className="admin-kpi-val" style={{ fontSize: 20, lineHeight: 1.4 }}>
+          <span className="admin-kpi-val" style={{ fontSize: 18, lineHeight: 1.5 }}>
             <span
               className={`admin-badge ${
                 overview?.baidu_geocoder_configured ? 'admin-badge-green' : 'admin-badge-red'
@@ -436,7 +394,70 @@ export default function AdminStationsTab({
         </div>
       </div>
 
-      {/* 中部两列：左同步控制台，右 AI 公告一键解析 */}
+      {/* 按需展开的模型探测与切换栏 */}
+      {modelsOpen && (
+        <div className="admin-card admin-model-panel">
+          <div className="admin-card-head" style={{ marginBottom: 10 }}>
+            <h2 className="admin-card-title">当前 API Key 可用模型列表</h2>
+            <span className="admin-sub-val">
+              默认环境变量模型：{modelsInfo?.env_default || overview?.llm.env_default_model || '—'}
+            </span>
+          </div>
+          {modelsLoading ? (
+            <div className="admin-sub-val">正在向网关查询可用模型…</div>
+          ) : modelsInfo ? (
+            <div className="admin-model-controls">
+              {modelsInfo.luna_models.length > 0 && (
+                <div className="admin-ingest-chips">
+                  <span className="admin-sub-val" style={{ alignSelf: 'center' }}>
+                    Luna 系列：
+                  </span>
+                  {modelsInfo.luna_models.map((m) => (
+                    <button
+                      key={m}
+                      className={`admin-metric-pill ${selectedModel === m ? 'active' : ''}`}
+                      onClick={() => setSelectedModel(m)}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="admin-row-actions">
+                <select
+                  className="admin-input"
+                  value={selectedModel}
+                  onChange={(e) => setSelectedModel(e.target.value)}
+                >
+                  {modelsInfo.models.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  className="admin-btn admin-btn-primary"
+                  disabled={modelSaving || !selectedModel}
+                  onClick={() => void handleSaveModel(selectedModel)}
+                >
+                  {modelSaving ? '保存中…' : '应用所选模型'}
+                </button>
+                <button
+                  className="admin-btn"
+                  disabled={modelSaving}
+                  onClick={() => void handleSaveModel('')}
+                >
+                  恢复环境变量默认
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="admin-sub-val">未能获取到上游模型列表，可直接使用环境变量默认模型。</div>
+          )}
+        </div>
+      )}
+
+      {/* 中部两列：左同步控制台，右 AI 公告一键自动入库 */}
       <div className="admin-grid-2">
         <div className="admin-card">
           <div className="admin-card-head">
@@ -484,7 +505,7 @@ export default function AdminStationsTab({
                   <th>数据源</th>
                   <th>状态</th>
                   <th>扫描</th>
-                  <th>入库/复核</th>
+                  <th>入库 / 排除</th>
                   <th>说明</th>
                   <th>时间</th>
                 </tr>
@@ -493,7 +514,7 @@ export default function AdminStationsTab({
                 {(overview?.recent_runs || []).length === 0 ? (
                   <tr>
                     <td colSpan={6} className="admin-empty">
-                      暂无同步日志，可点击上方按钮立即触发一次多源采集
+                      暂无同步日志，可点击上方按钮立即触发一次多源自动同步
                     </td>
                   </tr>
                 ) : (
@@ -522,7 +543,7 @@ export default function AdminStationsTab({
                       </td>
                       <td>{run.docs_scanned}</td>
                       <td>
-                        +{run.auto_merged} / {run.queued_review}
+                        +{run.auto_merged} / {run.skipped + run.queued_review}
                       </td>
                       <td className="admin-cell-wrap" title={run.message}>
                         {run.message || '—'}
@@ -538,8 +559,8 @@ export default function AdminStationsTab({
 
         <div className="admin-card">
           <div className="admin-card-head">
-            <h2 className="admin-card-title">AI 公告 / 并网新闻一键抽取入库</h2>
-            <span className="admin-sub-val">LLM 抽取 → 百度坐标纠偏 → 空间消歧</span>
+            <h2 className="admin-card-title">AI 公告 / 并网新闻一键自动解析入库</h2>
+            <span className="admin-sub-val">全自动质检：容量 ≥1MW + 区县级以上坐标即入库</span>
           </div>
 
           <div className="admin-ingest-form">
@@ -563,27 +584,22 @@ export default function AdminStationsTab({
             <textarea
               className="admin-textarea"
               rows={5}
-              placeholder="直接粘贴国家/省级能源局发电业务许可公示表格、并网通稿或风光项目清单，系统会自动调用大模型提取风电/光伏场站名称、装机容量、所属省市县，并用百度地理编码转换 WGS-84 坐标与 1.78 万存量库自动去重…"
+              placeholder="粘贴国家/省级能源局发电业务许可公示、电网并网快讯或风光项目清单。AI 自动提取并经百度定位转 WGS-84：在运、容量 ≥ 1 MW 且区县级以上坐标完整且不重复的场站直接入库；缺失关键字段或重复项自动排除并写入下方审计记录…"
               value={ingestText}
               onChange={(e) => setIngestText(e.target.value)}
             />
 
             <div className="admin-ingest-foot">
-              <label className="admin-check-label">
-                <input
-                  type="checkbox"
-                  checked={autoApprove}
-                  onChange={(e) => setAutoApprove(e.target.checked)}
-                />
-                <span>高置信项（≥1 MW 且定位精确）直接自动入库</span>
-              </label>
+              <span className="admin-sub-val">
+                无需人工审核 · 合格场站将即时热更新至全站目录与功率预测
+              </span>
 
               <button
                 className="admin-btn admin-btn-primary"
                 disabled={ingestBusy || !overview?.llm.configured}
                 onClick={() => void handleIngest()}
               >
-                {ingestBusy ? 'AI 解析与定位中…' : 'AI 抽取 + 百度定位'}
+                {ingestBusy ? 'AI 解析与自动质检中…' : 'AI 解析并自动入库'}
               </button>
             </div>
 
@@ -591,9 +607,8 @@ export default function AdminStationsTab({
               <div className="admin-ingest-result">
                 <div className="admin-ingest-summary">
                   识别 <strong>{ingestResult.extracted_count}</strong> 座 · 自动入库{' '}
-                  <strong>{ingestResult.auto_merged}</strong> · 待复核{' '}
-                  <strong>{ingestResult.queued_review}</strong> · 重复跳过{' '}
-                  <strong>{ingestResult.skipped}</strong>
+                  <strong style={{ color: '#009a29' }}>{ingestResult.auto_merged}</strong> · 自动排除{' '}
+                  <strong>{ingestResult.excluded}</strong>
                 </div>
                 {ingestResult.items.length > 0 && (
                   <div className="admin-ingest-chips">
@@ -601,22 +616,13 @@ export default function AdminStationsTab({
                       <span
                         key={`${it.name}-${idx}`}
                         className={`admin-badge ${
-                          it.outcome === 'auto_merged'
-                            ? 'admin-badge-green'
-                            : it.outcome === 'queued'
-                              ? 'admin-badge-blue'
-                              : 'admin-badge-gray'
+                          it.outcome === 'auto_merged' ? 'admin-badge-green' : 'admin-badge-gray'
                         }`}
                         title={it.reason || ''}
                       >
                         {it.type === 'wind' ? '风' : '光'} · {it.name}
                         {it.capacity_mw ? ` ${it.capacity_mw}MW` : ''}（
-                        {it.outcome === 'auto_merged'
-                          ? '已入库'
-                          : it.outcome === 'queued'
-                            ? '待复核'
-                            : '重复跳过'}
-                        ）
+                        {it.outcome === 'auto_merged' ? '已自动入库' : '已自动排除'}）
                       </span>
                     ))}
                   </div>
@@ -627,19 +633,17 @@ export default function AdminStationsTab({
         </div>
       </div>
 
-      {/* 底部全宽：候选场站审核队列 */}
+      {/* 底部全宽：只读自动入库与排除审计记录 */}
       <div className="admin-card">
         <div className="admin-card-head">
-          <h2 className="admin-card-title">候选场站审核队列</h2>
+          <h2 className="admin-card-title">自动入库与排除记录（只读审计日志）</h2>
           <div className="admin-metric-pills">
             {(
               [
-                ['pending', `待复核 (${pendingCount})`],
-                ['auto_merged', `自动入库 (${autoMergedCount})`],
-                ['approved', `人工通过 (${approvedCount})`],
-                ['rejected', `已驳回 (${rejectedCount})`],
-                ['all', '全部'],
-              ] as [CandidateStatusFilter, string][]
+                ['all', `全部 (${totalRecordsCount})`],
+                ['auto_merged', `已自动入库 (${autoMergedCount})`],
+                ['excluded', `已自动排除 (${excludedCount})`],
+              ] as [AuditFilter, string][]
             ).map(([k, label]) => (
               <button
                 key={k}
@@ -659,250 +663,104 @@ export default function AdminStationsTab({
                 <th>场站与来源</th>
                 <th>装机容量</th>
                 <th>行政区划与坐标 (WGS-84)</th>
-                <th>去重 / 置信度</th>
-                <th>操作</th>
+                <th>自动判定结果与原因</th>
+                <th>记录时间</th>
               </tr>
             </thead>
             <tbody>
-              {candidates.length === 0 ? (
+              {records.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="admin-empty">
-                    当前筛选下暂无候选场站记录
+                    当前筛选下暂无自动入库或排除记录
                   </td>
                 </tr>
               ) : (
-                candidates.map((c) => {
-                  const prec = PRECISION_LABELS[c.coord_precision] || PRECISION_LABELS.unknown;
-                  const isEditing = editingId === c.id && draft !== null;
+                records.map((r) => {
+                  const prec = PRECISION_LABELS[r.coord_precision] || PRECISION_LABELS.unknown;
+                  const isMerged = r.review_status === 'auto_merged' || r.review_status === 'approved';
                   return (
-                    <Fragment key={c.id}>
-                      <tr>
-                        <td className="admin-cell-wrap" style={{ minWidth: 240, maxWidth: 360 }}>
-                          <div className="admin-cand-head">
-                            <span
-                              className={`admin-badge ${
-                                c.type === 'wind' ? 'admin-badge-blue' : 'admin-badge-amber'
-                              }`}
+                    <tr key={r.id}>
+                      <td className="admin-cell-wrap" style={{ minWidth: 230, maxWidth: 340 }}>
+                        <div className="admin-cand-head">
+                          <span
+                            className={`admin-badge ${
+                              r.type === 'wind' ? 'admin-badge-blue' : 'admin-badge-amber'
+                            }`}
+                          >
+                            {r.type === 'wind' ? '风电' : '光伏'}
+                          </span>
+                          <strong>{r.name}</strong>
+                        </div>
+                        <div className="admin-cand-meta">
+                          <span>{SOURCE_LABELS[r.source] || r.source}</span>
+                          {r.owner_name && <span>· {r.owner_name}</span>}
+                          {r.source_url && (
+                            <a
+                              href={r.source_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="admin-link"
                             >
-                              {c.type === 'wind' ? '风电' : '光伏'}
-                            </span>
-                            <strong>{c.name}</strong>
-                          </div>
-                          <div className="admin-cand-meta">
-                            <span>{SOURCE_LABELS[c.source] || c.source}</span>
-                            {c.owner_name && <span>· {c.owner_name}</span>}
-                            {c.source_url && (
-                              <a
-                                href={c.source_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="admin-link"
-                              >
-                                查看原文
-                              </a>
-                            )}
-                          </div>
-                          {(c.llm_reason || c.raw_excerpt) && (
-                            <div className="admin-cand-excerpt">
-                              {c.llm_reason || c.raw_excerpt}
-                            </div>
+                              查看原文
+                            </a>
                           )}
-                        </td>
+                        </div>
+                        {r.raw_excerpt && <div className="admin-cand-excerpt">{r.raw_excerpt}</div>}
+                      </td>
 
-                        <td>
-                          {c.capacity_kw ? (
-                            <strong>{(c.capacity_kw / 1000).toFixed(1)} MW</strong>
+                      <td>
+                        {r.capacity_kw ? (
+                          <strong>{(r.capacity_kw / 1000).toFixed(1)} MW</strong>
+                        ) : (
+                          <span className="admin-badge admin-badge-gray">未标注</span>
+                        )}
+                        <div className="admin-sub-val">{r.project_status}</div>
+                      </td>
+
+                      <td className="admin-cell-wrap">
+                        <div>
+                          {[r.province, r.city, r.district].filter(Boolean).join(' ') || '未识别行政区'}
+                        </div>
+                        <div className="admin-cand-meta">
+                          <span className={`admin-badge admin-badge-${prec.tone}`}>{prec.label}</span>
+                          {r.latitude !== null && r.longitude !== null ? (
+                            <span className="admin-attr-detail">
+                              {r.latitude.toFixed(4)}, {r.longitude.toFixed(4)}
+                            </span>
                           ) : (
-                            <span className="admin-badge admin-badge-red">待补容量</span>
+                            <span className="admin-sub-val">无坐标</span>
                           )}
-                          <div className="admin-sub-val">{c.project_status}</div>
-                        </td>
+                        </div>
+                      </td>
 
-                        <td className="admin-cell-wrap">
-                          <div>
-                            {[c.province, c.city, c.district].filter(Boolean).join(' ') || '未识别行政区'}
+                      <td className="admin-cell-wrap" style={{ maxWidth: 340 }}>
+                        <div className="admin-cand-head">
+                          <span
+                            className={`admin-badge ${
+                              isMerged ? 'admin-badge-green' : 'admin-badge-gray'
+                            }`}
+                          >
+                            {isMerged
+                              ? r.dedup_action === 'update_capacity'
+                                ? '已自动更新容量'
+                                : '已自动入库'
+                              : '已自动排除'}
+                          </span>
+                          <span className="admin-sub-val">
+                            置信 {Math.round((r.confidence || 0) * 100)}%
+                          </span>
+                        </div>
+                        {r.llm_reason && <div className="admin-cand-excerpt">{r.llm_reason}</div>}
+                        {r.matched_station_name && (
+                          <div className="admin-sub-val">
+                            关联既有站：{r.matched_station_name}
+                            {r.match_distance_km !== null ? ` (${r.match_distance_km}km)` : ''}
                           </div>
-                          <div className="admin-cand-meta">
-                            <span className={`admin-badge admin-badge-${prec.tone}`}>{prec.label}</span>
-                            {c.latitude !== null && c.longitude !== null ? (
-                              <span className="admin-attr-detail">
-                                {c.latitude.toFixed(4)}, {c.longitude.toFixed(4)}
-                              </span>
-                            ) : (
-                              <span className="admin-sub-val">无坐标</span>
-                            )}
-                          </div>
-                        </td>
+                        )}
+                      </td>
 
-                        <td className="admin-cell-wrap">
-                          <div>
-                            <span
-                              className={`admin-badge ${
-                                c.dedup_action === 'update_capacity'
-                                  ? 'admin-badge-amber'
-                                  : 'admin-badge-blue'
-                              }`}
-                            >
-                              {c.dedup_action === 'update_capacity' ? '扩建更新' : '新增场站'}
-                            </span>
-                            <span className="admin-sub-val" style={{ marginLeft: 6 }}>
-                              置信 {Math.round((c.confidence || 0) * 100)}%
-                            </span>
-                          </div>
-                          {c.matched_station_name && (
-                            <div className="admin-sub-val">
-                              邻近：{c.matched_station_name}
-                              {c.match_distance_km !== null ? ` (${c.match_distance_km}km)` : ''}
-                            </div>
-                          )}
-                        </td>
-
-                        <td>
-                          {c.review_status === 'pending' ? (
-                            <div className="admin-row-actions">
-                              <button
-                                className="admin-btn admin-btn-primary admin-btn-xs"
-                                disabled={busyCandId === c.id}
-                                onClick={() => void handleQuickReview(c, 'approve')}
-                              >
-                                通过入库
-                              </button>
-                              <button
-                                className="admin-btn admin-btn-xs"
-                                disabled={busyCandId === c.id}
-                                onClick={() => (isEditing ? setEditingId(null) : openEditor(c))}
-                              >
-                                {isEditing ? '收起' : '编辑'}
-                              </button>
-                              <button
-                                className="admin-btn admin-btn-danger admin-btn-xs"
-                                disabled={busyCandId === c.id}
-                                onClick={() => void handleQuickReview(c, 'reject')}
-                              >
-                                驳回
-                              </button>
-                            </div>
-                          ) : (
-                            <div>
-                              <span
-                                className={`admin-badge ${
-                                  c.review_status === 'rejected' ? 'admin-badge-gray' : 'admin-badge-green'
-                                }`}
-                              >
-                                {c.review_status === 'auto_merged'
-                                  ? '已自动入库'
-                                  : c.review_status === 'approved'
-                                    ? '已审核通过'
-                                    : '已驳回'}
-                              </span>
-                              <div className="admin-sub-val">{fmtDateTime(c.reviewed_at || c.created_at)}</div>
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-
-                      {isEditing && draft && (
-                        <tr key={`${c.id}-edit`} className="admin-edit-row">
-                          <td colSpan={5}>
-                            <div className="admin-edit-grid">
-                              <label>
-                                <span>场站名称</span>
-                                <input
-                                  className="admin-input"
-                                  value={draft.name}
-                                  onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                                />
-                              </label>
-                              <label>
-                                <span>类型</span>
-                                <select
-                                  className="admin-input"
-                                  value={draft.type}
-                                  onChange={(e) =>
-                                    setDraft({ ...draft, type: e.target.value as 'wind' | 'solar' })
-                                  }
-                                >
-                                  <option value="wind">风电</option>
-                                  <option value="solar">光伏</option>
-                                </select>
-                              </label>
-                              <label>
-                                <span>装机容量 (MW)</span>
-                                <input
-                                  className="admin-input"
-                                  type="number"
-                                  step="0.1"
-                                  value={draft.capacity_mw}
-                                  onChange={(e) => setDraft({ ...draft, capacity_mw: e.target.value })}
-                                />
-                              </label>
-                              <label>
-                                <span>省份</span>
-                                <input
-                                  className="admin-input"
-                                  value={draft.province}
-                                  onChange={(e) => setDraft({ ...draft, province: e.target.value })}
-                                />
-                              </label>
-                              <label>
-                                <span>地市</span>
-                                <input
-                                  className="admin-input"
-                                  value={draft.city}
-                                  onChange={(e) => setDraft({ ...draft, city: e.target.value })}
-                                />
-                              </label>
-                              <label>
-                                <span>区县</span>
-                                <input
-                                  className="admin-input"
-                                  value={draft.district}
-                                  onChange={(e) => setDraft({ ...draft, district: e.target.value })}
-                                />
-                              </label>
-                              <label>
-                                <span>纬度 (WGS-84)</span>
-                                <input
-                                  className="admin-input"
-                                  type="number"
-                                  step="0.0001"
-                                  value={draft.latitude}
-                                  onChange={(e) => setDraft({ ...draft, latitude: e.target.value })}
-                                />
-                              </label>
-                              <label>
-                                <span>经度 (WGS-84)</span>
-                                <input
-                                  className="admin-input"
-                                  type="number"
-                                  step="0.0001"
-                                  value={draft.longitude}
-                                  onChange={(e) => setDraft({ ...draft, longitude: e.target.value })}
-                                />
-                              </label>
-                            </div>
-                            <div className="admin-edit-actions">
-                              <button
-                                className="admin-btn admin-btn-primary admin-btn-xs"
-                                disabled={busyCandId === c.id}
-                                onClick={() => void handleSaveAndApprove(c)}
-                              >
-                                保存修正并通过入库
-                              </button>
-                              <button
-                                className="admin-btn admin-btn-xs"
-                                onClick={() => {
-                                  setEditingId(null);
-                                  setDraft(null);
-                                }}
-                              >
-                                取消
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
+                      <td>{fmtDateTime(r.reviewed_at || r.created_at)}</td>
+                    </tr>
                   );
                 })
               )}

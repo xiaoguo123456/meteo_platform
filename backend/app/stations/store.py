@@ -181,6 +181,12 @@ def initialize() -> None:
                     total_tokens INTEGER NOT NULL DEFAULT 0,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS station_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
         _initialized_paths.add(target)
@@ -360,21 +366,42 @@ def add_candidate(item: dict[str, Any]) -> int:
                 (item.get("raw_excerpt", "") or "")[:360],
                 (item.get("llm_reason", "") or "")[:300],
                 float(item.get("confidence", 0.5)),
-                item.get("review_status", "pending"),
+                item.get("review_status", "excluded"),
                 ts,
-                ts if item.get("review_status") in {"auto_merged", "approved", "rejected"} else None,
+                ts if item.get("review_status") in {"auto_merged", "excluded", "approved", "rejected"} else None,
             ),
         )
         return int(cur.lastrowid)
 
 
-def list_candidates(review_status: str = "pending", limit: int = 50) -> list[dict[str, Any]]:
+def has_audit_record(source: str, name: str, review_status: str) -> bool:
+    """避免同一来源、同名称的自动排除/入库记录在多次定时同步中重复刷屏。"""
+    initialize()
+    with db() as c:
+        row = c.execute(
+            "SELECT 1 FROM station_candidates WHERE source = ? AND name = ? AND review_status = ? LIMIT 1",
+            (source, str(name).strip()[:140], review_status),
+        ).fetchone()
+    return bool(row)
+
+
+def list_candidates(review_status: str = "all", limit: int = 50) -> list[dict[str, Any]]:
     initialize()
     lim = max(1, min(limit, 200))
     with db() as c:
         if review_status == "all":
             rows = c.execute(
                 "SELECT * FROM station_candidates ORDER BY id DESC LIMIT ?",
+                (lim,),
+            ).fetchall()
+        elif review_status == "auto_merged":
+            rows = c.execute(
+                "SELECT * FROM station_candidates WHERE review_status IN ('auto_merged', 'approved') ORDER BY id DESC LIMIT ?",
+                (lim,),
+            ).fetchall()
+        elif review_status == "excluded":
+            rows = c.execute(
+                "SELECT * FROM station_candidates WHERE review_status IN ('excluded', 'rejected') ORDER BY id DESC LIMIT ?",
                 (lim,),
             ).fetchall()
         else:
@@ -395,7 +422,18 @@ def get_candidate(candidate_id: int) -> dict[str, Any] | None:
 def mark_candidate_reviewed(candidate_id: int, status: str, updates: dict[str, Any] | None = None) -> None:
     initialize()
     updates = updates or {}
-    allowed = {"name", "type", "capacity_kw", "province", "city", "district", "latitude", "longitude", "coord_precision"}
+    allowed = {
+        "name",
+        "type",
+        "capacity_kw",
+        "province",
+        "city",
+        "district",
+        "latitude",
+        "longitude",
+        "coord_precision",
+        "llm_reason",
+    }
     sets = ["review_status = ?", "reviewed_at = ?"]
     params: list[Any] = [status, now_iso()]
     for k, v in updates.items():
@@ -405,6 +443,26 @@ def mark_candidate_reviewed(candidate_id: int, status: str, updates: dict[str, A
     params.append(candidate_id)
     with db() as c:
         c.execute(f"UPDATE station_candidates SET {', '.join(sets)} WHERE id = ?", params)
+
+
+def get_setting(key: str, default: str = "") -> str:
+    initialize()
+    with db() as c:
+        row = c.execute("SELECT value FROM station_settings WHERE key = ?", (key,)).fetchone()
+    return str(row["value"]) if row else default
+
+
+def set_setting(key: str, value: str) -> None:
+    initialize()
+    clean = (value or "").strip()
+    with db() as c:
+        if not clean:
+            c.execute("DELETE FROM station_settings WHERE key = ?", (key,))
+        else:
+            c.execute(
+                "INSERT OR REPLACE INTO station_settings (key, value, updated_at) VALUES (?, ?, ?)",
+                (key, clean, now_iso()),
+            )
 
 
 def upsert_calibration(

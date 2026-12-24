@@ -1,8 +1,8 @@
-"""管理员专用的多源新能源场站同步、LLM 公告抽取与候选入库复核 API。"""
+"""管理员专用的全自动多源新能源场站同步、LLM 公告解析、审计日志与模型切换 API。"""
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Literal, Optional
+from typing import Any, Literal
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -25,20 +25,11 @@ class ManualIngestPayload(BaseModel):
     title: str = Field(default="", max_length=200)
     text: str = Field(default="", max_length=40000)
     url: str = Field(default="", max_length=1000)
-    auto_approve: bool = False
 
 
-class CandidateReviewPayload(BaseModel):
-    action: Literal["approve", "reject"]
-    name: Optional[str] = Field(default=None, max_length=140)
-    type: Optional[Literal["wind", "solar"]] = None
-    capacity_kw: Optional[float] = Field(default=None, gt=0, le=50_000_000)
-    province: Optional[str] = Field(default=None, max_length=40)
-    city: Optional[str] = Field(default=None, max_length=40)
-    district: Optional[str] = Field(default=None, max_length=40)
-    latitude: Optional[float] = Field(default=None, ge=-90, le=90)
-    longitude: Optional[float] = Field(default=None, ge=-180, le=180)
-    coord_precision: Optional[str] = Field(default=None, max_length=32)
+class ModelSwitchPayload(BaseModel):
+    # 留空表示恢复使用环境变量 NEWS_LLM_MODEL 默认值
+    model: str = Field(default="", max_length=120)
 
 
 @router.get("/sync-overview")
@@ -51,10 +42,10 @@ def admin_stations_overview(
 
 
 @router.get("/candidates")
-def admin_stations_candidates(
+def admin_stations_audit_records(
     response: Response,
-    status: str = Query("pending", pattern="^(pending|auto_merged|approved|rejected|all)$"),
-    limit: int = Query(60, ge=1, le=200),
+    status: str = Query("all", pattern="^(all|auto_merged|excluded|approved|rejected|pending)$"),
+    limit: int = Query(80, ge=1, le=200),
     _admin=Depends(vpp_auth.require_admin),
 ) -> dict[str, Any]:
     vpp_auth.private(response)
@@ -62,19 +53,42 @@ def admin_stations_candidates(
     return {"status": status, "count": len(items), "items": items}
 
 
-@router.post("/candidates/{candidate_id}/review")
-def admin_stations_review(
-    candidate_id: int,
-    payload: CandidateReviewPayload,
+@router.get("/models")
+async def admin_stations_models(
     response: Response,
     _admin=Depends(vpp_auth.require_admin),
 ) -> dict[str, Any]:
     vpp_auth.private(response)
-    overrides = payload.model_dump(exclude={"action"}, exclude_none=True)
+    cfg = llm_client.get_llm_config()
     try:
-        return pipeline.review_candidate(candidate_id, payload.action, overrides=overrides)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        models = await llm_client.list_available_models()
+    except (llm_client.LlmNotConfiguredError, httpx.HTTPError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    luna_models = [m for m in models if "luna" in m.lower()]
+    return {
+        "current": cfg["model"],
+        "env_default": cfg.get("env_default_model", ""),
+        "luna_models": luna_models,
+        "models": models,
+    }
+
+
+@router.post("/model")
+def admin_stations_set_model(
+    payload: ModelSwitchPayload,
+    response: Response,
+    _admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    vpp_auth.private(response)
+    model_name = payload.model.strip()
+    store.set_setting("llm_model_override", model_name)
+    cfg = llm_client.get_llm_config()
+    return {
+        "ok": True,
+        "model": cfg["model"],
+        "env_default": cfg.get("env_default_model", ""),
+        "overridden": bool(model_name),
+    }
 
 
 @router.post("/sync")
@@ -95,14 +109,13 @@ async def admin_stations_trigger_sync(
     task = asyncio.create_task(pipeline.run_sync(payload.source, trigger_mode="manual"))
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
-    # 让事件循环推进一拍，确保任务先拿锁并落库 running 记录，前端紧接着轮询即可看到运行态
     await asyncio.sleep(0)
     return {
         "ok": True,
         "started": True,
         "sync_running": pipeline._sync_lock.locked(),
         "source": payload.source,
-        "message": f"已启动 {payload.source} 场站同步任务，将在后台执行并自动记录日志",
+        "message": f"已启动 {payload.source} 全自动场站同步任务，合格项自动入库、不合格项自动排除并留痕",
     }
 
 
@@ -118,7 +131,7 @@ async def admin_stations_manual_ingest(
             title=payload.title,
             text=payload.text,
             url=payload.url,
-            auto_approve=payload.auto_approve,
+            auto_approve=True,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

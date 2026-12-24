@@ -44,7 +44,12 @@ def get_llm_config() -> dict[str, Any]:
 
     url = _pick("NEWS_LLM_URL", "LLM_BASE_URL")
     key = _pick("NEWS_LLM_KEY", "LLM_API_KEY")
-    model = _pick("NEWS_LLM_MODEL", "LLM_MODEL", default="deepseek-chat")
+    env_model = _pick("NEWS_LLM_MODEL", "LLM_MODEL", default="deepseek-chat")
+    try:
+        override_model = store.get_setting("llm_model_override", "").strip()
+    except Exception:
+        override_model = ""
+    model = override_model or env_model
     try:
         daily_calls = max(1, int(_pick("NEWS_LLM_DAILY_CALLS", "LLM_DAILY_CALLS", default="80")))
     except ValueError:
@@ -59,6 +64,7 @@ def get_llm_config() -> dict[str, Any]:
         "url": url,
         "key": key,
         "model": model,
+        "env_default_model": env_model,
         "daily_calls_limit": daily_calls,
         "daily_tokens_limit": daily_tokens,
     }
@@ -69,6 +75,40 @@ def _endpoint_for(base_url: str) -> str:
     if u.endswith("/chat/completions"):
         return u
     return f"{u}/chat/completions"
+
+
+def _models_endpoints_for(base_url: str) -> list[str]:
+    u = base_url.rstrip("/")
+    if u.endswith("/chat/completions"):
+        u = u[: -len("/chat/completions")]
+    candidates = [f"{u}/models"]
+    if not u.endswith("/v1"):
+        candidates.append(f"{u}/v1/models")
+    return candidates
+
+
+async def list_available_models(timeout: float = 15.0) -> list[str]:
+    """查询当前配置的 OpenAI 兼容网关下可用模型 ID 列表。"""
+    cfg = get_llm_config()
+    if not cfg["configured"]:
+        raise LlmNotConfiguredError("未配置大模型环境变量（NEWS_LLM_URL / NEWS_LLM_KEY）")
+    headers = {"Authorization": f"Bearer {cfg['key']}"}
+    last_err: Exception | None = None
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        for ep in _models_endpoints_for(cfg["url"]):
+            try:
+                resp = await client.get(ep, headers=headers)
+                if resp.status_code >= 400:
+                    last_err = RuntimeError(f"HTTP {resp.status_code}")
+                    continue
+                body = resp.json()
+                data = body.get("data") if isinstance(body, dict) else body
+                if isinstance(data, list):
+                    ids = sorted({str(m.get("id")).strip() for m in data if isinstance(m, dict) and m.get("id")})
+                    return ids
+            except Exception as exc:
+                last_err = exc
+    raise RuntimeError(f"查询模型列表失败：{last_err or '上游未返回 data 列表'}")
 
 
 def _parse_json_payload(raw_text: str) -> Any:
