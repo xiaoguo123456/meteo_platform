@@ -118,7 +118,7 @@ const SOURCE_LABELS: Record<string, string> = {
   all: '全源同步',
   osm: 'OSM 增量',
   nea_license: '能源局许可',
-  nea_backfill: '2026 历史回溯',
+  nea_backfill: '历史许可回溯',
   news_grid: '行业并网快讯',
   nea_stats: '能源局月报',
   manual_llm: 'AI 公告解析',
@@ -551,9 +551,9 @@ export default function AdminStationsTab({
               className="admin-btn"
               disabled={Boolean(syncBusy) || Boolean(overview?.sync_running)}
               onClick={() => void triggerSync('nea_backfill')}
-              title="按多页回溯全国 18 个能源监管局/办 2026 历史发电业务许可公告及 PDF/DOCX/XLS 附件（含 L1–L4 防重）"
+              title="按多页回溯全国 18 个能源监管局/办近期历史发电业务许可公告及 PDF/DOCX/XLS 附件（含 L1–L4 防重）"
             >
-              {syncBusy === 'nea_backfill' ? '启动中…' : '2026 历史回溯'}
+              {syncBusy === 'nea_backfill' ? '启动中…' : '历史许可回溯'}
             </button>
             <button
               className="admin-btn"

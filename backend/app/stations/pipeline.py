@@ -580,7 +580,7 @@ async def sync_nea_licenses(
 
 
 async def sync_nea_backfill(trigger_mode: str = "manual", max_docs: int = 36, max_pages: int = 4) -> dict[str, Any]:
-    """覆盖全国 18 局/办的 2026 历史许可公告多页回溯任务（含 PDF/DOCX/XLSX/XLS 附件抽取与 L1-L4 防重）。"""
+    """覆盖全国 18 局/办的历史许可公告多页回溯任务（含 PDF/DOCX/XLSX/XLS 附件抽取与 L1-L4 防重）。"""
     return await sync_nea_licenses(
         trigger_mode=trigger_mode,
         max_docs=max_docs,
