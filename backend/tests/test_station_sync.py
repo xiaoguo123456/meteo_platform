@@ -1092,6 +1092,60 @@ class StationSyncTestCase(unittest.TestCase):
         self.assertEqual(user_content[1]["type"], "image_url")
         self.assertEqual(user_content[1]["image_url"]["detail"], "high")
 
+    def test_geocoding_v3_without_district_and_zero_llm_rescue(self) -> None:
+        # 复现真实故障：百度 Geocoding v3 返回体不含 district 字段、仅回填 city_hint（如 贵阳市），此前被误杀
+        v3_hit = {
+            "latitude": 26.84,
+            "longitude": 106.59,
+            "province": "贵州省",
+            "city": "贵阳市",
+            "precision": "baidu_county",
+            "provider": "baidu",
+        }
+        with patch.object(geocode, "baidu_ak", return_value="test-ak"), patch.object(
+            geocode, "_query_baidu_place", new=AsyncMock(return_value=None)
+        ), patch.object(geocode, "_query_baidu_once", new=AsyncMock(return_value=v3_hit)):
+            res = asyncio.run(
+                geocode.geocode_station(
+                    name="修文县高仓风电场",
+                    province="贵州省",
+                    city="贵阳市",
+                    district="修文县",
+                )
+            )
+        self.assertEqual(res["precision"], "baidu_county")
+        self.assertAlmostEqual(res["latitude"], 26.84, places=2)
+
+        # 验证启动零 LLM 补救：把此前因「无法定位」误排除的候选自动补救入库并热重载目录
+        store.put_geocode_cache("baidu:贵阳市|贵州省贵阳市修文县", None, None, precision="none", provider="baidu")
+        cand_id = store.add_candidate(
+            {
+                "name": "修文县高仓风电场",
+                "type": "wind",
+                "capacity_kw": 100000.0,
+                "province": "贵州省",
+                "city": "贵阳市",
+                "district": "修文县",
+                "project_status": "operating",
+                "source": "nea_backfill",
+                "source_url": "https://gzb.nea.gov.cn/demo70.html",
+                "source_title": "行政许可决定书（黔监能许可〔2026〕70号）",
+                "llm_reason": "无法定位中国境内合法经纬度坐标，自动排除",
+                "review_status": "excluded",
+            }
+        )
+        with patch.object(geocode, "baidu_ak", return_value="test-ak"), patch.object(
+            geocode, "_query_baidu_place", new=AsyncMock(return_value=None)
+        ), patch.object(geocode, "_query_baidu_once", new=AsyncMock(return_value=v3_hit)):
+            report = asyncio.run(pipeline.rescue_failed_geocodes(limit=20))
+        self.assertEqual(report["checked"], 1)
+        self.assertEqual(report["rescued"], 1)
+        updated_cand = store.get_candidate(cand_id)
+        self.assertEqual(updated_cand["review_status"], "auto_merged")
+        self.assertAlmostEqual(float(updated_cand["latitude"]), 26.84, places=2)
+        masters = store.list_operating_master_stations()
+        self.assertTrue(any(m["name"] == "修文县高仓风电场" for m in masters))
+
 
 if __name__ == "__main__":
     unittest.main()

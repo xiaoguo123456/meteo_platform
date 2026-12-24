@@ -182,7 +182,7 @@ async def _query_baidu_once(address: str, city_hint: str = "") -> dict[str, Any]
         body = resp.json()
 
     if body.get("status") != 0:
-        store.put_geocode_cache(cache_key, None, None, precision="none", provider="baidu")
+        # status != 0 可能是 QPS 并发限流或配额瞬时报错，切勿将失败永久写入负缓存
         return None
 
     res = body.get("result") or {}
@@ -250,7 +250,7 @@ async def _query_baidu_place(query: str, region: str) -> dict[str, Any] | None:
         body = resp.json()
 
     if body.get("status") != 0:
-        store.put_geocode_cache(cache_key, None, None, precision="none", provider="baidu_place")
+        # 瞬时限流/接口异常不写入负缓存
         return None
 
     results = body.get("results") or []
@@ -305,6 +305,7 @@ _NON_ADMIN_ZONE_SUFFIXES = (
     "工业区", "开发区", "示范区", "高新区", "经开区", "保税区", "风景区", "服务区",
     "作业区", "采矿区", "生态区", "功能区", "产业区", "园区", "厂区", "场区", "片区", "风区",
 )
+_UNIT_PAREN_RE = re.compile(r"[（(][^）)]*(?:#|机组|容量|MW|GW|kW|万千瓦|兆瓦|千瓦|一期|二期|三期)[^）)]*[）)]", re.IGNORECASE)
 
 
 def _infer_place_from_name(name: str) -> str:
@@ -330,13 +331,13 @@ async def geocode_station(
     if not baidu_ak():
         return {"latitude": None, "longitude": None, "precision": "none", "province": province}
 
-    # 1) 优先用百度 Place API v2 搜具体场站/地点/业主 POI（优先用区县/地市或站名自带地名限定范围，防跨省漂移或误定到省会总部）
+    # 1) 优先用百度 Place API v2 搜具体场站/地点/业主 POI（region 优先用地市/省，再用返回的 area/district 校验县区防误定省会总部）
     inferred_place = "" if (district or city) else _infer_place_from_name(name)
     expected_place = district or city or inferred_place
-    poi_region = expected_place or province or "全国"
+    poi_region = city or inferred_place or province or district or "全国"
     clean_name = name.replace("有限公司", "").replace("有限责任公司", "").replace("发电项目", "").strip()
-    # 去掉括号里的机组编号（如"（#YD17-#YD48风电机组）"），提高 POI 命中率
-    short_q = clean_name.split("（")[0].split("(")[0].strip()
+    # 仅去掉括号里的机组编号/装机容量备注，保留「（山阴）」「（云龙）」「（达茂旗）」这类关键地名括号
+    short_q = _UNIT_PAREN_RE.sub("", clean_name).strip()
     poi_queries: list[str] = []
     for cand_q in (location_hint, short_q, owner_name):
         cq = (cand_q or "").strip()
@@ -346,9 +347,19 @@ async def geocode_station(
     def _matches_expected_place(hit: dict[str, Any]) -> bool:
         if province and hit.get("province") and hit["province"][:2] != province[:2]:
             return False
-        if expected_place and len(expected_place) >= 2 and (hit.get("district") or hit.get("city")):
+        hit_dist = str(hit.get("district") or "").strip()
+        hit_city = str(hit.get("city") or "").strip()
+        # 当接口返回了明确区县（如百度 Place POI 的 area 字段）时，校验与目标区县一致，拦截省会总部漂移
+        if expected_place and len(expected_place) >= 2 and hit_dist:
             tok = expected_place[:2]
-            if tok not in (hit.get("district") or "") and tok not in (hit.get("city") or ""):
+            if tok not in hit_dist and tok not in hit_city:
+                return False
+        # Geocoding v3 本身不返回 district 字段、仅回填 city_hint，因此仅校验地级市不冲突，绝不拿县名比对市名误杀
+        elif city and len(city) >= 2 and hit_city:
+            if city[:2] not in hit_city and hit_city[:2] not in city:
+                return False
+        elif not city and expected_place and len(expected_place) >= 2 and hit_city and hit.get("provider") == "baidu_place":
+            if expected_place[:2] not in hit_city:
                 return False
         return True
 

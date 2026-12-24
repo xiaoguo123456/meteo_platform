@@ -1401,6 +1401,142 @@ def _seconds_until_next_daily_run(target_hour: int = 3, target_minute: int = 30)
     return max(60.0, (next_run - now).total_seconds())
 
 
+async def rescue_failed_geocodes(limit: int = 250) -> dict[str, int]:
+    """零 LLM 自动补救：对此前仅因定位失败被误排除的 ≥5MW 在运风光场站重新执行百度定位并合格入库。"""
+    if not geocode.baidu_ak():
+        return {"checked": 0, "rescued": 0}
+    store.clear_negative_geocode_cache()
+    failed = store.list_geocode_failed_candidates(limit=limit)
+    if not failed:
+        return {"checked": 0, "rescued": 0}
+
+    store.append_sync_log(
+        0,
+        "system",
+        f"定位补救启动：发现 {len(failed)} 条此前因无法定位被排除的 ≥5MW 在运场站，开始零 LLM 重新地理编码…",
+        "info",
+    )
+    index = _SpatialIndex(site_forecast._all_stations())
+    rescued = 0
+    for cand in failed:
+        name = str(cand.get("name") or "").strip()
+        stype = str(cand.get("type") or "").strip()
+        cap_kw = cand.get("capacity_kw")
+        prov = site_forecast._normalize_province(cand.get("province"))
+        city = str(cand.get("city") or "").strip()
+        district = str(cand.get("district") or "").strip()
+        loc_hint = str(cand.get("location_hint") or "").strip()
+        owner = str(cand.get("owner_name") or "").strip()
+        source = str(cand.get("source") or "nea_backfill")
+
+        geo_res = await geocode.geocode_station(
+            name=name,
+            province=prov,
+            city=city,
+            district=district,
+            location_hint=loc_hint,
+            owner_name=owner,
+        )
+        lat = geo_res.get("latitude")
+        lon = geo_res.get("longitude")
+        precision = str(geo_res.get("precision") or "none")
+        if not prov and geo_res.get("province"):
+            prov = site_forecast._normalize_province(geo_res["province"])
+        if not city and geo_res.get("city"):
+            city = str(geo_res["city"]).strip()
+        if not district and geo_res.get("district"):
+            district = str(geo_res["district"]).strip()
+
+        nearby = index.find_nearby(stype, lat, lon, prov, name)
+        dedup_action = "new"
+        matched_id = ""
+        dedup_reason = ""
+        if nearby:
+            top = nearby[0]
+            top_dist = top.get("distance_km")
+            top_sim = top.get("name_sim", 0.0)
+            if (top_dist is not None and top_dist <= 1.2) or (top_sim >= 0.88 and (top_dist is None or top_dist <= 8.0)):
+                matched_id = top["id"]
+                dedup_action = "duplicate"
+                dedup_reason = f"与库内既有场站「{top['name']}」重合（距离 {top_dist if top_dist is not None else '—'}km）"
+
+        qualified, reason = _evaluate_qualification(
+            name=name,
+            dedup_action=dedup_action,
+            dedup_reason=dedup_reason,
+            project_status="operating",
+            stype=stype,
+            cap_kw=cap_kw,
+            lat=lat,
+            lon=lon,
+            province=prov,
+            precision=precision,
+        )
+        if qualified:
+            target_id = _make_station_id(source, str(cand.get("source_id") or ""), name, prov)
+            confidence = _score_confidence(source, "operating", cap_kw, precision)
+            master_rec = {
+                "id": target_id,
+                "name": name,
+                "short_name": name[:18],
+                "type": stype,
+                "capacity_kw": float(cap_kw),
+                "latitude": float(lat),
+                "longitude": float(lon),
+                "province": prov,
+                "city": city,
+                "district": district,
+                "owner_name": owner,
+                "status": "operating",
+                "source": source,
+                "source_id": str(cand.get("source_id") or ""),
+                "source_url": str(cand.get("source_url") or ""),
+                "source_title": str(cand.get("source_title") or ""),
+                "raw_excerpt": str(cand.get("raw_excerpt") or ""),
+                "coord_precision": precision,
+                "confidence": confidence,
+            }
+            store.upsert_master_station(master_rec)
+            index.add(master_rec)
+            store.mark_candidate_reviewed(
+                int(cand["id"]),
+                "auto_merged",
+                {
+                    "province": prov,
+                    "city": city,
+                    "district": district,
+                    "latitude": float(lat),
+                    "longitude": float(lon),
+                    "coord_precision": precision,
+                    "llm_reason": "定位逻辑修复后零 LLM 自动补救入库",
+                },
+            )
+            rescued += 1
+            loc_str = "".join(p for p in (prov, city, district) if p)
+            store.append_sync_log(
+                0,
+                "system",
+                f"✓ 补救入库：{name}（{'风电' if stype == 'wind' else '光伏'} · {float(cap_kw)/1000.0:.1f} MW · {loc_str or '中国'} · {precision}）",
+                "ok",
+            )
+        else:
+            store.mark_candidate_reviewed(
+                int(cand["id"]),
+                "excluded",
+                {"llm_reason": f"{reason} [已复检]"},
+            )
+
+    if rescued > 0:
+        site_forecast.reload_station_catalog()
+    store.append_sync_log(
+        0,
+        "system",
+        f"定位补救完成：复检 {len(failed)} 条，成功补救入库 {rescued} 座（零 LLM 消耗）",
+        "ok" if rescued > 0 else "info",
+    )
+    return {"checked": len(failed), "rescued": rescued}
+
+
 async def station_sync_loop() -> None:
     """每日北京时间 03:30 自动执行多源场站增量采集、LLM 抽取与装机口径校准。"""
     if os.getenv("STATION_SYNC_ENABLED", "1").strip().lower() in {"0", "false", "no"}:
@@ -1415,6 +1551,10 @@ async def station_sync_loop() -> None:
             "warn",
         )
     reconcile_legacy_pending()
+    try:
+        await rescue_failed_geocodes()
+    except Exception:
+        pass
     while True:
         wait_s = _seconds_until_next_daily_run(3, 30)
         await asyncio.sleep(wait_s)

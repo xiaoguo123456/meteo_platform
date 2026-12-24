@@ -613,6 +613,29 @@ def mark_candidate_reviewed(candidate_id: int, status: str, updates: dict[str, A
         c.execute(f"UPDATE station_candidates SET {', '.join(sets)} WHERE id = ?", params)
 
 
+def list_geocode_failed_candidates(limit: int = 200) -> list[dict[str, Any]]:
+    """查询此前仅因定位失败被排除的 ≥5MW 在运风光候选，供定位逻辑修复后零 LLM 自动补救。"""
+    initialize()
+    lim = max(1, min(limit, 500))
+    with db() as c:
+        rows = c.execute(
+            """
+            SELECT * FROM station_candidates
+            WHERE review_status = 'excluded'
+              AND project_status = 'operating'
+              AND type IN ('wind', 'solar')
+              AND capacity_kw >= 5000
+              AND (latitude IS NULL OR longitude IS NULL)
+              AND llm_reason LIKE '%无法定位%'
+              AND llm_reason NOT LIKE '%已复检%'
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (lim,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def get_setting(key: str, default: str = "") -> str:
     initialize()
     with db() as c:
@@ -818,6 +841,14 @@ def put_geocode_cache(
             """,
             (query_key, latitude, longitude, province, city, district, precision, provider, now_iso()),
         )
+
+
+def clear_negative_geocode_cache() -> int:
+    """清理历史可能因瞬时限流写入的空坐标负缓存，确保定位补救可重新查询百度接口。"""
+    initialize()
+    with db() as c:
+        cur = c.execute("DELETE FROM geocode_cache WHERE latitude IS NULL OR longitude IS NULL")
+        return int(cur.rowcount or 0)
 
 
 def get_llm_usage_today() -> dict[str, int]:
