@@ -464,3 +464,67 @@
 }
 .vpp-demo-cta h2 { margin: 0 0 6px; font: 600 16px/1.35 var(--font-sans); color: var(--text-1); }
 .vpp-demo-cta p { margin: 0; font-size: 13px; color: var(--text-2); line-height: 1.55; }
+
+.vpp-mode-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 18px;
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-sm);
+}
+.vpp-mode-tabs button {
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  padding: 8px 16px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color .15s, color .15s;
+}
+.vpp-mode-tabs button:hover { color: var(--text-1); background: var(--bg-subtle); }
+.vpp-mode-tabs button.active { background: var(--brand); color: #fff; font-weight: 600; }
+
+.storage-param-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-light);
+}
+.storage-param-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.storage-param-grid input {
+  font: 500 13px var(--font-mono);
+  color: var(--text-1);
+  border: 1px solid var(--border-default);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  padding: 6px 9px;
+  min-width: 0;
+}
+.storage-param-grid input:focus { border-color: var(--brand); outline: none; box-shadow: 0 0 0 2px rgba(22, 93, 255, 0.12); }
+
+.storage-rank-table .bar-col { width: 22%; min-width: 150px; }
+.storage-rank-table tr.storage-row-click { cursor: pointer; }
+.storage-rank-table tr.storage-row-muted td { color: var(--text-4); }
+
+@media (max-width: 960px) {
+  .storage-param-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .storage-param-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .vpp-mode-tabs { display: flex; width: 100%; }
+  .vpp-mode-tabs button { flex: 1; padding: 8px 10px; font-size: 12px; }
+}

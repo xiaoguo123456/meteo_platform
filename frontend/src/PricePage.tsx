@@ -2,6 +2,7 @@ import {useEffect,useMemo,useRef,useState} from 'react';
 import type {KeyboardEvent,PointerEvent} from 'react';
 import './price.css';
 import {fetchJson} from './net';
+import {CompareAndMapView,NexusTracks,RiskRadarCard} from './PriceNexusSection';
 
 type Slot={start:number;end:number;label:string;day_ahead:number|null;real_time:number|null};
 type Province={area_code:string;name:string;basis:'end'|'start';points:number;resolution:number[];fetched_at:string;slots:Slot[]};
@@ -30,10 +31,9 @@ function niceTicks(lo:number,hi:number,count=5){
   return ticks;
 }
 
-function PriceChart({province}:{province:Province}){
+function PriceChart({province,hoverMinute,onHoverMinute}:{province:Province;hoverMinute:number|null;onHoverMinute:(m:number|null)=>void}){
   const slots=province.slots;
-  const [hover,setHover]=useState<number|null>(null);
-  useEffect(()=>setHover(null),[province.area_code]);
+  useEffect(()=>onHoverMinute(null),[province.area_code,onHoverMinute]);
   const values=slots.flatMap(s=>[s.day_ahead,s.real_time]).filter((v):v is number=>v!=null);
   if(!values.length)return <div className="price-chart-empty">这一天没有价格数据</div>;
   const ticks=niceTicks(Math.min(0,...values),Math.max(...values));
@@ -41,12 +41,19 @@ function PriceChart({province}:{province:Province}){
   // 横轴按时段结束时刻 0–24 时摆放，不同省份点数不同也能对齐。
   const x=(end:number)=>end/1440*100,y=(v:number)=>100-(v-lo)/range*100;
   const path=(key:'day_ahead'|'real_time')=>{let d='',open=false;for(const s of slots){const v=s[key];if(v==null){open=false;continue;}d+=`${open?'L':'M'}${x(s.end).toFixed(2)},${y(v).toFixed(2)} `;open=true;}return d.trim();};
-  const pick=(event:PointerEvent<HTMLDivElement>)=>{const rect=event.currentTarget.getBoundingClientRect();const minute=(event.clientX-rect.left)/rect.width*1440;let best=0;slots.forEach((s,i)=>{if(Math.abs(s.end-minute)<Math.abs(slots[best].end-minute))best=i;});setHover(best);};
-  const active=hover==null?null:slots[hover];
+  const pick=(event:PointerEvent<HTMLDivElement>)=>{const rect=event.currentTarget.getBoundingClientRect();const minute=Math.max(0,Math.min(1440,(event.clientX-rect.left)/rect.width*1440));onHoverMinute(minute);};
+  let active:Slot|null=null;
+  if(hoverMinute!=null&&slots.length){
+    let best=0;
+    slots.forEach((s,i)=>{if(Math.abs(s.end-hoverMinute)<Math.abs(slots[best].end-hoverMinute))best=i;});
+    active=slots[best];
+  }
+  const zeroY=y(0);
   return <div className="price-chart">
     <div className="price-chart-y">{ticks.map(t=><span key={t} style={{top:`${y(t)}%`}}>{t}</span>)}</div>
-    <div className="price-chart-plot" onPointerMove={pick} onPointerDown={pick} onPointerLeave={()=>setHover(null)}>
+    <div className="price-chart-plot" onPointerMove={pick} onPointerDown={pick} onPointerLeave={()=>onHoverMinute(null)}>
       <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label={`${province.name}出清电价曲线`}>
+        {lo<0&&<rect x={0} y={zeroY} width={100} height={Math.max(0,100-zeroY)} fill="rgba(245, 63, 63, 0.06)"/>}
         {ticks.map(t=><path key={t} d={`M0 ${y(t)}H100`} className={t===0?'price-zero':'price-grid'} vectorEffect="non-scaling-stroke"/>)}
         <path d={path('day_ahead')} stroke={COLORS.day_ahead} className="price-line" vectorEffect="non-scaling-stroke"/>
         <path d={path('real_time')} stroke={COLORS.real_time} className="price-line" vectorEffect="non-scaling-stroke"/>
@@ -217,6 +224,9 @@ export default function PricePage(){
   const [day,setDay]=useState<Day|null>(()=>priceDayCache.get('')??null);
   const [area,setArea]=useState(()=>{const cached=priceDayCache.get('');if(!cached)return '';return cached.provinces.some(p=>p.area_code===DEFAULT_AREA)?DEFAULT_AREA:cached.provinces[0]?.area_code??'';});
   const [error,setError]=useState(''),[loading,setLoading]=useState(()=>!priceDayCache.has('')),[tick,setTick]=useState(0);
+  const [viewTab,setViewTab]=useState<'single'|'compare'>('single');
+  const [showNexus,setShowNexus]=useState(true);
+  const [hoverMinute,setHoverMinute]=useState<number|null>(null);
   const chartCardRef=useRef<HTMLElement>(null);
   useEffect(()=>{
     let lastRefresh=Date.now();
@@ -244,13 +254,13 @@ export default function PricePage(){
   const options=dates.some(d=>d.date===day?.date)||!day?dates:[{date:day.date,has_curve:false,has_average:false},...dates];
   const latestCompletedDate=useMemo(()=>day?options.find(o=>o.date<day.date&&o.has_curve)?.date??null:null,[options,day]);
   const lacksRealtime=Boolean(day?.is_today&&(!province||!province.slots.some(s=>s.real_time!=null))&&!day.averages.some(a=>a.real_time!=null));
-  const selectProvinceFromTable=(code:string)=>{setArea(code);chartCardRef.current?.scrollIntoView({behavior:'smooth',block:'nearest'});};
+  const selectProvinceFromTable=(code:string)=>{setViewTab('single');setArea(code);window.setTimeout(()=>chartCardRef.current?.scrollIntoView({behavior:'smooth',block:'nearest'}),30);};
 
   return <main className="price-page">
     <header className="price-heading">
       <div>
-        <div className="price-eyebrow">电力现货</div>
-        <h1>现货出清电价</h1>
+        <div className="price-eyebrow">电力现货 · 气象 × 出力 × 电价</div>
+        <h1>现货出清电价与联动看板</h1>
       </div>
       <div className="price-heading-side">
         {status&&<div className={`price-token price-token-${status.state}`} title={status.message||undefined}>
@@ -264,53 +274,72 @@ export default function PricePage(){
       </div>
     </header>
 
+    <div className="price-mode-tabs" role="tablist" aria-label="现货电价分析视图">
+      <button type="button" role="tab" aria-selected={viewTab==='single'} className={viewTab==='single'?'active':''} onClick={()=>setViewTab('single')}>单省三轨联动（电价 × 出力 × 气象）</button>
+      <button type="button" role="tab" aria-selected={viewTab==='compare'} className={viewTab==='compare'?'active':''} onClick={()=>setViewTab('compare')}>跨省电价对比 & 全国地图</button>
+    </div>
+
     {error&&<div className="price-error"><span>{error}</span><button type="button" onClick={()=>setTick(t=>t+1)}>重试</button></div>}
     {!day&&loading?<div className="price-empty">读取中…</div>:day&&<>
-      {day.provinces.length?<section className="price-card" ref={chartCardRef}>
-        <div className="price-card-toolbar">
-          <div className="price-card-title">
-            <h2>{province?.name??'分时出清曲线'}</h2>
-            <span>元/MWh</span>
+      {viewTab==='compare'?(
+        day.provinces.length
+          ?<CompareAndMapView provinces={day.provinces} date={day.date} onSelectProvinceForDetail={selectProvinceFromTable}/>
+          :<div className="price-empty">{dayName(day.date)}暂无分时曲线可供跨省对比，请切换有分时曲线的交易日。</div>
+      ):<>
+        {day.provinces.length?<section className="price-card" ref={chartCardRef}>
+          <div className="price-card-toolbar">
+            <div className="price-card-title">
+              <h2>{province?.name??'分时出清曲线'}</h2>
+              <span>元/MWh</span>
+            </div>
+            <div className="price-toolbar-actions">
+              <button type="button" className={`price-nexus-toggle ${showNexus?'active':''}`} aria-pressed={showNexus} onClick={()=>setShowNexus(v=>!v)}>
+                {showNexus?'三轨联动：开':'三轨联动：关'}
+              </button>
+              <ProvinceSelect provinces={day.provinces} value={area} onChange={setArea}/>
+            </div>
           </div>
-          <ProvinceSelect provinces={day.provinces} value={area} onChange={setArea}/>
-        </div>
-        {province&&<>
-          <Stats province={province}/>
-          <div className="price-legend"><span><i style={{background:COLORS.day_ahead}}/>日前</span><span><i style={{background:COLORS.real_time}}/>实时</span>
-            <em>{province.points} 点 · {province.resolution.join('/')} 分钟间隔 · 拉取于 {clock(province.fetched_at)}</em></div>
-          <PriceChart province={province}/>
-          {day.is_today&&<div className="price-note">
-            <span>{lacksRealtime?'当天实时价尚未出清，目前仅展示日前出清曲线。':'当天实时价可能含预出清值，以晚间最后一次拉取为准。'}</span>
-            {latestCompletedDate&&<button type="button" className="price-note-action" onClick={()=>setDate(latestCompletedDate)}>查看最新完整日（{latestCompletedDate}，含实时价）</button>}
-          </div>}
-        </>}
-      </section>:<div className="price-empty">{day.is_today
-        ?<>{dayName(day.date)}还没有分时曲线。{status?.state!=='valid'?'token 失效或未配置，暂时无法拉取。':'等待下一次拉取。'}</>
-        :<>{dayName(day.date)}没有分时曲线：明细接口只能查当天，这一天没有在当天拉到。{day.averages.length>0&&'下面是各省日均价。'}</>}</div>}
+          {province&&<>
+            <Stats province={province}/>
+            <div className="price-legend"><span><i style={{background:COLORS.day_ahead}}/>日前</span><span><i style={{background:COLORS.real_time}}/>实时</span>
+              <em>{province.points} 点 · {province.resolution.join('/')} 分钟间隔 · 拉取于 {clock(province.fetched_at)}</em></div>
+            <PriceChart province={province} hoverMinute={hoverMinute} onHoverMinute={setHoverMinute}/>
+            {day.is_today&&<div className="price-note">
+              <span>{lacksRealtime?'当天实时价尚未出清，目前仅展示日前出清曲线。':'当天实时价可能含预出清值，以晚间最后一次拉取为准。'}</span>
+              {latestCompletedDate&&<button type="button" className="price-note-action" onClick={()=>setDate(latestCompletedDate)}>查看最新完整日（{latestCompletedDate}，含实时价）</button>}
+            </div>}
+            {showNexus&&<NexusTracks province={province} date={day.date} hoverMinute={hoverMinute} onHoverMinute={setHoverMinute}/>}
+          </>}
+        </section>:<div className="price-empty">{day.is_today
+          ?<>{dayName(day.date)}还没有分时曲线。{status?.state!=='valid'?'token 失效或未配置，暂时无法拉取。':'等待下一次拉取。'}</>
+          :<>{dayName(day.date)}没有分时曲线：明细接口只能查当天，这一天没有在当天拉到。{day.averages.length>0&&'下面是各省日均价。'}</>}</div>}
 
-      {day.averages.length>0&&<section className="price-card">
-        <div className="price-section-head"><h2>各省日均价</h2><span>{dayName(day.date)} · 按日前均价排序（元/MWh）{curveCodes.size>0?' · 点击有曲线省份切换上方分时图':''}</span></div>
-        <div className="price-table-wrap"><table className="price-table">
-          <thead><tr><th>地区</th><th className="bar-col">日前均价</th><th>实时均价</th><th>光伏机制价</th><th>风电机制价</th></tr></thead>
-          <tbody>{day.averages.map(a=>{
-            const clickable=curveCodes.has(a.area_code);
-            const active=clickable&&a.area_code===area;
-            return <tr
-              key={a.area_code}
-              className={`${clickable?'has-curve':''}${active?' active':''}`}
-              tabIndex={clickable?0:undefined}
-              aria-selected={clickable?active:undefined}
-              title={clickable?'点击切换上方分时出清曲线':undefined}
-              onClick={clickable?()=>selectProvinceFromTable(a.area_code):undefined}
-              onKeyDown={clickable?e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();selectProvinceFromTable(a.area_code);}}:undefined}
-            >
-              <td>{a.area_name}</td>
-              <td className="bar-col"><div><span className="price-bar"><i className={(a.day_ahead??0)<0?'negative':''} style={{width:`${Math.abs(a.day_ahead??0)/top*100}%`}}/></span><b>{price(a.day_ahead)}</b></div></td>
-              <td>{price(a.real_time)}</td><td>{price(a.solar_mechanism_price)}</td><td>{price(a.wind_mechanism_price)}</td>
-            </tr>;
-          })}</tbody>
-        </table></div>
-      </section>}
+        <RiskRadarCard curveCodes={curveCodes} onSelectArea={selectProvinceFromTable}/>
+
+        {day.averages.length>0&&<section className="price-card">
+          <div className="price-section-head"><h2>各省日均价</h2><span>{dayName(day.date)} · 按日前均价排序（元/MWh）{curveCodes.size>0?' · 点击有曲线省份切换上方分时图':''}</span></div>
+          <div className="price-table-wrap"><table className="price-table">
+            <thead><tr><th>地区</th><th className="bar-col">日前均价</th><th>实时均价</th><th>光伏机制价</th><th>风电机制价</th></tr></thead>
+            <tbody>{day.averages.map(a=>{
+              const clickable=curveCodes.has(a.area_code);
+              const active=clickable&&a.area_code===area;
+              return <tr
+                key={a.area_code}
+                className={`${clickable?'has-curve':''}${active?' active':''}`}
+                tabIndex={clickable?0:undefined}
+                aria-selected={clickable?active:undefined}
+                title={clickable?'点击切换上方分时出清曲线':undefined}
+                onClick={clickable?()=>selectProvinceFromTable(a.area_code):undefined}
+                onKeyDown={clickable?e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();selectProvinceFromTable(a.area_code);}}:undefined}
+              >
+                <td>{a.area_name}</td>
+                <td className="bar-col"><div><span className="price-bar"><i className={(a.day_ahead??0)<0?'negative':''} style={{width:`${Math.abs(a.day_ahead??0)/top*100}%`}}/></span><b>{price(a.day_ahead)}</b></div></td>
+                <td>{price(a.real_time)}</td><td>{price(a.solar_mechanism_price)}</td><td>{price(a.wind_mechanism_price)}</td>
+              </tr>;
+            })}</tbody>
+          </table></div>
+        </section>}
+      </>}
     </>}
     <p className="price-source">数据来自第三方小程序的非公开接口，未经官方核验，仅供参考。</p>
   </main>;

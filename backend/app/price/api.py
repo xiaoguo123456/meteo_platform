@@ -143,3 +143,104 @@ def day(response: Response, date: str = Query('', pattern=r'^$|' + DATE)):
     _day_cache[cache_key] = result
     response.headers['Cache-Control'] = 'public, max-age=300' if date < today_str else 'public, max-age=15'
     return result
+
+
+@router.get('/storage-rank')
+def storage_rank_endpoint(
+    response: Response,
+    days: int = Query(30, ge=0, le=365),
+    power_mw: float = Query(10.0, gt=0.0, le=1000.0),
+    capacity_mwh: float = Query(20.0, gt=0.0, le=4000.0),
+    round_trip_eff: float = Query(0.85, ge=0.5, le=0.98),
+    max_cycles: float = Query(1.0, ge=0.2, le=3.0),
+    degradation_cost: float = Query(50.0, ge=0.0, le=1000.0),
+    capex_per_kwh: float = Query(800.0, ge=100.0, le=5000.0),
+    om_rate: float = Query(0.02, ge=0.0, le=0.15),
+    market: str = Query('day_ahead', pattern='^(day_ahead|real_time)$'),
+):
+    from . import arbitrage
+    response.headers['Cache-Control'] = 'public, max-age=60'
+    return arbitrage.storage_rank(
+        days=days,
+        power_mw=power_mw,
+        capacity_mwh=capacity_mwh,
+        round_trip_eff=round_trip_eff,
+        max_cycles=max_cycles,
+        degradation_cost=degradation_cost,
+        capex_per_kwh=capex_per_kwh,
+        om_rate=om_rate,
+        market=market,
+    )
+
+
+@router.get('/storage-detail')
+def storage_detail_endpoint(
+    response: Response,
+    area_code: str = Query(..., min_length=6, max_length=20),
+    date: str = Query('', pattern=r'^$|' + DATE),
+    days: int = Query(30, ge=0, le=365),
+    power_mw: float = Query(10.0, gt=0.0, le=1000.0),
+    capacity_mwh: float = Query(20.0, gt=0.0, le=4000.0),
+    round_trip_eff: float = Query(0.85, ge=0.5, le=0.98),
+    max_cycles: float = Query(1.0, ge=0.2, le=3.0),
+    degradation_cost: float = Query(50.0, ge=0.0, le=1000.0),
+    capex_per_kwh: float = Query(800.0, ge=100.0, le=5000.0),
+    om_rate: float = Query(0.02, ge=0.0, le=0.15),
+    market: str = Query('day_ahead', pattern='^(day_ahead|real_time)$'),
+):
+    from . import arbitrage
+    response.headers['Cache-Control'] = 'public, max-age=60'
+    return arbitrage.storage_detail(
+        area_code=area_code,
+        date=date,
+        days=days,
+        power_mw=power_mw,
+        capacity_mwh=capacity_mwh,
+        round_trip_eff=round_trip_eff,
+        max_cycles=max_cycles,
+        degradation_cost=degradation_cost,
+        capex_per_kwh=capex_per_kwh,
+        om_rate=om_rate,
+        market=market,
+    )
+
+
+@router.get('/nexus')
+async def nexus_endpoint(
+    response: Response,
+    area_code: str = Query('320000000000', min_length=6, max_length=20),
+    date: str = Query('', pattern=r'^$|' + DATE),
+    model: str = Query('ifs', pattern='^(ifs|aifs|gfs|grapes)$'),
+):
+    from . import nexus
+    try:
+        data = await nexus.province_nexus(area_code=area_code, trade_date=date, model=model)
+    except ValueError as err:
+        raise HTTPException(400, str(err)) from err
+    response.headers['Cache-Control'] = 'public, max-age=120'
+    return data
+
+
+@router.get('/compare')
+def compare_endpoint(
+    response: Response,
+    areas: str = Query('320000000000,370000000000,440000000000', min_length=6, max_length=200),
+    date: str = Query('', pattern=r'^$|' + DATE),
+):
+    from . import nexus
+    codes = [c.strip() for c in areas.split(',') if c.strip()]
+    if not codes:
+        raise HTTPException(400, '至少指定 1 个省份区域代码')
+    response.headers['Cache-Control'] = 'public, max-age=120'
+    return nexus.compare_provinces(codes, trade_date=date)
+
+
+@router.get('/risk-radar')
+async def risk_radar_endpoint(response: Response):
+    from . import nexus
+    try:
+        data = await nexus.risk_radar()
+    except Exception as err:
+        raise HTTPException(503, f'明日风险雷达暂不可用：{err}') from err
+    response.headers['Cache-Control'] = 'public, max-age=300'
+    return data

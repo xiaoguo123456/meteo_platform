@@ -1,8 +1,9 @@
 import {useEffect,useRef,useState} from 'react';
-import type {FormEvent,PointerEvent} from 'react';
+import type {FormEvent,PointerEvent,ReactNode} from 'react';
 import './price.css';
 import './vpp.css';
 import {fetchJson,mutateJson,RequestError} from './net';
+import StorageRankPanel from './StorageRankPanel';
 
 type ModelId='naive'|'ridge'|'boost'|'blend';
 type Params={name:string;power_mw:number;capacity_mwh:number;charge_efficiency:number;discharge_efficiency:number;soc_min:number;soc_max:number;max_cycles:number;degradation_cost:number;capex_per_kwh:number;om_rate:number;capacity_price:number;ancillary_income:number;discharge_subsidy:number;charge_fee:number;transmission_fee:number;aux_price:number};
@@ -584,7 +585,7 @@ function ForecastPanel({data,tick,onChanged,apiBase='/api/vpp',onSelectModel}:{d
   </section>;
 }
 
-function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
+function VppApp({email,onLogout,tabBar}:{email:string;onLogout:()=>void;tabBar?:ReactNode}){
   const [startDate,setStartDate]=useState(''),[endDate,setEndDate]=useState('');
   const rangeQs=(startDate||endDate)?`start=${startDate}&end=${endDate}`:'';
   const overviewKey=`${email}|${rangeQs}`;
@@ -642,6 +643,7 @@ function VppApp({email,onLogout}:{email:string;onLogout:()=>void}){
         {data&&<button className="vpp-primary" onClick={toggleNew}>{editing==='new'?'收起新建表单':'+ 新建虚拟电厂'}</button>}
       </div>
     </header>
+    {tabBar}
 
     {!data?<div className="price-empty">{error||'读取中…'}</div>:<>
       {data.status.error&&<p className="vpp-error" role="status">{data.status.error}</p>}
@@ -792,7 +794,7 @@ const DEMO_PRESETS:{id:DemoPreset;label:string}[]=[
 const DEMO_STRATEGIES:DemoStrategy[]=['rolling','fixed'];
 const vppDemoCache=new Map<string,DemoOverview>();
 
-function VppDemoApp({onRequireLogin,onRequireRegister}:{onRequireLogin:()=>void;onRequireRegister:()=>void}){
+function VppDemoApp({onRequireLogin,onRequireRegister,tabBar}:{onRequireLogin:()=>void;onRequireRegister:()=>void;tabBar?:ReactNode}){
   const [preset,setPreset]=useState<DemoPreset>('1mw2h'),[policy,setPolicy]=useState(false),[model,setModel]=useState<ModelId>('blend');
   const [strategy,setStrategy]=useState<DemoStrategy>('rolling'),[startDate,setStartDate]=useState(''),[endDate,setEndDate]=useState('');
   const [date,setDate]=useState(''),[day,setDay]=useState<DayDetail|null>(null);
@@ -855,6 +857,7 @@ function VppDemoApp({onRequireLogin,onRequireRegister}:{onRequireLogin:()=>void;
         <button type="button" onClick={onRequireRegister}>免费注册</button>
       </div>
     </header>
+    {tabBar}
 
     <section className="price-card vpp-demo-bar" aria-label="访客沙盒参数配置">
       <div className="vpp-demo-bar-head">
@@ -1004,7 +1007,37 @@ function VppDemoApp({onRequireLogin,onRequireRegister}:{onRequireLogin:()=>void;
 }
 
 export default function VppPage({email,onRequireLogin,onRequireRegister,onAuthExpired}:{email:string|null|undefined;onRequireLogin:()=>void;onRequireRegister:()=>void;onAuthExpired:()=>void}){
+  const [modeTab,setModeTab]=useState<'national'|'jiangsu'>(()=>email?'jiangsu':'national');
+  const userPickedRef=useRef(false);
+  useEffect(()=>{
+    if(userPickedRef.current||email===undefined)return;
+    setModeTab(email?'jiangsu':'national');
+  },[email]);
+  const pickTab=(tab:'national'|'jiangsu')=>{userPickedRef.current=true;setModeTab(tab);};
+  const tabBar=<div className="vpp-mode-tabs" role="tablist" aria-label="虚拟电厂与储能测算视图">
+    <button type="button" role="tab" aria-selected={modeTab==='national'} className={modeTab==='national'?'active':''} onClick={()=>pickTab('national')}>全国 29 省储能套利测算 & 收益榜</button>
+    <button type="button" role="tab" aria-selected={modeTab==='jiangsu'} className={modeTab==='jiangsu'?'active':''} onClick={()=>pickTab('jiangsu')}>江苏 AI 虚拟电厂工作台</button>
+  </div>;
+
+  if(modeTab==='national'){
+    return <main className="price-page vpp-page">
+      <header className="price-heading vpp-heading">
+        <div className="vpp-title-block">
+          <div className="price-eyebrow">全国 29 省 · 独立储能现货套利测算</div>
+          <h1>储能套利收益榜与虚拟电厂</h1>
+          <p>复用全国 29 省真实分时现货出清电价，自由设定储能规模与充放效率，一键对比各省纯现货套利收益、循环次数与回本周期。</p>
+        </div>
+        {email===null&&<div className="vpp-account">
+          <button type="button" className="vpp-primary" onClick={onRequireLogin}>登录管理我的电厂</button>
+          <button type="button" onClick={onRequireRegister}>免费注册</button>
+        </div>}
+      </header>
+      {tabBar}
+      <StorageRankPanel/>
+    </main>;
+  }
+
   if(email===undefined)return <main className="price-page vpp-page"><div className="price-empty">读取中…</div></main>;
-  if(email===null)return <VppDemoApp onRequireLogin={onRequireLogin} onRequireRegister={onRequireRegister}/>;
-  return <VppApp key={email} email={email} onLogout={onAuthExpired}/>;
+  if(email===null)return <VppDemoApp tabBar={tabBar} onRequireLogin={onRequireLogin} onRequireRegister={onRequireRegister}/>;
+  return <VppApp key={email} tabBar={tabBar} email={email} onLogout={onAuthExpired}/>;
 }
