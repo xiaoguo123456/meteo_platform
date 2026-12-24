@@ -176,10 +176,37 @@ def _custom_rows() -> tuple[dict[str, Any], ...]:
         return ()
 
 
+@lru_cache(maxsize=1)
+def _synced_rows() -> tuple[dict[str, Any], ...]:
+    try:
+        from .stations import store as stations_store
+        rows = stations_store.list_operating_master_stations()
+    except Exception:
+        return ()
+    cleaned = []
+    for item in rows:
+        row = dict(item)
+        row["province"] = _normalize_province(row.get("province"))
+        cleaned.append(row)
+    return tuple(cleaned)
+
+
+def reload_station_catalog() -> None:
+    """增量场站入库或审核通过后热刷新全站目录与新能源态势缓存。"""
+    _synced_rows.cache_clear()
+    _custom_rows.cache_clear()
+    list_station_points.cache_clear()
+    _POWER_OUTLOOK_CACHE.clear()
+
+
 def _all_stations() -> list[dict[str, Any]]:
     by_id = {row["id"]: dict(row) for row in _catalog_rows()}
     for row in STATIONS:
         by_id[row["id"]] = dict(row, is_featured=True)
+    for row in _synced_rows():
+        # 若与基座/精选站点同 ID，保留原有标签并用高置信增量记录覆盖
+        base = by_id.get(row["id"])
+        by_id[row["id"]] = {**base, **row} if base else dict(row)
     for row in _custom_rows():
         by_id[row["id"]] = dict(row, is_custom=True)
     return list(by_id.values())

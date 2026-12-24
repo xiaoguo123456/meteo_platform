@@ -24,6 +24,7 @@ from .ensemble_china import ensemble_sync_loop
 from .open_api import store as open_api_store
 from .open_api.service import close_http_client, open_api_warmup_loop
 from .open_api.warnings import warnings_sync_loop
+from .stations.pipeline import station_sync_loop
 from .vpp import auth as vpp_auth
 
 
@@ -38,6 +39,7 @@ async def lifespan(app):
     ensemble_task = asyncio.create_task(ensemble_sync_loop())
     warmup_task = asyncio.create_task(open_api_warmup_loop())
     warnings_task = asyncio.create_task(warnings_sync_loop())
+    stations_task = asyncio.create_task(station_sync_loop())
     yield
     STOP.set()
     task.cancel()
@@ -48,6 +50,7 @@ async def lifespan(app):
     ensemble_task.cancel()
     warmup_task.cancel()
     warnings_task.cancel()
+    stations_task.cancel()
     with suppress(asyncio.CancelledError):
         await satellite_task
     with suppress(asyncio.CancelledError):
@@ -64,6 +67,8 @@ async def lifespan(app):
         await warmup_task
     with suppress(asyncio.CancelledError):
         await warnings_task
+    with suppress(asyncio.CancelledError):
+        await stations_task
     await close_http_client()
 
 app = FastAPI(
@@ -471,8 +476,10 @@ from .vpp.api import demo_router as vpp_demo_router, router as vpp_router
 from .vpp.auth import router as auth_router
 from .open_api.api import router as open_api_router
 from .admin_api import router as admin_router
+from .stations.api import router as stations_admin_router
 app.include_router(auth_router)
 app.include_router(vpp_demo_router)
 app.include_router(vpp_router)
 app.include_router(open_api_router)
 app.include_router(admin_router)
+app.include_router(stations_admin_router)

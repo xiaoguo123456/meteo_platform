@@ -1,0 +1,686 @@
+"""多源场站融合清洗、空间/名称实体消歧、置信度分级入库与每日自动调度。"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import os
+import re
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from .. import site_forecast
+from . import geocode, llm_client, sources, store
+
+SHANGHAI_TZ = timezone(timedelta(hours=8))
+
+# 来源可信度优先级（数值越高越优先覆盖名称与容量）
+SOURCE_PRIORITY: dict[str, int] = {
+    "custom": 100,
+    "nea_license": 90,
+    "manual_llm": 85,
+    "gem": 80,
+    "osm": 70,
+    "wri": 50,
+}
+
+_NOISE_TOKENS = re.compile(
+    r"(有限公司|有限责任公司|新能源|能源开发|风力发电|光伏发电|发电项目|风电场|光伏电站|光伏项目|风电项目|一期|二期|三期|\d+(?:\.\d+)?\s*(?:MW|GW|kW|兆瓦|万千瓦)|[（）()·\s\-—])",
+    re.IGNORECASE,
+)
+
+_sync_lock = asyncio.Lock()
+
+
+def _name_core(name: str) -> str:
+    return _NOISE_TOKENS.sub("", name or "").lower()
+
+
+def _name_similarity(a: str, b: str) -> float:
+    ca, cb = _name_core(a), _name_core(b)
+    if not ca or not cb:
+        return 0.0
+    if ca == cb:
+        return 0.96 if len(ca) >= 4 else 0.75
+    shorter, longer = (ca, cb) if len(ca) <= len(cb) else (cb, ca)
+    if len(shorter) >= 4 and shorter in longer:
+        ratio = len(shorter) / len(longer)
+        if ratio >= 0.6:
+            return round(0.84 + 0.12 * ratio, 2)
+        return round(0.55 + 0.3 * ratio, 2)
+    sa, sb = set(ca), set(cb)
+    inter = len(sa & sb)
+    union = len(sa | sb)
+    return round(inter / union, 2) if union else 0.0
+
+
+class _SpatialIndex:
+    """对 1.78 万存量场站建立 1°×1° 网格索引，单次邻近检索耗时 < 0.2ms。"""
+
+    def __init__(self, stations: list[dict[str, Any]]) -> None:
+        self.grid: dict[tuple[str, int, int], list[dict[str, Any]]] = {}
+        self.by_province_type: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for st in stations:
+            stype = st.get("type")
+            if stype not in {"wind", "solar"}:
+                continue
+            lat = st.get("latitude")
+            lon = st.get("longitude")
+            if lat is not None and lon is not None:
+                key = (stype, int(float(lat)), int(float(lon)))
+                self.grid.setdefault(key, []).append(st)
+            prov = site_forecast._normalize_province(st.get("province"))
+            if prov:
+                self.by_province_type.setdefault((prov, stype), []).append(st)
+
+    def find_nearby(
+        self,
+        stype: str,
+        lat: float | None,
+        lon: float | None,
+        province: str,
+        name: str,
+        radius_km: float = 3.5,
+    ) -> list[dict[str, Any]]:
+        matches: dict[str, dict[str, Any]] = {}
+        if lat is not None and lon is not None:
+            ilat, ilon = int(lat), int(lon)
+            for dlat in (-1, 0, 1):
+                for dlon in (-1, 0, 1):
+                    for st in self.grid.get((stype, ilat + dlat, ilon + dlon), ()):
+                        dist = geocode.haversine_km(lon, lat, float(st["longitude"]), float(st["latitude"]))
+                        if dist <= radius_km:
+                            matches[st["id"]] = {**st, "distance_km": round(dist, 2), "name_sim": round(_name_similarity(name, st["name"]), 2)}
+
+        norm_prov = site_forecast._normalize_province(province)
+        if norm_prov and name:
+            for st in self.by_province_type.get((norm_prov, stype), ()):
+                sim = _name_similarity(name, st["name"])
+                if sim >= 0.68:
+                    dist = (
+                        round(geocode.haversine_km(lon, lat, float(st["longitude"]), float(st["latitude"])), 2)
+                        if lat is not None and lon is not None
+                        else None
+                    )
+                    if st["id"] not in matches:
+                        matches[st["id"]] = {**st, "distance_km": dist, "name_sim": round(sim, 2)}
+
+        ordered = sorted(
+            matches.values(),
+            key=lambda m: (m["distance_km"] if m["distance_km"] is not None else 999.0, -m["name_sim"]),
+        )
+        return ordered[:5]
+
+
+def _make_station_id(source: str, source_id: str, name: str, province: str) -> str:
+    if source_id:
+        clean = re.sub(r"[^a-zA-Z0-9:_-]", "", source_id)[:48]
+        if clean:
+            return f"{source}:{clean}"
+    digest = hashlib.sha1(f"{source}|{province}|{name}".encode("utf-8")).hexdigest()[:12]
+    return f"{source}:{digest}"
+
+
+def _score_confidence(
+    source: str,
+    project_status: str,
+    capacity_kw: float | None,
+    coord_precision: str,
+) -> float:
+    base = 0.72 if source in {"nea_license", "manual_llm"} else (0.68 if source == "osm" else 0.55)
+    if project_status == "operating":
+        base += 0.1
+    else:
+        base -= 0.25
+    if capacity_kw is not None and capacity_kw >= 1000:
+        base += 0.1
+    else:
+        base -= 0.22
+    if coord_precision in {"exact_plant", "baidu_poi", "baidu_town"}:
+        base += 0.08
+    elif coord_precision == "baidu_county":
+        base -= 0.1
+    else:
+        base -= 0.25
+    return round(max(0.1, min(0.99, base)), 2)
+
+
+async def _process_candidate_record(
+    raw: dict[str, Any],
+    index: _SpatialIndex,
+    *,
+    allow_auto_merge: bool = True,
+    use_llm_disambig: bool = True,
+) -> tuple[str, dict[str, Any]]:
+    """对单条候选场站执行：省份归一化 → 地理编码 → 空间/名称消歧 → 自动入库或进审核队列。"""
+    province = site_forecast._normalize_province(raw.get("province"))
+    city = str(raw.get("city") or "").strip()
+    district = str(raw.get("district") or "").strip()
+    location_hint = str(raw.get("location_hint") or "").strip()
+    name = str(raw.get("name") or "").strip()
+    stype = raw["type"]
+    cap_kw = raw.get("capacity_kw")
+    if cap_kw is None and raw.get("capacity_mw") is not None:
+        cap_kw = round(float(raw["capacity_mw"]) * 1000.0, 1)
+
+    lat = raw.get("latitude")
+    lon = raw.get("longitude")
+    precision = str(raw.get("coord_precision") or "unknown")
+
+    if lat is None or lon is None:
+        geo_res = await geocode.geocode_station(
+            name=name,
+            province=province,
+            city=city,
+            district=district,
+            location_hint=location_hint,
+        )
+        lat = geo_res.get("latitude")
+        lon = geo_res.get("longitude")
+        precision = str(geo_res.get("precision") or "none")
+        if not province and geo_res.get("province"):
+            province = site_forecast._normalize_province(geo_res["province"])
+    elif not province:
+        province = site_forecast._normalize_province(geocode.province_for_point(float(lon), float(lat)))
+
+    project_status = str(raw.get("project_status") or raw.get("status") or "operating").strip()
+    source = str(raw.get("source") or "manual_llm").strip()
+    confidence = _score_confidence(source, project_status, cap_kw, precision)
+
+    nearby = index.find_nearby(stype, lat, lon, province, name)
+    dedup_action = "new"
+    matched_id = ""
+    matched_name = ""
+    match_dist: float | None = None
+    llm_reason = ""
+    llm_called = 0
+
+    if nearby:
+        top = nearby[0]
+        top_dist = top.get("distance_km")
+        top_sim = top.get("name_sim", 0.0)
+        # 极近（<=1.2km）或高置信同名且不远（<=8km）直接按规则判定，避免同县不同场站误并
+        if (top_dist is not None and top_dist <= 1.2) or (top_sim >= 0.88 and (top_dist is None or top_dist <= 8.0)):
+            matched_id = top["id"]
+            matched_name = top["name"]
+            match_dist = top_dist
+            old_cap = float(top.get("capacity_kw") or 0)
+            src_prio = SOURCE_PRIORITY.get(source, 60)
+            old_prio = SOURCE_PRIORITY.get(str(top.get("source") or "gem"), 60)
+            if cap_kw and old_cap > 0 and abs(cap_kw - old_cap) / max(old_cap, 1.0) >= 0.15 and src_prio >= old_prio:
+                dedup_action = "update_capacity"
+                llm_reason = f"邻近已有场站（{top_dist if top_dist is not None else '同区'}km），新来源容量差异显著"
+            else:
+                dedup_action = "duplicate"
+                llm_reason = f"与库内已有场站「{top['name']}」重合（距离 {top_dist if top_dist is not None else '—'}km）"
+        elif use_llm_disambig and llm_client.get_llm_config()["configured"]:
+            try:
+                verdict = await llm_client.disambiguate_station(
+                    {
+                        "name": name,
+                        "type": stype,
+                        "capacity_kw": cap_kw,
+                        "province": province,
+                        "city": city,
+                        "district": district,
+                        "owner_name": raw.get("owner_name", ""),
+                        "source": source,
+                    },
+                    nearby,
+                )
+                llm_called = 1
+                dedup_action = verdict["action"]
+                llm_reason = verdict["reason"]
+                hit = next((m for m in nearby if m["id"] == verdict["matched_id"]), None)
+                if hit:
+                    matched_id = hit["id"]
+                    matched_name = hit["name"]
+                    match_dist = hit.get("distance_km")
+            except (llm_client.LlmQuotaExceededError, llm_client.LlmNotConfiguredError):
+                matched_id = top["id"]
+                matched_name = top["name"]
+                match_dist = top_dist
+            except Exception:
+                pass
+        else:
+            matched_id = top["id"]
+            matched_name = top["name"]
+            match_dist = top_dist
+
+    if dedup_action == "duplicate":
+        return "skipped", {"llm_calls": llm_called, "reason": llm_reason, "matched_id": matched_id}
+
+    can_auto_merge = (
+        allow_auto_merge
+        and project_status == "operating"
+        and cap_kw is not None
+        and cap_kw >= 1000.0
+        and lat is not None
+        and lon is not None
+        and precision in {"exact_plant", "baidu_poi", "baidu_town"}
+        and confidence >= 0.85
+    )
+
+    candidate_payload = {
+        "dedup_action": dedup_action,
+        "matched_station_id": matched_id,
+        "matched_station_name": matched_name,
+        "match_distance_km": match_dist,
+        "name": name,
+        "type": stype,
+        "capacity_kw": cap_kw,
+        "province": province,
+        "city": city,
+        "district": district,
+        "location_hint": location_hint,
+        "latitude": lat,
+        "longitude": lon,
+        "coord_precision": precision,
+        "owner_name": raw.get("owner_name", "") or "",
+        "project_status": project_status,
+        "source": source,
+        "source_id": raw.get("source_id", "") or "",
+        "source_url": raw.get("source_url", "") or "",
+        "source_title": raw.get("source_title", "") or "",
+        "raw_excerpt": raw.get("raw_excerpt") or raw.get("evidence") or "",
+        "llm_reason": llm_reason,
+        "confidence": confidence,
+        "review_status": "auto_merged" if can_auto_merge else "pending",
+    }
+    cand_id = store.add_candidate(candidate_payload)
+
+    if can_auto_merge:
+        target_id = (
+            matched_id
+            if dedup_action == "update_capacity" and matched_id
+            else _make_station_id(source, str(raw.get("source_id") or ""), name, province)
+        )
+        store.upsert_master_station(
+            {
+                "id": target_id,
+                "name": name,
+                "short_name": name[:18],
+                "type": stype,
+                "capacity_kw": float(cap_kw),
+                "latitude": float(lat),
+                "longitude": float(lon),
+                "province": province,
+                "city": city,
+                "district": district,
+                "owner_name": raw.get("owner_name", "") or "",
+                "status": "operating",
+                "source": source,
+                "source_id": raw.get("source_id", "") or "",
+                "source_url": raw.get("source_url", "") or "",
+                "coord_precision": precision,
+                "confidence": confidence,
+            }
+        )
+        return "auto_merged", {"candidate_id": cand_id, "station_id": target_id, "llm_calls": llm_called}
+
+    return "queued", {"candidate_id": cand_id, "llm_calls": llm_called}
+
+
+async def sync_osm(trigger_mode: str = "scheduled", lookback_days: int = 14) -> dict[str, Any]:
+    run_id = store.start_sync_run("osm", trigger_mode)
+    auto_merged = queued = skipped = llm_calls = 0
+    try:
+        rows = await sources.fetch_osm_incremental(lookback_days=lookback_days)
+        index = _SpatialIndex(site_forecast._all_stations())
+        for raw in rows[:120]:
+            outcome, info = await _process_candidate_record(raw, index, allow_auto_merge=True, use_llm_disambig=False)
+            llm_calls += int(info.get("llm_calls") or 0)
+            if outcome == "auto_merged":
+                auto_merged += 1
+            elif outcome == "queued":
+                queued += 1
+            else:
+                skipped += 1
+        if auto_merged > 0:
+            site_forecast.reload_station_catalog()
+        msg = f"OSM 近 {lookback_days} 天检出 {len(rows)} 条中国境内风光要素：自动入库 {auto_merged}，待复核 {queued}，重复跳过 {skipped}"
+        store.finish_sync_run(run_id, "ok", len(rows), llm_calls, auto_merged, queued, skipped, msg)
+        return {"ok": True, "source": "osm", "docs_scanned": len(rows), "auto_merged": auto_merged, "queued_review": queued, "skipped": skipped, "message": msg}
+    except Exception as exc:
+        store.finish_sync_run(run_id, "error", 0, llm_calls, auto_merged, queued, skipped, str(exc))
+        return {"ok": False, "source": "osm", "message": str(exc)}
+
+
+async def sync_nea_licenses(trigger_mode: str = "scheduled", max_docs: int = 6) -> dict[str, Any]:
+    run_id = store.start_sync_run("nea_license", trigger_mode)
+    docs_scanned = llm_calls = auto_merged = queued = skipped = 0
+    try:
+        if not llm_client.get_llm_config()["configured"]:
+            msg = "未配置大模型环境变量（NEWS_LLM_URL / NEWS_LLM_KEY），跳过能源局许可公告解析"
+            store.finish_sync_run(run_id, "skipped", 0, 0, 0, 0, 0, msg)
+            return {"ok": False, "source": "nea_license", "message": msg}
+
+        links = await sources.discover_nea_license_links(max_per_feed=2)
+        index = _SpatialIndex(site_forecast._all_stations())
+        for link in links:
+            if docs_scanned >= max_docs:
+                break
+            url = link["url"]
+            if store.is_document_processed(url):
+                continue
+            docs_scanned += 1
+            try:
+                page_title, clean_text, _ = await sources.fetch_webpage_text(url)
+                title = link["title"] or page_title
+                extracted = await llm_client.extract_stations_from_text(
+                    title=title,
+                    text=clean_text,
+                    source_hint=f"国家能源局{link['bureau']}发电类电力业务许可公示",
+                )
+                llm_calls += 1
+                for item in extracted:
+                    item.update(
+                        {
+                            "source": "nea_license",
+                            "source_url": url,
+                            "source_title": title,
+                            "project_status": item.get("status") or "operating",
+                        }
+                    )
+                    outcome, info = await _process_candidate_record(item, index, allow_auto_merge=True, use_llm_disambig=True)
+                    llm_calls += int(info.get("llm_calls") or 0)
+                    if outcome == "auto_merged":
+                        auto_merged += 1
+                    elif outcome == "queued":
+                        queued += 1
+                    else:
+                        skipped += 1
+                store.record_document("nea_license", url, title, extracted_count=len(extracted), status="ok")
+            except llm_client.LlmQuotaExceededError as qerr:
+                store.finish_sync_run(run_id, "partial", docs_scanned, llm_calls, auto_merged, queued, skipped, str(qerr))
+                if auto_merged > 0:
+                    site_forecast.reload_station_catalog()
+                return {"ok": True, "source": "nea_license", "message": str(qerr), "auto_merged": auto_merged, "queued_review": queued}
+            except Exception as err:
+                store.record_document("nea_license", url, link["title"], status="error", error=str(err))
+
+        if auto_merged > 0:
+            site_forecast.reload_station_catalog()
+        msg = f"发现 {len(links)} 篇许可公告，解析新公告 {docs_scanned} 篇：自动入库 {auto_merged}，待复核 {queued}，重复跳过 {skipped}"
+        store.finish_sync_run(run_id, "ok", docs_scanned, llm_calls, auto_merged, queued, skipped, msg)
+        return {"ok": True, "source": "nea_license", "docs_scanned": docs_scanned, "llm_calls": llm_calls, "auto_merged": auto_merged, "queued_review": queued, "skipped": skipped, "message": msg}
+    except Exception as exc:
+        store.finish_sync_run(run_id, "error", docs_scanned, llm_calls, auto_merged, queued, skipped, str(exc))
+        return {"ok": False, "source": "nea_license", "message": str(exc)}
+
+
+async def sync_nea_stats(trigger_mode: str = "scheduled") -> dict[str, Any]:
+    run_id = store.start_sync_run("nea_stats", trigger_mode)
+    docs_scanned = llm_calls = updated = 0
+    try:
+        if not llm_client.get_llm_config()["configured"]:
+            msg = "未配置大模型环境变量，跳过国家能源局统计通稿解析"
+            store.finish_sync_run(run_id, "skipped", 0, 0, 0, 0, 0, msg)
+            return {"ok": False, "source": "nea_stats", "message": msg}
+
+        links = await sources.discover_nea_stats_links(max_links=3)
+        for link in links:
+            url = link["url"]
+            if store.is_document_processed(url):
+                continue
+            docs_scanned += 1
+            try:
+                page_title, clean_text, _ = await sources.fetch_webpage_text(url)
+                title = link["title"] or page_title
+                parsed = await llm_client.extract_nea_stats_from_text(title, clean_text)
+                llm_calls += 1
+                period = str(parsed.get("period") or "").strip()
+                if period and re.match(r"^\d{4}-\d{2}$", period):
+                    nat = parsed.get("national")
+                    if isinstance(nat, dict) and (nat.get("wind_gw") or nat.get("solar_gw")):
+                        store.upsert_calibration(
+                            period=period,
+                            scope="national",
+                            wind_gw=nat.get("wind_gw"),
+                            solar_gw=nat.get("solar_gw"),
+                            distributed_solar_gw=nat.get("distributed_solar_gw"),
+                            source_url=url,
+                            source_title=title,
+                        )
+                        updated += 1
+                    for item in parsed.get("provinces") or []:
+                        if not isinstance(item, dict) or not item.get("province"):
+                            continue
+                        prov = site_forecast._normalize_province(item.get("province"))
+                        if prov and (item.get("wind_gw") or item.get("solar_gw")):
+                            store.upsert_calibration(
+                                period=period,
+                                scope=prov,
+                                wind_gw=item.get("wind_gw"),
+                                solar_gw=item.get("solar_gw"),
+                                distributed_solar_gw=item.get("distributed_solar_gw"),
+                                source_url=url,
+                                source_title=title,
+                            )
+                            updated += 1
+                store.record_document("nea_stats", url, title, extracted_count=updated, status="ok")
+            except Exception as err:
+                store.record_document("nea_stats", url, link["title"], status="error", error=str(err))
+
+        msg = f"检查国家能源局统计公告 {len(links)} 篇，新解析 {docs_scanned} 篇，更新校准记录 {updated} 条"
+        store.finish_sync_run(run_id, "ok", docs_scanned, llm_calls, updated, 0, 0, msg)
+        return {"ok": True, "source": "nea_stats", "docs_scanned": docs_scanned, "updated": updated, "message": msg}
+    except Exception as exc:
+        store.finish_sync_run(run_id, "error", docs_scanned, llm_calls, updated, 0, 0, str(exc))
+        return {"ok": False, "source": "nea_stats", "message": str(exc)}
+
+
+async def ingest_manual_document(
+    *,
+    title: str = "",
+    text: str = "",
+    url: str = "",
+    auto_approve: bool = False,
+) -> dict[str, Any]:
+    """管理员粘贴任意公告/并网新闻文本或 URL，实时调用 LLM 抽取 + 百度地理编码 + 空间消歧。"""
+    source_url = url.strip()
+    doc_title = title.strip()
+    doc_text = text.strip()
+    if source_url and not doc_text:
+        fetched_title, fetched_text, _ = await sources.fetch_webpage_text(source_url)
+        doc_title = doc_title or fetched_title
+        doc_text = fetched_text
+    if not doc_text or len(doc_text) < 12:
+        raise ValueError("请提供待解析的公告/新闻正文或可访问的网页链接")
+
+    extracted = await llm_client.extract_stations_from_text(
+        title=doc_title or "管理员手动提交公告",
+        text=doc_text,
+        source_hint="管理员手动提交的新能源并网/许可公告",
+    )
+    index = _SpatialIndex(site_forecast._all_stations())
+    auto_merged = queued = skipped = 0
+    results = []
+    for item in extracted:
+        item.update(
+            {
+                "source": "manual_llm",
+                "source_url": source_url,
+                "source_title": doc_title or "手动解析",
+                "project_status": item.get("status") or "operating",
+            }
+        )
+        outcome, info = await _process_candidate_record(
+            item,
+            index,
+            allow_auto_merge=auto_approve,
+            use_llm_disambig=True,
+        )
+        if outcome == "auto_merged":
+            auto_merged += 1
+        elif outcome == "queued":
+            queued += 1
+        else:
+            skipped += 1
+        results.append({"name": item["name"], "type": item["type"], "capacity_mw": item.get("capacity_mw"), "outcome": outcome, **info})
+
+    if source_url:
+        store.record_document("manual_llm", source_url, doc_title, extracted_count=len(extracted), status="ok")
+    if auto_merged > 0:
+        site_forecast.reload_station_catalog()
+
+    return {
+        "ok": True,
+        "extracted_count": len(extracted),
+        "auto_merged": auto_merged,
+        "queued_review": queued,
+        "skipped": skipped,
+        "items": results,
+    }
+
+
+def review_candidate(
+    candidate_id: int,
+    action: str,
+    overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    cand = store.get_candidate(candidate_id)
+    if not cand:
+        raise ValueError("候选记录不存在")
+    if action == "reject":
+        store.mark_candidate_reviewed(candidate_id, "rejected")
+        return {"ok": True, "id": candidate_id, "review_status": "rejected"}
+    if action != "approve":
+        raise ValueError("仅支持 approve 或 reject")
+
+    ov = overrides or {}
+    name = str(ov.get("name") or cand["name"]).strip()
+    stype = str(ov.get("type") or cand["type"]).strip()
+    if stype not in {"wind", "solar"}:
+        raise ValueError("场站类型必须为 wind 或 solar")
+    cap_kw = ov.get("capacity_kw") if ov.get("capacity_kw") is not None else cand.get("capacity_kw")
+    lat = ov.get("latitude") if ov.get("latitude") is not None else cand.get("latitude")
+    lon = ov.get("longitude") if ov.get("longitude") is not None else cand.get("longitude")
+    if cap_kw is None or float(cap_kw) <= 0:
+        raise ValueError("审核入库前请补充有效的装机容量（kW）")
+    if lat is None or lon is None or not geocode.is_in_china_bbox(float(lon), float(lat)):
+        raise ValueError("审核入库前请补充合法的中国境内经纬度坐标")
+
+    province = site_forecast._normalize_province(ov.get("province") or cand.get("province") or geocode.province_for_point(float(lon), float(lat)))
+    city = str(ov.get("city") if ov.get("city") is not None else (cand.get("city") or "")).strip()
+    district = str(ov.get("district") if ov.get("district") is not None else (cand.get("district") or "")).strip()
+
+    target_id = (
+        cand["matched_station_id"]
+        if cand.get("dedup_action") == "update_capacity" and cand.get("matched_station_id")
+        else _make_station_id(cand["source"], cand.get("source_id") or f"cand-{candidate_id}", name, province)
+    )
+    store.upsert_master_station(
+        {
+            "id": target_id,
+            "name": name,
+            "short_name": name[:18],
+            "type": stype,
+            "capacity_kw": float(cap_kw),
+            "latitude": float(lat),
+            "longitude": float(lon),
+            "province": province,
+            "city": city,
+            "district": district,
+            "owner_name": cand.get("owner_name") or "",
+            "status": "operating",
+            "source": cand["source"],
+            "source_id": cand.get("source_id") or f"cand-{candidate_id}",
+            "source_url": cand.get("source_url") or "",
+            "coord_precision": str(ov.get("coord_precision") or cand.get("coord_precision") or "manual_verified"),
+            "confidence": max(0.95, float(cand.get("confidence") or 0.9)),
+        }
+    )
+    store.mark_candidate_reviewed(
+        candidate_id,
+        "approved",
+        {
+            "name": name,
+            "type": stype,
+            "capacity_kw": float(cap_kw),
+            "province": province,
+            "city": city,
+            "district": district,
+            "latitude": float(lat),
+            "longitude": float(lon),
+        },
+    )
+    site_forecast.reload_station_catalog()
+    return {"ok": True, "id": candidate_id, "review_status": "approved", "station_id": target_id}
+
+
+async def run_sync(source: str = "all", trigger_mode: str = "manual") -> dict[str, Any]:
+    if _sync_lock.locked():
+        return {"ok": False, "message": "已有场站同步任务正在运行，请稍后刷新查看"}
+    async with _sync_lock:
+        if source == "osm":
+            return await sync_osm(trigger_mode=trigger_mode)
+        if source == "nea_license":
+            return await sync_nea_licenses(trigger_mode=trigger_mode)
+        if source == "nea_stats":
+            return await sync_nea_stats(trigger_mode=trigger_mode)
+        results = [
+            await sync_osm(trigger_mode=trigger_mode),
+            await sync_nea_licenses(trigger_mode=trigger_mode),
+            await sync_nea_stats(trigger_mode=trigger_mode),
+        ]
+        return {"ok": any(r.get("ok") for r in results), "source": "all", "results": results}
+
+
+def sync_overview() -> dict[str, Any]:
+    store.initialize()
+    all_rows = site_forecast._all_stations()
+    total_cap_gw = round(sum(float(r.get("capacity_kw") or 0) for r in all_rows) / 1e6, 2)
+    wind_gw = round(sum(float(r.get("capacity_kw") or 0) for r in all_rows if r.get("type") == "wind") / 1e6, 2)
+    solar_gw = round(sum(float(r.get("capacity_kw") or 0) for r in all_rows if r.get("type") == "solar") / 1e6, 2)
+    cfg = llm_client.get_llm_config()
+    usage = store.get_llm_usage_today()
+    summary = store.master_summary()
+    return {
+        "catalog": {
+            "total_stations": len(all_rows),
+            "total_capacity_gw": total_cap_gw,
+            "wind_capacity_gw": wind_gw,
+            "solar_capacity_gw": solar_gw,
+            "synced_master_count": summary["master_total"],
+            "master_by_source": summary["master_by_source"],
+        },
+        "candidates": summary["candidates_by_status"],
+        "processed_documents": summary["processed_documents"],
+        "llm": {
+            "configured": cfg["configured"],
+            "model": cfg["model"] if cfg["configured"] else "",
+            "calls_today": usage["calls"],
+            "calls_limit": cfg["daily_calls_limit"],
+            "tokens_today": usage["total_tokens"],
+            "tokens_limit": cfg["daily_tokens_limit"],
+        },
+        "baidu_geocoder_configured": bool(geocode.baidu_ak()),
+        "sync_running": _sync_lock.locked(),
+        "calibration": store.latest_calibration(),
+        "recent_runs": store.recent_sync_runs(15),
+    }
+
+
+def _seconds_until_next_daily_run(target_hour: int = 3, target_minute: int = 30) -> float:
+    now = datetime.now(SHANGHAI_TZ)
+    next_run = now.replace(hour=target_hour, minute=target_minute, second=0, microsecond=0)
+    if next_run <= now:
+        next_run += timedelta(days=1)
+    return max(60.0, (next_run - now).total_seconds())
+
+
+async def station_sync_loop() -> None:
+    """每日北京时间 03:30 自动执行多源场站增量采集、LLM 抽取与装机口径校准。"""
+    if os.getenv("STATION_SYNC_ENABLED", "1").strip().lower() in {"0", "false", "no"}:
+        return
+    store.initialize()
+    while True:
+        wait_s = _seconds_until_next_daily_run(3, 30)
+        await asyncio.sleep(wait_s)
+        try:
+            await run_sync("all", trigger_mode="scheduled")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # 定时任务单次异常绝不影响主服务
+            await asyncio.sleep(600)

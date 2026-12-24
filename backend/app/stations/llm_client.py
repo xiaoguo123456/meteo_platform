@@ -1,0 +1,315 @@
+"""OpenAI 兼容大模型结构化抽取与实体消歧客户端（复用 backend/.env.news 配置与每日配额护栏）。"""
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from . import store
+
+_ENV_NEWS_PATH = Path(__file__).resolve().parents[2] / ".env.news"
+_THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_CODE_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```", re.IGNORECASE)
+
+
+def _read_dotenv_fallback() -> dict[str, str]:
+    if not _ENV_NEWS_PATH.exists():
+        return {}
+    out: dict[str, str] = {}
+    try:
+        for raw in _ENV_NEWS_PATH.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            out[k.strip()] = v.strip().strip('"').strip("'")
+    except OSError:
+        return {}
+    return out
+
+
+def get_llm_config() -> dict[str, Any]:
+    file_vars = _read_dotenv_fallback()
+
+    def _pick(*names: str, default: str = "") -> str:
+        for name in names:
+            val = (os.getenv(name) or file_vars.get(name) or "").strip()
+            if val:
+                return val
+        return default
+
+    url = _pick("NEWS_LLM_URL", "LLM_BASE_URL")
+    key = _pick("NEWS_LLM_KEY", "LLM_API_KEY")
+    model = _pick("NEWS_LLM_MODEL", "LLM_MODEL", default="deepseek-chat")
+    try:
+        daily_calls = max(1, int(_pick("NEWS_LLM_DAILY_CALLS", "LLM_DAILY_CALLS", default="80")))
+    except ValueError:
+        daily_calls = 80
+    try:
+        daily_tokens = max(1000, int(_pick("NEWS_LLM_DAILY_TOKENS", "LLM_DAILY_TOKENS", default="250000")))
+    except ValueError:
+        daily_tokens = 250000
+
+    return {
+        "configured": bool(url and key and model),
+        "url": url,
+        "key": key,
+        "model": model,
+        "daily_calls_limit": daily_calls,
+        "daily_tokens_limit": daily_tokens,
+    }
+
+
+def _endpoint_for(base_url: str) -> str:
+    u = base_url.rstrip("/")
+    if u.endswith("/chat/completions"):
+        return u
+    return f"{u}/chat/completions"
+
+
+def _parse_json_payload(raw_text: str) -> Any:
+    text = _THINK_RE.sub("", raw_text or "").strip()
+    m = _CODE_FENCE_RE.search(text)
+    if m:
+        text = m.group(1).strip()
+    try:
+        return json.loads(text)
+    except ValueError:
+        # 兜底截取最外层 JSON 对象或数组
+        for open_ch, close_ch in (("{", "}"), ("[", "]")):
+            s = text.find(open_ch)
+            e = text.rfind(close_ch)
+            if s >= 0 and e > s:
+                try:
+                    return json.loads(text[s : e + 1])
+                except ValueError:
+                    continue
+        raise ValueError(f"LLM 返回内容无法解析为合法 JSON：{text[:180]}")
+
+
+class LlmQuotaExceededError(RuntimeError):
+    """触发每日调用次数或 Token 预算上限。"""
+
+
+class LlmNotConfiguredError(RuntimeError):
+    """未配置大模型 URL/KEY。"""
+
+
+async def chat_json(
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    temperature: float = 0.0,
+    max_tokens: int = 2400,
+    timeout: float = 45.0,
+) -> tuple[Any, dict[str, int]]:
+    cfg = get_llm_config()
+    if not cfg["configured"]:
+        raise LlmNotConfiguredError("未配置大模型环境变量（NEWS_LLM_URL / NEWS_LLM_KEY / NEWS_LLM_MODEL）")
+
+    usage_today = store.get_llm_usage_today()
+    if usage_today["calls"] >= cfg["daily_calls_limit"]:
+        raise LlmQuotaExceededError(f"已达今日 LLM 调用上限（{cfg['daily_calls_limit']} 次）")
+    if usage_today["total_tokens"] >= cfg["daily_tokens_limit"]:
+        raise LlmQuotaExceededError(f"已达今日 LLM Token 预算上限（{cfg['daily_tokens_limit']}）")
+
+    payload: dict[str, Any] = {
+        "model": cfg["model"],
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+    headers = {
+        "Authorization": f"Bearer {cfg['key']}",
+        "Content-Type": "application/json",
+    }
+    endpoint = _endpoint_for(cfg["url"])
+
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        resp = await client.post(endpoint, headers=headers, json=payload)
+        if resp.status_code >= 400:
+            raise RuntimeError(f"LLM 接口返回 HTTP {resp.status_code}：{resp.text[:240]}")
+        body = resp.json()
+
+    choices = body.get("choices") or []
+    if not choices:
+        raise RuntimeError("LLM 响应缺少 choices 字段")
+    content = (choices[0].get("message") or {}).get("content") or ""
+    usage = body.get("usage") or {}
+    pt = int(usage.get("prompt_tokens") or 0)
+    ct = int(usage.get("completion_tokens") or 0)
+    tt = int(usage.get("total_tokens") or (pt + ct))
+    store.add_llm_usage(pt, ct, tt)
+
+    parsed = _parse_json_payload(content)
+    return parsed, {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": tt}
+
+
+_EXTRACT_SYSTEM = """你是中国电力行业新能源场站数据抽取专家。请严格从给定公告或新闻文本中提取「中国境内的风电或光伏发电场站/发电项目」结构化清单，并仅返回严格合法的 JSON 对象（不要输出任何额外说明）。
+
+输出 JSON 格式：
+{
+  "stations": [
+    {
+      "name": "场站或项目中文全称（如：华能酒泉瓜州200MW风电项目）",
+      "type": "wind 或 solar（仅限这两个值，火电/水电/储能/核电/生物质/输变电一律跳过不要提取）",
+      "capacity_mw": 200.0,
+      "province": "省级行政区标准全称（如：江苏省、内蒙古自治区、新疆维吾尔自治区）",
+      "city": "地级市/盟/州名，无法确定填空字符串",
+      "district": "县/区/旗名，无法确定填空字符串",
+      "location_hint": "文中提到的乡镇/园区/具体场址地名（用于地理编码），没有填空字符串",
+      "owner_name": "投资建设或运营企业全称，没有填空字符串",
+      "status": "operating | under_construction | planned | unknown",
+      "evidence": "原文中证明该项目类型、容量和并网/许可状态的关键原句（不超过80字）"
+    }
+  ]
+}
+
+严格规则：
+1. 绝对不要编造经纬度，也不要编造原文未提及的容量（原文没写装机规模时 capacity_mw 填 null）。
+2. 容量统一换算为 MW（1万千瓦 = 10 MW，1GW = 1000 MW，1000kW = 1 MW）。
+3. status 判别铁律：
+   - 仅当原文明确表明「已全容量并网 / 首批并网 / 投产发电 / 商业运行 / 准予发电类电力业务许可（新申请或增容变更）」时，才填 "operating"；
+   - 仅「核准 / 备案 / 签约 / 中标 / 开工 / 吊装 / 建设中」填 "under_construction" 或 "planned"；
+   - 无法确定填 "unknown"。
+4. 如果文档是电力业务许可注销/撤销、售电公司公示、火电/水电/独立储能电站或与风光发电场站无关，返回 {"stations": []}。
+5. 同一篇文章若包含多个风电/光伏项目（如行政许可名单表格），请逐条全部提取。"""
+
+
+async def extract_stations_from_text(
+    title: str,
+    text: str,
+    source_hint: str = "",
+) -> list[dict[str, Any]]:
+    snippet = text.strip()[:12000]
+    user_prompt = f"来源类型：{source_hint or '公开新能源公告/快讯'}\n标题：{title.strip()}\n\n正文内容：\n{snippet}"
+    parsed, _ = await chat_json(_EXTRACT_SYSTEM, user_prompt, max_tokens=2800)
+    raw_list = parsed.get("stations") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
+    cleaned: list[dict[str, Any]] = []
+    for item in raw_list or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        stype = str(item.get("type") or "").strip().lower()
+        if not name or stype not in {"wind", "solar"}:
+            continue
+        cap_raw = item.get("capacity_mw")
+        cap_mw: float | None = None
+        if cap_raw is not None and str(cap_raw).strip() != "":
+            try:
+                val = float(cap_raw)
+                if 0.1 <= val <= 15000:
+                    cap_mw = round(val, 3)
+            except (TypeError, ValueError):
+                cap_mw = None
+        status = str(item.get("status") or "unknown").strip().lower()
+        if status not in {"operating", "under_construction", "planned", "unknown"}:
+            status = "unknown"
+        cleaned.append(
+            {
+                "name": name[:140],
+                "type": stype,
+                "capacity_mw": cap_mw,
+                "province": str(item.get("province") or "").strip(),
+                "city": str(item.get("city") or "").strip(),
+                "district": str(item.get("district") or "").strip(),
+                "location_hint": str(item.get("location_hint") or "").strip(),
+                "owner_name": str(item.get("owner_name") or "").strip(),
+                "status": status,
+                "evidence": str(item.get("evidence") or "").strip()[:300],
+            }
+        )
+    return cleaned
+
+
+_NEA_STATS_SYSTEM = """你是中国电力统计数据解析专家。请从国家能源局发布的《全国电力工业统计数据》或《可再生能源并网运行情况》通稿中提取截至该统计期末的累计并网装机容量，仅返回合法 JSON。
+
+输出 JSON 格式：
+{
+  "period": "YYYY-MM（例如 2026-06、2026-11；若无法确定填 null）",
+  "national": {
+    "wind_gw": 680.0,
+    "solar_gw": 1270.0,
+    "distributed_solar_gw": null
+  },
+  "provinces": [
+    {"province": "山东省", "wind_gw": 28.5, "solar_gw": 72.1, "distributed_solar_gw": 48.2}
+  ]
+}
+
+换算规则：
+- 统一换算为 GW（1亿千瓦 = 100 GW，1万千瓦 = 0.01 GW，100万千瓦 = 1 GW）。
+- 原文未提及的数值一律填 null，严禁猜测。
+- 如果文章不包含全国或分省风电/太阳能累计装机统计，返回 {"period": null, "national": null, "provinces": []}。"""
+
+
+async def extract_nea_stats_from_text(title: str, text: str) -> dict[str, Any]:
+    snippet = text.strip()[:12000]
+    parsed, _ = await chat_json(_NEA_STATS_SYSTEM, f"标题：{title.strip()}\n\n正文：\n{snippet}", max_tokens=1800)
+    if not isinstance(parsed, dict):
+        return {"period": None, "national": None, "provinces": []}
+    return parsed
+
+
+_DISAMBIG_SYSTEM = """你是新能源场站主数据实体消歧助手。给定一条新采集到的候选场站和若干条已有库中空间距离较近或同区县的场站，判断它们是否指向同一座物理场站。仅返回 JSON：
+{
+  "action": "new | update_capacity | duplicate",
+  "matched_id": "若为 update_capacity 或 duplicate 则填命中的已有场站 id，否则填空字符串",
+  "reason": "不超过40字的简洁中文判断依据"
+}
+判别标准：
+- 同一场址同类型，新记录为同一场站的不同别名/重复报道 → duplicate；
+- 同一场址同类型，新记录来自更权威来源且提供了更新的扩建/全容量装机 → update_capacity；
+- 明显属于不同业主或不同地点的独立项目 → new。"""
+
+
+async def disambiguate_station(
+    candidate: dict[str, Any],
+    nearby_existing: list[dict[str, Any]],
+) -> dict[str, str]:
+    prompt = json.dumps(
+        {
+            "candidate": {
+                "name": candidate.get("name"),
+                "type": candidate.get("type"),
+                "capacity_mw": round((candidate.get("capacity_kw") or 0) / 1000, 2) if candidate.get("capacity_kw") else None,
+                "province": candidate.get("province"),
+                "city": candidate.get("city"),
+                "district": candidate.get("district"),
+                "owner_name": candidate.get("owner_name"),
+                "source": candidate.get("source"),
+            },
+            "existing_candidates": [
+                {
+                    "id": item["id"],
+                    "name": item["name"],
+                    "type": item["type"],
+                    "capacity_mw": round(float(item["capacity_kw"]) / 1000, 2),
+                    "province": item.get("province"),
+                    "city": item.get("city"),
+                    "distance_km": item.get("distance_km"),
+                    "source": item.get("source"),
+                }
+                for item in nearby_existing[:5]
+            ],
+        },
+        ensure_ascii=False,
+    )
+    parsed, _ = await chat_json(_DISAMBIG_SYSTEM, prompt, max_tokens=300)
+    if not isinstance(parsed, dict):
+        return {"action": "new", "matched_id": "", "reason": "LLM 消歧响应格式异常，按新站待审"}
+    action = str(parsed.get("action") or "new").strip()
+    if action not in {"new", "update_capacity", "duplicate"}:
+        action = "new"
+    return {
+        "action": action,
+        "matched_id": str(parsed.get("matched_id") or "").strip(),
+        "reason": str(parsed.get("reason") or "").strip()[:120],
+    }

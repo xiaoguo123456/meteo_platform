@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import AdminStationsTab from './AdminStationsTab';
 import { fetchJson, mutateJson } from './net';
 import './admin.css';
 
-type AdminTab = 'overview' | 'users' | 'api' | 'system';
+type AdminTab = 'overview' | 'users' | 'api' | 'stations' | 'system';
 type MetricKey = 'pv' | 'uv' | 'signups' | 'api_calls';
 
 type OverviewData = {
@@ -322,9 +323,14 @@ export default function AdminPage({
   const [busyUserId, setBusyUserId] = useState<number | null>(null);
   const [resetResult, setResetResult] = useState<{ email: string; password: string } | null>(null);
   const [copiedPwd, setCopiedPwd] = useState(false);
+  const [stationRefreshNonce, setStationRefreshNonce] = useState(0);
 
   const loadData = useCallback(async () => {
     if (!isAdmin) return;
+    if (tab === 'stations') {
+      setStationRefreshNonce((n) => n + 1);
+      return;
+    }
     setLoading(true);
     setError('');
     try {
@@ -510,6 +516,7 @@ export default function AdminPage({
                   ['overview', '流量与增长'],
                   ['users', '用户管理'],
                   ['api', 'API 与 AI 调用'],
+                  ['stations', '场站多源同步'],
                   ['system', '数据与系统健康'],
                 ] as [AdminTab, string][]
               ).map(([id, label]) => (
@@ -1301,6 +1308,8 @@ export default function AdminPage({
             </div>
           </>
         )}
+
+        {tab === 'stations' && <AdminStationsTab refreshNonce={stationRefreshNonce} />}
       </div>
     </div>
   );

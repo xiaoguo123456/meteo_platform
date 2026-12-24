@@ -112,27 +112,46 @@ jobs:
           install -d "$DEPLOY_PATH"
           tar --no-overwrite-dir -xzf /tmp/qingchuan-release.tgz -C "$DEPLOY_PATH"
           cd "$DEPLOY_PATH"
-          # 合并写入 deploy/.env（保留已有的其他手动配置，仅覆盖本次非空部署变量），权限锁定 600。
+          # 合并写入 deploy/.env（保留已有的其他手动配置，透传宿主机 backend/.env.news 的 LLM 配置，并覆盖本次非空部署变量），权限锁定 600。
           python3 - <<'PY'
           import os
           from pathlib import Path
 
           target = Path("deploy/.env")
+          news_env = Path("backend/.env.news")
           incoming = Path("/tmp/qingchuan-deploy.env")
           merged = {}
           order = []
-          for src in (target, incoming):
+
+          def load_env(src: Path, allow_keys: set[str] | None = None) -> None:
               if not src.exists():
-                  continue
+                  return
               for raw in src.read_text(encoding="utf-8", errors="ignore").splitlines():
                   line = raw.strip()
                   if not line or line.startswith("#") or "=" not in line:
                       continue
                   k, v = line.split("=", 1)
                   k = k.strip()
+                  if allow_keys is not None and k not in allow_keys:
+                      continue
+                  if not v.strip():
+                      continue
                   if k not in merged:
                       order.append(k)
                   merged[k] = v
+
+          load_env(target)
+          load_env(
+              news_env,
+              {
+                  "NEWS_LLM_URL",
+                  "NEWS_LLM_MODEL",
+                  "NEWS_LLM_KEY",
+                  "NEWS_LLM_DAILY_CALLS",
+                  "NEWS_LLM_DAILY_TOKENS",
+              },
+          )
+          load_env(incoming)
           target.parent.mkdir(parents=True, exist_ok=True)
           tmp = target.with_suffix(".env.tmp")
           tmp.write_text("".join(f"{k}={merged[k]}\n" for k in order), encoding="utf-8")
