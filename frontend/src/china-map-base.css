@@ -1,0 +1,46 @@
+/* 共享中国标准圆锥投影底图 SVG 样式（供现货地图、储能地图与新能源态势地图共用） */
+.china-map-graticule {
+  fill: none;
+  stroke: rgba(148, 163, 184, 0.22);
+  stroke-width: 0.7;
+  stroke-dasharray: 2.5 3.5;
+  pointer-events: none;
+}
+
+.china-map-label {
+  font: 600 9.5px/1 var(--font-sans);
+  letter-spacing: 0.01em;
+  user-select: none;
+  paint-order: stroke;
+  stroke-linejoin: round;
+}
+.china-map-label.compact { font-size: 8.4px; }
+.china-map-label.on-light {
+  fill: #1e293b;
+  stroke: rgba(255, 255, 255, 0.88);
+  stroke-width: 2.2px;
+}
+.china-map-label.on-dark {
+  fill: #ffffff;
+  stroke: rgba(9, 30, 88, 0.5);
+  stroke-width: 2px;
+}
+.china-map-label.nodata {
+  fill: #86909c;
+  font-weight: 500;
+  font-size: 8.5px;
+  stroke: rgba(248, 250, 252, 0.82);
+  stroke-width: 1.8px;
+}
+.china-map-label.active { font-weight: 700; }
+
+.china-map-inset-box {
+  fill: rgba(250, 252, 255, 0.95);
+  stroke: #94a3b8;
+  stroke-width: 0.95;
+}
+.china-map-inset-label {
+  font: 500 8.5px/1 var(--font-sans);
+  fill: #64748b;
+  user-select: none;
+}

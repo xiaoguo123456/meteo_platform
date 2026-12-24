@@ -467,21 +467,30 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
     for bucket in bucket_list:
         region_buckets[bucket["region"]].append(bucket)
     region_payloads: list[dict[str, Any]] = []
+    province_payloads: list[dict[str, Any]] = []
     all_times: list[str] = []
     region_model_series: dict[str, dict[str, dict[str, float]]] = {region: {model: {} for model in weather_by_model} for region in REGION_ORDER}
+    province_model_series: dict[str, dict[str, dict[str, tuple[float, float]]]] = {
+        bucket["province"]: {model: {} for model in weather_by_model} for bucket in bucket_list
+    }
     for model, province_weather in weather_by_model.items():
         for bucket in bucket_list:
             weather = province_weather.get(bucket["province"])
             if not weather:
                 continue
             region = bucket["region"]
+            province_name = bucket["province"]
             times = weather.get("time") or []
             for index, timestamp in enumerate(times[:hours]):
                 wind = weather.get("wind_speed_10m", [])[index] if index < len(weather.get("wind_speed_10m", [])) else None
                 cloud = weather.get("cloud_cover", [])[index] if index < len(weather.get("cloud_cover", [])) else None
                 radiation = weather.get("shortwave_radiation", [])[index] if index < len(weather.get("shortwave_radiation", [])) else None
-                power = (_power({"type": "wind", "capacity_kw": bucket["wind_capacity_kw"]}, wind, None, None) or 0.0) + (_power({"type": "solar", "capacity_kw": bucket["solar_capacity_kw"]}, None, radiation, cloud) or 0.0)
+                wind_power = _power({"type": "wind", "capacity_kw": bucket["wind_capacity_kw"]}, wind, None, None) or 0.0
+                solar_power = _power({"type": "solar", "capacity_kw": bucket["solar_capacity_kw"]}, None, radiation, cloud) or 0.0
+                power = wind_power + solar_power
                 region_model_series[region][model][timestamp] = region_model_series[region][model].get(timestamp, 0.0) + power
+                prev_w, prev_s = province_model_series[province_name][model].get(timestamp, (0.0, 0.0))
+                province_model_series[province_name][model][timestamp] = (prev_w + wind_power, prev_s + solar_power)
                 if timestamp not in all_times:
                     all_times.append(timestamp)
 
@@ -502,6 +511,44 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
             series.append({"time": timestamp, "p10_kw": low, "p50_kw": center, "p90_kw": high, "ramp_kw": ramp, "confidence": confidence})
         if series:
             region_payloads.append({"region": region, "station_count": station_count, "capacity_kw": round(capacity, 1), "series": series})
+
+    for bucket in sorted(bucket_list, key=lambda item: item["capacity_kw"], reverse=True):
+        province_name = bucket["province"]
+        if not province_name or province_name == "未标注":
+            continue
+        capacity = bucket["capacity_kw"]
+        p_series: list[dict[str, Any]] = []
+        for timestamp in all_times:
+            pairs = [
+                province_model_series[province_name][model][timestamp]
+                for model in weather_by_model
+                if timestamp in province_model_series[province_name][model]
+            ]
+            if not pairs:
+                continue
+            total_vals = [w + s for w, s in pairs]
+            _, center, _, confidence = _ensemble(total_vals, capacity)
+            wind_center = round(_median([w for w, _ in pairs]), 1)
+            solar_center = round(_median([s for _, s in pairs]), 1)
+            ramp = 0.0 if not p_series else round(center - p_series[-1]["p50_kw"], 1)
+            p_series.append({
+                "time": timestamp,
+                "p50_kw": center,
+                "wind_kw": wind_center,
+                "solar_kw": solar_center,
+                "ramp_kw": ramp,
+                "confidence": confidence,
+            })
+        if p_series:
+            province_payloads.append({
+                "province": province_name,
+                "region": bucket["region"],
+                "station_count": bucket["station_count"],
+                "capacity_kw": round(capacity, 1),
+                "wind_capacity_kw": round(bucket["wind_capacity_kw"], 1),
+                "solar_capacity_kw": round(bucket["solar_capacity_kw"], 1),
+                "series": p_series,
+            })
 
     totals: list[dict[str, Any]] = []
     for timestamp in all_times:
@@ -527,7 +574,7 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
     capacity_kw = sum(float(item.get("capacity_kw") or 0.0) for item in rows)
     total_current = totals[0]["p50_kw"] if totals else 0.0
     next_ramp = totals[1]["ramp_kw"] if len(totals) > 1 else 0.0
-    result = {"generated_at": datetime.now(timezone.utc).isoformat(), "hours": hours, "models": [{"id": key, "name": value["name"]} for key, value in MODEL_PARAMS.items()], "station_count": len(rows), "errors": errors[:12], "totals": {"capacity_kw": round(capacity_kw, 1), "current_kw": round(total_current, 1), "next_ramp_kw": round(next_ramp, 1), "peak_kw": round(max((item["p50_kw"] for item in totals), default=0.0), 1), "confidence": totals[0]["confidence"] if totals else 0, "series": totals}, "alerts": alerts[:8], "regions": region_payloads, "stations": []}
+    result = {"generated_at": datetime.now(timezone.utc).isoformat(), "hours": hours, "models": [{"id": key, "name": value["name"]} for key, value in MODEL_PARAMS.items()], "station_count": len(rows), "errors": errors[:12], "totals": {"capacity_kw": round(capacity_kw, 1), "current_kw": round(total_current, 1), "next_ramp_kw": round(next_ramp, 1), "peak_kw": round(max((item["p50_kw"] for item in totals), default=0.0), 1), "confidence": totals[0]["confidence"] if totals else 0, "series": totals}, "alerts": alerts[:8], "regions": region_payloads, "provinces": province_payloads, "stations": []}
     _POWER_OUTLOOK_CACHE[cache_key] = (time.monotonic(), result)
     return result
 

@@ -71,72 +71,341 @@
 .outlook-table-muted { color: var(--text-3); font: 400 11px var(--font-mono); white-space: nowrap; }
 .outlook-table-confidence { color: var(--brand); font: 500 11px var(--font-mono); }
 
-/* MapLibre 交互地图 */
-.outlook-regional-panel { height: auto; margin-top: 14px; padding: 10px; border: 1px solid var(--border-light); border-radius: 10px; background: var(--bg-page); overflow: hidden; }
-.outlook-map-shell { position: relative; height: 430px; border: 1px solid var(--border-default); border-radius: 8px; overflow: hidden; background: #eef1f6; isolation: isolate; }
-.outlook-map-canvas { position: absolute; inset: 0; background: #eef1f6; }
-.outlook-map-canvas .maplibregl-canvas { outline: none; }
-.outlook-map-canvas .maplibregl-ctrl-top-right { top: 12px; right: 12px; }
-.outlook-map-canvas .maplibregl-ctrl-bottom-left { bottom: 9px; left: 10px; }
-.outlook-map-canvas .maplibregl-ctrl-group { border: 1px solid var(--border-default); border-radius: 8px; overflow: hidden; box-shadow: var(--shadow-md); background: rgba(255, 255, 255, 0.94); backdrop-filter: blur(8px); }
-.outlook-map-canvas .maplibregl-ctrl-group button { width: 31px; height: 31px; }
-.outlook-map-canvas .maplibregl-ctrl-scale { border-color: var(--text-3); color: var(--text-2); background: rgba(255, 255, 255, 0.84); font: 9px var(--font-mono); }
-.outlook-map-canvas .maplibregl-ctrl-attrib { font-size: 9px; background: rgba(255, 255, 255, 0.85); color: var(--text-3); }
-.outlook-map-canvas .maplibregl-ctrl-attrib a { color: var(--brand); }
-
-.outlook-map-overlay {
-  position: absolute;
-  z-index: 4;
-  top: 12px;
-  left: 12px;
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 7px 11px;
-  border: 1px solid var(--border-default);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.94);
-  box-shadow: var(--shadow-md);
-  backdrop-filter: blur(8px);
-  pointer-events: none;
+/* 新能源态势标准中国圆锥专题地图（SVG 省域填色 + High-DPI 全量场站星图 + 南海诸岛插图） */
+.outlook-regional-panel {
+  height: auto;
+  margin-top: 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
 }
-.outlook-map-overlay span { color: var(--text-2); font-size: 11px; }
-.outlook-map-overlay strong { color: var(--brand); font: 600 11px var(--font-mono); }
-
-.outlook-map-filters {
-  position: absolute;
-  z-index: 4;
-  top: 12px;
-  right: 58px;
+.outlook-atlas {
   display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.outlook-atlas-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+.outlook-atlas-pills {
+  display: inline-flex;
+  align-items: center;
   gap: 2px;
   padding: 3px;
+  border-radius: 8px;
+  background: var(--bg-page);
+  border: 1px solid var(--border-default);
+}
+.outlook-atlas-pills button {
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background-color .12s, color .12s;
+}
+.outlook-atlas-pills button:hover { color: var(--text-1); }
+.outlook-atlas-pills button.active {
+  background: var(--bg-surface);
+  color: var(--brand);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+.outlook-atlas-tools-right {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.outlook-atlas-chip {
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border-default);
+  border-radius: 7px;
+  background: var(--bg-page);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color .12s, background-color .12s, color .12s;
+}
+.outlook-atlas-chip:hover { border-color: var(--border-strong); color: var(--text-1); }
+.outlook-atlas-chip.active {
+  border-color: var(--brand-border);
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-weight: 600;
+}
+
+/* 固定高度常驻读数条（36px 锁定高度，悬停切换 0px 回流抖动） */
+.outlook-atlas-readout {
+  box-sizing: border-box;
+  height: 36px;
+  min-height: 36px;
+  max-height: 36px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  white-space: nowrap;
+  border-radius: 8px;
+  background: var(--bg-page);
+  border: 1px solid var(--border-light);
+  font-size: 12px;
+  line-height: 1;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  transition: background-color .12s ease, border-color .12s ease;
+}
+.outlook-atlas-readout::-webkit-scrollbar { display: none; }
+.outlook-atlas-readout.is-hovering {
+  background: #f5f8ff;
+  border-color: var(--brand-border);
+}
+.outlook-atlas-badge {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 4px 7px;
+  border-radius: 4px;
+}
+.outlook-atlas-badge.region { background: var(--brand-soft); color: var(--brand); }
+.outlook-atlas-badge.wind { background: #e0f2fe; color: #0369a1; }
+.outlook-atlas-badge.solar { background: #fef3c7; color: #b45309; }
+.outlook-atlas-primary {
+  flex-shrink: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.outlook-atlas-seg {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.outlook-atlas-seg b {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--text-1);
+}
+.outlook-atlas-seg b.up { color: var(--success); }
+.outlook-atlas-seg b.down { color: var(--danger); }
+.outlook-atlas-hint {
+  flex-shrink: 0;
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+/* 主地图舞台：SVG 圆锥投影 + High-DPI Canvas 场站覆盖层 */
+.outlook-atlas-stage {
+  position: relative;
+  width: 100%;
+  height: 454px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: radial-gradient(circle at 50% 46%, #ffffff 0%, #f3f6fb 100%);
+  overflow: hidden;
+  user-select: none;
+  isolation: isolate;
+}
+.outlook-atlas-stage.dragging { cursor: grabbing; }
+.outlook-atlas-stage.pointer { cursor: pointer; }
+.outlook-atlas-stage > svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.outlook-atlas-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.outlook-atlas-zoom {
+  position: absolute;
+  z-index: 4;
+  top: 10px;
+  right: 10px;
+  display: inline-flex;
+  align-items: center;
   border: 1px solid var(--border-default);
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.94);
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-sm);
   backdrop-filter: blur(8px);
+  overflow: hidden;
 }
-.outlook-map-filters button { padding: 4px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); font-size: 11px; font-weight: 500; cursor: pointer; }
-.outlook-map-filters button:hover { color: var(--text-1); background: var(--bg-subtle); }
-.outlook-map-filters button.active { background: var(--brand); color: #fff; }
+.outlook-atlas-zoom button {
+  height: 28px;
+  min-width: 28px;
+  padding: 0 7px;
+  border: 0;
+  border-right: 1px solid var(--border-light);
+  background: transparent;
+  color: var(--text-1);
+  font: 600 13px/1 var(--font-mono);
+  cursor: pointer;
+  transition: background-color .12s, color .12s;
+}
+.outlook-atlas-zoom button:last-child { border-right: 0; }
+.outlook-atlas-zoom button.reset { font: 500 11px/1 var(--font-sans); padding: 0 9px; color: var(--brand); }
+.outlook-atlas-zoom button:hover:not(:disabled) { background: var(--bg-subtle); }
+.outlook-atlas-zoom button:disabled { color: var(--text-4); cursor: default; }
 
-.outlook-map-status { position: absolute; z-index: 3; inset: 0; display: grid; place-items: center; color: var(--text-2); font-size: 12px; pointer-events: none; }
-.outlook-map-status.error { color: var(--danger); }
-.outlook-map-credit { position: absolute; z-index: 3; right: 11px; bottom: 9px; color: var(--text-3); font: 9px var(--font-sans); pointer-events: none; text-shadow: 0 1px 6px rgba(255, 255, 255, 0.95); }
+.outlook-atlas-legend-pill {
+  position: absolute;
+  z-index: 3;
+  left: 12px;
+  bottom: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid #e2e8f0;
+  box-shadow: var(--shadow-sm);
+  font: 500 10.5px/1 var(--font-mono);
+  color: var(--text-2);
+  pointer-events: none;
+}
+.outlook-atlas-legend-pill .ramp {
+  display: inline-block;
+  width: 78px;
+  height: 8px;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.08);
+}
+.outlook-atlas-legend-pill .dot-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-sans);
+}
+.outlook-atlas-legend-pill .dot-item i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.outlook-atlas-legend-pill .hint-text {
+  font-family: var(--font-sans);
+  color: var(--text-3);
+  border-left: 1px solid var(--border-light);
+  padding-left: 8px;
+}
 
-.outlook-map-legend i.density { width: 16px; height: 7px; border: 0; border-radius: 3px; background: linear-gradient(90deg, #bedaff 0%, #4080ff 55%, #165dff 100%); }
-.outlook-map-legend i.clusters { width: 11px; height: 11px; border: 2px solid var(--brand); border-radius: 50%; background: transparent; }
-.outlook-map-legend i.boundary { width: 15px; height: 0; border-top: 1px solid #86909c; border-radius: 0; }
-.outlook-map-legend i.wind { width: 8px; height: 8px; background: var(--brand); }
-.outlook-map-legend i.solar { width: 8px; height: 8px; background: var(--warning); }
+/* 底部恒定高度骨干场站快捷直达条 */
+.outlook-atlas-quickbar {
+  box-sizing: border-box;
+  height: 36px;
+  min-height: 36px;
+  max-height: 36px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 8px;
+  background: var(--bg-page);
+  border: 1px solid var(--border-light);
+  overflow: hidden;
+}
+.quickbar-label {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+.quickbar-chips {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.quickbar-chips::-webkit-scrollbar { display: none; }
+.quickbar-chips button {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border-default);
+  border-radius: 5px;
+  background: var(--bg-surface);
+  color: var(--text-1);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color .12s, background-color .12s, color .12s;
+}
+.quickbar-chips button:hover,
+.quickbar-chips button.active {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+.quickbar-chips button i {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #0284c7;
+}
+.quickbar-chips button i.solar { background: #f59e0b; }
+.quickbar-name {
+  max-width: 126px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.quickbar-chips button small {
+  font: 500 10px var(--font-mono);
+  color: var(--text-3);
+}
+.quickbar-empty { font-size: 11px; color: var(--text-3); }
+.quickbar-reset {
+  flex-shrink: 0;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--brand-border);
+  border-radius: 5px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.quickbar-reset:hover { background: var(--brand); color: #fff; }
+
 .outlook-type.region { background: var(--brand-soft); color: var(--brand); }
 .outlook-station-dot.region { background: var(--brand); }
 
 .outlook-map-site-popup {
   position: absolute;
-  z-index: 5;
-  width: min(296px, calc(100% - 16px));
+  z-index: 6;
+  width: min(296px, calc(100% - 20px));
   padding: 14px 15px;
   border: 1px solid var(--border-default);
   border-radius: 10px;
@@ -150,15 +419,15 @@
 .outlook-map-site-popup > strong, .outlook-map-site-popup > small { display: block; max-width: calc(100% - 24px); overflow: hidden; }
 .outlook-map-site-popup > strong { white-space: normal; overflow-wrap: anywhere; color: var(--text-1); font-size: 13px; font-weight: 600; }
 .outlook-map-site-popup > small { margin-top: 4px; color: var(--text-3); font-size: 11px; }
-.outlook-map-site-popup > .outlook-site-meta { display: grid; grid-template-columns: 35px 1fr 35px 1fr; gap: 5px 8px; margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--border-light); color: var(--text-3); font-size: 10px; align-items: baseline; }
+.outlook-map-site-popup > .outlook-site-meta { display: grid; grid-template-columns: 44px 1fr 35px 1fr; gap: 5px 8px; margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--border-light); color: var(--text-3); font-size: 10.5px; align-items: baseline; }
 .outlook-map-site-popup > .outlook-site-meta b { color: var(--text-1); font: 600 11px var(--font-mono); white-space: nowrap; }
-.outlook-map-site-popup > em { display: block; margin-top: 10px; color: var(--text-3); font-size: 10px; font-style: normal; }
+.outlook-map-site-popup > em { display: block; margin-top: 10px; color: var(--text-3); font-size: 10.5px; font-style: normal; }
 .outlook-site-retry { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
 .outlook-site-retry em { color: var(--text-3); font-size: 10px; font-style: normal; }
 .outlook-site-retry button { flex: 0 0 auto; padding: 2px 8px; border: 1px solid var(--brand-border); border-radius: 4px; background: var(--brand-soft); color: var(--brand); font-size: 10px; font-weight: 500; cursor: pointer; }
 .outlook-site-retry button:hover { background: var(--brand); color: #fff; border-color: var(--brand); }
-.outlook-map-site-popup .outlook-site-warning { display: grid; grid-template-columns: 35px 1fr; margin-top: 7px; padding-top: 7px; }
-.outlook-map-site-popup .outlook-site-warning b { color: var(--warning); }
+.outlook-map-site-popup .outlook-site-warning { display: grid; grid-template-columns: 44px 1fr; margin-top: 7px; padding-top: 7px; border-top: 1px solid var(--border-light); font-size: 10.5px; color: var(--text-3); }
+.outlook-map-site-popup .outlook-site-warning b { color: var(--warning); font-family: var(--font-mono); }
 
 .outlook-site-forecast-head { display: flex; align-items: center; gap: 7px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border-light); color: var(--text-1); font-size: 11px; font-weight: 500; }
 .outlook-site-forecast-head small { margin: 0; max-width: none; color: var(--text-3); font: 9px var(--font-mono); white-space: nowrap; }
@@ -181,12 +450,14 @@
   .outlook-main-grid { grid-template-columns: 1fr; gap: 16px; }
   .outlook-side-rail { grid-template-columns: 1fr 1fr; gap: 16px; }
   .outlook-chart-card { grid-column: auto; }
-  .outlook-map-shell { height: 360px; }
+  .outlook-atlas-stage { height: 390px; }
 }
 @media (max-width: 620px) {
   .outlook-side-rail { grid-template-columns: 1fr; }
   .outlook-side-rail .outlook-card { padding: 16px 14px; }
-  .outlook-map-shell { height: 290px; }
+  .outlook-atlas-stage { height: 300px; }
+  .outlook-atlas-tools-right { margin-left: 0; }
+  .outlook-atlas-hint { display: none; }
   .outlook-map-rank { grid-template-columns: 19px minmax(68px, 1fr) 38px 50px 50px; gap: 4px; padding: 8px 3px; }
   .outlook-map-rank-name strong { font-size: 11px; }
   .outlook-map-rank-name small { font-size: 9px; }
@@ -197,10 +468,5 @@
   .outlook-chart-guide { height: 190px; }
   .outlook-chart-labels { font-size: 10px; }
   .outlook-station-table { min-width: 620px; }
-  .outlook-map-overlay { top: 9px; left: 9px; gap: 6px; padding: 6px 8px; }
-  .outlook-map-overlay span, .outlook-map-overlay strong { font-size: 9px; }
-  .outlook-map-filters { top: 9px; right: 47px; }
-  .outlook-map-filters button { padding: 3px 6px; font-size: 9px; }
-  .outlook-map-canvas .maplibregl-ctrl-top-right { top: 9px; right: 9px; }
-  .outlook-map-canvas .maplibregl-ctrl-group button { width: 28px; height: 28px; }
 }
+
