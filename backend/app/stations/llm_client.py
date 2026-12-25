@@ -733,8 +733,8 @@ async def extract_county_distributed_pv(
     image_data_urls: list[str] | None = None,
     published_at: str = "",
 ) -> tuple[dict[str, Any], int]:
-    """全自动提取县级分布式光伏承载力预警（红/黄/绿）、可开放容量及已并网容量，长表格图按每批 4 张分片识图防截断。"""
-    imgs = [u for u in (image_data_urls or []) if isinstance(u, str) and u.startswith("data:image/")][:12]
+    """全自动提取县级分布式光伏承载力预警（红/黄/绿）、可开放容量及已并网容量，长表格图按每批 2 张分片识图防截断。"""
+    imgs = [u for u in (image_data_urls or []) if isinstance(u, str) and u.startswith("data:image/")][:16]
     clean_text = (text or "").strip()[:10000]
     pub_hint = f"\n发布日期：{published_at}" if published_at else ""
 
@@ -742,11 +742,11 @@ async def extract_county_distributed_pv(
         if len(clean_text) < 40:
             return {"period": _norm_dist_period("", title, published_at), "province": "", "counties": []}, 0
         prompt = f"标题：{title.strip()}{pub_hint}\n\n正文与表格内容：\n{clean_text}"
-        parsed, _ = await chat_json(_DIST_COUNTY_SYSTEM, prompt, max_tokens=6144, timeout=75.0)
+        parsed, _ = await chat_json(_DIST_COUNTY_SYSTEM, prompt, max_tokens=8192, timeout=80.0)
         return _merge_county_extraction_chunks([parsed if isinstance(parsed, dict) else {}], title, published_at), 1
 
-    # 多图长表格（如青海 45 县 8 张 PNG、江苏多地市 7 张 PNG）每批最多 4 张独立识图后合并，避免输出截断漏县
-    chunk_size = 4
+    # 多图长表格（如黑龙江 121 县 4 页 A4 表、江苏多地市 7 张 PNG）每批最多 2 张独立识图并放宽输出至 8192 Token，彻底避免稠密表格截断漏县
+    chunk_size = 2
     chunks: list[dict[str, Any]] = []
     calls = 0
     for idx in range(0, len(imgs), chunk_size):
@@ -765,7 +765,7 @@ async def extract_county_distributed_pv(
         parts: list[dict[str, Any]] = [{"type": "text", "text": intro}]
         for data_url in batch:
             parts.append({"type": "image_url", "image_url": {"url": data_url, "detail": "high"}})
-        parsed, _ = await chat_json(_DIST_COUNTY_SYSTEM, parts, max_tokens=6144, timeout=90.0)
+        parsed, _ = await chat_json(_DIST_COUNTY_SYSTEM, parts, max_tokens=8192, timeout=95.0)
         calls += 1
         if isinstance(parsed, dict):
             chunks.append(parsed)

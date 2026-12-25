@@ -2044,7 +2044,7 @@ class StationSyncTestCase(unittest.TestCase):
             ],
         )
 
-        # 2) 验证长表多图（6 张）按每批 4 张自动分片调用大模型并合并
+        # 2) 验证长表多图（6 张）按每批 2 张自动分片调用大模型并合并，防 100+ 县稠密表截断
         fake_imgs = [f"data:image/jpeg;base64,img{i}" for i in range(6)]
         batch_sizes: list[int] = []
 
@@ -2060,13 +2060,18 @@ class StationSyncTestCase(unittest.TestCase):
                     },
                     {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150},
                 )
+            if len(batch_sizes) == 2:
+                return (
+                    {
+                        "period": "2026-Q4",
+                        "province": "青海省",
+                        "counties": [{"city": "海北州", "county": "门源县", "installed_mw": None, "open_capacity_mw": 8.6, "grid_warning": "yellow"}],
+                    },
+                    {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150},
+                )
             return (
-                {
-                    "period": "2026-Q4",
-                    "province": "青海省",
-                    "counties": [{"city": "海北州", "county": "门源县", "installed_mw": None, "open_capacity_mw": 8.6, "grid_warning": "yellow"}],
-                },
-                {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150},
+                {"period": "2026-Q4", "province": "青海省", "counties": []},
+                {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
             )
 
         with patch.object(llm_client, "chat_json", side_effect=fake_chat_json):
@@ -2078,8 +2083,8 @@ class StationSyncTestCase(unittest.TestCase):
                     published_at="2026-12-01",
                 )
             )
-        self.assertEqual(batch_sizes, [4, 2])
-        self.assertEqual(calls, 2)
+        self.assertEqual(batch_sizes, [2, 2, 2])
+        self.assertEqual(calls, 3)
         self.assertEqual(merged["period"], "2026-Q4")
         self.assertEqual(len(merged["counties"]), 2)
 
@@ -2148,22 +2153,21 @@ class StationSyncTestCase(unittest.TestCase):
         finally:
             app.dependency_overrides.pop(vpp_auth.require_admin, None)
 
-        # 4) 验证首次冷启动幂等引导：库内已有区县数据时自动跳过并落盘标记；空库时仅触发一次
-        skip_res = asyncio.run(pipeline.bootstrap_distributed_counties_once("test_boot_key_populated"))
-        self.assertFalse(skip_res["ran"])
-        self.assertEqual(skip_res["reason"], "already_populated")
-        self.assertEqual(store.get_setting("test_boot_key_populated", ""), "1")
-
-        with store.db() as c:
-            c.execute("DELETE FROM distributed_pv_county_overrides")
+        # 4) 验证 v2 增量补跑幂等引导：仅解锁 extracted_count=0 的稠密长表，保留已成功解析的 L1 缓存，且严格只执行一次
+        store.record_document("distributed_county", "https://www.ne21.com/news/show-231802.html", "黑龙江Q4", extracted_count=0, status="ok")
         with (
             patch.object(llm_client, "get_llm_config", return_value={"configured": True, "model": "deepseek-flash", "daily_calls_limit": 1000, "daily_tokens_limit": 1000000}),
-            patch.object(pipeline, "run_sync", new=AsyncMock(return_value={"ok": True, "updated": 5})) as mock_run,
+            patch.object(pipeline, "run_sync", new=AsyncMock(return_value={"ok": True, "updated": 120})) as mock_run,
         ):
-            boot1 = asyncio.run(pipeline.bootstrap_distributed_counties_once("test_boot_key_empty"))
+            boot1 = asyncio.run(pipeline.bootstrap_distributed_counties_once("test_boot_key_v2"))
             self.assertTrue(boot1["ran"])
+            self.assertEqual(boot1["unlocked_zero_docs"], 1)
             self.assertEqual(mock_run.await_count, 1)
-            boot2 = asyncio.run(pipeline.bootstrap_distributed_counties_once("test_boot_key_empty"))
+            # 0-提取的黑龙江被解锁，而已成功解析的青海仍 L1 锁定绝不浪费额度
+            self.assertFalse(store.is_document_processed("https://www.ne21.com/news/show-231802.html"))
+            self.assertTrue(store.is_document_processed("https://www.ne21.com/news/show-235111.html"))
+
+            boot2 = asyncio.run(pipeline.bootstrap_distributed_counties_once("test_boot_key_v2"))
             self.assertFalse(boot2["ran"])
             self.assertEqual(boot2["reason"], "already_bootstrapped")
             self.assertEqual(mock_run.await_count, 1)

@@ -1279,7 +1279,7 @@ async def sync_distributed_counties(
             run_id,
             message="正在全自动检索全国省/市/县分布式光伏承载力与可开放容量公示…",
         )
-        links = await sources.discover_distributed_county_links(max_links=80)
+        links = await sources.discover_distributed_county_links(max_links=120)
         store.append_sync_log(
             run_id,
             "distributed_county",
@@ -1299,7 +1299,7 @@ async def sync_distributed_counties(
                 l1_skipped += 1
                 continue
             try:
-                doc = await sources.fetch_article_body_and_images(url, max_images=8)
+                doc = await sources.fetch_article_body_and_images(url, max_images=12)
                 title = sources.clean_article_title(link.get("title") or str(doc.get("title") or ""))
                 body_text = str(doc.get("text") or "")
                 imgs = list(doc.get("image_data_urls") or [])
@@ -1708,7 +1708,7 @@ async def run_sync(source: str = "all", trigger_mode: str = "manual") -> dict[st
         if source == "nea_stats":
             return await sync_nea_stats(trigger_mode=trigger_mode)
         if source == "distributed_county":
-            return await sync_distributed_counties(trigger_mode=trigger_mode, max_docs=45)
+            return await sync_distributed_counties(trigger_mode=trigger_mode, max_docs=90)
         results = [
             await sync_nea_licenses(trigger_mode=trigger_mode),
             await sync_grid_news(trigger_mode=trigger_mode),
@@ -1940,20 +1940,30 @@ async def rescue_failed_geocodes(limit: int = 250) -> dict[str, int]:
 
 
 async def bootstrap_distributed_counties_once(
-    migration_key: str = "distributed_county_bootstrapped_v1",
+    migration_key: str = "distributed_county_bootstrapped_v2",
 ) -> dict[str, Any]:
-    """首次部署一次性幂等自启：若县级分布式承载力表尚为空且大模型已配置，启动后自动跑满首轮 45 篇公示，无需人工点击；后续重启严格幂等跳过。"""
+    """一次性幂等增量补跑（v2）：仅解锁此前因 4 图/批截断导致的 0-提取长表（如黑龙江 121 县），保留全部已成功解析公告的 L1 缓存不重复花钱，并把剩余 2025–2026 县级公示补齐；后续重启严格幂等跳过。"""
     if store.get_setting(migration_key, "") == "1":
         return {"ran": False, "reason": "already_bootstrapped"}
-    if store.list_distributed_pv_county_overrides():
-        store.set_setting(migration_key, "1")
-        return {"ran": False, "reason": "already_populated"}
     if not llm_client.get_llm_config()["configured"]:
         return {"ran": False, "reason": "llm_not_configured"}
+    unlocked = 0
+    with store.db() as c:
+        cur = c.execute(
+            "DELETE FROM source_documents WHERE source = 'distributed_county' AND extracted_count = 0"
+        )
+        unlocked = int(cur.rowcount or 0)
+    if unlocked:
+        store.append_sync_log(
+            0,
+            "distributed_county",
+            f"v2 2图/批防截断升级：已解锁 {unlocked} 篇历史 0-提取稠密长表等待补扫（已成功落位公告继续 L1 零消耗跳过）",
+            "info",
+        )
     res = await run_sync("distributed_county", trigger_mode="scheduled")
     if res.get("ok"):
         store.set_setting(migration_key, "1")
-    return {"ran": True, "result": res}
+    return {"ran": True, "unlocked_zero_docs": unlocked, "result": res}
 
 
 async def station_sync_loop() -> None:
