@@ -1639,6 +1639,56 @@ def delete_distributed_pv_county_override(adcode: str) -> bool:
     return cur.rowcount > 0
 
 
+def delete_distributed_pv_county_overrides_by_url(source_url: str) -> int:
+    """按来源 URL 清除该篇公告写入的所有县级覆盖记录，便于定向重抽单位纠偏。"""
+    initialize()
+    url = (source_url or "").strip()
+    if not url:
+        return 0
+    with db() as c:
+        cur = c.execute("DELETE FROM distributed_pv_county_overrides WHERE source_url = ?", (url,))
+    return int(cur.rowcount or 0)
+
+
+def list_distributed_county_urls_for_repair(
+    url_substrings: tuple[str, ...] = (),
+    *,
+    max_installed_mw: float = 4000.0,
+    max_open_mw: float = 10000.0,
+) -> list[dict[str, str]]:
+    """检索需做单位纠偏重抽的县级覆盖来源 URL（匹配指定特征子串或存在明显超量纲异常值的公告）。"""
+    initialize()
+    conds = ["distributed_mw > ?", "open_capacity_mw > ?"]
+    params: list[Any] = [float(max_installed_mw), float(max_open_mw)]
+    for sub in url_substrings:
+        s = (sub or "").strip()
+        if s:
+            conds.append("source_url LIKE ?")
+            params.append(f"%{s}%")
+    where_sql = " OR ".join(conds)
+    with db() as c:
+        rows = c.execute(
+            f"""
+            SELECT source_url, MAX(source_title) AS source_title, MAX(province) AS province, COUNT(*) AS cnt
+            FROM distributed_pv_county_overrides
+            WHERE source_url != '' AND ({where_sql})
+            GROUP BY source_url
+            ORDER BY cnt DESC
+            """,
+            params,
+        ).fetchall()
+    return [
+        {
+            "source_url": str(r["source_url"] or ""),
+            "source_title": str(r["source_title"] or ""),
+            "province": str(r["province"] or ""),
+            "count": int(r["cnt"] or 0),
+        }
+        for r in rows
+        if r["source_url"]
+    ]
+
+
 def _dpv_project_precision_rank(precision: str) -> int:
     return {
         "manual_verified": 5,

@@ -949,7 +949,7 @@ export default function AdminStationsCatalogBrowser({
                   <th>省 / 市 / 区县与区划码</th>
                   <th>分布式总装机</th>
                   <th>工商业 / 户用</th>
-                  <th>有名站 / 县中心残差</th>
+                  <th>有名站 / 其余户用及未建档</th>
                   <th>口径、红黄绿预警与可开放容量</th>
                 </tr>
               </thead>
@@ -1008,7 +1008,12 @@ export default function AdminStationsCatalogBrowser({
                           ) : (
                             <span className="admin-sub-val">0 座</span>
                           )}
-                          <div className="admin-sub-val">县中心残差 {fmtMw(c.residual_mw)} MW</div>
+                          <div
+                            className="admin-sub-val"
+                            title="= 该县分布式总装机 − 县内精确坐标有名站，代表其余户用及未建档散户屋顶（挂在县中心算出力，防止重复计算）"
+                          >
+                            其余未建档/户用 {fmtMw(c.residual_mw)} MW
+                          </div>
                         </td>
                         <td className="admin-cell-wrap" style={{ minWidth: 240 }}>
                           <div className="admin-cand-head">

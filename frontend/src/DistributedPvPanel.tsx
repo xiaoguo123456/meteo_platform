@@ -387,7 +387,7 @@ export default function DistributedPvPanel({
       </div>
 
       <p className="dpv-desc">
-        户用及工商业分布式光伏独立于集中式单站目录管理：系统在国家能源局 31 省权威总量硬约束下，融合全国 {distributed.rooftop_prior_cities ?? 351} 城卫星建筑屋顶面积先验、AI 四通道每日自动采集的地方政府/电网红黄绿承载力公示，以及 {totalNamedProjects.toLocaleString('zh-CN')} 座（{totalNamedGw} GW）有名有坐标工商业屋顶实证项目；有名场站按自身精确坐标算出力，县中心仅承载扣减后的残差装机（{countyGridCells.toLocaleString('zh-CN')} 个 0.25° 独立格点），绝不重算。点击任意省份可下钻查看区县与有名场站明细。
+        户用及工商业分布式光伏独立于集中式单站目录管理：系统在国家能源局 31 省权威总量硬约束下，融合全国 {distributed.rooftop_prior_cities ?? 351} 城卫星建筑屋顶面积先验、AI 四通道每日自动采集的地方政府/电网红黄绿承载力公示，以及 {totalNamedProjects.toLocaleString('zh-CN')} 座（{totalNamedGw} GW）有名有坐标工商业屋顶实证项目；有名场站按自身精确坐标算出力，其余户用及未建档屋顶（扣减有名站后）按县中心坐标承载（{countyGridCells.toLocaleString('zh-CN')} 个 0.25° 独立格点），绝不重算。点击任意省份可下钻查看区县与有名场站明细。
       </p>
 
       <div className="dpv-kpi-grid">
@@ -424,7 +424,7 @@ export default function DistributedPvPanel({
             {fmtMw(selectedPt?.p50_kw ?? distributed.current_kw)} <small>MW</small>
           </strong>
           <em>
-            24h 峰值 {fmtMw(distributed.peak_kw)} MW · 精确场站 + {totalCounties.toLocaleString('zh-CN')} 县残差汇总
+            24h 峰值 {fmtMw(distributed.peak_kw)} MW · 精确场站 + {totalCounties.toLocaleString('zh-CN')} 县其余户用/未建档汇总
           </em>
         </div>
       </div>
@@ -748,7 +748,7 @@ export default function DistributedPvPanel({
                                     <div className="dpv-subprojects-box">
                                       <div className="dpv-subprojects-head">
                                         <strong>
-                                          {c.county} · 有名有坐标分布式光伏项目（独立于集中式主库，按自身坐标算出力，县中心仅留残差{' '}
+                                          {c.county} · 有名有坐标分布式光伏项目（独立于集中式主库，按自身坐标算出力，其余未建档/户用按县中心计算：{' '}
                                           {(c.residual_mw ?? Math.max(0, c.distributed_mw - (c.exact_coord_mw ?? 0))).toFixed(1)} MW）
                                         </strong>
                                         <span>共 {subResp?.count ?? namedCnt} 座 · 合计 {(subResp?.total_mw ?? c.named_project_mw ?? 0).toFixed(1)} MW</span>

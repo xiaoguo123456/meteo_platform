@@ -1465,47 +1465,7 @@ async def sync_distributed_counties(
                 )
                 raw_counties = parsed.get("counties") or []
 
-                # 按 6 位行政区划码确定性对齐，同篇多图重叠或分站重复命中同一区县时安全合并
-                by_adcode: dict[str, dict[str, Any]] = {}
-                doc_unmatched = 0
-                for item in raw_counties:
-                    p_hint = site_forecast._normalize_province(item.get("province")) or doc_prov
-                    c_hint = str(item.get("city") or "").strip()
-                    county_raw = str(item.get("county") or "").strip()
-                    target = distributed_pv.resolve_county_adcode(p_hint, c_hint, county_raw)
-                    if not target:
-                        doc_unmatched += 1
-                        continue
-                    code = target["adcode"]
-                    inst_mw = item.get("installed_mw")
-                    h_mw = item.get("household_mw")
-                    cm_mw = item.get("commercial_mw")
-                    open_mw = item.get("open_capacity_mw")
-                    warn = str(item.get("grid_warning") or "")
-                    prev = by_adcode.get(code)
-                    if prev is None:
-                        by_adcode[code] = {
-                            "adcode": code,
-                            "province": target["province"],
-                            "city": target["city"],
-                            "county": target["county"],
-                            "distributed_mw": inst_mw,
-                            "household_mw": h_mw,
-                            "commercial_mw": cm_mw,
-                            "grid_warning": warn,
-                            "open_capacity_mw": open_mw,
-                        }
-                    else:
-                        if prev["distributed_mw"] is None and inst_mw is not None:
-                            prev["distributed_mw"] = inst_mw
-                            prev["household_mw"] = h_mw
-                            prev["commercial_mw"] = cm_mw
-                        if open_mw is not None and (prev["open_capacity_mw"] is None or open_mw > prev["open_capacity_mw"]):
-                            prev["open_capacity_mw"] = open_mw
-                        if _WARNING_SEVERITY.get(warn, 0) > _WARNING_SEVERITY.get(prev["grid_warning"], 0):
-                            prev["grid_warning"] = warn
-
-                to_write = list(by_adcode.values())
+                to_write, doc_unmatched = _resolve_county_extraction_rows(raw_counties, doc_prov)
                 unmatched_total += doc_unmatched
                 written = 0
                 if to_write:
@@ -2057,6 +2017,147 @@ async def rescue_failed_geocodes(limit: int = 250) -> dict[str, int]:
     return {"checked": len(failed), "rescued": rescued}
 
 
+def _resolve_county_extraction_rows(
+    raw_counties: list[dict[str, Any]],
+    doc_prov: str,
+) -> tuple[list[dict[str, Any]], int]:
+    """按 6 位行政区划码确定性对齐 AI 抽出的区县列表，同篇多图重叠或分站重复命中同一区县时安全合并。"""
+    by_adcode: dict[str, dict[str, Any]] = {}
+    doc_unmatched = 0
+    for item in raw_counties:
+        p_hint = site_forecast._normalize_province(item.get("province")) or doc_prov
+        c_hint = str(item.get("city") or "").strip()
+        county_raw = str(item.get("county") or "").strip()
+        target = distributed_pv.resolve_county_adcode(p_hint, c_hint, county_raw)
+        if not target:
+            doc_unmatched += 1
+            continue
+        code = target["adcode"]
+        inst_mw = item.get("installed_mw")
+        h_mw = item.get("household_mw")
+        cm_mw = item.get("commercial_mw")
+        open_mw = item.get("open_capacity_mw")
+        warn = str(item.get("grid_warning") or "")
+        prev = by_adcode.get(code)
+        if prev is None:
+            by_adcode[code] = {
+                "adcode": code,
+                "province": target["province"],
+                "city": target["city"],
+                "county": target["county"],
+                "distributed_mw": inst_mw,
+                "household_mw": h_mw,
+                "commercial_mw": cm_mw,
+                "grid_warning": warn,
+                "open_capacity_mw": open_mw,
+            }
+        else:
+            if prev["distributed_mw"] is None and inst_mw is not None:
+                prev["distributed_mw"] = inst_mw
+                prev["household_mw"] = h_mw
+                prev["commercial_mw"] = cm_mw
+            if open_mw is not None and (prev["open_capacity_mw"] is None or open_mw > prev["open_capacity_mw"]):
+                prev["open_capacity_mw"] = open_mw
+            if _WARNING_SEVERITY.get(warn, 0) > _WARNING_SEVERITY.get(prev["grid_warning"], 0):
+                prev["grid_warning"] = warn
+    return list(by_adcode.values()), doc_unmatched
+
+
+_UNIT_REPAIR_URL_SUBSTRINGS = (
+    "50030541.html",  # 广东省 2026Q4（原多页识图未锁表头单位，第 2-3 批发生 0.1x/10x 漂移）
+    "50021516.html",  # 内蒙古阿拉善盟（原表单位为 kW，需按 ÷1000 换算为 MW）
+    "show-211822.html",  # 四川攀枝花市（排查盐边县 2841 MW 疑似 kW/MW 量纲误读）
+)
+
+
+async def repair_distributed_county_units_once(
+    migration_key: str = "dpv_unit_fix_v4",
+) -> dict[str, Any]:
+    """一次性幂等单位自愈（v4）：仅定向重抽已确认发生多页单位漂移或 kW 未换算的少数公告（~5 次 LLM 调用），不重扫其他 800+ 正常区县。"""
+    if store.get_setting(migration_key, "") == "1":
+        return {"ran": False, "reason": "already_repaired"}
+    if not llm_client.get_llm_config()["configured"]:
+        return {"ran": False, "reason": "llm_not_configured"}
+
+    targets = store.list_distributed_county_urls_for_repair(
+        url_substrings=_UNIT_REPAIR_URL_SUBSTRINGS,
+        max_installed_mw=4000.0,
+        max_open_mw=10000.0,
+    )
+    if not targets:
+        store.set_setting(migration_key, "1")
+        return {"ran": True, "repaired_urls": 0, "counties_updated": 0}
+
+    repaired_urls = 0
+    failed_urls = 0
+    total_written = 0
+    for item in targets:
+        url = item["source_url"]
+        url_key = f"{migration_key}:{hashlib.sha1(url.encode('utf-8')).hexdigest()[:12]}"
+        if store.get_setting(url_key, "") == "1":
+            continue
+        try:
+            doc = await sources.fetch_article_body_and_images(url, max_images=12)
+            title = sources.clean_article_title(str(doc.get("title") or item.get("source_title") or ""))
+            body_text = str(doc.get("text") or "")
+            imgs = list(doc.get("image_data_urls") or [])
+            published_at = str(doc.get("published_at") or "")
+            if len(body_text) < 40 and not imgs:
+                failed_urls += 1
+                continue
+            parsed, calls_used = await llm_client.extract_county_distributed_pv(
+                title=title,
+                text=body_text,
+                image_data_urls=imgs,
+                published_at=published_at,
+            )
+            period = str(parsed.get("period") or "").strip()
+            doc_prov = site_forecast._normalize_province(parsed.get("province")) or site_forecast._normalize_province(
+                item.get("province")
+            )
+            to_write, _unmatched = _resolve_county_extraction_rows(parsed.get("counties") or [], doc_prov)
+            if not to_write:
+                failed_urls += 1
+                continue
+            # 确认新抽结果有效后再原子替换该篇来源的旧县级覆盖，避免网络异常清空已有数据
+            store.delete_distributed_pv_county_overrides_by_url(url)
+            written = store.upsert_distributed_pv_county_overrides(
+                to_write,
+                period=period or distributed_pv.OFFICIAL_SEED_PERIOD,
+                source_title=title,
+                source_url=url,
+            )
+            store.set_setting(url_key, "1")
+            repaired_urls += 1
+            total_written += written
+            unit_lbl = parsed.get("table_unit") or "MW"
+            store.append_sync_log(
+                0,
+                "distributed_county",
+                f"✓ 单位纠偏自愈完成 · [{doc_prov or '全国'}] 重抽 {written} 县（锁定原表单位 {unit_lbl} · {calls_used} 次识图）· {_short_text(title, 34)}",
+                "ok",
+            )
+        except Exception as exc:
+            failed_urls += 1
+            store.append_sync_log(
+                0,
+                "distributed_county",
+                f"单位纠偏重抽暂失败（保留旧值待下次重试）· {_short_text(url, 48)}：{str(exc)[:90]}",
+                "warn",
+            )
+
+    if total_written > 0:
+        site_forecast.reload_station_catalog()
+    if failed_urls == 0:
+        store.set_setting(migration_key, "1")
+    return {
+        "ran": True,
+        "repaired_urls": repaired_urls,
+        "failed_urls": failed_urls,
+        "counties_updated": total_written,
+    }
+
+
 async def bootstrap_distributed_counties_once(
     migration_key: str = "distributed_county_bootstrapped_v3",
 ) -> dict[str, Any]:
@@ -2104,8 +2205,9 @@ async def station_sync_loop() -> None:
     except Exception:
         pass
     try:
-        # 等待服务就绪后执行四通道县级分布式承载力全自动补跑与有名分布式种子回捞（幂等，仅首次执行）
+        # 等待服务就绪后先定向修复多页/kW 单位漂移公告，再检查四通道补跑与有名分布式种子回捞（均幂等，仅执行一次）
         await asyncio.sleep(6.0)
+        await repair_distributed_county_units_once()
         await bootstrap_distributed_counties_once()
     except asyncio.CancelledError:
         raise

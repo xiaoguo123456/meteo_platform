@@ -598,6 +598,7 @@ _DIST_COUNTY_SYSTEM = """你是中国电网分布式光伏承载力与县域装�
 {
   "period": "YYYY-Q1 | YYYY-Q2 | YYYY-Q3 | YYYY-Q4 | YYYY-MM（例如 2026-Q4、2026-08；若文章未写年份请结合发布日期推断）",
   "province": "省级行政区标准全称（如：青海省、黑龙江省、浙江省、广东省、天津市；跨省文章填最主要省份或在每条中注明）",
+  "table_unit": "本批图片或表格表头明确标注的原始容量单位：'MW' | '万千瓦' | 'kW' | 'GW' | 'MVA' | ''（若本批续页未出现表头单位，请填 ''，严禁凭空猜测）",
   "counties": [
     {
       "province": "若跨省可填该县所属省，单省可省略或同上",
@@ -616,16 +617,23 @@ _DIST_COUNTY_SYSTEM = """你是中国电网分布式光伏承载力与县域装�
 1. **严禁混淆「已并网/已接入容量」与「可开放/剩余容量」**：
    - 仅当原文或表格列明确标明「已并网容量 / 已接入分布式光伏容量 / 累计装机容量」时，才填写 `installed_mw`（及可选 `household_mw`、`commercial_mw`）；
    - **绝大多数电网承载力公示只公布「可开放容量 / 剩余可接入容量 / 新增承载能力」和「红/黄/绿等级」，此时 `installed_mw` 必须填 `null`，把可开放数值填入 `open_capacity_mw`！绝不允许把可开放容量填入 `installed_mw`！**
-2. **统一换算为 MW**：1 万千瓦 = 10 MW，1 GW = 1000 MW，1000 kW = 1 MW，1 MVA ≈ 1 MW（1 万千伏安 = 10 MW）。保留最多 3 位小数；原文未给出数值填 `null`。
+2. **先核对表头与列名括号中的原始单位，再严格统一换算为 MW**：
+   - 必须仔细检查表头右上角（如「单位：兆瓦」「单位：万千瓦」）以及每一列标题括号内的单位（如「已接入分布式光伏容量（kW）」「剩余可开放容量（kW）」），并将真实原始单位如实填入 `table_unit`；
+   - **原始单位为 `MW` / `兆瓦` / `MVA`**：直接按原数字（×1）输出，**绝不可乘以 10 或除以 10**！
+   - **原始单位为 `万千瓦` / `万千伏安`**：统一 ×10 换算为 MW（1 万千瓦 = 10 MW）；
+   - **原始单位为 `kW` / `千瓦`**：统一 ÷1000 换算为 MW（例如 `12714.8 kW` 必须换算为 `12.715`，**严禁把原始千瓦数直接当 MW 输出**！）；
+   - **原始单位为 `GW`**：统一 ×1000 换算为 MW；
+   - **多页长表续页若无表头单位**：若用户输入提示了【硬性单位锁定】，必须 100% 严格沿用前页锁定的单位口径与数量级，严禁自行改换单位！
+   - 保留最多 3 位小数；原文未给出数值填 `null`。
 3. **`grid_warning` 严格映射**：
    - `"red"`：红、红区、红色、受限、不可接入、暂缓接入、消纳困难、亮红灯；
    - `"yellow"`：黄、黄区、黄色、一般、谨慎接入、亮黄灯；
    - `"green"`：绿、绿区、绿色、良好、充裕、正常接入、亮绿灯；
    - 未明确说明填空字符串 `""`。
 4. **必须落位到县级（区/县/县级市/旗），每县只输出 1 条汇总记录**：
-   - 如果表格细化到变电站（220kV/110kV/35kV）或乡镇/街道，请按所属**区县**聚合输出 1 条（可开放容量累加，或直接读取该县「小计/合计」行）；
+   - 如果表格细化到变电站（220kV/110kV/35kV）或乡镇/街道，请按所属**区县**聚合输出 1 条（可开放容量与已并网容量各自累加，或直接读取该县「小计/合计」行）；
    - 跳过「全省合计」「全市合计」「总计」「小计」等非区县汇总行；
-   - 如果文章是纯政策文件/新闻评论、没有任何具体区县的预警等级、可开放容量或已并网容量数据，返回 `{"period": null, "province": "", "counties": []}`。"""
+   - 如果文章是纯政策文件/新闻评论、没有任何具体区县的预警等级、可开放容量或已并网容量数据，返回 `{"period": null, "province": "", "table_unit": "", "counties": []}`。"""
 
 
 def _norm_dist_period(raw_period: Any, title: str = "", published_at: str = "") -> str:
@@ -668,7 +676,59 @@ def _norm_dist_warning(raw: Any) -> str:
     return ""
 
 
-def _parse_opt_mw(raw: Any, *, max_mw: float = 50000.0) -> float | None:
+def _norm_table_unit(raw: Any) -> str:
+    """将模型识别或表头提取的原始容量单位归一化为 MW / 万千瓦 / kW / GW / MVA / ''。"""
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    low = s.lower().replace(" ", "")
+    if "万千瓦" in s or "万kw" in low or "万千伏安" in s or "万kva" in low:
+        return "万千瓦"
+    if "兆瓦" in s or low in {"mw", "mwp", "mw(兆瓦)", "兆瓦(mw)"} or "mw" in low:
+        return "MW"
+    if "mva" in low or "兆伏安" in s:
+        return "MVA"
+    if "gw" in low or "吉瓦" in s:
+        return "GW"
+    if "千瓦" in s or "kw" in low or "千伏安" in s or "kva" in low:
+        return "kW"
+    return ""
+
+
+def _format_unit_lock_hint(unit: str, anchors: list[dict[str, Any]]) -> str:
+    """生成注入给续页批次（第 2、3… 批）的硬性单位锁定与首页参考锚点提示，根治多页长表 ×10 / ÷10 漂移。"""
+    unit_rules = {
+        "MW": "「MW（兆瓦）」——图片中的数字本身就是 MW，必须严格按原数字（×1）输出，严禁按万千瓦乘以 10 或除以 10！",
+        "MVA": "「MVA（兆伏安，1 MVA ≈ 1 MW）」——图片中的数字直接按原数字（×1）作为 MW 输出，严禁乘以 10 或除以 10！",
+        "万千瓦": "「万千瓦」——换算为 MW 必须严格统一乘以 10（1 万千瓦 = 10 MW），绝不可漏乘或重复乘！",
+        "kW": "「kW（千瓦）」——换算为 MW 必须严格统一除以 1000（1000 kW = 1 MW），绝不可把千瓦原数直接当 MW 输出！",
+        "GW": "「GW（吉瓦）」——换算为 MW 必须严格统一乘以 1000（1 GW = 1000 MW）！",
+    }
+    lines: list[str] = []
+    if unit in unit_rules:
+        lines.append(
+            f"【硬性单位锁定】前页表头已明确本表原始单位为{unit_rules[unit]}"
+            "若本批续页图片没有重复印制表头单位，必须 100% 沿用上述单位口径。"
+        )
+    if anchors:
+        sample_parts: list[str] = []
+        for a in anchors[:3]:
+            cname = f"{a.get('city') or ''}{a.get('county') or ''}".strip()
+            if not cname:
+                continue
+            segs: list[str] = []
+            if a.get("installed_mw") is not None:
+                segs.append(f"已并网 {a['installed_mw']} MW")
+            if a.get("open_capacity_mw") is not None:
+                segs.append(f"可开放 {a['open_capacity_mw']} MW")
+            if segs:
+                sample_parts.append(f"{cname}({' / '.join(segs)})")
+        if sample_parts:
+            lines.append("【前页同表参考锚点】" + "；".join(sample_parts) + "（请保持同表数量级与单位换算完全一致）。")
+    return "\n".join(lines)
+
+
+def _parse_opt_mw(raw: Any, *, max_mw: float = 15000.0) -> float | None:
     if raw is None:
         return None
     s = str(raw).strip()
@@ -686,6 +746,7 @@ def _parse_opt_mw(raw: Any, *, max_mw: float = 50000.0) -> float | None:
 def _merge_county_extraction_chunks(chunks: list[dict[str, Any]], title: str, published_at: str) -> dict[str, Any]:
     period = ""
     province = ""
+    detected_unit = ""
     merged_counties: list[dict[str, Any]] = []
     for ch in chunks:
         if not isinstance(ch, dict):
@@ -694,18 +755,48 @@ def _merge_county_extraction_chunks(chunks: list[dict[str, Any]], title: str, pu
             period = _norm_dist_period(ch.get("period"), title=title, published_at=published_at)
         if not province and ch.get("province"):
             province = str(ch.get("province") or "").strip()
-        for item in ch.get("counties") or []:
-            if not isinstance(item, dict):
-                continue
+        ch_unit = _norm_table_unit(ch.get("table_unit"))
+        if ch_unit and not detected_unit:
+            detected_unit = ch_unit
+        eff_unit = ch_unit or detected_unit
+
+        # 确定性兜底：若原始表头已明确为 kW（千瓦），但模型遗忘 ÷1000（导致出现 > 1000 的千瓦原数），自动 ÷1000 纠偏
+        raw_items = [it for it in (ch.get("counties") or []) if isinstance(it, dict)]
+        kw_scale = 1.0
+        if eff_unit == "kW" and raw_items:
+            raw_nums: list[float] = []
+            for it in raw_items:
+                for fld in ("installed_mw", "open_capacity_mw", "household_mw", "commercial_mw"):
+                    v = _parse_opt_mw(it.get(fld), max_mw=5_000_000.0)
+                    if v is not None and v > 0:
+                        raw_nums.append(v)
+            if raw_nums and max(raw_nums) > 1000.0:
+                kw_scale = 0.001
+
+        for item in raw_items:
             cname = str(item.get("county") or "").strip()
             if not cname:
                 continue
-            inst_mw = _parse_opt_mw(item.get("installed_mw"))
-            if inst_mw is not None and inst_mw <= 0:
+            raw_inst = _parse_opt_mw(item.get("installed_mw"), max_mw=5_000_000.0 if kw_scale < 1.0 else 4500.0)
+            inst_mw = round(raw_inst * kw_scale, 3) if raw_inst is not None else None
+            if inst_mw is not None and (inst_mw <= 0 or inst_mw > 4500.0):
                 inst_mw = None
-            h_mw = _parse_opt_mw(item.get("household_mw"))
-            c_mw = _parse_opt_mw(item.get("commercial_mw"))
-            open_mw = _parse_opt_mw(item.get("open_capacity_mw"))
+
+            raw_h = _parse_opt_mw(item.get("household_mw"), max_mw=5_000_000.0 if kw_scale < 1.0 else 4500.0)
+            h_mw = round(raw_h * kw_scale, 3) if raw_h is not None else None
+            if h_mw is not None and h_mw > 4500.0:
+                h_mw = None
+
+            raw_c = _parse_opt_mw(item.get("commercial_mw"), max_mw=5_000_000.0 if kw_scale < 1.0 else 4500.0)
+            c_mw = round(raw_c * kw_scale, 3) if raw_c is not None else None
+            if c_mw is not None and c_mw > 4500.0:
+                c_mw = None
+
+            raw_open = _parse_opt_mw(item.get("open_capacity_mw"), max_mw=5_000_000.0 if kw_scale < 1.0 else 12000.0)
+            open_mw = round(raw_open * kw_scale, 3) if raw_open is not None else None
+            if open_mw is not None and open_mw > 12000.0:
+                open_mw = None
+
             warn = _norm_dist_warning(item.get("grid_warning"))
             if inst_mw is None and open_mw is None and not warn:
                 continue
@@ -723,7 +814,7 @@ def _merge_county_extraction_chunks(chunks: list[dict[str, Any]], title: str, pu
             )
     if not period:
         period = _norm_dist_period("", title=title, published_at=published_at)
-    return {"period": period, "province": province, "counties": merged_counties}
+    return {"period": period, "province": province, "table_unit": detected_unit, "counties": merged_counties}
 
 
 async def extract_county_distributed_pv(
@@ -733,22 +824,25 @@ async def extract_county_distributed_pv(
     image_data_urls: list[str] | None = None,
     published_at: str = "",
 ) -> tuple[dict[str, Any], int]:
-    """全自动提取县级分布式光伏承载力预警（红/黄/绿）、可开放容量及已并网容量，长表格图按每批 2 张分片识图防截断。"""
+    """全自动提取县级分布式光伏承载力预警（红/黄/绿）、可开放容量及已并网容量，长表格图按每批 2 张分片识图并跨批锁定原始表头单位防漂移。"""
     imgs = [u for u in (image_data_urls or []) if isinstance(u, str) and u.startswith("data:image/")][:16]
     clean_text = (text or "").strip()[:10000]
     pub_hint = f"\n发布日期：{published_at}" if published_at else ""
 
     if not imgs:
         if len(clean_text) < 40:
-            return {"period": _norm_dist_period("", title, published_at), "province": "", "counties": []}, 0
+            return {"period": _norm_dist_period("", title, published_at), "province": "", "table_unit": "", "counties": []}, 0
         prompt = f"标题：{title.strip()}{pub_hint}\n\n正文与表格内容：\n{clean_text}"
         parsed, _ = await chat_json(_DIST_COUNTY_SYSTEM, prompt, max_tokens=8192, timeout=80.0)
         return _merge_county_extraction_chunks([parsed if isinstance(parsed, dict) else {}], title, published_at), 1
 
-    # 多图长表格（如黑龙江 121 县 4 页 A4 表、江苏多地市 7 张 PNG）每批最多 2 张独立识图并放宽输出至 8192 Token，彻底避免稠密表格截断漏县
+    # 多图长表格（如广东 124 县 4 页表、黑龙江 121 县 4 页表）每批最多 2 张独立识图，并把首页识别到的 table_unit + 样例锚点透传给续页防 ×10 / ÷10 漂移
     chunk_size = 2
     chunks: list[dict[str, Any]] = []
     calls = 0
+    locked_unit = ""
+    anchor_samples: list[dict[str, Any]] = []
+
     for idx in range(0, len(imgs), chunk_size):
         batch = imgs[idx : idx + chunk_size]
         batch_no = idx // chunk_size + 1
@@ -756,8 +850,12 @@ async def extract_county_distributed_pv(
         intro = (
             f"标题：{title.strip()}{pub_hint}\n"
             f"说明：以下为官方分布式光伏承载力/可开放容量公示表格图片（第 {batch_no}/{total_batches} 批，共 {len(batch)} 张）。"
-            "请逐行精确提取图片中的每个区县记录，严格区分「可开放容量」与「已并网容量」（未报已并网容量时 installed_mw 必须填 null），仅返回合法 JSON。"
+            "请逐行精确提取图片中的每个区县记录，先核对表头与列名的容量单位并写入 table_unit，严格区分「可开放容量」与「已并网容量」（未报已并网容量时 installed_mw 必须填 null），仅返回合法 JSON。"
         )
+        if batch_no > 1 and (locked_unit or anchor_samples):
+            lock_hint = _format_unit_lock_hint(locked_unit, anchor_samples)
+            if lock_hint:
+                intro += f"\n\n{lock_hint}"
         if clean_text and batch_no == 1:
             intro += f"\n\n正文摘要：\n{clean_text[:2500]}"
         elif clean_text:
@@ -769,6 +867,35 @@ async def extract_county_distributed_pv(
         calls += 1
         if isinstance(parsed, dict):
             chunks.append(parsed)
+            if not locked_unit:
+                u = _norm_table_unit(parsed.get("table_unit"))
+                if u:
+                    locked_unit = u
+            if not anchor_samples:
+                # 选取前页中带有数值的代表性样本行（覆盖小/中/大值），作为续页单位量级锚点
+                batch_rows = [
+                    it
+                    for it in (parsed.get("counties") or [])
+                    if isinstance(it, dict)
+                    and (it.get("installed_mw") is not None or it.get("open_capacity_mw") is not None)
+                ]
+                if batch_rows:
+                    def _row_mag(r: dict[str, Any]) -> float:
+                        for k in ("installed_mw", "open_capacity_mw"):
+                            v = _parse_opt_mw(r.get(k), max_mw=5_000_000.0)
+                            if v is not None and v > 0:
+                                return v
+                        return 0.0
+
+                    ordered = sorted(batch_rows, key=_row_mag)
+                    picks = [ordered[0], ordered[len(ordered) // 2], ordered[-1]]
+                    seen_c: set[str] = set()
+                    anchor_samples = []
+                    for pk in picks:
+                        key = f"{pk.get('city') or ''}|{pk.get('county') or ''}"
+                        if key not in seen_c:
+                            seen_c.add(key)
+                            anchor_samples.append(pk)
 
     return _merge_county_extraction_chunks(chunks, title, published_at), calls
 

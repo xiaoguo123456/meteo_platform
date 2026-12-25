@@ -2425,6 +2425,156 @@ class StationSyncTestCase(unittest.TestCase):
         finally:
             app.dependency_overrides.pop(vpp_auth.require_admin, None)
 
+    def test_county_vision_unit_lock_kw_guard_and_repair(self) -> None:
+        from app.stations import distributed_pv
+
+        # 1) 多页分批识图：第 1 批识别到「单位：兆瓦」后，第 2 批 prompt 必须注入硬性单位锁定与首页参考锚点
+        seen_prompts: list[str] = []
+        fake_imgs = [
+            "data:image/png;base64,iVBORw0KGgo=",
+            "data:image/png;base64,iVBORw0KGgo=",
+            "data:image/png;base64,iVBORw0KGgo=",
+        ]
+
+        async def fake_chat_json(system, user_content, **kwargs):
+            text_part = user_content[0]["text"] if isinstance(user_content, list) else str(user_content)
+            seen_prompts.append(text_part)
+            if len(seen_prompts) == 1:
+                return (
+                    {
+                        "period": "2026-Q4",
+                        "province": "广东省",
+                        "table_unit": "兆瓦",
+                        "counties": [
+                            {"city": "广州市", "county": "越秀区", "installed_mw": 2.0, "open_capacity_mw": 0.2, "grid_warning": "yellow"},
+                            {"city": "佛山市", "county": "南海区", "installed_mw": 2126.0, "open_capacity_mw": 865.0, "grid_warning": "green"},
+                        ],
+                    },
+                    {},
+                )
+            return (
+                {
+                    "period": "2026-Q4",
+                    "province": "广东省",
+                    "table_unit": "",
+                    "counties": [
+                        {"city": "揭阳市", "county": "普宁市", "installed_mw": 554.0, "open_capacity_mw": 120.0, "grid_warning": "green"},
+                    ],
+                },
+                {},
+            )
+
+        with patch.object(llm_client, "chat_json", new=fake_chat_json):
+            parsed, calls = asyncio.run(
+                llm_client.extract_county_distributed_pv(
+                    "广东省2026年第四季度分布式光伏可开放容量",
+                    image_data_urls=fake_imgs,
+                    published_at="2026-10-19",
+                )
+            )
+        self.assertEqual(calls, 2)
+        self.assertEqual(parsed["table_unit"], "MW")
+        self.assertEqual(len(parsed["counties"]), 3)
+        self.assertNotIn("硬性单位锁定", seen_prompts[0])
+        self.assertIn("硬性单位锁定", seen_prompts[1])
+        self.assertIn("MW（兆瓦）", seen_prompts[1])
+        self.assertIn("南海区", seen_prompts[1])
+
+        # 2) kW 表头漏除 1000 确定性兜底 + 单县超量纲熔断
+        kw_merged = llm_client._merge_county_extraction_chunks(
+            [
+                {
+                    "period": "2026-Q1",
+                    "province": "内蒙古自治区",
+                    "table_unit": "kW",
+                    "counties": [
+                        {"city": "阿拉善盟", "county": "额济纳旗", "installed_mw": 35.2, "open_capacity_mw": 12714.8, "grid_warning": "green"},
+                    ],
+                }
+            ],
+            "阿拉善供电公司一季度分布式光伏可开放容量",
+            "2026-04-13",
+        )
+        self.assertEqual(len(kw_merged["counties"]), 1)
+        self.assertAlmostEqual(kw_merged["counties"][0]["open_capacity_mw"], 12.715, places=3)
+        self.assertAlmostEqual(kw_merged["counties"][0]["installed_mw"], 0.035, places=3)
+
+        # 已正确换算的 kW 表不重复除以 1000
+        kw_ok = llm_client._merge_county_extraction_chunks(
+            [
+                {
+                    "period": "2026-Q1",
+                    "province": "内蒙古自治区",
+                    "table_unit": "kW",
+                    "counties": [
+                        {"city": "阿拉善盟", "county": "额济纳旗", "installed_mw": 0.035, "open_capacity_mw": 12.715, "grid_warning": "green"},
+                    ],
+                }
+            ],
+            "阿拉善",
+            "2026-04-13",
+        )
+        self.assertAlmostEqual(kw_ok["counties"][0]["open_capacity_mw"], 12.715, places=3)
+
+        # 超量纲单县 installed_mw (> 4500 MW) 自动拦截
+        capped = llm_client._merge_county_extraction_chunks(
+            [
+                {
+                    "period": "2026-Q4",
+                    "province": "广东省",
+                    "table_unit": "MW",
+                    "counties": [
+                        {"city": "揭阳市", "county": "普宁市", "installed_mw": 5540.0, "open_capacity_mw": 120.0, "grid_warning": "green"},
+                    ],
+                }
+            ],
+            "广东",
+            "2026-10-19",
+        )
+        self.assertIsNone(capped["counties"][0]["installed_mw"])
+        self.assertAlmostEqual(capped["counties"][0]["open_capacity_mw"], 120.0, places=1)
+
+        # 3) 启动一次性定向单位自愈 repair_distributed_county_units_once：原位替换 5540 -> 554 且二次幂等跳过
+        distributed_pv.ensure_seeded()
+        gd_url = "https://news.solarbe.com/202610/19/50030541.html"
+        store.upsert_distributed_pv_county_overrides(
+            [
+                {
+                    "adcode": "445281",
+                    "province": "广东省",
+                    "city": "揭阳市",
+                    "county": "普宁市",
+                    "distributed_mw": 5540.0,
+                    "open_capacity_mw": 1200.0,
+                    "grid_warning": "green",
+                }
+            ],
+            period="2026-Q4",
+            source_title="广东省2026年Q4",
+            source_url=gd_url,
+        )
+        fake_doc = {
+            "title": "广东省2026年第四季度分布式光伏可开放容量",
+            "text": "广东省能源局公布2026年第四季度数据",
+            "image_data_urls": fake_imgs,
+            "published_at": "2026-10-19",
+        }
+        with patch.object(llm_client, "get_llm_config", return_value={"configured": True}), patch.object(
+            sources, "fetch_article_body_and_images", new=AsyncMock(return_value=fake_doc)
+        ), patch.object(llm_client, "chat_json", new=fake_chat_json):
+            rep1 = asyncio.run(pipeline.repair_distributed_county_units_once(migration_key="test_dpv_fix_v4"))
+            rep2 = asyncio.run(pipeline.repair_distributed_county_units_once(migration_key="test_dpv_fix_v4"))
+
+        self.assertTrue(rep1["ran"])
+        self.assertEqual(rep1["repaired_urls"], 1)
+        self.assertEqual(rep1["failed_urls"], 0)
+        self.assertFalse(rep2["ran"])
+        self.assertEqual(rep2["reason"], "already_repaired")
+
+        ovs = {r["adcode"]: r for r in store.list_distributed_pv_county_overrides("广东省")}
+        self.assertAlmostEqual(ovs["445281"]["distributed_mw"], 554.0, places=1)
+        self.assertAlmostEqual(ovs["445281"]["open_capacity_mw"], 120.0, places=1)
+
 
 if __name__ == "__main__":
     unittest.main()
