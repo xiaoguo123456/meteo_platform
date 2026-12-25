@@ -3368,6 +3368,78 @@ class StationSyncTestCase(unittest.TestCase):
         res2 = store.cleanup_precision_v9_once(base_rows)
         self.assertEqual(res2, {"v9_bloat_removed": 0, "v9_dup_removed": 0, "v9_parent_removed": 0})
 
+    def test_jdlk_distinct_codes_recovery_and_v10_offshore_block_cleanup(self) -> None:
+        # 1) 验证不同建档立卡编码（同县同业主多项目、F区、#1/#2/#3）绝不互相误杀，同时 GEM 多期仍能准确拦截子期
+        base_rows = [
+            {"id": "gem:bdn_u4", "name": "国家电投山东能源山东半岛南U场址海上风电项目一期等4期", "short_name": "半岛南U场址", "type": "wind", "capacity_kw": 1_503_500.0, "latitude": 36.72, "longitude": 121.71, "province": "山东省", "city": "Weihai", "district": "Rushan"},
+            {"id": "gem:hn_cz2", "name": "海南CZ2海上示范风电场（一期）", "short_name": "海南CZ2一期", "type": "wind", "capacity_kw": 600_000.0, "latitude": 19.72, "longitude": 109.10, "province": "海南省", "city": "Danzhou", "district": "Danzhou"},
+            {"id": "gem:sx_sy", "name": "华能寿阳松塔风电场", "short_name": "寿阳松塔", "type": "wind", "capacity_kw": 98_000.0, "latitude": 37.89, "longitude": 113.17, "province": "山西省", "city": "Jinzhong", "district": "Shouyang"},
+        ]
+        # 预置既有建档立卡站（同县中心 0km 坐标）
+        existing_jdlk = [
+            {"id": "nea_jdlk:PWC2401001", "name": "山东能源“陇电入鲁”配套白银10万千瓦风电项目", "short_name": "陇电入鲁白银10万", "type": "wind", "capacity_kw": 100_000.0, "latitude": 36.55, "longitude": 104.14, "province": "甘肃省", "city": "白银市", "district": "景泰县", "status": "operating", "source": "nea_jdlk", "coord_precision": "county_adcode"},
+            {"id": "nea_jdlk:PWC2401002", "name": "山东发展投资（景泰）A区10万千瓦风电项目", "short_name": "山发景泰A区", "type": "wind", "capacity_kw": 100_000.0, "latitude": 37.18, "longitude": 104.06, "province": "甘肃省", "city": "白银市", "district": "景泰县", "status": "operating", "source": "nea_jdlk", "coord_precision": "county_adcode"},
+            {"id": "nea_jdlk:PWC2401003", "name": "蒙能悠沐#1风电项目", "short_name": "蒙能悠沐#1", "type": "wind", "capacity_kw": 334_000.0, "latitude": 41.00, "longitude": 113.10, "province": "内蒙古自治区", "city": "乌兰察布市", "district": "察哈尔右翼后旗", "status": "operating", "source": "nea_jdlk", "coord_precision": "county_adcode"},
+        ]
+        idx = pipeline._SpatialIndex(base_rows + existing_jdlk)
+
+        # 同县同业主不同建档立卡编码（白银200MW/300MW、景泰F区、蒙能悠沐#2/#3）全部判定为 new
+        for code, name, cap_kw, prov, city, dist, lat, lon in [
+            ("PWC2401011", "山东能源“陇电入鲁”配套白银20万千瓦风电项目", 200_000.0, "甘肃省", "白银市", "景泰县", 36.55, 104.14),
+            ("PWC2401012", "山东能源“陇电入鲁”配套白银30万千瓦风电项目", 300_000.0, "甘肃省", "白银市", "景泰县", 36.55, 104.14),
+            ("PWC2401013", "山东发展投资（景泰）F区10万千瓦风电项目", 100_000.0, "甘肃省", "白银市", "景泰县", 37.18, 104.06),
+            ("PWC2401014", "蒙能悠沐#2风电项目", 334_000.0, "内蒙古自治区", "乌兰察布市", "察哈尔右翼后旗", 41.00, 113.10),
+            ("PWC2401015", "蒙能悠沐#3风电项目", 334_000.0, "内蒙古自治区", "乌兰察布市", "察哈尔右翼后旗", 41.00, 113.10),
+        ]:
+            act, matched, reason = pipeline._find_jdlk_existing_match(
+                code=code,
+                name=name,
+                stype="wind",
+                cap_kw=cap_kw,
+                province=prov,
+                city=city,
+                district=dist,
+                county_lat=lat,
+                county_lon=lon,
+                index=idx,
+            )
+            self.assertEqual(act, "new", f"不应误判独立官方编码 {code} ({name}) 为重复：{reason}")
+
+        # GEM 多期合计数仍拦截子分期
+        act_bdn, _, _ = pipeline._find_jdlk_existing_match(
+            code="PWS2409001",
+            name="国家电投山东半岛南U场址海上风电项目一期",
+            stype="wind",
+            cap_kw=450_500.0,
+            province="山东省",
+            city="威海市",
+            district="乳山市",
+            county_lat=36.87,
+            county_lon=121.50,
+            index=idx,
+        )
+        self.assertEqual(act_bdn, "duplicate")
+
+        # 2) 验证 v10 复核清理：CZ2 海风块重复、漂浮式 16MW 试验平台、极简县名直采小站重复均被清理，CZ3 保留
+        for rec in existing_jdlk + [
+            {"id": "nea_jdlk:PWC2401013", "name": "山东发展投资（景泰）F区10万千瓦风电项目", "short_name": "山发景泰F区", "type": "wind", "capacity_kw": 100_000.0, "latitude": 37.18, "longitude": 104.06, "province": "甘肃省", "city": "白银市", "district": "景泰县", "status": "operating", "source": "nea_jdlk", "coord_precision": "county_adcode"},
+            {"id": "nea_jdlk:PWC2401014", "name": "蒙能悠沐#2风电项目", "short_name": "蒙能悠沐#2", "type": "wind", "capacity_kw": 334_000.0, "latitude": 41.00, "longitude": 113.10, "province": "内蒙古自治区", "city": "乌兰察布市", "district": "察哈尔右翼后旗", "status": "operating", "source": "nea_jdlk", "coord_precision": "county_adcode"},
+            {"id": "wind_tavily:cz2_dup", "name": "申能海南CZ2海上风电示范项目一期", "short_name": "申能海南CZ2一期", "type": "wind", "capacity_kw": 603_000.0, "latitude": 19.65, "longitude": 109.20, "province": "海南省", "city": "儋州市", "district": "儋州市", "status": "operating", "source": "wind_tavily", "coord_precision": "baidu_county"},
+            {"id": "wind_tavily:cz3_ok", "name": "大唐海南CZ3海上风电示范项目一期", "short_name": "大唐海南CZ3一期", "type": "wind", "capacity_kw": 600_000.0, "latitude": 19.55, "longitude": 109.05, "province": "海南省", "city": "儋州市", "district": "儋州市", "status": "operating", "source": "wind_tavily", "coord_precision": "baidu_county"},
+            {"id": "wind_tavily:float_16", "name": "三峡领航号漂浮式海上风电平台", "short_name": "三峡领航号", "type": "wind", "capacity_kw": 16_000.0, "latitude": 24.10, "longitude": 120.50, "province": "台湾省", "city": "", "district": "", "status": "operating", "source": "wind_tavily", "coord_precision": "baidu_county"},
+            {"id": "wind_tavily:sy_dup", "name": "山西寿阳风电场", "short_name": "山西寿阳风电场", "type": "wind", "capacity_kw": 98_000.0, "latitude": 37.95, "longitude": 113.20, "province": "山西省", "city": "晋中市", "district": "寿阳县", "status": "operating", "source": "wind_tavily", "coord_precision": "baidu_county"},
+        ]:
+            store.upsert_master_station(rec)
+
+        v10 = store.cleanup_precision_v9_once(base_rows, migration_key="migration_dedup_precision_v10_test")
+        self.assertEqual(v10["v9_bloat_removed"], 1)  # float_16
+        self.assertEqual(v10["v9_dup_removed"], 2)    # cz2_dup, sy_dup
+        kept_ids = {r["id"] for r in store.list_operating_master_stations()}
+        for must_keep in ("nea_jdlk:PWC2401001", "nea_jdlk:PWC2401002", "nea_jdlk:PWC2401003", "nea_jdlk:PWC2401013", "nea_jdlk:PWC2401014", "wind_tavily:cz3_ok"):
+            self.assertIn(must_keep, kept_ids)
+        for must_drop in ("wind_tavily:cz2_dup", "wind_tavily:float_16", "wind_tavily:sy_dup"):
+            self.assertNotIn(must_drop, kept_ids)
+
 
 if __name__ == "__main__":
     unittest.main()

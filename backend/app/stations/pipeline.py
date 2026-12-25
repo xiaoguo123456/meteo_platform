@@ -216,6 +216,8 @@ def is_batch_or_provincial_aggregate(name: str, cap_kw: float | None, *, source:
                 return True, f"识别为风光一体化混装总容量「{s}」（{mw:.0f} MW，含光伏混计）"
         if "全国单体最大" in s or "单体最大" in s:
             return True, f"识别为新闻泛称标题「{s}」（非规范场站名，易与真实站名重复）"
+        if "漂浮式" in s and mw <= 30.0:
+            return True, f"识别为海上漂浮式试验平台「{s}」（{mw:.1f} MW，非规模化并网风电场）"
     return False, ""
 
 
@@ -1051,10 +1053,11 @@ _CN_PHASE_DIGIT = {
 }
 _PHASE_P_RE = re.compile(r"第?\s*([一二三四五六七八九十1-9ⅠⅡⅢⅣⅤ])\s*期")
 _PHASE_B_RE = re.compile(r"第?\s*([一二三四五六七八九十1-9ⅠⅡⅢⅣⅤ])\s*标段|(?<![A-Za-z])([ⅠⅡⅢⅣⅤI]{1,3})\s*标(?![准])")
-_PHASE_Z_RE = re.compile(r"(?<![A-Za-z])([A-Ea-e])\s*区")
+_PHASE_Z_RE = re.compile(r"(?<![A-Za-z])([A-Ha-h])\s*区")
 _PHASE_N_RE = re.compile(
     r"([一二三四五六七八九十1-9]|\d+)\s*号(?:风场|风电|机组)?|"
-    r"第\s*([一二三四五六七八九十1-9]{1,2})(?=\s*(?:风|光|电|场|站))"
+    r"第\s*([一二三四五六七八九十1-9]{1,2})(?=\s*(?:风|光|电|场|站))|"
+    r"#\s*(\d+)"
 )
 _JDLK_NOISE_RE = re.compile(
     r"(?:有限责任公司|股份有限公司|有限公司|新能源|清洁能源|绿色能源|综合能源|能源开发|能源投资|能源科技|"
@@ -1082,7 +1085,8 @@ _PLACE_CORE_NOISE_RE = re.compile(
     r"等\s*[2-9二三四五六七八九十]\s*期|"
     r"第?\s*[一二三四五六七八九十1-9ⅠⅡⅢⅣⅤ]+\s*(?:期|标段|批|号|标)|"
     r"第\s*[一二三四五六七八九十1-9]{1,2}(?=\s*(?:风|光|电|场|站|$))|"
-    r"(?<![A-Za-z])[A-Ea-e]\s*区|"
+    r"(?<![A-Za-z])[A-Ha-h]\s*区|"
+    r"#\s*\d+|"
     r"1\+N|[\+\-—_·\s“”\"'（）()【】\[\]、，,。.0-9A-Za-z])",
     re.IGNORECASE,
 )
@@ -1253,7 +1257,12 @@ _SITE_ORDINAL_PHASE_RE = re.compile(
     r"[（(]?([一二三四五六七八九十ⅠⅡⅢⅣⅤ])(?:[）)])?"
     r"(?:[、,，与和及]([一二三四五六七八九十ⅠⅡⅢⅣⅤ]))?"
 )
-_OFFSHORE_BLOCK_RE = re.compile(r"\b(H\d+(?:-\d+)?)\b|([A-Za-z]{1,2})\s*场址|\bP([AB])\b", re.IGNORECASE)
+_OFFSHORE_BLOCK_RE = re.compile(
+    r"(?<![A-Za-z0-9])(CZ\d{1,2}|H\d{1,2}(?:-\d{1,2})?|U\d{1,2})(?![A-Za-z0-9])|"
+    r"(?<![A-Za-z0-9])([A-Za-z]{1,2})\s*场址|"
+    r"(?<![A-Za-z0-9])P([AB])(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
 _ADMIN_TOKEN_RE = re.compile(
     r"[\u4e00-\u9fa5]{2,5}(?:自治州|自治县|自治旗|联合旗|前旗|中旗|后旗|左旗|右旗|地区|市|县|区|旗|盟)"
 )
@@ -1277,7 +1286,7 @@ def _extract_phase_tags(name: str) -> set[str]:
     for m in _PHASE_Z_RE.finditer(s):
         tags.add(f"z:{m.group(1).lower()}")
     for m in _PHASE_N_RE.finditer(s):
-        g = m.group(1) or m.group(2)
+        g = m.group(1) or m.group(2) or m.group(3)
         if g:
             d = _CN_PHASE_DIGIT.get(g, g)
             tags.add(f"n:{d}")
@@ -1439,6 +1448,12 @@ def _match_v8_pair_duplicate(
 
     c_core = _name_core(c_name)
     s_core = _name_core(s_name)
+    # 两条不同官方建档立卡编码仅在名称与容量完全一致（极罕见重发码）时判重，绝不误合并同县同业主独立建档项目
+    if c_src == "nea_jdlk" and s_src == "nea_jdlk":
+        if c_name.strip() == s_name.strip() or (len(c_core) >= 5 and c_core == s_core):
+            return 4, f"建档立卡同项目重发编码重复「{s_name}」（{dk if dk is not None else '同省'}km）"
+        return 0, ""
+
     if (
         c_name.strip() == s_name.strip()
         or (len(c_name.strip()) >= 12 and c_name.strip()[:16] == s_name.strip()[:16])
@@ -1462,12 +1477,8 @@ def _match_v8_pair_duplicate(
         and len(s_site_bg - c_site_bg) >= 2
     )
 
-    # 1) 同源去重：建档立卡编码源严格保守；直采/快讯/许可补录放开换序同站与近距同场址去重
+    # 1) 同源去重：直采/快讯/许可补录放开换序同站与近距同场址去重（建档立卡已在上方严格收口）
     if c_src == s_src:
-        if c_src == "nea_jdlk":
-            if same_own and len(shared_site) >= 2 and (dk is None or dk <= 80.0):
-                return 3, f"同源同业主同场址重复「{s_name}」（{dk if dk is not None else '同省'}km）"
-            return 0, ""
         if len(shared_site) >= 2 and (dk is None or dk <= (320.0 if is_vast else 140.0)):
             return 3, f"同源同场址重复「{s_name}」（{dk if dk is not None else '同省'}km）"
         if len(shared_site) >= 1 and not both_have_distinct_sites and not both_have_extra_distinct_sites and (dk is None or dk <= 45.0):
@@ -1496,6 +1507,12 @@ def _match_v8_pair_duplicate(
     ):
         return 3, f"跨源大站工程名高度一致命中既有场站「{s_name}」（{dk if dk is not None else '同省'}km）"
 
+    # 3b) 跨源海风场址编号精确重合（如 海南CZ2一期 603MW vs GEM 海南CZ2一期 600MW，或 大丰H8-2 / 渤中G场址）
+    c_blks = {t for t in c_ph if t.startswith("blk:")}
+    s_blks = {t for t in s_ph if t.startswith("blk:")}
+    if c_blks and s_blks and (c_blks & s_blks) and (dk is None or dk <= 160.0):
+        return 3, f"跨源同海风场址编号（{','.join(sorted(c_blks & s_blks))}）与装机重合，命中既有场站「{s_name}」"
+
     # 4) 跨源纯场址专名重合（如 勒门/后湖/神泉/六鳌/大丰H8-2/渤中G/安棚/子良/红星/撒永山/欧玛亭嘎）
     site2_lim = 110.0 if c_src == "nea_jdlk" else (360.0 if is_vast else (140.0 if both_offshore else 75.0))
     if len(shared_site) >= 2 and (dk is None or dk <= site2_lim):
@@ -1517,11 +1534,25 @@ def _match_v8_pair_duplicate(
         and cap_diff <= 0.02
         and dk is not None
         and dk <= 2.0
-        and c_src in {"wind_tavily", "nea_backfill"}
+        and c_src in {"wind_tavily", "news_grid", "nea_backfill"}
         and not both_have_distinct_sites
         and (len(shared_geo) >= 1 or "有限公司" in c_name)
     ):
         return 1, f"跨源同县极近（≤2km）同容量大站命中既有场站「{s_name}」（{dk}km）"
+
+    # 6b) 极简县名直采小站（<=120MW 无业主无场址无分期，如「山西寿阳风电场 98MW」「内蒙古白旗风电场 49.5MW」）与同县既有同容量站重合
+    if (
+        c_src == "wind_tavily"
+        and c_cap <= 120_000.0
+        and cap_diff <= 0.06
+        and not c_own
+        and not c_ph
+        and not c_site_bg
+        and len(shared_geo) >= 1
+        and dk is not None
+        and dk <= (160.0 if is_vast else 60.0)
+    ):
+        return 1, f"跨源同县无业主极简名与既有同容量站「{s_name}」重合（{dk}km）"
 
     return 0, ""
 
@@ -1698,23 +1729,23 @@ def _find_cross_source_duplicate(
 
 def _station_match_tokens(
     st: dict[str, Any],
-    cache: dict[str, tuple[set[str], set[str], str, set[str]]],
-) -> tuple[set[str], set[str], str, set[str]]:
+    cache: dict[str, tuple[set[str], set[str], str, set[str], set[str], set[str]]],
+) -> tuple[set[str], set[str], str, set[str], set[str], set[str]]:
     sid = str(st.get("id") or "")
     hit = cache.get(sid)
     if hit is not None:
         return hit
     st_name = str(st.get("name") or "")
+    st_prov = str(st.get("province") or "")
+    st_city = str(st.get("city") or "")
+    st_dist = str(st.get("district") or "")
     res = (
         _extract_phase_tags(st_name),
-        _jdlk_core_bigrams(
-            st_name,
-            str(st.get("province") or ""),
-            str(st.get("city") or ""),
-            str(st.get("district") or ""),
-        ),
+        _jdlk_core_bigrams(st_name, st_prov, st_city, st_dist),
         _name_core(st_name),
         _extract_owner_tags(st_name),
+        _site_specific_bigrams(st_name, st_prov, st_city, st_dist),
+        _place_core_bigrams(st_name, st_prov),
     )
     if sid:
         cache[sid] = res
@@ -1733,9 +1764,9 @@ def _find_jdlk_existing_match(
     county_lat: float | None,
     county_lon: float | None,
     index: _SpatialIndex,
-    token_cache: dict[str, tuple[set[str], set[str], str, set[str]]] | None = None,
+    token_cache: dict[str, tuple[set[str], set[str], str, set[str], set[str], set[str]]] | None = None,
 ) -> tuple[str, dict[str, Any] | None, str]:
-    """零 LLM 实体消歧：按建档立卡唯一编码 → 同省分期隔离 + 预缓存场地核心词 bigram / 同业主同县同容量，识别重复站或扩容升级站。"""
+    """零 LLM 实体消歧：按建档立卡唯一编码 → 严保不同官方编码独立性 → 同省分期族隔离 + 对称场址词/容量约束 + GEM多期包含 + v9跨源防重。"""
     exact_id = f"nea_jdlk:{code}"
     if exact_id in index.by_id:
         return "duplicate", index.by_id[exact_id], f"建档立卡编码 {code} 已在主库中"
@@ -1749,29 +1780,69 @@ def _find_jdlk_existing_match(
     cand_bigrams = _jdlk_core_bigrams(name, province, city, district)
     cand_full_core = _name_core(name)
     cand_owners = _extract_owner_tags(name)
+    cand_site_bg = _site_specific_bigrams(name, norm_prov, city, district)
+    cand_geo_bg = _place_core_bigrams(name, norm_prov)
     cand_chars = set(cand_full_core)
+    is_vast = norm_prov in _VAST_PROVINCES
     dist_short = re.sub(r"(?:自治县|自治旗|新区|矿区|林区|特区|区|县|市|旗)$", "", (district or "").strip())
     best_match: dict[str, Any] | None = None
     best_score = 0.0
     best_dist: float | None = None
 
     for st in index.by_province_type.get((norm_prov, stype), ()):
-        st_phases, st_bigrams, st_full_core, st_owners = _station_match_tokens(st, cache)
-        # 明确不同分期/分区（如 一期 vs 二期、A区 vs B区）属于独立并网工程，绝不误判为重复
-        if cand_phases and st_phases and not (cand_phases & st_phases):
+        st_src = str(st.get("source") or "gem")
+        st_name = str(st.get("name") or "")
+        st_phases, st_bigrams, st_full_core, st_owners, st_site_bg, st_geo_bg = _station_match_tokens(st, cache)
+        # 明确不同分期/标段/分区/编号/海风块（如 一期 vs 二期、A区 vs F区、#1 vs #2）绝不误判为重复
+        if _phases_conflict(cand_phases, st_phases):
             continue
         # 明确不同业主绝不误合并
         if cand_owners and st_owners and not (cand_owners & st_owners):
             continue
 
         st_cap = float(st.get("capacity_kw") or 0.0)
+        cap_ratio = (cap_kw / st_cap) if st_cap > 0 else 1.0
+        same_cap_tight = st_cap > 0 and abs(cap_kw - st_cap) / max(cap_kw, st_cap) <= 0.08
+        same_cap_loose = st_cap > 0 and 0.55 <= cap_ratio <= 1.85
+
+        # 国家能源局不同建档立卡编码代表各自独立批复并网项目（同县多项目共享 0km 县中心坐标），仅在项目名称与装机完全一致时判重
+        if st_src == "nea_jdlk":
+            if (
+                st_cap > 0
+                and abs(cap_kw - st_cap) / max(cap_kw, st_cap) <= 0.06
+                and (name.strip() == st_name.strip() or (len(cand_full_core) >= 5 and cand_full_core == st_full_core))
+            ):
+                return (
+                    "duplicate",
+                    st,
+                    f"建档立卡编码 {code} 与库内既有编码项目「{st_name}」完全同名同容量，跳过防重复计容",
+                )
+            continue
+
         dist = None
         if county_lat is not None and county_lon is not None and st.get("latitude") is not None and st.get("longitude") is not None:
             dist = geocode.haversine_km(float(county_lon), float(county_lat), float(st["longitude"]), float(st["latitude"]))
 
-        cap_ratio = (cap_kw / st_cap) if st_cap > 0 else 1.0
-        same_cap_tight = st_cap > 0 and abs(cap_kw - st_cap) / max(cap_kw, st_cap) <= 0.08
-        same_cap_loose = st_cap > 0 and 0.45 <= cap_ratio <= 2.2
+        same_owner = bool(cand_owners and st_owners and (cand_owners & st_owners))
+        same_county_name = bool(len(dist_short) >= 2 and dist_short in st_name)
+        both_distinct_sites = bool(cand_site_bg and st_site_bg and not (cand_site_bg & st_site_bg))
+
+        # GEM 多期合计数包含校验（如 GEM「半岛南U场址等4期 1503.5MW」已覆盖「半岛南U场址一期 450.5MW」）
+        if (
+            st_src == "gem"
+            and _MULTI_PHASE_GEM_RE.search(st_name)
+            and st_cap > cap_kw * 1.15
+            and (dist is None or dist <= (200.0 if is_vast else 100.0))
+            and (
+                (cand_site_bg and (cand_site_bg & st_site_bg))
+                or (not cand_site_bg and same_owner and bool(cand_geo_bg & st_geo_bg))
+            )
+        ):
+            return (
+                "duplicate",
+                st,
+                f"建档立卡编码 {code} 已包含在既有基座多期合计数「{st_name}」（{st_cap / 1000.0:.1f} MW）中，跳过防重复计容",
+            )
 
         bigram_sim = 0.0
         shared_bigrams = 0
@@ -1780,23 +1851,20 @@ def _find_jdlk_existing_match(
             denom = min(len(cand_bigrams), len(st_bigrams))
             bigram_sim = (shared_bigrams / denom) if denom > 0 else 0.0
 
-        same_owner = bool(cand_owners and st_owners and (cand_owners & st_owners))
-        same_county_name = bool(len(dist_short) >= 2 and dist_short in str(st.get("name") or ""))
-
         hit_score = 0.0
-        if cand_full_core and len(cand_full_core) >= 5 and cand_full_core == st_full_core:
+        if cand_full_core and len(cand_full_core) >= 5 and cand_full_core == st_full_core and 0.45 <= cap_ratio <= 2.5:
             hit_score = 0.95
-        elif bigram_sim >= 0.78 and (dist is None or dist <= 80.0):
+        elif bigram_sim >= 0.78 and same_cap_loose and not both_distinct_sites and (dist is None or dist <= 80.0):
             hit_score = 0.92 + 0.05 * bigram_sim
-        elif same_owner and same_cap_tight and ((dist is not None and dist <= 35.0) or same_county_name):
+        elif same_owner and same_cap_tight and not both_distinct_sites and ((dist is not None and dist <= 35.0) or same_county_name):
             hit_score = 0.88
-        elif same_county_name and same_cap_tight and (dist is not None and dist <= 20.0) and not (cand_owners and st_owners):
+        elif same_county_name and same_cap_tight and not both_distinct_sites and (dist is not None and dist <= 20.0) and not (cand_owners and st_owners):
             hit_score = 0.86
-        elif bigram_sim >= 0.55 and same_cap_loose and (dist is None or dist <= 55.0):
+        elif bigram_sim >= 0.55 and same_cap_loose and not both_distinct_sites and (dist is None or dist <= 55.0):
             hit_score = 0.85 + 0.05 * bigram_sim
-        elif dist is not None and dist <= 35.0 and same_cap_tight and shared_bigrams >= 1:
+        elif dist is not None and dist <= 35.0 and same_cap_tight and not both_distinct_sites and shared_bigrams >= 1:
             hit_score = 0.84
-        elif cand_chars and st_full_core and (dist is None or dist <= 35.0):
+        elif cand_chars and st_full_core and same_cap_loose and not both_distinct_sites and (dist is None or dist <= 35.0):
             st_chars = set(st_full_core)
             inter = len(cand_chars & st_chars)
             union = len(cand_chars | st_chars)
@@ -1809,6 +1877,20 @@ def _find_jdlk_existing_match(
             best_dist = dist
 
     if best_match is None:
+        x_dup, _x_dist, x_reason = _find_cross_source_duplicate(
+            name=name,
+            stype=stype,
+            cap_kw=cap_kw,
+            province=norm_prov,
+            city=city,
+            district=district,
+            lat=county_lat,
+            lon=county_lon,
+            source="nea_jdlk",
+            index=index,
+        )
+        if x_dup is not None:
+            return "duplicate", x_dup, f"建档立卡编码 {code} {x_reason}"
         return "new", None, ""
 
     old_cap = float(best_match.get("capacity_kw") or 0.0)
@@ -1834,6 +1916,9 @@ async def sync_nea_jdlk(
     trigger_mode: str = "scheduled",
     max_months: int = 36,
     max_baidu_geocodes: int = 600,
+    *,
+    wind_only: bool = False,
+    force_rescan: bool = False,
 ) -> dict[str, Any]:
     """零 LLM 官方权威直采：自动抓取国家能源局月度《全国新增建档立卡新能源发电项目公告》(.docx/.doc)，
     按项目编码前缀严守集中式风光（PWC/PWS/PWD/PPC）与工商业分布式（PPD）隔离，内嵌 6 位国标县级区划码保底零丢站。"""
@@ -1843,31 +1928,34 @@ async def sync_nea_jdlk(
     try:
         distributed_pv.ensure_seeded()
         distributed_pv.ensure_projects_seeded()
+        mode_tag = "（风电单口径高精度回捞重扫）" if (wind_only and force_rescan) else ""
         store.append_sync_log(
             run_id,
             "nea_jdlk",
-            f"启动国家能源局《建档立卡》月度名录零 LLM 权威直采（最多扫描 {max_months} 期公告，含 2024-05 至今全量）…",
+            f"启动国家能源局《建档立卡》月度名录零 LLM 权威直采{mode_tag}（最多扫描 {max_months} 期公告，含 2024-05 至今全量）…",
             "info",
         )
         store.update_sync_run_progress(run_id, message="正在扫描国家能源局月度《新增建档立卡》公告列表…")
-        bulletins = await sources.discover_nea_jdlk_links(max_pages=8)
+        bulletins = await sources.discover_nea_jdlk_links(max_pages=16)
         bulletins = bulletins[: max(1, max_months)]
         store.append_sync_log(
             run_id,
             "nea_jdlk",
-            f"共发现 {len(bulletins)} 期国家能源局《建档立卡》月度公告，开始 L1 跳过已读并解析 .docx/.doc 表格",
+            f"共发现 {len(bulletins)} 期国家能源局《建档立卡》月度公告，开始解析 .docx/.doc 表格",
             "info",
         )
         index = _SpatialIndex(site_forecast._all_stations())
-        token_cache: dict[str, tuple[set[str], set[str], str, set[str]]] = {}
+        token_cache: dict[str, tuple[set[str], set[str], str, set[str], set[str], set[str]]] = {}
 
         # 读取各县当前分布式光伏官方容量与已建档有名项目容量，确保 PPD 归档绝不导致任何县出现 named > total
-        dpv_counties_payload = distributed_pv.get_counties(limit=0)
-        county_dpv_budget: dict[str, list[float]] = {
-            str(c["adcode"]): [float(c.get("distributed_mw") or 0.0), float(c.get("named_project_mw") or 0.0)]
-            for c in (dpv_counties_payload.get("counties") or [])
-            if c.get("adcode")
-        }
+        county_dpv_budget: dict[str, list[float]] = {}
+        if not wind_only:
+            dpv_counties_payload = distributed_pv.get_counties(limit=0)
+            county_dpv_budget = {
+                str(c["adcode"]): [float(c.get("distributed_mw") or 0.0), float(c.get("named_project_mw") or 0.0)]
+                for c in (dpv_counties_payload.get("counties") or [])
+                if c.get("adcode")
+            }
 
         geo_sem = asyncio.Semaphore(6)
 
@@ -1875,7 +1963,7 @@ async def sync_nea_jdlk(
             url = bul["url"]
             period = bul.get("period") or ""
             title = bul["title"]
-            if store.is_document_processed(url):
+            if not force_rescan and store.is_document_processed(url):
                 l1_skipped += 1
                 continue
             try:
@@ -1886,12 +1974,25 @@ async def sync_nea_jdlk(
                     skipped=excluded,
                     message=f"正在下载解析 {period or title[:16]} 建档立卡官方附件 ({idx_m}/{len(bulletins)})…",
                 )
-                att = await sources.fetch_nea_jdlk_attachment(url)
+                att: dict[str, Any] = {}
+                last_fetch_err: Exception | None = None
+                for attempt in range(2):
+                    try:
+                        att = await sources.fetch_nea_jdlk_attachment(url)
+                        last_fetch_err = None
+                        break
+                    except Exception as ferr:
+                        last_fetch_err = ferr
+                        if attempt == 0:
+                            await asyncio.sleep(1.2)
+                if last_fetch_err is not None:
+                    raise last_fetch_err
                 content = att.get("content") or b""
                 filename = str(att.get("filename") or "")
                 eff_title = title or str(att.get("title") or f"国家能源局建档立卡公告 {period}")
                 if not content:
-                    store.record_document("nea_jdlk", url, eff_title, extracted_count=0, status="ok", error="公告页未发现 .docx/.doc 附件")
+                    if not force_rescan:
+                        store.record_document("nea_jdlk", url, eff_title, extracted_count=0, status="ok", error="公告页未发现 .docx/.doc 附件")
                     continue
 
                 parsed = sources.parse_nea_jdlk_document(
@@ -1909,6 +2010,9 @@ async def sync_nea_jdlk(
                 month_merged = month_upgraded = month_excluded = month_ppd = 0
 
                 for item in cent_items:
+                    stype = str(item.get("type") or "")
+                    if wind_only and stype != "wind":
+                        continue
                     cap_kw = float(item.get("capacity_kw") or 0.0)
                     if cap_kw < dedup.MIN_CAPACITY_KW:
                         month_excluded += 1
@@ -1916,7 +2020,6 @@ async def sync_nea_jdlk(
                         continue
                     code = str(item.get("project_code") or "")
                     name = str(item.get("name") or "")
-                    stype = str(item.get("type") or "")
                     adcode = str(item.get("adcode") or "")
                     county_meta = distributed_pv.resolve_county_adcode(
                         province=str(item.get("province") or ""),
@@ -2013,14 +2116,15 @@ async def sync_nea_jdlk(
                     name = str(item["name"])
                     code = str(item["project_code"])
 
-                    # 精定位拿到真实坐标后再做一次 1.2km 空间防重（避免同县内恰好和存量站完全重叠）
+                    # 精定位拿到真实坐标后再做一次 1.2km 空间防重（避免同县内恰好和存量非建档立卡站完全重叠）
                     if action == "new" and lat is not None and lon is not None and precision != "county_adcode":
                         near = index.find_nearby(stype, float(lat), float(lon), prov, name, radius_km=1.2)
                         if near:
                             top = near[0]
+                            top_src = str(top.get("source") or "gem")
                             top_phases = _extract_phase_tags(str(top.get("name") or ""))
                             cand_phases = _extract_phase_tags(name)
-                            if not (cand_phases and top_phases and not (cand_phases & top_phases)):
+                            if top_src != "nea_jdlk" and not _phases_conflict(cand_phases, top_phases):
                                 top_cap = float(top.get("capacity_kw") or 0.0)
                                 if cap_kw >= top_cap * 1.15 and top_cap > 0:
                                     action = "update_capacity"
@@ -2126,63 +2230,65 @@ async def sync_nea_jdlk(
                     store.bulk_upsert_master_and_candidates(month_master_recs, month_cand_recs)
 
                 # 第三阶段：单事务批量归档 PPD 工商业分布式项目（>=0.5MW），严守县级容量不溢出且绝不进集中式主库
-                month_ppd_recs: list[dict[str, Any]] = []
-                for p_item in ppd_items:
-                    p_cap_kw = float(p_item.get("capacity_kw") or 0.0)
-                    if p_cap_kw < 500.0 or p_cap_kw > 50000.0:
-                        continue
-                    cmeta = distributed_pv.resolve_county_adcode(
-                        province=str(p_item.get("province") or ""),
-                        city=str(p_item.get("city") or ""),
-                        county_name=str(p_item.get("district") or p_item.get("location_hint") or ""),
-                        adcode=str(p_item.get("adcode") or ""),
-                    )
-                    if not cmeta:
-                        continue
-                    ad = str(cmeta["adcode"])
-                    budget = county_dpv_budget.get(ad)
-                    p_mw = p_cap_kw / 1000.0
-                    if budget is None or (budget[1] + p_mw) > budget[0] * 0.98:
-                        continue
-                    budget[1] += p_mw
-                    p_name = str(p_item["name"]).strip()[:140]
-                    p_code = str(p_item["project_code"])
-                    month_ppd_recs.append(
-                        {
-                            "id": f"dpv_nea_jdlk:{p_code}",
-                            "name": p_name,
-                            "capacity_kw": round(p_cap_kw, 1),
-                            "latitude": round(float(cmeta["lat"]), 5),
-                            "longitude": round(float(cmeta["lon"]), 5),
-                            "adcode": ad,
-                            "province": cmeta["province"],
-                            "city": cmeta["city"],
-                            "county": cmeta["county"],
-                            "category": distributed_pv.classify_distributed_category(p_name, eff_title),
-                            "coord_precision": "county_adcode",
-                            "owner_name": "",
-                            "source": "nea_jdlk",
-                            "source_id": p_code,
-                            "source_url": str(p_item.get("source_url") or url)[:500],
-                            "source_title": eff_title[:200],
-                            "raw_excerpt": str(p_item.get("raw_excerpt") or "")[:500],
-                        }
-                    )
-                if month_ppd_recs:
-                    inserted_ppd = store.bulk_seed_distributed_pv_projects(month_ppd_recs)
-                    month_ppd += inserted_ppd
-                    ppd_archived += inserted_ppd
+                if not wind_only:
+                    month_ppd_recs: list[dict[str, Any]] = []
+                    for p_item in ppd_items:
+                        p_cap_kw = float(p_item.get("capacity_kw") or 0.0)
+                        if p_cap_kw < 500.0 or p_cap_kw > 50000.0:
+                            continue
+                        cmeta = distributed_pv.resolve_county_adcode(
+                            province=str(p_item.get("province") or ""),
+                            city=str(p_item.get("city") or ""),
+                            county_name=str(p_item.get("district") or p_item.get("location_hint") or ""),
+                            adcode=str(p_item.get("adcode") or ""),
+                        )
+                        if not cmeta:
+                            continue
+                        ad = str(cmeta["adcode"])
+                        budget = county_dpv_budget.get(ad)
+                        p_mw = p_cap_kw / 1000.0
+                        if budget is None or (budget[1] + p_mw) > budget[0] * 0.98:
+                            continue
+                        budget[1] += p_mw
+                        p_name = str(p_item["name"]).strip()[:140]
+                        p_code = str(p_item["project_code"])
+                        month_ppd_recs.append(
+                            {
+                                "id": f"dpv_nea_jdlk:{p_code}",
+                                "name": p_name,
+                                "capacity_kw": round(p_cap_kw, 1),
+                                "latitude": round(float(cmeta["lat"]), 5),
+                                "longitude": round(float(cmeta["lon"]), 5),
+                                "adcode": ad,
+                                "province": cmeta["province"],
+                                "city": cmeta["city"],
+                                "county": cmeta["county"],
+                                "category": distributed_pv.classify_distributed_category(p_name, eff_title),
+                                "coord_precision": "county_adcode",
+                                "owner_name": "",
+                                "source": "nea_jdlk",
+                                "source_id": p_code,
+                                "source_url": str(p_item.get("source_url") or url)[:500],
+                                "source_title": eff_title[:200],
+                                "raw_excerpt": str(p_item.get("raw_excerpt") or "")[:500],
+                            }
+                        )
+                    if month_ppd_recs:
+                        inserted_ppd = store.bulk_seed_distributed_pv_projects(month_ppd_recs)
+                        month_ppd += inserted_ppd
+                        ppd_archived += inserted_ppd
 
                 if (month_merged > 0 or month_ppd > 0) and (months_scanned % 10 == 0 or idx_m == len(bulletins)):
                     site_forecast.reload_station_catalog()
 
-                store.record_document(
-                    "nea_jdlk",
-                    url,
-                    eff_title,
-                    extracted_count=month_merged + month_ppd,
-                    status="ok",
-                )
+                if not force_rescan:
+                    store.record_document(
+                        "nea_jdlk",
+                        url,
+                        eff_title,
+                        extracted_count=month_merged + month_ppd,
+                        status="ok",
+                    )
                 store.append_sync_log(
                     run_id,
                     "nea_jdlk",
@@ -2202,7 +2308,8 @@ async def sync_nea_jdlk(
                     ),
                 )
             except Exception as err:
-                store.record_document("nea_jdlk", url, title, status="error", error=str(err))
+                if not force_rescan:
+                    store.record_document("nea_jdlk", url, title, status="error", error=str(err))
                 store.append_sync_log(
                     run_id,
                     "nea_jdlk",
@@ -3896,6 +4003,49 @@ async def bootstrap_nea_jdlk_once(
     return {"ran": True, "result": res}
 
 
+async def bootstrap_nea_jdlk_wind_recovery_once(
+    migration_key: str = "nea_jdlk_wind_recovery_v2",
+) -> dict[str, Any]:
+    """一次性幂等零 LLM 官方建档立卡风电高精度回捞（v2）+ v10 复核去重：
+    修复不同建档立卡编码互吞与 F-H区/#N/CZ海风块分期识别后，零 LLM 全量重扫 2024-05 至今全部月度公告中的遗漏在运风电项目，
+    并立刻执行 v10 精度去重清理（含漂浮式试验平台、CZ2 海风重复与极简县名直采小站重复），确保零虚增、零重复。
+    """
+    already_recovered = store.get_setting(migration_key, "") == "1"
+    res: dict[str, Any] | None = None
+    v10_stats: dict[str, int] = {"v9_bloat_removed": 0, "v9_dup_removed": 0, "v9_parent_removed": 0}
+    async with _sync_lock:
+        if not already_recovered:
+            res = await sync_nea_jdlk(
+                trigger_mode="manual",
+                max_months=36,
+                max_baidu_geocodes=0,
+                wind_only=True,
+                force_rescan=True,
+            )
+            if res.get("ok") and int(res.get("docs_scanned") or 0) >= 20:
+                store.set_setting(migration_key, "1")
+        v10_stats = store.cleanup_precision_v9_once(
+            site_forecast._catalog_rows(),
+            migration_key="migration_dedup_precision_v10",
+        )
+        v10_removed = sum(v10_stats.values())
+        if v10_removed > 0 or (res and int(res.get("auto_merged") or 0) > 0):
+            site_forecast.reload_station_catalog()
+        if v10_removed > 0:
+            store.append_sync_log(
+                0,
+                "system",
+                f"v10 复核去重完成：清理漂浮试验台/海风块及残留重复 {v10_removed} 座"
+                f"（泛称/试验台 {v10_stats['v9_bloat_removed']} · 跨源重复 {v10_stats['v9_dup_removed']} · 多期/汇总 {v10_stats['v9_parent_removed']}）",
+                "ok",
+            )
+    return {
+        "ran": not already_recovered or sum(v10_stats.values()) > 0,
+        "result": res,
+        "v10_cleanup": v10_stats,
+    }
+
+
 async def bootstrap_nea_backfill_v5_once(
     migration_key: str = "nea_backfill_v5_bootstrapped_v1",
 ) -> dict[str, Any]:
@@ -3955,11 +4105,12 @@ async def station_sync_loop() -> None:
     except Exception as exc:
         store.append_sync_log(0, "system", f"定位补救任务异常：{str(exc)[:140]}", "warn")
     try:
-        # 等待服务就绪后依次执行一次性幂等自愈与权威名录回溯（建档立卡 0 Token → 风电缺口 5 路并发直采 → 华北/东北 0-Token 许可回溯）
+        # 等待服务就绪后依次执行一次性幂等自愈与权威名录回溯（建档立卡 0 Token → 建档立卡风电高精度回捞+v10复核 → 风电缺口直采 → 华北/东北 0-Token 许可回溯）
         await asyncio.sleep(6.0)
         await repair_distributed_county_units_once()
         await bootstrap_distributed_counties_once()
         await bootstrap_nea_jdlk_once()
+        await bootstrap_nea_jdlk_wind_recovery_once()
         await bootstrap_wind_tavily_once()
         await bootstrap_nea_backfill_v6_once()
     except asyncio.CancelledError:
