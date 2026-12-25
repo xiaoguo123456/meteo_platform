@@ -63,6 +63,9 @@ export type NewStationsFeedResponse = {
 type Props = {
   variant?: 'full' | 'compact';
   onOpenStation?: (stationId: string) => void;
+  initialData?: NewStationsFeedResponse | null;
+  initialLoading?: boolean;
+  onViewAll?: () => void;
 };
 
 const SOURCE_CODE_LABELS: Record<string, string> = {
@@ -344,14 +347,27 @@ function StationDetailModal({
   );
 }
 
-export default function NewStationsFeed({ variant = 'full', onOpenStation }: Props) {
-  const [data, setData] = useState<NewStationsFeedResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+export default function NewStationsFeed({
+  variant = 'full',
+  onOpenStation,
+  initialData,
+  initialLoading,
+  onViewAll,
+}: Props) {
+  const controlled = initialData !== undefined;
+  const [data, setData] = useState<NewStationsFeedResponse | null>(initialData ?? null);
+  const [loading, setLoading] = useState(controlled ? Boolean(initialLoading) : true);
   const [error, setError] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | 'wind' | 'solar'>('all');
   const [expanded, setExpanded] = useState(false);
   const [compactOpen, setCompactOpen] = useState(false);
   const [activeStation, setActiveStation] = useState<NewStationItem | null>(null);
+
+  useEffect(() => {
+    if (!controlled) return;
+    setData(initialData ?? null);
+    if (initialLoading !== undefined) setLoading(initialLoading);
+  }, [controlled, initialData, initialLoading]);
 
   const loadFeed = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
@@ -373,10 +389,11 @@ export default function NewStationsFeed({ variant = 'full', onOpenStation }: Pro
   }, []);
 
   useEffect(() => {
+    if (controlled) return;
     const abort = new AbortController();
     void loadFeed(abort.signal);
     return () => abort.abort();
-  }, [loadFeed]);
+  }, [controlled, loadFeed]);
 
   const filteredItems = useMemo(() => {
     const all = data?.items ?? [];
@@ -542,13 +559,15 @@ export default function NewStationsFeed({ variant = 'full', onOpenStation }: Pro
             </div>
             <button
               type="button"
-              className={`nsf-compact-toggle ${compactOpen ? 'open' : ''}`}
-              aria-expanded={compactOpen}
-              onClick={() => setCompactOpen((v) => !v)}
+              className={`nsf-compact-toggle ${!onViewAll && compactOpen ? 'open' : ''}`}
+              aria-expanded={onViewAll ? undefined : compactOpen}
+              onClick={() => (onViewAll ? onViewAll() : setCompactOpen((v) => !v))}
             >
-              {compactOpen
-                ? '收起播报'
-                : `查看播报列表${data?.items?.length ? ` (${data.items.length})` : ''}`}
+              {onViewAll
+                ? `全部播报${data?.items?.length ? ` (${data.items.length})` : ''} ▸`
+                : compactOpen
+                  ? '收起播报'
+                  : `查看播报列表${data?.items?.length ? ` (${data.items.length})` : ''}`}
             </button>
           </div>
 
