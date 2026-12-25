@@ -880,7 +880,13 @@ async def fetch_document_rich(
             "scan_content_hash": scan_hash,
         }
 
-    title, body_text, links = await fetch_webpage_text(url, timeout=timeout)
+    try:
+        title, body_text, links = await fetch_webpage_text(url, timeout=timeout)
+    except httpx.TimeoutException:
+        if ".nea.gov.cn" not in (urlparse(url).hostname or "").lower():
+            raise
+        await asyncio.sleep(1.0)
+        title, body_text, links = await fetch_webpage_text(url, timeout=max(timeout, 28.0))
     used_attachments: list[str] = []
     scanned_imgs: list[str] = []
     scanned_urls: list[str] = []
@@ -2069,4 +2075,286 @@ async def discover_distributed_county_links(
     # 轮询交错合并四路发现，确保索比最新全省表、Tavily `.gov.cn` 缺口省原文、省级官网与世纪新能源网均衡消费
     buckets = [b for b in (solarbe_links, tavily_links, gov_links, ne21_links) if b]
     return _interleave_buckets(buckets, max_total=max(1, max_links))
+
+
+# ---------------- 风电单口径 95%+ 缺口自动补扫（免费垂直风电门户深翻 + Tavily 11-Key 分省定向直采） ---------------- #
+
+WIND_GAP_TARGET_PROVINCES: tuple[str, ...] = (
+    "内蒙古自治区",
+    "新疆维吾尔自治区",
+    "河北省",
+    "山东省",
+    "甘肃省",
+    "辽宁省",
+    "吉林省",
+    "黑龙江省",
+    "山西省",
+    "陕西省",
+    "河南省",
+    "广西壮族自治区",
+    "广东省",
+    "云南省",
+    "宁夏回族自治区",
+    "江苏省",
+    "青海省",
+    "湖南省",
+    "湖北省",
+    "四川省",
+    "安徽省",
+    "贵州省",
+    "福建省",
+    "浙江省",
+)
+
+_WIND_PORTAL_FEEDS: tuple[tuple[str, str, bool], ...] = (
+    ("北极星风电项目", "https://fd.bjx.com.cn/xm/", True),
+    ("北极星风电要闻", "https://fd.bjx.com.cn/yw/", True),
+    ("世纪新能源风电", "https://www.ne21.com/news/list-1683.html", False),
+    ("中国电力新闻网", "https://www.cpnn.com.cn/news/xny/", True),
+)
+
+_WIND_TAVILY_DOMAINS: tuple[str, ...] = (
+    "gov.cn",
+    "bjx.com.cn",
+    "in-en.com",
+    "cpnn.com.cn",
+    "ne21.com",
+    "solarbe.com",
+    "china5e.com",
+    "news.cn",
+    "xinhuanet.com",
+    "ce.cn",
+    "people.com.cn",
+)
+
+_WIND_TAVILY_GRID_SIGNALS: tuple[str, ...] = (
+    "并网",
+    "投产",
+    "全容量",
+    "全容并网",
+    "发电",
+    "送电",
+    "首台",
+    "首批",
+    "建成",
+    "电力业务许可",
+    "发电类",
+    "许可公告",
+)
+_WIND_TAVILY_HARD_EXCLUDE: tuple[str, ...] = (
+    "招标",
+    "中标",
+    "候选",
+    "废止",
+    "撤销",
+    "征求意见",
+    "管理办法",
+    "股价",
+    "财报",
+    "业绩",
+    "招聘",
+    "论坛",
+    "大会",
+    "展会",
+    "拍卖",
+    "转让",
+    "整机",
+    "叶片",
+    "塔筒",
+    "主机商",
+    "齿轮箱",
+    "轴承",
+)
+_WIND_TAVILY_PRECON_ONLY: tuple[str, ...] = ("核准", "开工", "签约", "备案", "竞配", "优选", "公示", "环评", "用地", "吊装", "力争", "规划")
+
+
+def _is_valid_wind_grid_hit(title: str, snippet: str = "") -> bool:
+    """严格判定文章是否为具备明确风电在运/并网装机信号的高价值页面，前置拦截纯招投标/核准/设备商新闻。"""
+    t = (title or "").strip()
+    if len(t) < 6:
+        return False
+    if any(ex in t for ex in _WIND_TAVILY_HARD_EXCLUDE):
+        return False
+    combo = f"{t} {(snippet or '')[:500]}"
+    if not any(wk in combo for wk in ("风电", "风电场", "风力发电", "海风", "风储", "风光基地", "沙戈荒")):
+        return False
+    has_grid_in_title = any(gk in t for gk in _WIND_TAVILY_GRID_SIGNALS)
+    has_grid_in_combo = any(gk in combo for gk in _WIND_TAVILY_GRID_SIGNALS)
+    if not has_grid_in_combo:
+        return False
+    # 标题明确是核准/开工/签约/竞配且标题不含并网/投产/发电/许可时，直接跳过防录未并网在建项目
+    if any(pk in t for pk in _WIND_TAVILY_PRECON_ONLY) and not has_grid_in_title:
+        return False
+    if not has_capacity_signal(combo):
+        return False
+    caps = [parse_capacity_kw(m.group(0)) for m in _CAPACITY_RE.finditer(t)]
+    valid_caps = [c for c in caps if c is not None]
+    if valid_caps and max(valid_caps) < 5000.0:
+        return False
+    return True
+
+
+async def discover_wind_portal_links(max_pages: int = 8, max_links: int = 120) -> list[dict[str, str]]:
+    """零 Tavily 额度：深翻北极星风电项目/要闻、世纪新能源风电及中电新闻网，专注抓取 ≥5MW 风电并网/投产报道。"""
+    pages = max(1, min(int(max_pages), 15))
+    sem = asyncio.Semaphore(4)
+
+    async def _scan_one(media_name: str, base_url: str, supports_paging: bool) -> list[dict[str, str]]:
+        async with sem:
+            hits: list[dict[str, str]] = []
+            seen: set[str] = set()
+            page_urls = [base_url]
+            if supports_paging and pages > 1:
+                if "cpnn.com.cn" in base_url:
+                    for p in range(1, pages):
+                        page_urls.append(f"{base_url.rstrip('/')}/index_{p}.html")
+                else:
+                    for p in range(2, pages + 1):
+                        page_urls.append(f"{base_url.rstrip('/')}/{p}/")
+            for list_url in page_urls:
+                try:
+                    _, _, links = await fetch_webpage_text(list_url, timeout=14.0)
+                except Exception:
+                    continue
+                for href, label in links:
+                    if href in seen or not _is_article_link(href, label):
+                        continue
+                    if not _is_valid_wind_grid_hit(label):
+                        continue
+                    seen.add(href)
+                    hits.append({"media": media_name, "url": href, "title": label, "province_hint": "", "fallback_text": ""})
+            return hits
+
+    buckets = await asyncio.gather(*(_scan_one(m, u, p) for m, u, p in _WIND_PORTAL_FEEDS))
+    return _interleave_buckets(list(buckets), max_total=max(1, max_links))
+
+
+async def discover_tavily_wind_gap_links(
+    *,
+    priority_provinces: list[str] | None = None,
+    max_queries: int = 56,
+    force_refresh: bool = False,
+) -> tuple[list[dict[str, str]], int]:
+    """通过 Tavily 11-Key 轮询池按风电缺口省份定向直采 2024–2026 并网/投产陆上与海上风电清单及大基地项目。
+
+    - 自动启用 include_raw_content=True（basic 深度 0 额外额度），即使目标站点有 WAF（如 wind.in-en.com）也能拿到干净正文；
+    - 按省 10 天冷却（station_settings["tavily_wind_prov_scanned_v1"]），避免每日 03:30 重复烧额度；
+    - 返回 (links, queries_used)。
+    """
+    from . import store, tavily_pool
+
+    status = tavily_pool.get_tavily_pool_status()
+    if not status["configured"] or status["healthy_keys"] <= 0:
+        return [], 0
+
+    target_provinces = list(priority_provinces) if priority_provinces else list(WIND_GAP_TARGET_PROVINCES)
+    cache_key = "tavily_wind_prov_scanned_v1"
+    raw_ts = store.get_setting(cache_key, "")
+    scanned_ts: dict[str, str] = {}
+    if raw_ts:
+        try:
+            loaded = json.loads(raw_ts)
+            if isinstance(loaded, dict):
+                scanned_ts = {str(k): str(v) for k, v in loaded.items()}
+        except Exception:
+            scanned_ts = {}
+
+    now_utc = datetime.now(timezone.utc)
+    due_provinces: list[str] = []
+    for prov in target_provinces:
+        if force_refresh:
+            due_provinces.append(prov)
+            continue
+        last_iso = scanned_ts.get(prov, "")
+        if not last_iso:
+            due_provinces.append(prov)
+            continue
+        try:
+            dt = datetime.fromisoformat(last_iso)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            if now_utc - dt >= timedelta(days=10):
+                due_provinces.append(prov)
+        except Exception:
+            due_provinces.append(prov)
+
+    if not due_provinces:
+        return [], 0
+
+    # 按缺口优先级编排每省 2–3 条高产检索词（全容量并网汇总 + 沙戈荒/基地风电投产 + 省能源局/电网并网名单）
+    query_plan: list[tuple[str, str]] = []
+    for idx, prov in enumerate(due_provinces):
+        sp = _short_province_for_search(prov)
+        if not sp:
+            continue
+        query_plan.append((prov, f"{sp} 风电项目 全容量并网 投产 2025 2026 万千瓦 MW"))
+        if idx < 16:
+            query_plan.append((prov, f"{sp} 风电场 并网发电 名单 清单 汇总 2024 2025 2026 万千瓦"))
+        if idx < 10:
+            query_plan.append((prov, f"{sp} 陆上风电 OR 风电基地 并网 投产 2025 2026 兆瓦"))
+        if len(query_plan) >= max_queries:
+            break
+    query_plan = query_plan[: max(1, max_queries)]
+
+    discovered: list[dict[str, str]] = []
+    seen_urls: set[str] = set()
+    queries_used = 0
+    touched_provs: set[str] = set()
+    sem = asyncio.Semaphore(3)
+
+    async def _run_one(prov: str, q_str: str) -> tuple[str, list[dict[str, str]], bool]:
+        async with sem:
+            try:
+                items = await tavily_pool.search_tavily(
+                    q_str,
+                    include_domains=list(_WIND_TAVILY_DOMAINS),
+                    max_results=10,
+                    search_depth="basic",
+                    include_raw_content=True,
+                    timeout=18.0,
+                )
+                return prov, items, True
+            except (tavily_pool.TavilyPoolExhaustedError, tavily_pool.TavilyNotConfiguredError):
+                return prov, [], False
+            except Exception:
+                return prov, [], False
+
+    results = await asyncio.gather(*(_run_one(p, q) for p, q in query_plan))
+    for prov, items, ok_q in results:
+        if ok_q:
+            queries_used += 1
+            touched_provs.add(prov)
+        for it in items:
+            href = it["url"]
+            if href in seen_urls:
+                continue
+            title = clean_article_title(it["title"])
+            snippet = it.get("content", "")
+            raw_c = it.get("raw_content", "")
+            if not _is_valid_wind_grid_hit(title, snippet):
+                continue
+            seen_urls.add(href)
+            fallback_body = raw_c if len(raw_c) >= len(snippet) else snippet
+            discovered.append(
+                {
+                    "media": f"全网风电({prov[:2]})",
+                    "url": href,
+                    "title": title,
+                    "province_hint": prov,
+                    "fallback_text": fallback_body[:14000],
+                    "published_at": it.get("published_date", ""),
+                }
+            )
+
+    if touched_provs:
+        stamp = now_utc.isoformat(timespec="seconds")
+        for p in touched_provs:
+            scanned_ts[p] = stamp
+        try:
+            store.set_setting(cache_key, json.dumps(scanned_ts, ensure_ascii=False))
+        except Exception:
+            pass
+
+    return discovered, queries_used
+
 

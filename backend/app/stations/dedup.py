@@ -532,11 +532,18 @@ def _parse_hbj_plain_pdf_table(text: str, bureau_name: str = "") -> tuple[list[d
     s = text or ""
     if "电力业务许可审批企业名单" not in s and "容量（MW）" not in s and "容量(MW)" not in s:
         return [], True
-    # 截断到「二、承装（修、试）」之前，只读发电类清单
-    cut = s.find("承装（修、试）")
+    # 定位到「一、电力业务许可审批企业名单」之后再截断「二、承装（修、试）」，避免被正文开头的《承装（修、试）管理办法》提前截断
+    start = s.find("电力业务许可审批企业名单")
+    if start < 0:
+        start = s.find("容量（MW）")
+    if start < 0:
+        start = s.find("容量(MW)")
+    if start < 0:
+        start = 0
+    cut = s.find("承装（修、试）", start)
     if cut < 0:
-        cut = s.find("承装(修、试)")
-    section = s[:cut] if cut > 40 else s
+        cut = s.find("承装(修、试)", start)
+    section = s[start:cut] if cut > start + 20 else s[start:]
     default_prov = _BUREAU_PROVINCE_MAP.get(bureau_name, "")
     extracted: list[dict[str, Any]] = []
     ambiguous = 0
@@ -588,7 +595,7 @@ def _parse_hbj_plain_pdf_table(text: str, bureau_name: str = "") -> tuple[list[d
                 "evidence": ln.strip()[:140],
             }
         )
-    if seen_rows == 0 or ambiguous > 0:
+    if seen_rows == 0:
         return [], True
     return extracted, False
 

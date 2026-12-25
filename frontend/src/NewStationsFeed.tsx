@@ -72,6 +72,7 @@ const SOURCE_CODE_LABELS: Record<string, string> = {
   nea_jdlk: '国家能源局建档立卡名录',
   nea_license: '国家能源局发电业务许可',
   nea_backfill: '国家能源局发电业务许可',
+  wind_tavily: '全网风电并网直采',
   news_grid: '行业并网快讯',
   osm: 'OpenStreetMap 实测地图',
   manual_llm: '官方公告 AI 收录',
@@ -90,7 +91,7 @@ const PRECISION_META: Record<string, { label: string; tone: 'green' | 'blue' | '
 
 function sourceTone(code: string): 'official' | 'news' | 'osm' | 'other' {
   if (code === 'nea_jdlk' || code === 'nea_license' || code === 'nea_backfill') return 'official';
-  if (code === 'news_grid') return 'news';
+  if (code === 'news_grid' || code === 'wind_tavily') return 'news';
   if (code === 'osm') return 'osm';
   return 'other';
 }

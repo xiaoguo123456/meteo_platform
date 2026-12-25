@@ -185,6 +185,7 @@ async def search_tavily(
     exclude_domains: list[str] | None = None,
     max_results: int = 10,
     search_depth: str = "basic",
+    include_raw_content: bool = False,
     timeout: float = 16.0,
 ) -> list[dict[str, str]]:
     """使用密钥池执行单次 Tavily 搜索：遇 429/432/433/401 自动无缝切至下一可用 Key 重试。"""
@@ -204,7 +205,7 @@ async def search_tavily(
                 "query": q,
                 "search_depth": search_depth,
                 "max_results": max(1, min(int(max_results), 15)),
-                "include_raw_content": False,
+                "include_raw_content": bool(include_raw_content),
                 "include_answer": False,
             }
             if include_domains:
@@ -236,16 +237,18 @@ async def search_tavily(
                     url = str(item.get("url") or "").strip()
                     title = str(item.get("title") or "").strip()
                     content = str(item.get("content") or "").strip()
+                    raw_c = str(item.get("raw_content") or "").strip()[:14000] if include_raw_content else ""
                     pub = str(item.get("published_date") or "").strip()
                     if url.startswith(("http://", "https://")) and title:
-                        out.append(
-                            {
-                                "url": url,
-                                "title": title,
-                                "content": content,
-                                "published_date": pub,
-                            }
-                        )
+                        rec = {
+                            "url": url,
+                            "title": title,
+                            "content": content,
+                            "published_date": pub,
+                        }
+                        if raw_c:
+                            rec["raw_content"] = raw_c
+                        out.append(rec)
                 return out
 
             should_rotate, cooldown_hours, reason = _classify_failure(resp.status_code, resp.text[:400])

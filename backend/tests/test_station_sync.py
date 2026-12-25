@@ -2731,10 +2731,12 @@ class StationSyncTestCase(unittest.TestCase):
         self.assertEqual(items_hn[0]["capacity_mw"], 100.0)
         self.assertEqual(items_hn[0]["province"], "河南省")
 
-        # 2) 华北局纯文本 PDF 表（无 | 分隔符）
+        # 2) 华北局纯文本 PDF 表（含网页头 小 | 中 | 大 与正文开头《承装（修、试）管理办法》防误截断，0 Token 直解明确风光行）
         hbj_pdf_text = "\n".join(
             [
+                "字体： 小 | 中 | 大",
                 "华北能源监管局行政许可公告（2026年第50期）",
+                "根据《电力业务许可证管理规定》 《承装（修、试）电力设施许可证管理办法》有关规定：",
                 "一、电力业务许可审批企业名单",
                 "序号 单位名称 许可类型 容量（MW） 许可证号",
                 "1 河北建投西柏坡第三发电有限责任公司 新申请 660 1910326-01771",
@@ -2744,19 +2746,236 @@ class StationSyncTestCase(unittest.TestCase):
                 "1 天津市国为电力科技有限公司 新申请 3级 1-2-00210-2026",
             ]
         )
-        # 1 号为煤电/火电未标风/光 -> ambiguous 应回退 LLM；仅含明确风/光与火电标注时 0 Token 直解
-        items_hb_amb, needs_llm_hb_amb = dedup.parse_structured_nea_table(hbj_pdf_text, bureau_name="华北能源监管局")
-        self.assertTrue(needs_llm_hb_amb)
-        self.assertEqual(items_hb_amb, [])
-
-        hbj_clean = hbj_pdf_text.replace("河北建投西柏坡第三发电有限责任公司", "河北建投西柏坡热电有限责任公司")
-        items_hb, needs_llm_hb = dedup.parse_structured_nea_table(hbj_clean, bureau_name="华北能源监管局")
+        items_hb, needs_llm_hb = dedup.parse_structured_nea_table(hbj_pdf_text, bureau_name="华北能源监管局")
         self.assertFalse(needs_llm_hb)
         self.assertEqual(len(items_hb), 1)
         self.assertEqual(items_hb[0]["name"], "邯郸市宏强风力发电有限公司")
         self.assertEqual(items_hb[0]["type"], "wind")
         self.assertEqual(items_hb[0]["capacity_mw"], 50.0)
         self.assertEqual(items_hb[0]["province"], "河北省")
+
+    def test_cleanup_cross_source_duplicates_v6_reverts_false_upgrades_and_dedups_safely(self) -> None:
+        base_rows = [
+            {
+                "id": "gem_hbks_20",
+                "name": "华电福新和布克赛尔20MW光伏电站",
+                "short_name": "华电福新和布克赛尔20MW",
+                "type": "solar",
+                "capacity_kw": 20000.0,
+                "latitude": 46.79,
+                "longitude": 85.72,
+                "province": "新疆维吾尔自治区",
+                "city": "塔城地区",
+                "district": "和布克赛尔蒙古自治县",
+            },
+            {
+                "id": "gem_hbks_500",
+                "name": "华电和布克赛尔500MW光伏发电项目",
+                "short_name": "华电和布克赛尔500MW",
+                "type": "solar",
+                "capacity_kw": 500000.0,
+                "latitude": 46.80,
+                "longitude": 85.73,
+                "province": "新疆维吾尔自治区",
+                "city": "塔城地区",
+                "district": "和布克赛尔蒙古自治县",
+            },
+            {
+                "id": "gem_dengkou_1600",
+                "name": "内蒙古巴彦淖尔蒙能能源有限公司磴口县160万千瓦光伏",
+                "short_name": "内蒙古巴彦淖尔蒙能磴口县",
+                "type": "solar",
+                "capacity_kw": 1600000.0,
+                "latitude": 40.33,
+                "longitude": 107.01,
+                "province": "内蒙古自治区",
+                "city": "巴彦淖尔市",
+                "district": "磴口县",
+            },
+        ]
+        # 1) 误将 20MW 老站扩容 25 倍为 500MW，与既有 500MW 重合
+        store.upsert_master_station(
+            {
+                "id": "gem_hbks_20",
+                "name": "华电福新和布克赛尔能源发展有限公司500MW光伏",
+                "type": "solar",
+                "capacity_kw": 500000.0,
+                "latitude": 46.79,
+                "longitude": 85.72,
+                "province": "新疆维吾尔自治区",
+                "source": "nea_license",
+                "coord_precision": "baidu_county",
+            }
+        )
+        # 2) 跨源 32km 同业主(蒙能)+同县(磴口)+同容量(1600MW)重复站
+        store.upsert_master_station(
+            {
+                "id": "nea_license:dengkou_dup",
+                "name": "内蒙古磴口蒙能新能源有限公司新能源项目",
+                "type": "solar",
+                "capacity_kw": 1600000.0,
+                "latitude": 40.55,
+                "longitude": 106.82,
+                "province": "内蒙古自治区",
+                "source": "nea_license",
+                "coord_precision": "baidu_county",
+            }
+        )
+        # 3) 两座落于同县中心 0km 的不同独立建档立卡电站（绝不可误删）
+        store.upsert_master_station(
+            {
+                "id": "nea_jdlk:PPC2026150621001",
+                "name": "库布其云恒光储电站",
+                "type": "solar",
+                "capacity_kw": 800000.0,
+                "latitude": 40.40,
+                "longitude": 110.03,
+                "province": "内蒙古自治区",
+                "source": "nea_jdlk",
+                "coord_precision": "county_adcode",
+            }
+        )
+        store.upsert_master_station(
+            {
+                "id": "nea_jdlk:PPC2026150621002",
+                "name": "库布其洁能光储电站",
+                "type": "solar",
+                "capacity_kw": 800000.0,
+                "latitude": 40.40,
+                "longitude": 110.03,
+                "province": "内蒙古自治区",
+                "source": "nea_jdlk",
+                "coord_precision": "county_adcode",
+            }
+        )
+        # 4) 同县不同业主（大唐 vs 三峡）同容量风电（绝不可误删）
+        store.upsert_master_station(
+            {
+                "id": "nea_jdlk:PWC2026150223001",
+                "name": "大唐达茂旗500MW风电项目",
+                "type": "wind",
+                "capacity_kw": 500000.0,
+                "latitude": 41.70,
+                "longitude": 110.43,
+                "province": "内蒙古自治区",
+                "source": "nea_jdlk",
+                "coord_precision": "county_adcode",
+            }
+        )
+        store.upsert_master_station(
+            {
+                "id": "nea_license:sanxia_damao",
+                "name": "三峡新能源达茂旗500MW风电项目",
+                "type": "wind",
+                "capacity_kw": 500000.0,
+                "latitude": 41.71,
+                "longitude": 110.44,
+                "province": "内蒙古自治区",
+                "source": "nea_license",
+                "coord_precision": "baidu_county",
+            }
+        )
+
+        res = store.cleanup_cross_source_duplicates_v6_once(base_rows)
+        self.assertEqual(res["upgrade_reverted"], 1)
+        self.assertEqual(res["cross_dup_removed"], 1)
+
+        by_id = {r["id"]: r for r in store.list_operating_master_stations()}
+        self.assertAlmostEqual(float(by_id["gem_hbks_20"]["capacity_kw"]), 20000.0, places=1)
+        self.assertNotIn("nea_license:dengkou_dup", by_id)
+        self.assertIn("nea_jdlk:PPC2026150621001", by_id)
+        self.assertIn("nea_jdlk:PPC2026150621002", by_id)
+        self.assertIn("nea_jdlk:PWC2026150223001", by_id)
+        self.assertIn("nea_license:sanxia_damao", by_id)
+
+        # 二次调用严格幂等
+        res2 = store.cleanup_cross_source_duplicates_v6_once(base_rows)
+        self.assertEqual(res2, {"upgrade_reverted": 0, "cross_dup_removed": 0})
+
+    def test_sync_wind_tavily_wind_only_county_fallback_and_cross_dedup(self) -> None:
+        fake_links = [
+            {
+                "media": "全网风电(内蒙)",
+                "url": "https://wind.in-en.com/html/wind-2499999.shtml",
+                "title": "内蒙古达茂旗237.5MW陆上风电项目全容量并网发电",
+                "province_hint": "内蒙古自治区",
+                "fallback_text": (
+                    "2026年11月，内蒙古包头市达尔罕茂明安联合旗华润明安237.5MW陆上风电项目全容量并网发电，"
+                    "同期配套150MW光伏项目与未开工500MW规划项目也在推进中。"
+                ),
+            }
+        ]
+        extracted_mock = [
+            {
+                "name": "华润明安达尔罕茂明安联合旗237.5MW风电项目",
+                "type": "wind",
+                "capacity_mw": 237.5,
+                "capacity_kw": 237500.0,
+                "province": "内蒙古自治区",
+                "city": "包头市",
+                "district": "达尔罕茂明安联合旗",
+                "location_hint": "达尔罕茂明安联合旗",
+                "owner_name": "华润新能源",
+                "status": "operating",
+                "evidence": "达尔罕茂明安联合旗华润明安237.5MW陆上风电项目全容量并网发电",
+            },
+            {
+                "name": "达茂旗配套150MW光伏项目",
+                "type": "solar",
+                "capacity_mw": 150.0,
+                "capacity_kw": 150000.0,
+                "province": "内蒙古自治区",
+                "city": "包头市",
+                "district": "达尔罕茂明安联合旗",
+                "status": "operating",
+                "evidence": "同期配套150MW光伏项目",
+            },
+            {
+                "name": "达茂旗规划500MW风电项目",
+                "type": "wind",
+                "capacity_mw": 500.0,
+                "capacity_kw": 500000.0,
+                "province": "内蒙古自治区",
+                "city": "包头市",
+                "district": "达尔罕茂明安联合旗",
+                "status": "planned",
+                "evidence": "未开工500MW规划项目",
+            },
+        ]
+
+        async def _fake_portal(*_a, **_kw):
+            return []
+
+        async def _fake_tavily(*_a, **_kw):
+            return fake_links, 1
+
+        async def _fake_fetch_403(*_a, **_kw):
+            raise RuntimeError("403 Forbidden WAF")
+
+        async def _fake_llm(*_a, **_kw):
+            return extracted_mock
+
+        async def _fake_geo_miss(*_a, **_kw):
+            return {"latitude": None, "longitude": None, "precision": "none", "province": "内蒙古自治区"}
+
+        with (
+            patch.object(llm_client, "get_llm_config", return_value={"configured": True, "model": "deepseek-chat"}),
+            patch.object(sources, "discover_wind_portal_links", side_effect=_fake_portal),
+            patch.object(sources, "discover_tavily_wind_gap_links", side_effect=_fake_tavily),
+            patch.object(sources, "fetch_document_rich", side_effect=_fake_fetch_403),
+            patch.object(llm_client, "extract_stations_from_text", side_effect=_fake_llm),
+            patch.object(geocode, "geocode_station", side_effect=_fake_geo_miss),
+        ):
+            res = asyncio.run(pipeline.sync_wind_tavily(trigger_mode="manual", max_queries=4, max_docs=10))
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["auto_merged"], 1)
+        self.assertAlmostEqual(res["wind_added_gw"], 0.24, places=2)
+        rows = [r for r in store.list_operating_master_stations() if r.get("source") == "wind_tavily"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["type"], "wind")
+        self.assertEqual(rows[0]["coord_precision"], "county_adcode")
+        self.assertEqual(rows[0]["province"], "内蒙古自治区")
 
 
 if __name__ == "__main__":

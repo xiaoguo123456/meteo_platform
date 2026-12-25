@@ -21,7 +21,7 @@ _background_tasks: set[asyncio.Task[Any]] = set()
 
 
 class SyncTriggerPayload(BaseModel):
-    source: Literal["all", "nea_jdlk", "osm", "nea_license", "nea_backfill", "news_grid", "nea_stats", "distributed_county"] = "all"
+    source: Literal["all", "nea_jdlk", "wind_tavily", "osm", "nea_license", "nea_backfill", "news_grid", "nea_stats", "distributed_county"] = "all"
 
 
 @public_router.get("/api/stations/new-feed")

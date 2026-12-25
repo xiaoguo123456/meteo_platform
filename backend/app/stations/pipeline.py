@@ -21,6 +21,7 @@ SOURCE_PRIORITY: dict[str, int] = {
     "nea_backfill": 90,
     "news_grid": 86,
     "manual_llm": 85,
+    "wind_tavily": 84,
     "gem": 80,
     "osm": 70,
     "wri": 50,
@@ -275,6 +276,20 @@ async def _process_candidate_record(
             city = str(geo_res["city"]).strip()
         if not district and geo_res.get("district"):
             district = str(geo_res["district"]).strip()
+        # 百度未命中偏远山区风电场/电站名时，若已识别出明确区县则用国标 2,846 县中心保底落位（零丢站且支持气象网格插值）
+        if (lat is None or lon is None) and (district or location_hint or city):
+            cmeta = distributed_pv.resolve_county_adcode(
+                province=province,
+                city=city,
+                county_name=district or location_hint or name,
+            )
+            if cmeta is not None:
+                lat = round(float(cmeta["lat"]), 6)
+                lon = round(float(cmeta["lon"]), 6)
+                precision = "county_adcode"
+                province = site_forecast._normalize_province(cmeta["province"] or province)
+                city = city or str(cmeta["city"] or "")
+                district = district or str(cmeta["county"] or "")
     elif not province:
         province = site_forecast._normalize_province(geocode.province_for_point(float(lon), float(lat)))
 
@@ -291,28 +306,73 @@ async def _process_candidate_record(
     llm_reason = ""
     llm_called = 0
 
-    if nearby:
+    # 优先做 40km 跨信源高置信查重（覆盖「企业名 vs 工程名」同业主+同地名/核心场址词+同容量 ±6%），避免许可/快讯/建档立卡/GEM 重复计容
+    cs_hit, cs_dist, cs_reason = _find_cross_source_duplicate(
+        name=name,
+        stype=stype,
+        cap_kw=cap_kw,
+        province=province,
+        city=city,
+        district=district,
+        lat=lat,
+        lon=lon,
+        source=source,
+        index=index,
+    )
+    if cs_hit is not None:
+        dedup_action = "duplicate"
+        matched_id = str(cs_hit["id"])
+        matched_name = str(cs_hit.get("name") or "")
+        matched_old_cap = float(cs_hit.get("capacity_kw") or 0.0)
+        match_dist = cs_dist
+        llm_reason = cs_reason
+    elif nearby:
         top = nearby[0]
         top_dist = top.get("distance_km")
         top_sim = top.get("name_sim", 0.0)
         top_cap = float(top.get("capacity_kw") or 0)
+        cand_phases = _extract_phase_tags(name)
+        top_phases = _extract_phase_tags(str(top.get("name") or ""))
+        phases_conflict = bool(cand_phases and top_phases and not (cand_phases & top_phases))
+        cand_owners = _extract_owner_tags(name)
+        top_owners = _extract_owner_tags(str(top.get("name") or ""))
+        owners_conflict = bool(cand_owners and top_owners and not (cand_owners & top_owners))
         same_cap = (
             cap_kw is not None
             and top_cap > 0
-            and abs(float(cap_kw) - top_cap) / max(float(cap_kw), top_cap) <= 0.05
+            and abs(float(cap_kw) - top_cap) / max(float(cap_kw), top_cap) <= 0.06
         )
         same_project_across_county = (
             same_cap
+            and not phases_conflict
+            and not owners_conflict
             and (top_dist is None or top_dist <= 120.0)
             and (
                 bool(top.get("shared_tag"))
                 or (top_sim >= 0.72 and len(_name_core(name)) >= 4)
             )
         )
-        # 极近（<=1.2km）、高置信同名且不远（<=8km）、或同省同容量且共享专有工程代号/高相似名称（<=120km，防跨媒体不同地标重复）直接按规则判定
+        # 严防县中心 0km 坐标把完全无关的 20MW 旧站与 500MW 新大基地误合并：仅在非县中心兜底、业主/分期不冲突且未发生无名 3 倍暴涨时触发 <=1.2km 合并
+        huge_unrelated_jump = bool(
+            cap_kw is not None
+            and top_cap > 0
+            and float(cap_kw) >= top_cap * 3.0
+            and float(cap_kw) >= 200_000.0
+            and top_sim < 0.65
+        )
+        near_exact_hit = (
+            top_dist is not None
+            and top_dist <= 1.2
+            and precision != "county_adcode"
+            and str(top.get("coord_precision") or "") != "county_adcode"
+            and not phases_conflict
+            and not owners_conflict
+            and not huge_unrelated_jump
+        )
+        # 极近（<=1.2km 非县中心）、高置信同名且不远（<=8km）、或同省同容量且共享专有工程代号/高相似名称（<=120km）直接按规则判定
         if (
-            (top_dist is not None and top_dist <= 1.2)
-            or (top_sim >= 0.88 and (top_dist is None or top_dist <= 8.0))
+            near_exact_hit
+            or (top_sim >= 0.88 and not phases_conflict and (top_dist is None or top_dist <= 8.0))
             or same_project_across_county
         ):
             matched_id = top["id"]
@@ -321,8 +381,14 @@ async def _process_candidate_record(
             match_dist = top_dist
             src_prio = SOURCE_PRIORITY.get(source, 60)
             old_prio = SOURCE_PRIORITY.get(str(top.get("source") or "gem"), 60)
-            # 严禁许可变更/分期新增机组的小容量覆盖既有大场站容量：仅当新容量显著大于原容量(>=1.15倍)时才升级扩容
-            if cap_kw and matched_old_cap > 0 and float(cap_kw) >= matched_old_cap * 1.15 and src_prio >= old_prio:
+            # 严禁小容量覆盖大站，亦严禁把 20MW 旧站误扩容 3 倍以上成同县 500MW 新大站
+            if (
+                cap_kw
+                and matched_old_cap > 0
+                and float(cap_kw) >= matched_old_cap * 1.15
+                and src_prio >= old_prio
+                and not huge_unrelated_jump
+            ):
                 dedup_action = "update_capacity"
                 llm_reason = f"邻近已有场站「{top['name']}」（{top_dist if top_dist is not None else '同区'}km），装机容量由 {matched_old_cap / 1000.0:.1f} MW 扩容至 {float(cap_kw) / 1000.0:.1f} MW"
             else:
@@ -938,16 +1004,26 @@ _CN_PHASE_DIGIT = {"一": "1", "二": "2", "三": "3", "四": "4", "五": "5", "
 _JDLK_NOISE_RE = re.compile(
     r"(?:有限责任公司|股份有限公司|有限公司|新能源|清洁能源|绿色能源|综合能源|能源开发|能源投资|能源科技|"
     r"风力发电项目|风电场项目|风电项目|风电场|光伏发电项目|光伏电站项目|光伏项目|发电工程|发电项目|"
-    r"农光互补|渔光互补|牧光互补|林光互补|茶光互补|水光互补|光储一体|源网荷储|风光互补|示范项目|基地项目|"
+    r"农光互补|渔光互补|牧光互补|林光互补|茶光互补|水光互补|水风光互补|光储一体|光储氢|源网荷储|风光互补|示范项目|基地项目|"
+    r"十四五|十五五|十三五|农业|光照|光热|集中式|分布式|陆上|海上|一体化|多能互补|风光储|光储|风储|储能|"
     r"国家电投|国家能源|中国电建|中国能建|中国华能|中国华电|中国大唐|中国三峡|中国广核|中国节能|中国核电|"
-    r"国电投|中广核|中电建|中能建|中节能|华润|华能|华电|大唐|国能|三峡|中核|龙源|京能|申能|浙能|粤电|鲁能|国投|中煤|深能|"
-    r"第一期|第二期|第三期|第四期|一期|二期|三期|四期|五期|项目|工程|分公司|集团|科技|电力|发电|"
-    r"\d+(?:\.\d+)?\s*(?:GW|MW|kW|兆瓦|万千瓦|千瓦)|[（）()【】\[\]·\-—_\s，,。.、\dA-Za-z])",
+    r"国电投|中广核|中电建|中能建|中节能|华润|润电|华能|华电|大唐|国能|三峡|中核|龙源|京能|申能|浙能|粤电|鲁能|国投|中煤|深能|"
+    r"第一期|第二期|第三期|第四期|一期|二期|三期|四期|五期|项目|工程|基地|分公司|集团|科技|电力|发电|可再生能源|"
+    r"\d+(?:\.\d+)?\s*(?:GW|MWp?|kW|兆瓦|万千瓦|千瓦)|[“”\"'（）()【】\[\]·\-—_\s，,。.、\dA-Za-z])",
+    re.IGNORECASE,
+)
+
+_PLACE_CORE_NOISE_RE = re.compile(
+    r"(?:\d+(?:\.\d+)?\s*(?:万千瓦|兆瓦|千瓦|GW|MWp?|kW)|十四五|十五五|十三五|集中式|分布式|陆上|海上|示范|一体化|多能互补|"
+    r"农光互补|渔光互补|牧光互补|林光互补|茶光互补|水光互补|水风光互补|风光储|光储氢|光储|风储|储能|源网荷储|农业|光照|光热|"
+    r"新能源|太阳能|光伏|风力|风电|发电|电站|风场|项目|工程|基地|可再生能源|有限责任公司|股份有限公司|有限公司|分公司|集团|"
+    r"开发|投资|科技|电力|能源|公司|第一期|第二期|第三期|第四期|一期|二期|三期|四期|五期|[“”\"'（）()【】\[\]\s·\-—_、，,。.0-9A-Za-z])",
     re.IGNORECASE,
 )
 
 
 _OWNER_TAG_MAP: tuple[tuple[str, str], ...] = (
+    ("内蒙古能源", "蒙能"),
     ("国家能源", "国能"),
     ("国家电投", "国电投"),
     ("中国华能", "华能"),
@@ -959,12 +1035,31 @@ _OWNER_TAG_MAP: tuple[tuple[str, str], ...] = (
     ("中国能建", "中能建"),
     ("中国节能", "中节能"),
     ("中国核电", "中核"),
+    ("广东能源", "粤电"),
+    ("吉林油田", "中石油"),
+    ("新华水力", "新华水电"),
+    ("新华水电", "新华水电"),
+    ("中电智慧", "中电智慧"),
+    ("山东能源", "山能"),
+    ("山东发展", "山发"),
+    ("新疆能源", "新疆能源"),
+    ("时代绿能", "时代绿能"),
     ("国电投", "国电投"),
     ("中广核", "中广核"),
     ("中电建", "中电建"),
     ("中能建", "中能建"),
     ("中节能", "中节能"),
     ("中绿电", "中绿电"),
+    ("中石油", "中石油"),
+    ("粤水电", "粤水电"),
+    ("宁国运", "宁国运"),
+    ("蒙能", "蒙能"),
+    ("吉油", "中石油"),
+    ("润电", "华润"),
+    ("宝丰", "宝丰"),
+    ("陕投", "陕投"),
+    ("中合", "中合"),
+    ("中铝", "中铝"),
     ("华润", "华润"),
     ("华能", "华能"),
     ("华电", "华电"),
@@ -1022,6 +1117,25 @@ def _extract_phase_tags(name: str) -> set[str]:
     return tags
 
 
+def _place_core_bigrams(name: str, province: str = "", city: str = "", district: str = "") -> set[str]:
+    """提取剔除业主、通用能源词与省市名后的场址/区县核心双字词（保留县级地名以便跨源匹配企业名与工程名）。"""
+    clean = _PLACE_CORE_NOISE_RE.sub("", name or "")
+    for raw, _norm in _OWNER_TAG_MAP:
+        if raw in clean:
+            clean = clean.replace(raw, "")
+    for geo in (province, city):
+        g = (geo or "").strip()
+        if not g:
+            continue
+        clean = clean.replace(g, "")
+        short = re.sub(r"(?:省|市|自治区|自治州|自治县|自治旗|壮族|回族|维吾尔|地区|盟)$", "", g)
+        if len(short) >= 2:
+            clean = clean.replace(short, "")
+    if len(clean) >= 2:
+        return {clean[i : i + 2] for i in range(len(clean) - 1)}
+    return set()
+
+
 def _jdlk_core_bigrams(name: str, province: str = "", city: str = "", district: str = "") -> set[str]:
     clean = _JDLK_NOISE_RE.sub("", name or "")
     for geo in (province, city, district):
@@ -1035,6 +1149,80 @@ def _jdlk_core_bigrams(name: str, province: str = "", city: str = "", district: 
     if len(clean) >= 2:
         return {clean[i : i + 2] for i in range(len(clean) - 1)}
     return {clean} if clean else set()
+
+
+def _find_cross_source_duplicate(
+    *,
+    name: str,
+    stype: str,
+    cap_kw: float | None,
+    province: str,
+    city: str,
+    district: str,
+    lat: float | None,
+    lon: float | None,
+    source: str,
+    index: _SpatialIndex,
+) -> tuple[dict[str, Any] | None, float | None, str]:
+    """高置信 40km 跨信源查重（严守：不合并不同业主、不合并不同分期、仅在同容量 ±6% 且命中地名/业主/同名时拦截）。"""
+    if cap_kw is None or float(cap_kw) <= 0:
+        return None, None, ""
+    norm_prov = site_forecast._normalize_province(province)
+    if not norm_prov:
+        return None, None, ""
+
+    c_cap = float(cap_kw)
+    c_name = (name or "").strip()
+    c_ph = _extract_phase_tags(c_name)
+    c_own = _extract_owner_tags(c_name)
+    c_bg = _place_core_bigrams(c_name, norm_prov, city, district)
+    best: dict[str, Any] | None = None
+    best_dist: float | None = None
+    best_reason = ""
+    best_rank = 0
+
+    for st in index.by_province_type.get((norm_prov, stype), ()):
+        s_cap = float(st.get("capacity_kw") or 0.0)
+        if s_cap <= 0 or abs(c_cap - s_cap) / max(c_cap, s_cap) > 0.06:
+            continue
+        s_name = str(st.get("name") or "").strip()
+        s_ph = _extract_phase_tags(s_name)
+        if c_ph and s_ph and not (c_ph & s_ph):
+            continue
+        s_own = _extract_owner_tags(s_name)
+        if c_own and s_own and not (c_own & s_own):
+            continue
+        dk: float | None = None
+        if lat is not None and lon is not None and st.get("latitude") is not None and st.get("longitude") is not None:
+            dk = round(geocode.haversine_km(float(lon), float(lat), float(st["longitude"]), float(st["latitude"])), 2)
+            if dk > 40.0:
+                continue
+
+        if c_name == s_name or (len(c_name) >= 12 and c_name[:16] == s_name[:16]):
+            return st, dk, f"与库内既有场站「{s_name}」名称及装机完全一致（{dk if dk is not None else '同省'}km）"
+
+        s_bg = _place_core_bigrams(s_name, norm_prov, str(st.get("city") or ""), str(st.get("district") or ""))
+        shared = c_bg & s_bg
+        same_own = bool(c_own and s_own and (c_own & s_own))
+        rank = 0
+        reason = ""
+        if same_own and len(shared) >= 1 and (dk is None or dk <= 40.0):
+            rank = 3
+            reason = f"跨源同业主同地域同容量命中既有场站「{s_name}」（{dk if dk is not None else '同省'}km）"
+        elif len(shared) >= 2 and (dk is None or dk <= 30.0):
+            rank = 2
+            reason = f"跨源核心场址词与装机重合，命中既有场站「{s_name}」（{dk if dk is not None else '同省'}km）"
+        elif len(shared) >= 1 and dk is not None and dk <= 15.0 and not (c_own and s_own):
+            rank = 1
+            reason = f"跨源同县近距同容量命中既有场站「{s_name}」（{dk}km）"
+
+        if rank > best_rank:
+            best_rank = rank
+            best = st
+            best_dist = dk
+            best_reason = reason
+
+    return best, best_dist, best_reason
 
 
 def _station_match_tokens(
@@ -1101,6 +1289,9 @@ def _find_jdlk_existing_match(
         # 明确不同分期/分区（如 一期 vs 二期、A区 vs B区）属于独立并网工程，绝不误判为重复
         if cand_phases and st_phases and not (cand_phases & st_phases):
             continue
+        # 明确不同业主绝不误合并
+        if cand_owners and st_owners and not (cand_owners & st_owners):
+            continue
 
         st_cap = float(st.get("capacity_kw") or 0.0)
         dist = None
@@ -1126,8 +1317,10 @@ def _find_jdlk_existing_match(
             hit_score = 0.95
         elif bigram_sim >= 0.78 and (dist is None or dist <= 80.0):
             hit_score = 0.92 + 0.05 * bigram_sim
-        elif same_owner and same_cap_tight and ((dist is not None and dist <= 25.0) or same_county_name):
+        elif same_owner and same_cap_tight and ((dist is not None and dist <= 35.0) or same_county_name):
             hit_score = 0.88
+        elif same_county_name and same_cap_tight and (dist is not None and dist <= 20.0) and not (cand_owners and st_owners):
+            hit_score = 0.86
         elif bigram_sim >= 0.55 and same_cap_loose and (dist is None or dist <= 55.0):
             hit_score = 0.85 + 0.05 * bigram_sim
         elif dist is not None and dist <= 35.0 and same_cap_tight and shared_bigrams >= 1:
@@ -1150,12 +1343,15 @@ def _find_jdlk_existing_match(
     old_cap = float(best_match.get("capacity_kw") or 0.0)
     old_prio = SOURCE_PRIORITY.get(str(best_match.get("source") or "gem"), 60)
     dist_txt = f"{best_dist:.1f}km" if best_dist is not None else "同省"
-    if cap_kw >= old_cap * 1.15 and old_cap > 0 and SOURCE_PRIORITY["nea_jdlk"] >= old_prio:
+    huge_unrelated_jump = bool(old_cap > 0 and cap_kw >= old_cap * 3.0 and cap_kw >= 200_000.0 and best_score < 0.94)
+    if cap_kw >= old_cap * 1.15 and old_cap > 0 and SOURCE_PRIORITY["nea_jdlk"] >= old_prio and not huge_unrelated_jump:
         return (
             "update_capacity",
             best_match,
             f"建档立卡编码 {code} 命中既有场站「{best_match['name']}」（{dist_txt}），官方装机由 {old_cap / 1000.0:.1f} MW 校准扩容至 {cap_kw / 1000.0:.1f} MW",
         )
+    if huge_unrelated_jump:
+        return "new", None, ""
     return (
         "duplicate",
         best_match,
@@ -1575,6 +1771,7 @@ async def sync_nea_jdlk(
 async def sync_nea_backfill(trigger_mode: str = "manual", max_docs: int = 1400, max_pages: int = 30) -> dict[str, Any]:
     """覆盖全国 18 局/办的历史许可公告深翻回溯任务（每局最多 30 页/160 篇，华北/东北/新疆/山东/江苏/山西/云南/河南/浙江自动深翻至 60 页，含多表 0-Token 直解与扫描 PDF 识图）。"""
     store.unlock_upgraded_bureaus_v5_once()
+    store.unlock_upgraded_bureaus_v6_once()
     return await sync_nea_licenses(
         trigger_mode=trigger_mode,
         max_docs=max_docs,
@@ -1582,6 +1779,238 @@ async def sync_nea_backfill(trigger_mode: str = "manual", max_docs: int = 1400, 
         max_per_feed=160,
         source_tag="nea_backfill",
     )
+
+
+async def sync_wind_tavily(
+    trigger_mode: str = "scheduled",
+    max_queries: int = 56,
+    max_docs: int = 180,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    """风电单口径 95%+ 缺口自动补扫：免费垂直风电门户深翻（北极星风电/世纪新能源/中电新闻网）+ Tavily 11-Key 池分省定向直采，仅收 ≥5MW 在运风电场，全链路 40km 跨源防重 + 国标县码保底零丢站。"""
+    run_id = store.start_sync_run("wind_tavily", trigger_mode)
+    docs_scanned = llm_calls = auto_merged = excluded = dedup_saved = l1_skipped = tavily_queries = 0
+    wind_added_mw = 0.0
+    try:
+        if not llm_client.get_llm_config()["configured"]:
+            msg = "未配置大模型环境变量，跳过风电缺口全网直采"
+            store.finish_sync_run(run_id, "skipped", 0, 0, 0, 0, 0, msg)
+            store.append_sync_log(run_id, "wind_tavily", msg, "warn")
+            return {"ok": False, "source": "wind_tavily", "message": msg}
+
+        store.append_sync_log(
+            run_id,
+            "wind_tavily",
+            f"启动风电缺口全自动补扫（垂直风电门户深翻 + Tavily 11-Key 池最多 {max_queries} 次分省检索 · 单次上限 {max_docs} 篇）…",
+            "info",
+        )
+        store.update_sync_run_progress(run_id, message="正在并发扫描北极星风电/世纪新能源与 Tavily 分省风电并网清单…")
+        portal_links, tavily_res = await asyncio.gather(
+            sources.discover_wind_portal_links(max_pages=8, max_links=120),
+            sources.discover_tavily_wind_gap_links(
+                max_queries=max_queries,
+                force_refresh=force_refresh,
+            ),
+        )
+        tavily_links, tavily_queries = tavily_res if isinstance(tavily_res, tuple) else ([], 0)
+        links = sources._interleave_buckets(
+            [b for b in (tavily_links, portal_links) if b],
+            max_total=max(1, max_docs * 2),
+        )
+        store.append_sync_log(
+            run_id,
+            "wind_tavily",
+            f"发现 {len(links)} 篇风电并网/投产高价值候选（Tavily {len(tavily_links)} 篇/{tavily_queries} 次检索 · 风电门户 {len(portal_links)} 篇），开始 L1–L3 过滤与 AI 解析",
+            "info",
+        )
+        index = _SpatialIndex(site_forecast._all_stations())
+
+        for item in links:
+            if docs_scanned >= max_docs:
+                break
+            url = item["url"]
+            title = item["title"]
+            media = item.get("media") or "全网风电"
+            prov_hint = item.get("province_hint") or ""
+            fallback_text = str(item.get("fallback_text") or "")
+            if store.is_document_processed(url):
+                l1_skipped += 1
+                continue
+            docs_scanned += 1
+            try:
+                store.update_sync_run_progress(
+                    run_id,
+                    docs_scanned=docs_scanned,
+                    llm_calls=llm_calls,
+                    auto_merged=auto_merged,
+                    skipped=excluded,
+                    message=f"正在读取 ({docs_scanned}/{max_docs}) · [{media}] {_short_text(title, 34)}",
+                )
+                doc_text = ""
+                eff_title = title
+                try:
+                    doc = await sources.fetch_document_rich(url, timeout=16.0, max_attachments=2, max_scan_pages=0)
+                    doc_text = str(doc.get("text") or "")
+                    if doc.get("title"):
+                        eff_title = sources.clean_article_title(str(doc["title"])) or title
+                except Exception:
+                    doc_text = ""
+                # 若直抓遇 403/WAF 或正文过短，自动无缝回落至 Tavily raw_content/snippet 正文
+                if len(doc_text.strip()) < 120 and len(fallback_text.strip()) >= 40:
+                    doc_text = fallback_text
+                if len(doc_text.strip()) < 40:
+                    store.record_document("wind_tavily", url, eff_title, extracted_count=0, status="ok", error="正文过短跳过")
+                    continue
+
+                ch = dedup.content_sha256(doc_text)
+                sh = dedup.simhash_to_hex(dedup.simhash64(doc_text))
+                ev = dedup.extract_event_signature(eff_title, doc_text)
+                ev_str = ev["sig_str"] if ev else ""
+                dup = store.find_duplicate_document(content_hash=ch, simhash_hex=sh, event_sig=ev)
+                if dup:
+                    dedup_saved += 1
+                    store.record_document(
+                        "wind_tavily",
+                        url,
+                        eff_title,
+                        extracted_count=0,
+                        status="ok",
+                        error=f"{dup['layer']} 重复/洗稿报道跳过",
+                        content_hash=ch,
+                        simhash_hex=sh,
+                        event_sig=ev_str,
+                    )
+                    continue
+                if not sources.has_capacity_signal(f"{eff_title}\n{doc_text}"):
+                    dedup_saved += 1
+                    store.record_document(
+                        "wind_tavily",
+                        url,
+                        eff_title,
+                        extracted_count=0,
+                        status="ok",
+                        content_hash=ch,
+                        simhash_hex=sh,
+                        event_sig=ev_str,
+                    )
+                    continue
+
+                store.append_sync_log(
+                    run_id,
+                    "wind_tavily",
+                    f"AI 解析 ({docs_scanned}/{max_docs}) · [{media}] {_short_text(eff_title, 42)}",
+                    "info",
+                )
+                extracted = await llm_client.extract_stations_from_text(
+                    title=eff_title,
+                    text=doc_text,
+                    source_hint=f"wind_tavily:{media}:{prov_hint}",
+                )
+                llm_calls += 1
+                # 严守本通道仅收录在运集中式/分散式风电（>=5MW），不重复碰光伏防虚增
+                wind_only = [
+                    r for r in extracted
+                    if str(r.get("type") or "").strip().lower() == "wind"
+                    and str(r.get("status") or "operating").strip().lower() == "operating"
+                ]
+                wind_only, dropped_parents = dedup.filter_parent_child_duplicates(wind_only, cap_key="capacity_mw")
+                if dropped_parents:
+                    excluded += len(dropped_parents)
+
+                doc_merged = 0
+                for raw in wind_only:
+                    if prov_hint and not str(raw.get("province") or "").strip():
+                        raw["province"] = prov_hint
+                    status, detail = await _process_candidate_record(
+                        {
+                            "name": raw["name"],
+                            "type": "wind",
+                            "capacity_kw": raw.get("capacity_kw"),
+                            "province": raw.get("province", ""),
+                            "city": raw.get("city", ""),
+                            "district": raw.get("district", ""),
+                            "location_hint": raw.get("location_hint", ""),
+                            "owner_name": raw.get("owner_name", ""),
+                            "project_status": "operating",
+                            "source": "wind_tavily",
+                            "source_id": _make_station_id("wind_tavily", url, raw["name"], raw.get("province", "")),
+                            "source_url": url,
+                            "source_title": eff_title,
+                            "raw_excerpt": raw.get("evidence", ""),
+                        },
+                        index=index,
+                        use_llm_disambig=False,
+                    )
+                    if status == "auto_merged":
+                        auto_merged += 1
+                        doc_merged += 1
+                        cap_mw = float(detail.get("capacity_mw") or 0.0)
+                        wind_added_mw += max(0.0, cap_mw)
+                        store.append_sync_log(
+                            run_id,
+                            "wind_tavily",
+                            f"✓ 入库风电：{_short_text(raw['name'], 32)}（{cap_mw:.1f} MW · {detail.get('province') or '待补'}）",
+                            "ok",
+                        )
+                    else:
+                        excluded += 1
+
+                if doc_merged > 0:
+                    site_forecast.reload_station_catalog()
+                store.record_document(
+                    "wind_tavily",
+                    url,
+                    eff_title,
+                    extracted_count=doc_merged,
+                    status="ok",
+                    content_hash=ch,
+                    simhash_hex=sh,
+                    event_sig=ev_str,
+                )
+                store.update_sync_run_progress(
+                    run_id,
+                    docs_scanned=docs_scanned,
+                    llm_calls=llm_calls,
+                    auto_merged=auto_merged,
+                    skipped=excluded,
+                    message=f"已扫描 {docs_scanned}/{max_docs} 篇风电报道（Tavily {tavily_queries} 次）· 新入库 {auto_merged} 座（+{wind_added_mw / 1000.0:.2f} GW）",
+                )
+            except llm_client.LlmQuotaExceededError as qerr:
+                store.append_sync_log(run_id, "wind_tavily", f"触达每日大模型配额上限，提前保存进度：{qerr}", "warn")
+                break
+            except Exception as err:
+                store.record_document("wind_tavily", url, title, status="error", error=str(err))
+                store.append_sync_log(
+                    run_id,
+                    "wind_tavily",
+                    f"解析异常 · [{media}] {_short_text(title, 26)}：{str(err)[:90]}",
+                    "error",
+                )
+
+        if auto_merged > 0:
+            site_forecast.reload_station_catalog()
+        msg = (
+            f"风电缺口补扫完成：Tavily {tavily_queries} 次检索 + 风电门户深翻发现 {len(links)} 篇，新解析 {docs_scanned} 篇"
+            f"（跳过已读 {l1_skipped} · 防重省流 {dedup_saved} · AI {llm_calls} 次）："
+            f"自动入库风电 +{auto_merged} 座（净增 +{wind_added_mw / 1000.0:.2f} GW），去重/排除 {excluded} 座"
+        )
+        store.finish_sync_run(run_id, "ok", docs_scanned, llm_calls, auto_merged, 0, excluded, msg)
+        store.append_sync_log(run_id, "wind_tavily", f"任务完成：{msg}", "ok")
+        return {
+            "ok": True,
+            "source": "wind_tavily",
+            "docs_scanned": docs_scanned,
+            "tavily_queries": tavily_queries,
+            "llm_calls": llm_calls,
+            "auto_merged": auto_merged,
+            "excluded": excluded,
+            "wind_added_gw": round(wind_added_mw / 1000.0, 2),
+            "message": msg,
+        }
+    except Exception as exc:
+        store.finish_sync_run(run_id, "error", docs_scanned, llm_calls, auto_merged, 0, excluded, str(exc))
+        store.append_sync_log(run_id, "wind_tavily", f"任务异常中止：{exc}", "error")
+        return {"ok": False, "source": "wind_tavily", "message": str(exc)}
 
 
 async def sync_grid_news(trigger_mode: str = "scheduled", max_docs: int = 320, max_pages: int = 16) -> dict[str, Any]:
@@ -2306,18 +2735,28 @@ async def ingest_manual_document(
 
 
 def repair_master_stations_quality() -> dict[str, int]:
-    """零 LLM 自动质检修复：清理非风光/屋顶分布式误入记录、去重同源父子与跨媒体同项目、恢复被分期改小的存量站，并一次性解锁已升级局办的旧 0-提取文档。"""
-    unlocked_docs = store.unlock_upgraded_bureaus_once() + store.unlock_upgraded_bureaus_v5_once()
+    """零 LLM 自动质检修复：清理非风光/屋顶分布式误入记录、跨源高置信去重与误扩容回滚、恢复被分期改小的存量站，并一次性解锁已升级局办的旧 0-提取文档。"""
+    unlocked_docs = (
+        store.unlock_upgraded_bureaus_once()
+        + store.unlock_upgraded_bureaus_v5_once()
+        + store.unlock_upgraded_bureaus_v6_once()
+    )
     purged_ids = store.purge_unqualified_master_stations(dedup.MIN_CAPACITY_KW)
     dedup_stats = store.cleanup_master_duplicates_once()
+    base_rows = site_forecast._catalog_rows()
     base_cap_map = {
         str(r["id"]): float(r.get("capacity_kw") or 0.0)
-        for r in site_forecast._catalog_rows()
+        for r in base_rows
         if r.get("id") and float(r.get("capacity_kw") or 0.0) > 0
     }
     restored = store.restore_shrunken_base_stations(base_cap_map)
+    cross_stats = store.cleanup_cross_source_duplicates_v6_once(base_rows)
     dedup_changed = (
-        dedup_stats["parent_removed"] + dedup_stats["dup_removed"] + dedup_stats["cap_adjusted"]
+        dedup_stats["parent_removed"]
+        + dedup_stats["dup_removed"]
+        + dedup_stats["cap_adjusted"]
+        + cross_stats["upgrade_reverted"]
+        + cross_stats["cross_dup_removed"]
     )
     if purged_ids or restored or unlocked_docs or dedup_changed:
         if purged_ids or restored or dedup_changed:
@@ -2334,6 +2773,10 @@ def repair_master_stations_quality() -> dict[str, int]:
             parts.append(f"清理跨源同项目重复站 {dedup_stats['dup_removed']} 座")
         if dedup_stats["cap_adjusted"]:
             parts.append(f"校准首批并网误录总容量 {dedup_stats['cap_adjusted']} 座")
+        if cross_stats["upgrade_reverted"]:
+            parts.append(f"回滚存量小站误扩容重复计容 {cross_stats['upgrade_reverted']} 座")
+        if cross_stats["cross_dup_removed"]:
+            parts.append(f"清理跨信源(许可↔建档立卡↔基座)重复站 {cross_stats['cross_dup_removed']} 座")
         if unlocked_docs:
             parts.append(f"解锁华北/东北/河南/湖南/福建/浙江局办历史空提取公告 {unlocked_docs} 篇待下次自动重扫")
         store.append_sync_log(0, "system", "质检自愈完成：" + "，".join(parts), "ok")
@@ -2342,6 +2785,7 @@ def repair_master_stations_quality() -> dict[str, int]:
         "restored": len(restored),
         "unlocked_docs": unlocked_docs,
         **dedup_stats,
+        **cross_stats,
     }
 
 
@@ -2423,6 +2867,11 @@ async def run_sync(source: str = "all", trigger_mode: str = "manual") -> dict[st
         repair_master_stations_quality()
         if source == "nea_jdlk":
             return await sync_nea_jdlk(trigger_mode=trigger_mode)
+        if source == "wind_tavily":
+            return await sync_wind_tavily(
+                trigger_mode=trigger_mode,
+                force_refresh=(trigger_mode == "manual"),
+            )
         if source == "osm":
             return await sync_osm(trigger_mode=trigger_mode)
         if source == "nea_license":
@@ -2442,6 +2891,7 @@ async def run_sync(source: str = "all", trigger_mode: str = "manual") -> dict[st
         results = [
             await sync_nea_jdlk(trigger_mode=trigger_mode),
             await sync_nea_licenses(trigger_mode=trigger_mode),
+            await sync_wind_tavily(trigger_mode=trigger_mode, max_queries=24, max_docs=60),
             await sync_grid_news(trigger_mode=trigger_mode),
             await sync_osm(trigger_mode=trigger_mode),
             await sync_nea_stats(trigger_mode=trigger_mode),
@@ -2867,6 +3317,32 @@ async def bootstrap_nea_backfill_v5_once(
     return {"ran": True, "result": res}
 
 
+async def bootstrap_wind_tavily_once(
+    migration_key: str = "wind_tavily_bootstrapped_v1",
+) -> dict[str, Any]:
+    """一次性幂等风电缺口全网补扫（v1）：并发调用免费风电门户深翻 + Tavily 11-Key 池分省定向直采，将风电单口径推向 ≥95%。"""
+    if store.get_setting(migration_key, "") == "1":
+        return {"ran": False, "reason": "already_bootstrapped"}
+    if not llm_client.get_llm_config()["configured"]:
+        return {"ran": False, "reason": "llm_not_configured"}
+    res = await run_sync("wind_tavily", trigger_mode="manual")
+    if res.get("ok"):
+        store.set_setting(migration_key, "1")
+    return {"ran": True, "result": res}
+
+
+async def bootstrap_nea_backfill_v6_once(
+    migration_key: str = "nea_backfill_v6_bootstrapped_v1",
+) -> dict[str, Any]:
+    """一次性幂等回溯（v6）：使用修复截断与 0-Token 直解的华北局 PDF 解析器及东北局重试机制，重扫解锁后的华北/东北风电许可。"""
+    if store.get_setting(migration_key, "") == "1":
+        return {"ran": False, "reason": "already_bootstrapped"}
+    res = await run_sync("nea_backfill", trigger_mode="manual")
+    if res.get("ok"):
+        store.set_setting(migration_key, "1")
+    return {"ran": True, "result": res}
+
+
 async def station_sync_loop() -> None:
     """每日北京时间 03:30 自动执行多源场站增量采集、LLM 抽取与装机口径校准。"""
     if os.getenv("STATION_SYNC_ENABLED", "1").strip().lower() in {"0", "false", "no"}:
@@ -2888,12 +3364,13 @@ async def station_sync_loop() -> None:
     except Exception:
         pass
     try:
-        # 等待服务就绪后依次执行一次性幂等自愈与权威名录回溯（建档立卡 0 Token 优先，随后加深 18 局/办许可回溯）
+        # 等待服务就绪后依次执行一次性幂等自愈与权威名录回溯（建档立卡 0 Token → 风电缺口全网直采 → 华北/东北 0-Token 许可回溯）
         await asyncio.sleep(6.0)
         await repair_distributed_county_units_once()
         await bootstrap_distributed_counties_once()
         await bootstrap_nea_jdlk_once()
-        await bootstrap_nea_backfill_v5_once()
+        await bootstrap_wind_tavily_once()
+        await bootstrap_nea_backfill_v6_once()
     except asyncio.CancelledError:
         raise
     except Exception:

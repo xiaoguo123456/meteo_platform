@@ -122,6 +122,7 @@ const SOURCE_LABELS: Record<string, string> = {
   wri: 'WRI 基座',
   gem_distributed: 'GEM 分布式核验',
   nea_jdlk: '建档立卡名录',
+  wind_tavily: '全网风电并网直采',
   nea_license: '能源局许可',
   nea_backfill: '历史许可回溯',
   news_grid: '并网快讯',

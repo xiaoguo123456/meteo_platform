@@ -138,6 +138,7 @@ type AuditFilter = 'all' | 'auto_merged' | 'excluded';
 const SOURCE_LABELS: Record<string, string> = {
   all: '全源同步',
   nea_jdlk: '建档立卡名录',
+  wind_tavily: '风电缺口补扫',
   osm: 'OSM 增量',
   nea_license: '能源局许可',
   nea_backfill: '历史许可回溯',
@@ -294,6 +295,7 @@ export default function AdminStationsTab({
     source:
       | 'all'
       | 'nea_jdlk'
+      | 'wind_tavily'
       | 'osm'
       | 'nea_license'
       | 'nea_backfill'
@@ -681,6 +683,14 @@ export default function AdminStationsTab({
             title="零 LLM 消耗权威直采国家能源局月度《新增建档立卡》.docx/.doc 名录（含 6 位国标县码，严守集中式风光与分布式隔离）"
           >
             {syncBusy === 'nea_jdlk' ? '启动中…' : '建档立卡名录'}
+          </button>
+          <button
+            className="admin-btn"
+            disabled={Boolean(syncBusy) || Boolean(overview?.sync_running)}
+            onClick={() => void triggerSync('wind_tavily')}
+            title="使用 Tavily 11-Key 轮询池与垂直风电门户深翻定向补扫各省 2024–2026 并网陆上/海上风电场（仅收风电并做 40km 跨源防重）"
+          >
+            {syncBusy === 'wind_tavily' ? '启动中…' : '风电缺口补扫'}
           </button>
           <button
             className="admin-btn"
