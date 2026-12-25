@@ -65,8 +65,10 @@
 }
 .station-list > input { margin-bottom: 8px; }
 .station-filters { display: grid; grid-template-columns: 1fr 1.15fr; gap: 6px; margin-bottom: 10px; }
-.station-filters select:last-child { grid-column: span 2; }
+.station-filters > :last-child { grid-column: span 2; }
 .station-filters select { height: 32px; color: var(--text-2); font-size: 12px; }
+.station-filters .qc-select, .station-create .qc-select { width: 100%; }
+.station-filters .qc-select-trigger { height: 32px; font-size: 12px; padding: 0 8px 0 10px; }
 
 .station-row {
   display: flex;

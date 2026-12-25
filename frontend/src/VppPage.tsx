@@ -4,6 +4,7 @@ import './price.css';
 import './vpp.css';
 import {fetchJson,mutateJson,RequestError} from './net';
 import StorageRankPanel from './StorageRankPanel';
+import CustomSelect from './CustomSelect';
 
 type ModelId='naive'|'ridge'|'boost'|'blend';
 type Params={name:string;power_mw:number;capacity_mwh:number;charge_efficiency:number;discharge_efficiency:number;soc_min:number;soc_max:number;max_cycles:number;degradation_cost:number;capex_per_kwh:number;om_rate:number;capacity_price:number;ancillary_income:number;discharge_subsidy:number;charge_fee:number;transmission_fee:number;aux_price:number};
@@ -471,12 +472,12 @@ function RollingPanel({data,tick,apiBase='/api/vpp'}:{data:Overview;tick:number;
   return <section className="price-card">
     <div className="price-section-head"><h2>底层模型 · 当天实时价滚动预测{value?.date&&` · ${shortDate(value.date)}`}</h2>
       {value&&value.dates.length>0&&<div className="vpp-switch"><button disabled={index<=0} onClick={()=>setDate(value.dates[index-1])}>前一天</button>
-        <select aria-label="选择滚动预测日期" value={value.date} onChange={e=>setDate(e.target.value)}>{[...value.dates].reverse().map(d=><option key={d} value={d}>{d}</option>)}</select>
+        <CustomSelect size="sm" searchable searchPlaceholder="搜索日期…" ariaLabel="选择滚动预测日期" align="right" value={value.date} onChange={setDate} options={[...value.dates].reverse().map(d=>({value:d,label:d}))} />
         <button disabled={index>=value.dates.length-1} onClick={()=>setDate(value.dates[index+1])}>后一天</button></div>}</div>
     <p className="vpp-lead">{value?.is_today?'每隔 15–25 分钟拉一次江苏最新分时价，已出的实时价进入模型后，重新预测当天剩余时段并驱动“双市场滚动”策略调仓。':'选中日期的历史回放：每隔 2 小时模拟一次更新，只使用当时已知的信息。'}</p>
     {!value||!value.cutoffs.length?<div className="price-chart-empty">{value?'这一天还没有滚动预测。需要当天日前价、气象和至少 8 个历史日，满足后几分钟内生成。':'读取中…'}</div>:<>
       <div className="price-legend">
-        <label className="vpp-version">预测版本<select value={chosen} onChange={e=>setCutoff(e.target.value)}>{[...value.cutoffs].reverse().map(c=><option key={c} value={c}>已知到 {slotTime(c)}</option>)}</select></label>
+        <div className="vpp-version"><span>预测版本</span><CustomSelect size="sm" searchable={value.cutoffs.length>=10} searchPlaceholder="搜索时段…" ariaLabel="选择预测版本" value={chosen} onChange={setCutoff} options={[...value.cutoffs].reverse().map(c=>({value:String(c),label:`已知到 ${slotTime(c)}`}))} /></div>
         {lines.map(l=><span key={l.id}><i style={{background:MODEL_COLORS[l.id]}}/>{ROLLING_NAMES[l.id]}</span>)}<span><i style={{background:COLORS.actual}}/>实际实时价</span>
         <em>{meta&&<><Kind kind={meta.kind}/> {value.is_today&&chosen===String(value.cutoffs[value.cutoffs.length-1])?`更新于 ${clockText(meta.created_at)}`:`生成于 ${meta.created_at.slice(5,16).replace('T',' ')}`} · </>}元/MWh</em>
       </div>
@@ -534,7 +535,7 @@ function ForecastPanel({data,tick,onChanged,apiBase='/api/vpp',onSelectModel}:{d
   return <section className="price-card">
     <div className="price-section-head"><h2>底层模型 · 次日电价预测与模型切换{value?.date&&` · ${shortDate(value.date)}`}</h2>
       {value&&value.dates.length>0&&<div className="vpp-switch"><button disabled={index<=0} onClick={()=>setDate(value.dates[index-1])}>前一天</button>
-        <select aria-label="选择预测日期" value={value.date} onChange={e=>setDate(e.target.value)}>{[...value.dates].reverse().map(d=><option key={d} value={d}>{d}</option>)}</select>
+        <CustomSelect size="sm" searchable searchPlaceholder="搜索日期…" ariaLabel="选择预测日期" align="right" value={value.date} onChange={setDate} options={[...value.dates].reverse().map(d=>({value:d,label:d}))} />
         <button disabled={index>=value.dates.length-1} onClick={()=>setDate(value.dates[index+1])}>后一天</button></div>}</div>
     {!values.length?<div className="price-chart-empty">还没有预测结果，后台计算完成后显示。</div>:<>
       <div className="price-legend">
@@ -745,7 +746,7 @@ function VppApp({email,onLogout,tabBar}:{email:string;onLogout:()=>void;tabBar?:
         {plant&&item&&<section className="price-card">
           <div className="price-section-head"><h2>{shortDate(item.date)}的充放电计划 <Kind kind={item.kind}/></h2>
             <div className="vpp-switch"><button disabled={index<=0} onClick={()=>setDate(items[index-1].date)}>前一天</button>
-              <select aria-label="选择日期" value={shown} onChange={e=>setDate(e.target.value)}>{[...items].reverse().map(i=><option key={i.date} value={i.date}>{i.date}</option>)}</select>
+              <CustomSelect size="sm" searchable searchPlaceholder="搜索日期…" ariaLabel="选择日期" align="right" value={shown} onChange={setDate} options={[...items].reverse().map(i=>({value:i.date,label:i.date}))} />
               <button disabled={index>=items.length-1} onClick={()=>setDate(items[index+1].date)}>后一天</button></div></div>
           <dl className="price-stats vpp-stats">
             <div><dt>状态</dt><dd className="text">{statusText(item)}</dd></div>
@@ -972,7 +973,7 @@ function VppDemoApp({onRequireLogin,onRequireRegister,tabBar}:{onRequireLogin:()
       {plant&&item&&<section className="price-card">
         <div className="price-section-head"><h2>{shortDate(item.date)}的充放电计划 <Kind kind={item.kind}/></h2>
           <div className="vpp-switch"><button type="button" disabled={index<=0} onClick={()=>setDate(items[index-1].date)}>前一天</button>
-            <select aria-label="选择日期" value={shown} onChange={e=>setDate(e.target.value)}>{[...items].reverse().map(i=><option key={i.date} value={i.date}>{i.date}</option>)}</select>
+            <CustomSelect size="sm" searchable searchPlaceholder="搜索日期…" ariaLabel="选择日期" align="right" value={shown} onChange={setDate} options={[...items].reverse().map(i=>({value:i.date,label:i.date}))} />
             <button type="button" disabled={index>=items.length-1} onClick={()=>setDate(items[index+1].date)}>后一天</button></div></div>
         <dl className="price-stats vpp-stats">
           <div><dt>状态</dt><dd className="text">{statusText(item)}</dd></div>

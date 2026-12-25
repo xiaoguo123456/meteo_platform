@@ -777,19 +777,19 @@ def _merge_county_extraction_chunks(chunks: list[dict[str, Any]], title: str, pu
             cname = str(item.get("county") or "").strip()
             if not cname:
                 continue
-            raw_inst = _parse_opt_mw(item.get("installed_mw"), max_mw=5_000_000.0 if kw_scale < 1.0 else 4500.0)
+            raw_inst = _parse_opt_mw(item.get("installed_mw"), max_mw=5_000_000.0 if kw_scale < 1.0 else 8000.0)
             inst_mw = round(raw_inst * kw_scale, 3) if raw_inst is not None else None
-            if inst_mw is not None and (inst_mw <= 0 or inst_mw > 4500.0):
+            if inst_mw is not None and (inst_mw <= 0 or inst_mw > 8000.0):
                 inst_mw = None
 
-            raw_h = _parse_opt_mw(item.get("household_mw"), max_mw=5_000_000.0 if kw_scale < 1.0 else 4500.0)
+            raw_h = _parse_opt_mw(item.get("household_mw"), max_mw=5_000_000.0 if kw_scale < 1.0 else 8000.0)
             h_mw = round(raw_h * kw_scale, 3) if raw_h is not None else None
-            if h_mw is not None and h_mw > 4500.0:
+            if h_mw is not None and h_mw > 8000.0:
                 h_mw = None
 
-            raw_c = _parse_opt_mw(item.get("commercial_mw"), max_mw=5_000_000.0 if kw_scale < 1.0 else 4500.0)
+            raw_c = _parse_opt_mw(item.get("commercial_mw"), max_mw=5_000_000.0 if kw_scale < 1.0 else 8000.0)
             c_mw = round(raw_c * kw_scale, 3) if raw_c is not None else None
-            if c_mw is not None and c_mw > 4500.0:
+            if c_mw is not None and c_mw > 8000.0:
                 c_mw = None
 
             raw_open = _parse_opt_mw(item.get("open_capacity_mw"), max_mw=5_000_000.0 if kw_scale < 1.0 else 12000.0)

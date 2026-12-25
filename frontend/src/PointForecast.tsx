@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {fields} from './windMath';
 import ModelCompare from './ModelCompare';
+import CustomSelect from './CustomSelect';
 import { fetchJson } from './net';
 type Point={time:string;value:number|null;min?:number|null;max?:number|null;direction?:number|null};
 type Forecast={level:string;run_time:string;points:Point[];grid_longitude?:number;grid_latitude?:number;name?:string;cells?:number;nearest?:boolean;resolution?:number};
@@ -53,7 +54,7 @@ export default function PointForecast({point,pointLabel,initialField,model,run,a
  return <aside className="point-panel" role="dialog" aria-label={province?'省平均预报':'单点预报'}>
   <div className="point-heading"><strong>{province?`${provinceName} · ${scopeLabel(provinceName)}`:(pointLabel?`${pointLabel}（${point[0].toFixed(2)}°E, ${point[1].toFixed(2)}°N）`:`${point[0].toFixed(3)}°E / ${point[1].toFixed(3)}°N`)}</strong><button aria-label="关闭预报面板" onClick={onClose}>×</button></div>
   {(located||province)&&<div className="point-scope"><div className="choice-row"><button className={`choice ${!province?'active':''}`} aria-pressed={!province} onClick={()=>onProvince(null)}>单点</button><button className={`choice ${province?'active':''}`} aria-pressed={!!province} onClick={()=>{if(located)onProvince(located.code);}}>{province?'省平均':`${located?.name}平均`}</button></div>
-   {province&&provinces.length>0&&<select aria-label="选择省份" value={province} onChange={e=>onProvince(e.target.value)}>{provinces.map(p=><option key={p.code} value={p.code}>{p.name}</option>)}</select>}</div>}
+   {province&&provinces.length>0&&<CustomSelect size="sm" searchable searchPlaceholder="搜索省份…" ariaLabel="选择省份" value={province} onChange={onProvince} options={provinces.map(p=>({value:p.code,label:p.name}))} align="right"/>}</div>}
   <div className="point-fields"><div className="choice-row">{available.map(id=><button key={id} className={`choice ${id===field?'active':''}`} onClick={()=>setField(id)}>{fields[id].label}</button>)}</div><button className={`choice compare-toggle ${compare?'active':''}`} aria-pressed={compare} onClick={()=>onCompare(!compare)}>四模型对比</button></div>
   <div className="run-readout">{compare?'GFS · GRAPES · IFS · AIFS 各取最新起报 · 北京时间':`${model.toUpperCase()} · 起报 ${time(run)} · 北京时间`}</div>
   {compare?<ModelCompare point={point} province={province} field={field}/>:error?<p className="point-error" role={error.includes('正在后台计算')?'status':'alert'}>{error}<button className="choice" onClick={()=>setRetry(v=>v+1)}>重试</button></p>:!data?<p role="status">{province?'正在读取省平均预报…':'正在读取单点预报…'}</p>:<>

@@ -984,3 +984,239 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
   .forecast-readout strong { font-size: 15px; }
   .pill-legend { display: none; }
 }
+
+/* 统一自定义搜索下拉组件（Arco / 火山引擎风格，Portal 防裁切） */
+.qc-select {
+  position: relative;
+  display: inline-flex;
+  vertical-align: middle;
+  max-width: 100%;
+}
+.qc-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px 0 12px;
+  border: 1px solid var(--border-default);
+  border-radius: 7px;
+  background: var(--bg-surface);
+  color: var(--text-1);
+  font-size: 13px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+.qc-select-sm .qc-select-trigger {
+  height: 30px;
+  padding: 0 8px 0 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  gap: 6px;
+}
+.qc-select-trigger:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: #fafbfc;
+}
+.qc-select-trigger[aria-expanded="true"] {
+  border-color: var(--brand);
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 2px rgba(22, 93, 255, 0.12);
+}
+.qc-select.is-filtered .qc-select-trigger {
+  border-color: var(--brand-border);
+  background: #f4f8ff;
+  color: var(--brand);
+  font-weight: 500;
+}
+.qc-select.is-filtered .qc-select-chevron {
+  color: var(--brand);
+}
+.qc-select-trigger:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.qc-select-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  text-align: left;
+}
+.qc-select-value.is-placeholder {
+  color: var(--text-3);
+}
+.qc-select-chevron {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  color: var(--text-3);
+  transition: transform 0.16s ease, color 0.15s ease;
+}
+.qc-select-chevron.open {
+  transform: rotate(180deg);
+  color: var(--brand);
+}
+
+@keyframes qcSelectDropDown {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes qcSelectDropUp {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.qc-select-menu {
+  position: fixed;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.05);
+  overflow: hidden;
+}
+.qc-select-menu-down {
+  animation: qcSelectDropDown 0.13s ease-out;
+}
+.qc-select-menu-up {
+  animation: qcSelectDropUp 0.13s ease-out;
+}
+.qc-select-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-light);
+  background: #fafbfc;
+  flex-shrink: 0;
+}
+.qc-select-search-ico {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  fill: none;
+  stroke: var(--text-3);
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.qc-select-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 26px;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  font-size: 12.5px;
+  color: var(--text-1);
+  outline: none;
+}
+.qc-select-search-input::placeholder {
+  color: var(--text-3);
+}
+.qc-select-search-clear {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  flex-shrink: 0;
+}
+.qc-select-search-clear:hover {
+  background: var(--border-default);
+  color: var(--text-1);
+}
+.qc-select-list {
+  overflow-y: auto;
+  padding: 4px;
+  flex: 1 1 auto;
+  overscroll-behavior: contain;
+}
+.qc-select-list::-webkit-scrollbar {
+  width: 6px;
+}
+.qc-select-list::-webkit-scrollbar-thumb {
+  background: #dcdfe6;
+  border-radius: 999px;
+}
+.qc-select-list::-webkit-scrollbar-thumb:hover {
+  background: #c0c4cc;
+}
+.qc-select-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-1);
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.1s ease, color 0.1s ease;
+}
+.qc-select-option.highlighted {
+  background: var(--bg-subtle);
+}
+.qc-select-option.selected {
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-weight: 600;
+}
+.qc-select-option.selected.highlighted {
+  background: #dcebff;
+}
+.qc-select-option-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qc-select-option-meta {
+  font-size: 11.5px;
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  flex-shrink: 0;
+}
+.qc-select-option.selected .qc-select-option-meta {
+  color: var(--brand);
+}
+.qc-select-check {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  fill: none;
+  stroke: var(--brand);
+  stroke-width: 2.1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.qc-select-empty {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-3);
+}
+

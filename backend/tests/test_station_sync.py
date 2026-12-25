@@ -2516,7 +2516,7 @@ class StationSyncTestCase(unittest.TestCase):
         )
         self.assertAlmostEqual(kw_ok["counties"][0]["open_capacity_mw"], 12.715, places=3)
 
-        # 超量纲单县 installed_mw (> 4500 MW) 自动拦截
+        # 超量纲单县 installed_mw (> 8000 MW) 自动拦截（放行东莞等直筒子地级市 5.96 GW 实测值）
         capped = llm_client._merge_county_extraction_chunks(
             [
                 {
@@ -2524,7 +2524,7 @@ class StationSyncTestCase(unittest.TestCase):
                     "province": "广东省",
                     "table_unit": "MW",
                     "counties": [
-                        {"city": "揭阳市", "county": "普宁市", "installed_mw": 5540.0, "open_capacity_mw": 120.0, "grid_warning": "green"},
+                        {"city": "揭阳市", "county": "普宁市", "installed_mw": 9540.0, "open_capacity_mw": 120.0, "grid_warning": "green"},
                     ],
                 }
             ],

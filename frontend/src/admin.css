@@ -358,18 +358,22 @@
 }
 
 .admin-input {
+  box-sizing: border-box;
+  height: 34px;
   border: 1px solid #e5e6eb;
-  border-radius: 6px;
-  padding: 7px 12px;
+  border-radius: 7px;
+  padding: 0 12px;
   font-size: 13px;
   color: #1d2129;
   background: #ffffff;
   min-width: 240px;
   outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .admin-input:focus {
   border-color: #165dff;
+  box-shadow: 0 0 0 2px rgba(22, 93, 255, 0.1);
 }
 
 .admin-table-wrap {
@@ -861,26 +865,6 @@
 .admin-ledger-search {
   flex: 1 1 240px;
   min-width: 200px;
-}
-
-.admin-select {
-  border: 1px solid #e5e6eb;
-  border-radius: 6px;
-  padding: 7px 10px;
-  font-size: 13px;
-  color: #1d2129;
-  background: #ffffff;
-  outline: none;
-  cursor: pointer;
-}
-
-.admin-select:focus {
-  border-color: #165dff;
-}
-
-.admin-select-sm {
-  padding: 5px 8px;
-  font-size: 12px;
 }
 
 .admin-check-label {

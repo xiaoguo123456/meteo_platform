@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent } from 'react';
 import ChinaGridMap, { type GridMapDatum } from './ChinaGridMap';
+import CustomSelect from './CustomSelect';
 import { fetchJson } from './net';
 
 type StorageRankItem = {
@@ -841,17 +842,21 @@ export default function StorageRankPanel() {
                   </div>
                   {detail?.daily && detail.daily.length > 0 && (
                     <div className="vpp-switch">
-                      <select
-                        aria-label="选择单日调度日期"
+                      <CustomSelect
+                        size="sm"
+                        searchable
+                        searchPlaceholder="搜索日期…"
+                        ariaLabel="选择单日调度日期"
+                        align="right"
+                        menuMinWidth={210}
                         value={detail.day_detail?.date || ''}
-                        onChange={(e) => setSelectedDate(e.target.value)}
-                      >
-                        {[...detail.daily].reverse().map((d) => (
-                          <option key={d.date} value={d.date}>
-                            {d.date}（{money(d.profit)} 元）
-                          </option>
-                        ))}
-                      </select>
+                        onChange={setSelectedDate}
+                        options={[...detail.daily].reverse().map((d) => ({
+                          value: d.date,
+                          label: d.date,
+                          meta: `${money(d.profit)} 元`,
+                        }))}
+                      />
                     </div>
                   )}
                 </div>

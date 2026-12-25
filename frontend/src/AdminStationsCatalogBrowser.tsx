@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import CustomSelect from './CustomSelect';
 import { fetchJson } from './net';
 
 type LedgerTab = 'centralized' | 'dpv_projects' | 'dpv_counties';
@@ -429,62 +430,69 @@ export default function AdminStationsCatalogBrowser({
               value={cQuery}
               onChange={(e) => setCQuery(e.target.value)}
             />
-            <select
-              className="admin-select"
+            <CustomSelect
+              ariaLabel="筛选场站类型"
+              highlightActive
               value={cType}
-              onChange={(e) => {
-                setCType(e.target.value);
+              onChange={(v) => {
+                setCType(v);
                 setCPage(1);
               }}
-            >
-              <option value="">风电 + 光伏</option>
-              <option value="wind">仅风电</option>
-              <option value="solar">仅光伏</option>
-            </select>
-            <select
-              className="admin-select"
+              options={[
+                { value: '', label: '风电 + 光伏' },
+                { value: 'wind', label: '仅风电' },
+                { value: 'solar', label: '仅光伏' },
+              ]}
+            />
+            <CustomSelect
+              ariaLabel="筛选省份"
+              searchable
+              searchPlaceholder="搜索省份…"
+              highlightActive
               value={cProvince}
-              onChange={(e) => {
-                setCProvince(e.target.value);
+              onChange={(v) => {
+                setCProvince(v);
                 setCPage(1);
               }}
-            >
-              <option value="">全部省份 (31)</option>
-              {(cData?.provinces || []).map((p) => (
-                <option key={p} value={p}>
-                  {p}
-                </option>
-              ))}
-            </select>
-            <select
-              className="admin-select"
+              options={[
+                { value: '', label: '全部省份 (31)' },
+                ...(cData?.provinces || []).map((p) => ({ value: p, label: p })),
+              ]}
+            />
+            <CustomSelect
+              ariaLabel="筛选数据来源"
+              searchable={(cData?.sources?.length ?? 0) >= 6}
+              searchPlaceholder="搜索来源…"
+              highlightActive
+              menuMinWidth={210}
               value={cSource}
-              onChange={(e) => {
-                setCSource(e.target.value);
+              onChange={(v) => {
+                setCSource(v);
                 setCPage(1);
               }}
-            >
-              <option value="">全部来源</option>
-              <option value="synced">仅多源增量入库（非基座）</option>
-              {(cData?.sources || []).map((s) => (
-                <option key={s} value={s}>
-                  {SOURCE_LABELS[s] || s}
-                </option>
-              ))}
-            </select>
-            <select
-              className="admin-select"
+              options={[
+                { value: '', label: '全部来源' },
+                { value: 'synced', label: '仅多源增量入库（非基座）' },
+                ...(cData?.sources || []).map((s) => ({
+                  value: s,
+                  label: SOURCE_LABELS[s] || s,
+                })),
+              ]}
+            />
+            <CustomSelect
+              ariaLabel="排序方式"
               value={cSort}
-              onChange={(e) => {
-                setCSort(e.target.value);
+              onChange={(v) => {
+                setCSort(v);
                 setCPage(1);
               }}
-            >
-              <option value="capacity_desc">装机从高到低</option>
-              <option value="capacity_asc">装机从低到高</option>
-              <option value="updated_desc">最新同步优先</option>
-              <option value="name_asc">名称 A-Z</option>
-            </select>
+              options={[
+                { value: 'capacity_desc', label: '装机从高到低' },
+                { value: 'capacity_asc', label: '装机从低到高' },
+                { value: 'updated_desc', label: '最新同步优先' },
+                { value: 'name_asc', label: '名称 A-Z' },
+              ]}
+            />
             {(cQuery || cType || cProvince || cSource) && (
               <button
                 type="button"
@@ -629,65 +637,71 @@ export default function AdminStationsCatalogBrowser({
               value={pQuery}
               onChange={(e) => setPQuery(e.target.value)}
             />
-            <select
-              className="admin-select"
+            <CustomSelect
+              ariaLabel="筛选省份"
+              searchable
+              searchPlaceholder="搜索省份…"
+              highlightActive
               value={pProvince}
-              onChange={(e) => {
-                setPProvince(e.target.value);
+              onChange={(v) => {
+                setPProvince(v);
                 setPAdcode('');
                 setPAdcodeLabel('');
                 setPPage(1);
               }}
-            >
-              <option value="">全部省份</option>
-              {(pData?.provinces || []).map((p) => (
-                <option key={p} value={p}>
-                  {p}
-                </option>
-              ))}
-            </select>
-            <select
-              className="admin-select"
+              options={[
+                { value: '', label: '全部省份' },
+                ...(pData?.provinces || []).map((p) => ({ value: p, label: p })),
+              ]}
+            />
+            <CustomSelect
+              ariaLabel="筛选分布式类别"
+              highlightActive
               value={pCategory}
-              onChange={(e) => {
-                setPCategory(e.target.value);
+              onChange={(v) => {
+                setPCategory(v);
                 setPPage(1);
               }}
-            >
-              <option value="">全部类别</option>
-              <option value="rooftop">屋顶分布式</option>
-              <option value="industrial_park">工业园区</option>
-              <option value="commercial">工商业分布式</option>
-              <option value="household_cluster">整村/户用集群</option>
-            </select>
-            <select
-              className="admin-select"
+              options={[
+                { value: '', label: '全部类别' },
+                { value: 'rooftop', label: '屋顶分布式' },
+                { value: 'industrial_park', label: '工业园区' },
+                { value: 'commercial', label: '工商业分布式' },
+                { value: 'household_cluster', label: '整村/户用集群' },
+              ]}
+            />
+            <CustomSelect
+              ariaLabel="筛选数据来源"
+              searchable={(pData?.sources?.length ?? 0) >= 6}
+              searchPlaceholder="搜索来源…"
+              highlightActive
               value={pSource}
-              onChange={(e) => {
-                setPSource(e.target.value);
+              onChange={(v) => {
+                setPSource(v);
                 setPPage(1);
               }}
-            >
-              <option value="">全部来源</option>
-              {(pData?.sources || []).map((s) => (
-                <option key={s} value={s}>
-                  {SOURCE_LABELS[s] || s}
-                </option>
-              ))}
-            </select>
-            <select
-              className="admin-select"
+              options={[
+                { value: '', label: '全部来源' },
+                ...(pData?.sources || []).map((s) => ({
+                  value: s,
+                  label: SOURCE_LABELS[s] || s,
+                })),
+              ]}
+            />
+            <CustomSelect
+              ariaLabel="排序方式"
               value={pSort}
-              onChange={(e) => {
-                setPSort(e.target.value);
+              onChange={(v) => {
+                setPSort(v);
                 setPPage(1);
               }}
-            >
-              <option value="capacity_desc">装机从高到低</option>
-              <option value="capacity_asc">装机从低到高</option>
-              <option value="updated_desc">最新归档优先</option>
-              <option value="name_asc">名称 A-Z</option>
-            </select>
+              options={[
+                { value: 'capacity_desc', label: '装机从高到低' },
+                { value: 'capacity_asc', label: '装机从低到高' },
+                { value: 'updated_desc', label: '最新归档优先' },
+                { value: 'name_asc', label: '名称 A-Z' },
+              ]}
+            />
             {(pQuery || pProvince || pAdcode || pCategory || pSource) && (
               <button
                 type="button"
@@ -829,62 +843,67 @@ export default function AdminStationsCatalogBrowser({
               value={ctQuery}
               onChange={(e) => setCtQuery(e.target.value)}
             />
-            <select
-              className="admin-select"
+            <CustomSelect
+              ariaLabel="筛选省份"
+              searchable
+              searchPlaceholder="搜索省份…"
+              highlightActive
               value={ctProvince}
-              onChange={(e) => {
-                setCtProvince(e.target.value);
+              onChange={(v) => {
+                setCtProvince(v);
                 setCtPage(1);
               }}
-            >
-              <option value="">全部省份 (31)</option>
-              {(ctData?.provinces || []).map((p) => (
-                <option key={p} value={p}>
-                  {p}
-                </option>
-              ))}
-            </select>
-            <select
-              className="admin-select"
+              options={[
+                { value: '', label: '全部省份 (31)' },
+                ...(ctData?.provinces || []).map((p) => ({ value: p, label: p })),
+              ]}
+            />
+            <CustomSelect
+              ariaLabel="筛选数据口径"
+              highlightActive
               value={ctDataSource}
-              onChange={(e) => {
-                setCtDataSource(e.target.value);
+              onChange={(v) => {
+                setCtDataSource(v);
                 setCtPage(1);
               }}
-            >
-              <option value="">全部口径</option>
-              <option value="official_measured">仅官方实测装机</option>
-              <option value="grid_warning_calibrated">仅承载力红黄绿校准</option>
-              <option value="nea_provincial_downscaled">仅屋顶/试点精算</option>
-            </select>
-            <select
-              className="admin-select"
+              options={[
+                { value: '', label: '全部口径' },
+                { value: 'official_measured', label: '仅官方实测装机' },
+                { value: 'grid_warning_calibrated', label: '仅承载力红黄绿校准' },
+                { value: 'nea_provincial_downscaled', label: '仅屋顶/试点精算' },
+              ]}
+            />
+            <CustomSelect
+              ariaLabel="筛选承载力预警等级"
+              highlightActive
               value={ctWarning}
-              onChange={(e) => {
-                setCtWarning(e.target.value);
+              onChange={(v) => {
+                setCtWarning(v);
                 setCtPage(1);
               }}
-            >
-              <option value="">全部预警等级</option>
-              <option value="any">任意已公示红/黄/绿预警</option>
-              <option value="red">仅红区受限</option>
-              <option value="yellow">仅黄区预警</option>
-              <option value="green">仅绿区充裕</option>
-            </select>
-            <select
-              className="admin-select"
+              options={[
+                { value: '', label: '全部预警等级' },
+                { value: 'any', label: '任意已公示红/黄/绿预警' },
+                { value: 'red', label: '仅红区受限' },
+                { value: 'yellow', label: '仅黄区预警' },
+                { value: 'green', label: '仅绿区充裕' },
+              ]}
+            />
+            <CustomSelect
+              ariaLabel="排序方式"
               value={ctSort}
-              onChange={(e) => {
-                setCtSort(e.target.value);
+              onChange={(v) => {
+                setCtSort(v);
                 setCtPage(1);
               }}
-            >
-              <option value="distributed_desc">分布式总装机降序</option>
-              <option value="named_desc">有名场站容量降序</option>
-              <option value="open_desc">可开放容量从高到低</option>
-              <option value="open_asc">可开放容量从低到高</option>
-              <option value="county_asc">按省市县排序</option>
-            </select>
+              options={[
+                { value: 'distributed_desc', label: '分布式总装机降序' },
+                { value: 'named_desc', label: '有名场站容量降序' },
+                { value: 'open_desc', label: '可开放容量从高到低' },
+                { value: 'open_asc', label: '可开放容量从低到高' },
+                { value: 'county_asc', label: '按省市县排序' },
+              ]}
+            />
             <label className="admin-check-label">
               <input
                 type="checkbox"
@@ -1053,20 +1072,24 @@ export default function AdminStationsCatalogBrowser({
           共 {curTotal.toLocaleString()} 条 · 第 {curPage} / {curTotalPages} 页
         </div>
         <div className="admin-pager-controls">
-          <select
-            className="admin-select admin-select-sm"
-            value={pageSize}
-            onChange={(e) => {
-              setPageSize(Number(e.target.value));
+          <CustomSelect
+            size="sm"
+            ariaLabel="每页条数"
+            align="right"
+            menuMinWidth={116}
+            value={String(pageSize)}
+            onChange={(v) => {
+              setPageSize(Number(v));
               setCPage(1);
               setPPage(1);
               setCtPage(1);
             }}
-          >
-            <option value={25}>25 条/页</option>
-            <option value={50}>50 条/页</option>
-            <option value={100}>100 条/页</option>
-          </select>
+            options={[
+              { value: '25', label: '25 条/页' },
+              { value: '50', label: '50 条/页' },
+              { value: '100', label: '100 条/页' },
+            ]}
+          />
           <button
             type="button"
             className="admin-btn"
