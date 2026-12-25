@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { fetchJson } from './net';
 
 export type DistributedPvPoint = {
   time: string;
@@ -12,6 +13,9 @@ export type DistributedPvPoint = {
 export type DistributedPvProvince = {
   province: string;
   region: string;
+  county_count?: number;
+  pilot_county_count?: number;
+  measured_county_count?: number;
   distributed_pv_gw: number;
   household_pv_gw: number;
   commercial_pv_gw: number;
@@ -41,7 +45,12 @@ export type DistributedPvPayload = {
   source_title: string;
   source_url: string;
   isolated_from_centralized: boolean;
+  spatial_mode?: string;
   province_count: number;
+  county_count?: number;
+  pilot_county_count?: number;
+  measured_county_count?: number;
+  county_grid_cells?: number;
   capacity_kw: number;
   total_distributed_gw: number;
   household_gw: number;
@@ -61,10 +70,64 @@ export type DistributedPvPayload = {
   provinces: DistributedPvProvince[];
 };
 
+type CountyRow = {
+  adcode: string;
+  province: string;
+  city: string;
+  county: string;
+  region: string;
+  latitude: number;
+  longitude: number;
+  distributed_mw: number;
+  household_mw: number;
+  commercial_mw: number;
+  household_share_pct: number;
+  is_pilot: boolean;
+  grid_warning: string;
+  open_capacity_mw: number | null;
+  data_source: string;
+  current_mw: number | null;
+  peak_mw: number | null;
+};
+
+type CitySummary = {
+  province: string;
+  city: string;
+  county_count: number;
+  pilot_count: number;
+  measured_count: number;
+  distributed_mw: number;
+  household_mw: number;
+  commercial_mw: number;
+  current_mw: number | null;
+  peak_mw: number | null;
+};
+
+type CountyResponse = {
+  period: string;
+  province: string;
+  summary: {
+    county_count: number;
+    city_count: number;
+    measured_county_count: number;
+    downscaled_county_count: number;
+    pilot_county_count: number;
+    distributed_mw: number;
+    distributed_gw: number;
+  };
+  cities: CitySummary[];
+  counties: CountyRow[];
+};
+
 const REGION_TABS = ['全部', '华东', '华北', '华中', '华南', '西南', '东北', '西北'];
 
 const fmtMw = (kw: number | undefined) => (kw == null ? '—' : (kw / 1000).toFixed(1));
+const fmtRawMw = (mwVal: number | null | undefined, d = 1) => (mwVal == null ? '—' : mwVal.toFixed(d));
 const fmtGw = (gw: number | undefined, d = 2) => (gw == null ? '—' : gw.toFixed(d));
+const shortProv = (name: string) => name.replace(/省|市|自治区|壮族|回族|维吾尔/g, '');
+
+const warningLabel = (w: string) =>
+  w === 'red' ? '红区受限' : w === 'yellow' ? '黄区预警' : w === 'green' ? '绿区充裕' : '';
 
 export default function DistributedPvPanel({
   distributed,
@@ -77,31 +140,89 @@ export default function DistributedPvPanel({
 }) {
   const [regionFilter, setRegionFilter] = useState('全部');
   const [showAll, setShowAll] = useState(false);
+  const [drillProvince, setDrillProvince] = useState<string>('');
+  const [countyCache, setCountyCache] = useState<Record<string, CountyResponse>>({});
+  const [countyLoading, setCountyLoading] = useState(false);
+  const [countyError, setCountyError] = useState('');
+  const [cityFilter, setCityFilter] = useState('全部');
+  const [countyQuery, setCountyQuery] = useState('');
+  const [showAllCounties, setShowAllCounties] = useState(false);
 
   const selectedPt = distributed.series[Math.min(timeIndex, Math.max(0, distributed.series.length - 1))];
   const filteredProvinces = useMemo(() => {
-    const base =
-      regionFilter === '全部'
-        ? distributed.provinces
-        : distributed.provinces.filter((p) => p.region === regionFilter);
-    return base;
+    return regionFilter === '全部'
+      ? distributed.provinces
+      : distributed.provinces.filter((p) => p.region === regionFilter);
   }, [distributed.provinces, regionFilter]);
 
   const visibleProvinces = showAll ? filteredProvinces : filteredProvinces.slice(0, 12);
   const maxDistGw = Math.max(...distributed.provinces.map((p) => p.distributed_pv_gw), 1);
+
+  useEffect(() => {
+    if (!drillProvince || countyCache[drillProvince]) return;
+    const abort = new AbortController();
+    setCountyLoading(true);
+    setCountyError('');
+    fetchJson<CountyResponse>(
+      `/api/distributed-pv/counties?province=${encodeURIComponent(drillProvince)}`,
+      { signal: abort.signal, timeout: 15000, retries: 1 },
+    )
+      .then((res) => {
+        if (abort.signal.aborted || !res) return;
+        setCountyCache((prev) => ({ ...prev, [drillProvince]: res }));
+      })
+      .catch((err) => {
+        if (!abort.signal.aborted) {
+          setCountyError(err instanceof Error ? err.message : '县级台账加载失败');
+        }
+      })
+      .finally(() => {
+        if (!abort.signal.aborted) setCountyLoading(false);
+      });
+    return () => abort.abort();
+  }, [drillProvince, countyCache]);
+
+  const activeCountyData = drillProvince ? countyCache[drillProvince] : undefined;
+  const filteredCounties = useMemo(() => {
+    const base = activeCountyData?.counties ?? [];
+    const q = countyQuery.trim().toLowerCase();
+    return base.filter((c) => {
+      if (cityFilter !== '全部' && c.city !== cityFilter) return false;
+      if (q && !c.county.toLowerCase().includes(q) && !c.city.toLowerCase().includes(q) && !c.adcode.includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [activeCountyData, cityFilter, countyQuery]);
+
+  const visibleCounties = showAllCounties ? filteredCounties : filteredCounties.slice(0, 20);
+  const totalCounties = distributed.county_count ?? 2846;
+  const countyGridCells = distributed.county_grid_cells ?? 2579;
+
+  const openProvinceDrill = (provName: string) => {
+    if (drillProvince === provName) {
+      setDrillProvince('');
+      return;
+    }
+    setDrillProvince(provName);
+    setCityFilter('全部');
+    setCountyQuery('');
+    setShowAllCounties(false);
+    setCountyError('');
+  };
 
   return (
     <section className="outlook-card dpv-card" aria-label="全国独立分布式光伏监测">
       <div className="outlook-card-head dpv-head">
         <div>
           <span className="outlook-card-kicker dpv-kicker">
-            DISTRIBUTED PV · 独立台账（不混入集中式场站库）
+            DISTRIBUTED PV · 独立县级台账（不混入集中式场站库）
           </span>
-          <h2>全国分布式光伏装机与 24h 出力预测</h2>
+          <h2>全国分布式光伏装机与 24h 县级出力预测</h2>
         </div>
         <div className="dpv-meta">
           <span className="dpv-period-badge">
-            能源局 {distributed.period} 口径 · {distributed.province_count} 省
+            能源局 {distributed.period} 口径 · {distributed.province_count} 省 / {totalCounties.toLocaleString('zh-CN')} 县
           </span>
           {distributed.source_url && (
             <a
@@ -118,7 +239,7 @@ export default function DistributedPvPanel({
       </div>
 
       <p className="dpv-desc">
-        6 MW 以下户用及工商业屋顶光伏免办发电业务许可，因此独立于集中式单站目录管理；基于国家能源局分省统计与四模型辐照度集合，补齐全国真实新能源发电与午间净负荷曲线。
+        6 MW 以下户用及工商业屋顶光伏免办发电业务许可，独立于集中式单站目录管理；系统在国家能源局 31 省权威总量硬约束下，结合七普户数、676 整县试点及县级实测台账下沉至全国 {totalCounties.toLocaleString('zh-CN')} 个县级中心，按县中心 0.25° 气象格点（{countyGridCells.toLocaleString('zh-CN')} 个独立格点）逐县算出力后向上汇总。点击任意省份可下钻查看市/县明细。
       </p>
 
       <div className="dpv-kpi-grid">
@@ -154,7 +275,9 @@ export default function DistributedPvPanel({
           <strong>
             {fmtMw(selectedPt?.p50_kw ?? distributed.current_kw)} <small>MW</small>
           </strong>
-          <em>24h 峰值 {fmtMw(distributed.peak_kw)} MW（0.92 屋顶倾角折算）</em>
+          <em>
+            24h 峰值 {fmtMw(distributed.peak_kw)} MW · {totalCounties.toLocaleString('zh-CN')} 县中心逐县汇总
+          </em>
         </div>
       </div>
 
@@ -200,6 +323,7 @@ export default function DistributedPvPanel({
               <th>2026 新增</th>
               <th>{timeLabelText} 出力</th>
               <th>24h 峰值</th>
+              <th>县级下钻</th>
             </tr>
           </thead>
           <tbody>
@@ -208,11 +332,16 @@ export default function DistributedPvPanel({
               const curKw = pt?.p50_kw ?? p.current_kw;
               const barPct = Math.max(2, (p.distributed_pv_gw / maxDistGw) * 100);
               const commRatio = p.distributed_pv_gw > 0 ? (p.commercial_pv_gw / p.distributed_pv_gw) * 100 : 50;
+              const isSelected = drillProvince === p.province;
               return (
-                <tr key={p.province}>
+                <tr
+                  key={p.province}
+                  className={`dpv-row-clickable ${isSelected ? 'dpv-row-selected' : ''}`}
+                  onClick={() => openProvinceDrill(p.province)}
+                >
                   <td className="dpv-rank">{String(idx + 1).padStart(2, '0')}</td>
                   <td>
-                    <strong className="dpv-prov-name">{p.province.replace(/省|市|自治区|壮族|回族|维吾尔/g, '')}</strong>
+                    <strong className="dpv-prov-name">{shortProv(p.province)}</strong>
                     <span className="dpv-reg-tag">{p.region}</span>
                   </td>
                   <td>
@@ -241,12 +370,187 @@ export default function DistributedPvPanel({
                   <td>
                     <span className="outlook-table-muted">{fmtMw(p.peak_kw)} MW</span>
                   </td>
+                  <td>
+                    <button
+                      type="button"
+                      className={`dpv-drill-btn ${isSelected ? 'active' : ''}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openProvinceDrill(p.province);
+                      }}
+                    >
+                      {isSelected ? '收起区县 ▾' : `${p.county_count ?? '查看'} 县 ▸`}
+                    </button>
+                  </td>
                 </tr>
               );
             })}
           </tbody>
         </table>
       </div>
+
+      {drillProvince && (
+        <div className="dpv-drill-panel" aria-label={`${drillProvince}县级分布式光伏明细`}>
+          <div className="dpv-drill-head">
+            <div>
+              <span className="dpv-drill-crumb">
+                全国 31 省 › <strong>{drillProvince}</strong>
+                {activeCountyData && (
+                  <>
+                    {' '}
+                    · {activeCountyData.summary.city_count} 地市 / {activeCountyData.summary.county_count} 区县 · 整县试点{' '}
+                    {activeCountyData.summary.pilot_county_count} 个
+                    {activeCountyData.summary.measured_county_count > 0 &&
+                      ` · 官方实测 ${activeCountyData.summary.measured_county_count} 县`}
+                  </>
+                )}
+              </span>
+            </div>
+            <div className="dpv-drill-actions">
+              <input
+                type="search"
+                className="dpv-search-input"
+                placeholder="搜区县 / 地市 / 区划码…"
+                value={countyQuery}
+                onChange={(e) => {
+                  setCountyQuery(e.target.value);
+                  setShowAllCounties(false);
+                }}
+              />
+              <button
+                type="button"
+                className="dpv-drill-close"
+                onClick={() => setDrillProvince('')}
+              >
+                关闭
+              </button>
+            </div>
+          </div>
+
+          {countyLoading && !activeCountyData && (
+            <div className="dpv-drill-state">正在加载 {drillProvince} 县级分布式光伏台账与县中心预测出力…</div>
+          )}
+          {countyError && <div className="dpv-drill-state error">{countyError}</div>}
+
+          {activeCountyData && (
+            <>
+              {activeCountyData.cities.length > 1 && (
+                <div className="dpv-city-pills" role="tablist" aria-label="按地市筛选区县">
+                  <button
+                    type="button"
+                    className={`dpv-city-pill ${cityFilter === '全部' ? 'active' : ''}`}
+                    onClick={() => {
+                      setCityFilter('全部');
+                      setShowAllCounties(false);
+                    }}
+                  >
+                    全部地市 ({activeCountyData.summary.county_count})
+                  </button>
+                  {activeCountyData.cities.map((ct) => (
+                    <button
+                      key={ct.city}
+                      type="button"
+                      className={`dpv-city-pill ${cityFilter === ct.city ? 'active' : ''}`}
+                      onClick={() => {
+                        setCityFilter(ct.city);
+                        setShowAllCounties(false);
+                      }}
+                    >
+                      {ct.city.replace(/市|地区|自治州|盟/g, '')}{' '}
+                      <small>{(ct.distributed_mw / 1000).toFixed(2)}GW</small>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="outlook-station-table-wrap dpv-table-wrap">
+                <table className="outlook-station-table dpv-table dpv-county-table">
+                  <thead>
+                    <tr>
+                      <th>排名</th>
+                      <th>区县 / 地市 / 县中心坐标</th>
+                      <th>分布式装机</th>
+                      <th>工商业 / 户用</th>
+                      <th>实时预测出力</th>
+                      <th>24h 峰值</th>
+                      <th>口径与预警</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleCounties.map((c, cIdx) => {
+                      const warnTxt = warningLabel(c.grid_warning);
+                      return (
+                        <tr key={c.adcode}>
+                          <td className="dpv-rank">{String(cIdx + 1).padStart(2, '0')}</td>
+                          <td>
+                            <div className="dpv-county-title">
+                              <strong>{c.county}</strong>
+                              <span className="dpv-reg-tag">{c.city.replace(/市$/, '')}</span>
+                              {c.is_pilot && <span className="dpv-pilot-tag">整县试点</span>}
+                            </div>
+                            <small className="dpv-coord-line">
+                              区划码 {c.adcode} · 县中心 {c.latitude.toFixed(2)}°N, {c.longitude.toFixed(2)}°E
+                            </small>
+                          </td>
+                          <td>
+                            <b className="outlook-table-number">{c.distributed_mw.toFixed(1)} MW</b>
+                          </td>
+                          <td>
+                            <small className="dpv-sub-split">
+                              工商 {c.commercial_mw.toFixed(1)} / 户用 {c.household_mw.toFixed(1)} MW
+                            </small>
+                          </td>
+                          <td>
+                            <b className="outlook-table-number dpv-mw">{fmtRawMw(c.current_mw)} MW</b>
+                          </td>
+                          <td>
+                            <span className="outlook-table-muted">{fmtRawMw(c.peak_mw)} MW</span>
+                          </td>
+                          <td>
+                            <div className="dpv-badge-stack">
+                              <span
+                                className={`dpv-source-tag ${
+                                  c.data_source === 'official_measured' ? 'measured' : 'downscaled'
+                                }`}
+                              >
+                                {c.data_source === 'official_measured' ? '官方实测' : '省级口径降尺度'}
+                              </span>
+                              {warnTxt && (
+                                <span className={`dpv-warn-tag ${c.grid_warning}`}>{warnTxt}</span>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {visibleCounties.length === 0 && (
+                      <tr>
+                        <td colSpan={7} className="dpv-drill-state">
+                          当前筛选条件下暂无匹配区县
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {filteredCounties.length > 20 && (
+                <div className="dpv-expand-bar">
+                  <button
+                    type="button"
+                    className="dpv-expand-btn"
+                    onClick={() => setShowAllCounties((v) => !v)}
+                  >
+                    {showAllCounties
+                      ? '收起至前 20 个区县'
+                      : `展开查看该范围全部 ${filteredCounties.length} 个区县`}
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
 
       {filteredProvinces.length > 12 && (
         <div className="dpv-expand-bar">
@@ -260,3 +564,4 @@ export default function DistributedPvPanel({
     </section>
   );
 }
+

@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from .. import site_forecast
 from ..vpp import auth as vpp_auth
 from . import distributed_pv, llm_client, pipeline, store
 
@@ -42,7 +43,7 @@ def public_new_stations_feed(
 
 @public_router.get("/api/distributed-pv/overview")
 def public_distributed_pv_overview() -> JSONResponse:
-    """独立分布式光伏 31 省台账接口（国家能源局官方口径，与集中式场站目录严格隔离）。"""
+    """独立分布式光伏 31 省台账接口（国家能源局官方口径 + 2,846 县级聚合，与集中式场站目录严格隔离）。"""
     payload = distributed_pv.get_overview()
     return JSONResponse(
         payload,
@@ -51,6 +52,38 @@ def public_distributed_pv_overview() -> JSONResponse:
             "CDN-Cache-Control": "max-age=1800, stale-while-revalidate=600",
         },
     )
+
+
+@public_router.get("/api/distributed-pv/counties")
+def public_distributed_pv_counties(
+    province: str = Query(default="", max_length=32),
+    city: str = Query(default="", max_length=32),
+    q: str = Query(default="", max_length=64),
+    limit: int = Query(default=0, ge=0, le=3000),
+) -> JSONResponse:
+    """独立分布式光伏省→市→县三级下钻接口（含各县 WGS-84 中心坐标与 24h 实时预测出力，不混入集中式场站）。"""
+    county_fc = site_forecast.cached_county_forecasts(24)
+    payload = distributed_pv.get_counties(
+        province=province,
+        city=city,
+        search=q,
+        limit=limit,
+        county_forecast_map=county_fc,
+    )
+    return JSONResponse(
+        payload,
+        headers={
+            "Cache-Control": "public, max-age=120, s-maxage=600, stale-while-revalidate=300",
+            "CDN-Cache-Control": "max-age=600, stale-while-revalidate=300",
+        },
+    )
+
+
+class CountyCsvImportPayload(BaseModel):
+    csv_text: str = Field(..., min_length=5, max_length=500000)
+    period: str = Field(default="", max_length=20)
+    source_title: str = Field(default="", max_length=200)
+    source_url: str = Field(default="", max_length=500)
 
 
 class ManualIngestPayload(BaseModel):
@@ -220,3 +253,34 @@ async def admin_stations_manual_ingest(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except (llm_client.LlmNotConfiguredError, llm_client.LlmQuotaExceededError, httpx.HTTPError, RuntimeError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/distributed-pv/import-counties")
+def admin_import_distributed_pv_counties(
+    payload: CountyCsvImportPayload,
+    response: Response,
+    _admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    """批量导入县级分布式光伏实测容量与红/黄/绿承载力预警 CSV（自动匹配 6 位区划码并锁定为实测口径）。"""
+    vpp_auth.private(response)
+    return distributed_pv.import_county_overrides_csv(
+        payload.csv_text,
+        period=payload.period,
+        source_title=payload.source_title,
+        source_url=payload.source_url,
+    )
+
+
+@router.delete("/distributed-pv/counties/{adcode}")
+def admin_delete_distributed_pv_county_override(
+    adcode: str,
+    response: Response,
+    _admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    """移除单县实测覆盖记录，恢复为省级官方口径双通道降尺度。"""
+    vpp_auth.private(response)
+    deleted = store.delete_distributed_pv_county_override(adcode)
+    if deleted:
+        site_forecast.reload_station_catalog()
+    return {"ok": deleted, "adcode": adcode}
+

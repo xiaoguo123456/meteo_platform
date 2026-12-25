@@ -215,6 +215,23 @@ def initialize() -> None:
                     PRIMARY KEY (period, province)
                 );
                 CREATE INDEX IF NOT EXISTS idx_dist_pv_period ON distributed_pv_provinces(period DESC, distributed_pv_gw DESC);
+
+                CREATE TABLE IF NOT EXISTS distributed_pv_county_overrides (
+                    adcode TEXT PRIMARY KEY,
+                    province TEXT NOT NULL,
+                    city TEXT NOT NULL DEFAULT '',
+                    county TEXT NOT NULL,
+                    distributed_mw REAL NOT NULL,
+                    household_mw REAL,
+                    commercial_mw REAL,
+                    grid_warning TEXT NOT NULL DEFAULT '',
+                    open_capacity_mw REAL,
+                    period TEXT NOT NULL DEFAULT '',
+                    source_title TEXT NOT NULL DEFAULT '',
+                    source_url TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_dist_pv_county_prov ON distributed_pv_county_overrides(province);
                 """
             )
             # 兼容既有生产库：无损补充 source_title 与 raw_excerpt 溯源字段，供用户端播报展示信息源
@@ -1194,3 +1211,87 @@ def latest_distributed_pv_provinces() -> dict[str, Any] | None:
         "updated_at": items[0].get("updated_at") or "",
         "provinces": items,
     }
+
+
+def upsert_distributed_pv_county_overrides(
+    rows: list[dict[str, Any]],
+    *,
+    period: str = "",
+    source_title: str = "",
+    source_url: str = "",
+) -> int:
+    """写入或更新县级实测分布式光伏容量 / 承载力预警覆盖记录（严格独立于 stations_master）。"""
+    initialize()
+    ts = now_iso()
+    written = 0
+    with db() as c:
+        for row in rows:
+            adcode = str(row.get("adcode") or "").strip()
+            prov = str(row.get("province") or "").strip()
+            county = str(row.get("county") or "").strip()
+            if not adcode or not prov or not county:
+                continue
+            dist_mw = max(0.0, float(row.get("distributed_mw") or 0.0))
+            house_raw = row.get("household_mw")
+            comm_raw = row.get("commercial_mw")
+            house_mw = max(0.0, min(dist_mw, float(house_raw))) if house_raw is not None and str(house_raw) != "" else None
+            comm_mw = max(0.0, min(dist_mw, float(comm_raw))) if comm_raw is not None and str(comm_raw) != "" else None
+            if house_mw is not None and comm_mw is None:
+                comm_mw = round(max(0.0, dist_mw - house_mw), 3)
+            elif comm_mw is not None and house_mw is None:
+                house_mw = round(max(0.0, dist_mw - comm_mw), 3)
+            open_raw = row.get("open_capacity_mw")
+            open_mw = max(0.0, float(open_raw)) if open_raw is not None and str(open_raw) != "" else None
+            warning = str(row.get("grid_warning") or "").strip().lower()
+            if warning not in {"red", "yellow", "green"}:
+                warning = ""
+            c.execute(
+                """
+                INSERT OR REPLACE INTO distributed_pv_county_overrides (
+                    adcode, province, city, county, distributed_mw, household_mw, commercial_mw,
+                    grid_warning, open_capacity_mw, period, source_title, source_url, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    adcode,
+                    prov,
+                    str(row.get("city") or "").strip(),
+                    county,
+                    round(dist_mw, 3),
+                    round(house_mw, 3) if house_mw is not None else None,
+                    round(comm_mw, 3) if comm_mw is not None else None,
+                    warning,
+                    round(open_mw, 3) if open_mw is not None else None,
+                    (str(row.get("period") or period or "")).strip()[:20],
+                    (str(row.get("source_title") or source_title or "")).strip()[:200],
+                    (str(row.get("source_url") or source_url or "")).strip()[:500],
+                    ts,
+                ),
+            )
+            written += 1
+    return written
+
+
+def list_distributed_pv_county_overrides(province: str | None = None) -> list[dict[str, Any]]:
+    """查询县级实测分布式光伏覆盖记录。"""
+    initialize()
+    with db() as c:
+        if province:
+            rows = c.execute(
+                "SELECT * FROM distributed_pv_county_overrides WHERE province = ? ORDER BY distributed_mw DESC",
+                (province,),
+            ).fetchall()
+        else:
+            rows = c.execute(
+                "SELECT * FROM distributed_pv_county_overrides ORDER BY distributed_mw DESC"
+            ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_distributed_pv_county_override(adcode: str) -> bool:
+    """删除单条县级覆盖记录（恢复为省级官方口径降尺度）。"""
+    initialize()
+    with db() as c:
+        cur = c.execute("DELETE FROM distributed_pv_county_overrides WHERE adcode = ?", (adcode.strip(),))
+    return cur.rowcount > 0
+

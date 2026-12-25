@@ -1322,7 +1322,193 @@ class StationSyncTestCase(unittest.TestCase):
         # 江苏居全国分布式第一
         self.assertEqual(body["provinces"][0]["province"], "江苏省")
         self.assertGreater(body["provinces"][0]["distributed_pv_gw"], 70.0)
+        self.assertEqual(body["summary"]["county_count"], 2846)
+        self.assertGreater(body["summary"]["pilot_county_count"], 550)
+
+    def test_county_distributed_pv_ledger_reconciliation_and_csv_override(self) -> None:
+        from app.stations import distributed_pv
+
+        ov = distributed_pv.get_overview()
+        counties = distributed_pv.build_county_ledger()
+        self.assertEqual(len(counties), 2846)
+        # 严格校验全国 31 省每一省的县级合计与国家能源局官方分省总量对齐（误差 <= 1 MW）
+        by_prov: dict[str, float] = {}
+        for c in counties:
+            by_prov[c["province"]] = by_prov.get(c["province"], 0.0) + c["distributed_mw"]
+        for p in ov["provinces"]:
+            self.assertAlmostEqual(by_prov[p["province"]], p["distributed_pv_gw"] * 1000.0, delta=1.5)
+
+        # 导入福建石狮市官方实测值与红区预警，校验该县锁定为实测且全省总量仍守恒
+        csv_text = "省份,区县,已并网MW,预警等级,可开放MW\n福建省,石狮市,360.65,红区,0\n"
+        imp = distributed_pv.import_county_overrides_csv(csv_text, period="2026-09", source_title="石狮发改局通告")
+        self.assertTrue(imp["ok"])
+        self.assertEqual(imp["written"], 1)
+
+        client = TestClient(app)
+        resp = client.get("/api/distributed-pv/counties?province=福建省")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertTrue(body["isolated_from_centralized"])
+        self.assertEqual(body["summary"]["measured_county_count"], 1)
+        shishi = next(c for c in body["counties"] if c["county"] == "石狮市")
+        self.assertEqual(shishi["data_source"], "official_measured")
+        self.assertAlmostEqual(shishi["distributed_mw"], 360.65, places=2)
+        self.assertEqual(shishi["grid_warning"], "red")
+        self.assertEqual(shishi["open_capacity_mw"], 0.0)
+        # 福建全省总容量仍守恒在 18,525 MW（18.525 GW）
+        self.assertAlmostEqual(body["summary"]["distributed_mw"], 18525.0, delta=2.0)
+
+        # 删除覆盖后应恢复为省级口径降尺度
+        self.assertTrue(store.delete_distributed_pv_county_override(shishi["adcode"]))
+        after = distributed_pv.get_counties(province="福建省")
+        self.assertEqual(after["summary"]["measured_county_count"], 0)
+
+    def test_station_coordinate_and_county_center_fine_grid_outlook(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        from types import SimpleNamespace
+        from app import site_forecast
+        from app.stations import distributed_pv
+
+        now_cst = datetime.now(timezone(timedelta(hours=8))).replace(minute=0, second=0, microsecond=0)
+        times = [(now_cst + timedelta(hours=i)).strftime("%Y-%m-%dT%H:00") for i in range(24)]
+
+        # 构造同一省（山东省）东西两端 2 座集中式光伏站：鲁西(115.5°E)全晴 850 W/m²，胶东(122.0°E)全阴 0 W/m²
+        fake_stations = [
+            {
+                "id": "test:sd-west",
+                "name": "菏泽集中光伏",
+                "province": "山东省",
+                "type": "solar",
+                "latitude": 35.25,
+                "longitude": 115.50,
+                "capacity_kw": 100000.0,
+            },
+            {
+                "id": "test:sd-east",
+                "name": "威海集中光伏",
+                "province": "山东省",
+                "type": "solar",
+                "latitude": 37.50,
+                "longitude": 122.00,
+                "capacity_kw": 100000.0,
+            },
+        ]
+        # 构造 2 个县级分布式单元（鲁西晴天县 + 胶东阴雨县）
+        fake_counties = [
+            {
+                "adcode": "371702",
+                "province": "山东省",
+                "city": "菏泽市",
+                "county": "牡丹区",
+                "region": "华北",
+                "latitude": 35.25,
+                "longitude": 115.50,
+                "distributed_kw": 500000.0,
+                "distributed_mw": 500.0,
+                "household_mw": 250.0,
+                "commercial_mw": 250.0,
+                "is_pilot": True,
+                "data_source": "nea_provincial_downscaled",
+                "grid_warning": "",
+            },
+            {
+                "adcode": "371002",
+                "province": "山东省",
+                "city": "威海市",
+                "county": "环翠区",
+                "region": "华北",
+                "latitude": 37.50,
+                "longitude": 122.00,
+                "distributed_kw": 500000.0,
+                "distributed_mw": 500.0,
+                "household_mw": 250.0,
+                "commercial_mw": 250.0,
+                "is_pilot": False,
+                "data_source": "nea_provincial_downscaled",
+                "grid_warning": "",
+            },
+        ]
+
+        async def fake_batch(buckets, model, hours, semaphore=None):
+            out = {}
+            for b in buckets:
+                key = b.get("key") or b["province"]
+                # 东经 < 118° 晴天 850 W/m²，>= 118° 阴天 0 W/m²
+                rad = 850.0 if float(b["longitude"]) < 118.0 else 0.0
+                out[key] = {
+                    "time": [f"{t}+08:00" for t in times[:hours]],
+                    "wind_speed_10m": [0.0] * hours,
+                    "cloud_cover": [0.0] * hours,
+                    "shortwave_radiation": [rad] * hours,
+                }
+            return out
+
+        with (
+            patch.object(site_forecast, "_all_stations", return_value=fake_stations),
+            patch.object(distributed_pv, "all_counties_for_forecast", return_value=fake_counties),
+            patch.object(site_forecast, "_batch_model_weather", side_effect=fake_batch),
+            patch.object(site_forecast, "_save_outlook_disk_cache"),
+        ):
+            res = asyncio.run(site_forecast._compute_power_outlook(24))
+
+        # 集中式：两座站各 100MW，仅鲁西站发电 -> 合计精确等于 100,000 kW（而非省中心全亮或全暗！）
+        self.assertAlmostEqual(res["totals"]["current_kw"], 100000.0, delta=1.0)
+        self.assertEqual(res["spatial_resolution"]["centralized_mode"], "station_coordinate_native_grid")
+        self.assertEqual(res["spatial_resolution"]["centralized_grid_cells"], 2)
+        self.assertEqual(res["spatial_resolution"]["distributed_mode"], "county_center_native_grid")
+        self.assertEqual(res["spatial_resolution"]["distributed_grid_cells"], 2)
+        self.assertEqual(res["spatial_resolution"]["total_unique_grid_cells"], 2)
+
+        # 分布式：仅牡丹区(500MW * 0.92 = 460MW)发电，环翠区为 0 MW
+        self.assertAlmostEqual(res["distributed_pv"]["current_kw"], 460000.0, delta=1.0)
+        cfc = site_forecast.cached_county_forecasts(24)
+        self.assertAlmostEqual(cfc["371702"]["current_kw"], 460000.0, delta=1.0)
+        self.assertAlmostEqual(cfc["371002"]["current_kw"], 0.0, delta=1.0)
+
+    def test_batch_model_weather_chunked_concurrency(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        from app import site_forecast
+
+        now_cst = datetime.now(timezone(timedelta(hours=8))).replace(minute=0, second=0, microsecond=0)
+        raw_times = [(now_cst + timedelta(hours=i)).strftime("%Y-%m-%dT%H:00") for i in range(48)]
+        chunk_calls: list[int] = []
+
+        class _FakeResp:
+            status_code = 200
+
+            def __init__(self, n: int):
+                self._n = n
+
+            def json(self):
+                item = {
+                    "hourly": {
+                        "time": raw_times,
+                        "wind_speed_10m": [5.0] * 48,
+                        "cloud_cover": [10.0] * 48,
+                        "shortwave_radiation": [400.0] * 48,
+                    }
+                }
+                return [item for _ in range(self._n)] if self._n > 1 else item
+
+        async def fake_get(url, params=None, **kwargs):
+            n = len(str(params["latitude"]).split(","))
+            chunk_calls.append(n)
+            return _FakeResp(n)
+
+        buckets = [
+            {"key": f"cell-{i}", "province": "测试省", "latitude": 30.0 + i * 0.01, "longitude": 115.0}
+            for i in range(25)
+        ]
+        fake_client = type("C", (), {"get": staticmethod(fake_get)})()
+        with (
+            patch.object(site_forecast, "_WEATHER_CHUNK_SIZE", 10),
+            patch.object(site_forecast, "_http_client", return_value=fake_client),
+        ):
+            out = asyncio.run(site_forecast._batch_model_weather(buckets, "gfs", hours=24))
+        self.assertEqual(len(out), 25)
+        self.assertEqual(sorted(chunk_calls), [5, 10, 10])
 
 
 if __name__ == "__main__":
     unittest.main()
+

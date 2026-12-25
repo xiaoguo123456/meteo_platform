@@ -17,7 +17,7 @@ from .schemas import BoundaryCollection, FieldManifest, ModelSummary
 from .satellite_service import latest_himawari, local_image_bounds, satellite_loop, station_image
 from .spatial_provider import SpatialDataError
 from .weather_service import WeatherDataError, get_weather_grid, get_weather_particles
-from .site_forecast import SiteCreate, _station, create_station, forecast as site_forecast, list_station_points, list_stations, power_outlook, satellite_radiation
+from .site_forecast import SiteCreate, _station, create_station, forecast as site_forecast, list_station_points, list_stations, power_outlook, power_outlook_loop, satellite_radiation
 from .price.fetcher import price_loop
 from .vpp.service import vpp_loop
 from .ensemble_china import ensemble_sync_loop
@@ -40,6 +40,7 @@ async def lifespan(app):
     warmup_task = asyncio.create_task(open_api_warmup_loop())
     warnings_task = asyncio.create_task(warnings_sync_loop())
     stations_task = asyncio.create_task(station_sync_loop())
+    outlook_task = asyncio.create_task(power_outlook_loop())
     yield
     STOP.set()
     task.cancel()
@@ -51,6 +52,7 @@ async def lifespan(app):
     warmup_task.cancel()
     warnings_task.cancel()
     stations_task.cancel()
+    outlook_task.cancel()
     with suppress(asyncio.CancelledError):
         await satellite_task
     with suppress(asyncio.CancelledError):
@@ -69,6 +71,8 @@ async def lifespan(app):
         await warnings_task
     with suppress(asyncio.CancelledError):
         await stations_task
+    with suppress(asyncio.CancelledError):
+        await outlook_task
     await close_http_client()
 
 app = FastAPI(
