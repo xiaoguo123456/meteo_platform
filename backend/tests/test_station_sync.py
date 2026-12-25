@@ -3242,6 +3242,52 @@ class StationSyncTestCase(unittest.TestCase):
         res2 = store.cleanup_cross_source_duplicates_v7_once(base_rows)
         self.assertEqual(res2, {"batch_removed": 0, "far_dup_removed": 0, "parent_sum_removed": 0})
 
+    def test_v8_site_specific_precision_and_zero_llm_v7_restore(self) -> None:
+        base_rows = [
+            # 阳江青洲一~四（合计 2008MW，青洲一+二 = 1000MW）
+            {"id": "gem:qz1", "name": "广东阳江青洲一海上风电场项目", "short_name": "青洲一", "type": "wind", "capacity_kw": 400_000.0, "latitude": 21.40, "longitude": 111.80, "province": "广东省", "city": "阳江市", "district": ""},
+            {"id": "gem:qz2", "name": "广东阳江青洲二海上风电场项目", "short_name": "青洲二", "type": "wind", "capacity_kw": 600_000.0, "latitude": 21.42, "longitude": 111.82, "province": "广东省", "city": "阳江市", "district": ""},
+            {"id": "gem:qz3", "name": "广东阳江青洲三海上风电场项目", "short_name": "青洲三", "type": "wind", "capacity_kw": 503_000.0, "latitude": 21.44, "longitude": 111.84, "province": "广东省", "city": "阳江市", "district": ""},
+            {"id": "gem:qz4", "name": "广东阳江青洲四海上风电场项目", "short_name": "青洲四", "type": "wind", "capacity_kw": 505_000.0, "latitude": 21.46, "longitude": 111.86, "province": "广东省", "city": "阳江市", "district": ""},
+            # 广东汕头南澳勒门Ⅰ扩建等2期（599MW）
+            {"id": "gem:lemen", "name": "南澳勒门Ⅰ海上风电扩建项目等2期", "short_name": "南澳勒门Ⅰ扩建等2期", "type": "wind", "capacity_kw": 599_000.0, "latitude": 23.30, "longitude": 117.10, "province": "广东省", "city": "汕头市", "district": ""},
+            # 内蒙古通辽京能 1000MW
+            {"id": "gem:tl1000", "name": "京能国际通辽科尔沁左翼后旗100万千瓦风电项目", "short_name": "京能通辽100万", "type": "wind", "capacity_kw": 1_000_000.0, "latitude": 43.30, "longitude": 122.35, "province": "内蒙古自治区", "city": "通辽市", "district": ""},
+            # 新疆哈密市伊州区华能北山 200MW
+            {"id": "gem:hm_bs", "name": "新疆哈密市伊州区华能北山200MW风电项目", "short_name": "华能北山200MW", "type": "wind", "capacity_kw": 200_000.0, "latitude": 42.90, "longitude": 93.60, "province": "新疆维吾尔自治区", "city": "哈密市", "district": "伊州区"},
+        ]
+        # 1) 写入应保留的同县不同站（华能南湖 200MW）+ 应清理的真重复（勒门二 600MW、通辽238万千瓦覆盖100万千瓦）
+        for rec in [
+            {"id": "nea_jdlk:hm_nh", "name": "新疆哈密市伊州区华能南湖200MW风电项目", "short_name": "华能南湖200MW", "type": "wind", "capacity_kw": 200_000.0, "latitude": 42.75, "longitude": 93.55, "province": "新疆维吾尔自治区", "city": "哈密市", "district": "伊州区", "status": "operating", "source": "nea_jdlk", "coord_precision": "county_adcode"},
+            {"id": "wind_tavily:lemen2", "name": "华能汕头勒门（二）海上风电场项目", "short_name": "华能勒门二", "type": "wind", "capacity_kw": 600_000.0, "latitude": 23.45, "longitude": 116.72, "province": "广东省", "city": "汕头市", "district": "", "status": "operating", "source": "wind_tavily", "coord_precision": "baidu_county"},
+            {"id": "wind_tavily:tl2380", "name": "京能国际通辽238万千瓦风电基地项目", "short_name": "京能通辽238万", "type": "wind", "capacity_kw": 2_380_000.0, "latitude": 43.62, "longitude": 122.26, "province": "内蒙古自治区", "city": "通辽市", "district": "", "status": "operating", "source": "wind_tavily", "coord_precision": "baidu_county"},
+        ]:
+            store.upsert_master_station(rec)
+
+        # 2) 在 station_candidates 中模拟旧版 v7 误删的 青洲五七 (2000MW) + 青洲六 (1000MW) + 真重复 青洲四 (500MW)
+        for cand in [
+            {"name": "三峡阳江青洲五、青洲七海上风电项目", "type": "wind", "capacity_kw": 2_000_000.0, "latitude": 21.65, "longitude": 111.88, "province": "广东省", "city": "阳江市", "district": "", "coord_precision": "baidu_county", "project_status": "operating", "source": "wind_tavily", "source_id": "", "review_status": "excluded", "llm_reason": "跨源父子重复：装机 2000 MW 等于库内已有同场址分期之和，自动清理防重复计容"},
+            {"name": "三峡阳江青洲六海上风电场项目", "type": "wind", "capacity_kw": 1_000_000.0, "latitude": 21.60, "longitude": 111.85, "province": "广东省", "city": "阳江市", "district": "", "coord_precision": "county_adcode", "project_status": "operating", "source": "nea_jdlk", "source_id": "PWS1812QZ6", "review_status": "excluded", "llm_reason": "跨源父子重复：装机 1000 MW 等于库内已有同场址分期之和，自动清理防重复计容"},
+            {"name": "明阳阳江青洲四海上风电场项目", "type": "wind", "capacity_kw": 500_000.0, "latitude": 21.85, "longitude": 111.98, "province": "广东省", "city": "阳江市", "district": "", "coord_precision": "county_adcode", "project_status": "operating", "source": "nea_jdlk", "source_id": "PWS1812QZ4", "review_status": "excluded", "llm_reason": "跨源核心场址词与装机重合，命中既有场站「广东阳江青洲四海上风电场项目」"},
+        ]:
+            store.add_candidate(cand)
+
+        res = store.repair_v7_overdeleted_v8_once(base_rows)
+        self.assertEqual(res["v8_dedup_removed"], 2)  # 勒门二 + 通辽238万
+        self.assertEqual(res["v8_restored"], 2)  # 青洲五七 + 青洲六（明阳青洲四仍保持排除！）
+
+        kept_names = {r["name"] for r in store.list_operating_master_stations()}
+        self.assertIn("新疆哈密市伊州区华能南湖200MW风电项目", kept_names)
+        self.assertIn("三峡阳江青洲五、青洲七海上风电项目", kept_names)
+        self.assertIn("三峡阳江青洲六海上风电场项目", kept_names)
+        self.assertNotIn("明阳阳江青洲四海上风电场项目", kept_names)
+        self.assertNotIn("华能汕头勒门（二）海上风电场项目", kept_names)
+        self.assertNotIn("京能国际通辽238万千瓦风电基地项目", kept_names)
+
+        # 幂等复验
+        res2 = store.repair_v7_overdeleted_v8_once(base_rows)
+        self.assertEqual(res2, {"v8_restored": 0, "v8_dedup_removed": 0})
+
 
 if __name__ == "__main__":
     unittest.main()

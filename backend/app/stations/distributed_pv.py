@@ -494,6 +494,23 @@ def _county_lookup_index() -> dict[str, Any]:
     }
 
 
+@lru_cache(maxsize=64)
+def province_city_short_names(province: str) -> tuple[str, ...]:
+    """返回指定省份下全部地级市/盟/州简称（按长度降序），供跨源场址词去重时剥离地市行政前缀。"""
+    norm_p = site_forecast._normalize_province(province) if province else ""
+    if not norm_p:
+        return ()
+    idx = _county_lookup_index()
+    names = {
+        _city_short_name(it.get("city") or "")
+        for it in (idx["by_province"].get(norm_p) or ())
+        if it.get("city")
+    }
+    cleaned = [n for n in names if len(n) >= 2]
+    cleaned.sort(key=len, reverse=True)
+    return tuple(cleaned)
+
+
 def resolve_county_adcode(
     province: str = "",
     city: str = "",

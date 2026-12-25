@@ -2372,15 +2372,76 @@ async def discover_wind_portal_links(max_pages: int = 90, max_links: int = 900) 
     return _interleave_buckets(list(buckets), max_total=max(1, max_links))
 
 
+_WIND_TAVILY_EXCLUDE_DOMAINS: tuple[str, ...] = (
+    "zhihu.com",
+    "baidu.com",
+    "baike.baidu.com",
+    "douyin.com",
+    "bilibili.com",
+    "xiaohongshu.com",
+    "weibo.com",
+    "taobao.com",
+    "jd.com",
+    "1688.com",
+    "pinduoduo.com",
+    "xueqiu.com",
+    "guba.eastmoney.com",
+    "qichacha.com",
+    "tianyancha.com",
+    "aiqicha.baidu.com",
+    "liepin.com",
+    "zhipin.com",
+    "51job.com",
+    "zhaopin.com",
+    "doc88.com",
+    "docin.com",
+    "renrendoc.com",
+    "book118.com",
+)
+
+_WIND_WAVE3_OPEN_QUERIES: tuple[tuple[str, str], ...] = (
+    ("内蒙古自治区", "内蒙古 风电场 并网发电 投运 2025 2026 MW 兆瓦"),
+    ("内蒙古自治区", "锡林郭勒 OR 乌兰察布 OR 赤峰 OR 通辽 风电 并网 2025 2026 兆瓦 MW"),
+    ("内蒙古自治区", "巴彦淖尔 OR 鄂尔多斯 OR 阿拉善 OR 呼伦贝尔 风电 并网 2025 2026 兆瓦 MW"),
+    ("河北省", "河北 张家口 OR 承德 OR 唐山 OR 沧州 风电 并网发电 投产 2025 2026 MW 兆瓦"),
+    ("河北省", "河北 邢台 OR 邯郸 OR 保定 OR 衡水 OR 石家庄 风电 并网 2025 2026 MW 兆瓦"),
+    ("新疆维吾尔自治区", "新疆 哈密 OR 昌吉 OR 吐鲁番 OR 巴州 风电 并网发电 2025 2026 MW 兆瓦"),
+    ("新疆维吾尔自治区", "新疆 塔城 OR 阿勒泰 OR 博州 OR 伊犁 OR 喀什 风电 并网 2025 2026 MW 兆瓦"),
+    ("山东省", "山东 风电项目 并网发电 投产 2025 2026 MW 兆瓦"),
+    ("山东省", "山东 海上风电 OR 陆上风电 首批并网 全容量并网 2025 2026 兆瓦"),
+    ("辽宁省", "辽宁 风电项目 并网发电 投产 2025 2026 MW 兆瓦"),
+    ("吉林省", "吉林 风电项目 并网发电 投产 2025 2026 MW 兆瓦"),
+    ("黑龙江省", "黑龙江 风电项目 并网发电 投产 2025 2026 MW 兆瓦"),
+    ("甘肃省", "甘肃 酒泉 OR 张掖 OR 武威 OR 庆阳 OR 白银 风电 并网发电 2025 2026 MW 兆瓦"),
+    ("山西省", "山西 风电项目 并网发电 投产 2025 2026 MW 兆瓦"),
+    ("陕西省", "陕西 风电项目 并网发电 投产 2025 2026 MW 兆瓦"),
+    ("河南省", "河南 风电项目 并网发电 投产 2025 2026 MW 兆瓦"),
+    ("江苏省", "江苏 海上风电 OR 陆上风电 并网发电 投产 2025 2026 MW 兆瓦"),
+    ("广东省", "广东 海上风电 OR 陆上风电 并网发电 投产 2025 2026 MW 兆瓦"),
+    ("广西壮族自治区", "广西 风电项目 并网发电 投产 2025 2026 MW 兆瓦"),
+    ("云南省", "云南 风电项目 并网发电 投产 2025 2026 MW 兆瓦"),
+    ("宁夏回族自治区", "宁夏 风电项目 并网发电 投产 2025 2026 MW 兆瓦"),
+    ("青海省", "青海 风电项目 并网发电 投产 2025 2026 MW 兆瓦"),
+    ("湖南省", "湖南 风电项目 并网发电 投产 2025 2026 MW 兆瓦"),
+    ("湖北省", "湖北 风电项目 并网发电 投产 2025 2026 MW 兆瓦"),
+    ("四川省", "四川 风电项目 并网发电 投产 2025 2026 MW 兆瓦"),
+    ("安徽省", "安徽 风电项目 并网发电 投产 2025 2026 MW 兆瓦"),
+    ("贵州省", "贵州 风电项目 并网发电 投产 2025 2026 MW 兆瓦"),
+    ("福建省", "福建 海上风电 OR 陆上风电 并网发电 投产 2025 2026 MW 兆瓦"),
+    ("浙江省", "浙江 海上风电 OR 陆上风电 并网发电 投产 2025 2026 MW 兆瓦"),
+    ("江西省", "江西 风电项目 并网发电 投产 2025 2026 MW 兆瓦"),
+)
+
+
 async def discover_tavily_wind_gap_links(
     *,
     priority_provinces: list[str] | None = None,
-    max_queries: int = 140,
+    max_queries: int = 110,
     force_refresh: bool = False,
 ) -> tuple[list[dict[str, str]], int]:
-    """通过 Tavily 11-Key 轮询池并发直采 2024–2026 全国多项目风电并网汇总榜、五大六小/EPC承建商投产新闻、海上风电及分省地市陆上大基地。
+    """通过 Tavily 11-Key 轮询池并发直采 2024–2026 全国风电并网项目（max_results=20 + 开放全网剔除垃圾站，覆盖 MW/兆瓦/万千瓦、首批并网/投运与各省地市大基地）。
 
-    - 优先编排高产开发商/EPC 承建商词与重点缺口省地市词，随后覆盖 24 个缺口省份；
+    - 优先编排全网 MW/兆瓦/并网发电 30 省查询 + 央企/EPC/地市大基地专题词；
     - 自动启用 include_raw_content=True（basic 深度 0 额外额度），遇 403/WAF 自动无缝回落至 Tavily 原文；
     - 按省 10 天冷却（station_settings["tavily_wind_prov_scanned_v1"]），避免每日 03:30 重复烧额度；
     - 返回 (links, queries_used)。
@@ -2425,19 +2486,20 @@ async def discover_tavily_wind_gap_links(
     if not due_provinces:
         return [], 0
 
-    # 先排高产全国汇总/开发商/EPC/地市大基地专题词，再按缺口优先级编排各省 2–3 条精准词
-    query_plan: list[tuple[str, str]] = []
+    # 先排开放全网 MW/兆瓦/并网发电 30 省词（单次 20 条结果，无窄域名白名单限制），再补高产开发商/EPC/地市大基地专题词
+    query_plan: list[tuple[str, str, bool]] = []
     if force_refresh or len(due_provinces) >= 8:
-        query_plan.extend(_WIND_ROUNDUP_TAVILY_QUERIES)
+        for p, q in _WIND_WAVE3_OPEN_QUERIES:
+            query_plan.append((p, q, True))
+        for p, q in _WIND_ROUNDUP_TAVILY_QUERIES:
+            query_plan.append((p, q, True))
     for idx, prov in enumerate(due_provinces):
         sp = _short_province_for_search(prov)
         if not sp:
             continue
-        query_plan.append((prov, f"{sp} 风电项目 全容量并网 投产 2025 2026 万千瓦 MW"))
-        if idx < 20:
-            query_plan.append((prov, f"{sp} 风电场 并网发电 名单 清单 汇总 2024 2025 2026 万千瓦"))
-        if idx < 16:
-            query_plan.append((prov, f"{sp} 陆上风电 OR 分散式风电 并网 投产 2025 2026 兆瓦"))
+        query_plan.append((prov, f"{sp} 风电项目 全容量并网 投产 2025 2026 万千瓦 MW", False))
+        if idx < 18:
+            query_plan.append((prov, f"{sp} 风电场 并网发电 名单 清单 汇总 2024 2025 2026 万千瓦", False))
         if len(query_plan) >= max_queries:
             break
     query_plan = query_plan[: max(1, max_queries)]
@@ -2448,16 +2510,17 @@ async def discover_tavily_wind_gap_links(
     touched_provs: set[str] = set()
     sem = asyncio.Semaphore(8)
 
-    async def _run_one(prov: str, q_str: str) -> tuple[str, list[dict[str, str]], bool]:
+    async def _run_one(prov: str, q_str: str, open_web: bool) -> tuple[str, list[dict[str, str]], bool]:
         async with sem:
             try:
                 items = await tavily_pool.search_tavily(
                     q_str,
-                    include_domains=list(_WIND_TAVILY_DOMAINS),
-                    max_results=10,
+                    include_domains=None if open_web else list(_WIND_TAVILY_DOMAINS),
+                    exclude_domains=list(_WIND_TAVILY_EXCLUDE_DOMAINS) if open_web else None,
+                    max_results=20,
                     search_depth="basic",
                     include_raw_content=True,
-                    timeout=18.0,
+                    timeout=20.0,
                 )
                 return prov, items, True
             except (tavily_pool.TavilyPoolExhaustedError, tavily_pool.TavilyNotConfiguredError):
@@ -2465,7 +2528,7 @@ async def discover_tavily_wind_gap_links(
             except Exception:
                 return prov, [], False
 
-    results = await asyncio.gather(*(_run_one(p, q) for p, q in query_plan))
+    results = await asyncio.gather(*(_run_one(p, q, ow) for p, q, ow in query_plan))
     for prov, items, ok_q in results:
         if ok_q:
             queries_used += 1

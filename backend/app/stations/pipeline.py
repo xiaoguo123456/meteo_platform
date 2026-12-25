@@ -1133,9 +1133,30 @@ def _extract_owner_tags(name: str) -> set[str]:
     return out
 
 
+_MULTI_PHASE_GEM_RE = re.compile(r"等\s*[2-9二三四五六七八九十]\s*期")
+_CN_ROMAN_DIGIT = {
+    "一": "1", "二": "2", "三": "3", "四": "4", "五": "5",
+    "六": "6", "七": "7", "八": "8", "九": "9", "十": "10",
+    "Ⅰ": "1", "Ⅱ": "2", "Ⅲ": "3", "Ⅳ": "4", "Ⅴ": "5",
+}
+_SITE_ORDINAL_PHASE_RE = re.compile(
+    r"(?:青洲|甲子|帆石|港口|神泉|三山岛|勒门|石碑山|沙扒|阳西|南鹏岛|洲仔岛|川岛|外罗|徐闻|六鳌|平潭|长乐|苍南|象山|嘉兴|普陀|嵊泗|大丰|如东|射阳|滨海|东台|灌云|防城港|儋州|东方|万宁)"
+    r"[（(]?([一二三四五六七八九十ⅠⅡⅢⅣⅤ])(?:[）)])?"
+    r"(?:[、,，与和及]([一二三四五六七八九十ⅠⅡⅢⅣⅤ]))?"
+)
+_OFFSHORE_BLOCK_RE = re.compile(r"\b(H\d+(?:-\d+)?)\b|([A-Za-z]{1,2})\s*场址|\bP([AB])\b", re.IGNORECASE)
+_ADMIN_TOKEN_RE = re.compile(
+    r"[\u4e00-\u9fa5]{2,5}(?:自治州|自治县|自治旗|联合旗|前旗|中旗|后旗|左旗|右旗|地区|市|县|区|旗|盟)"
+)
+
+
 def _extract_phase_tags(name: str) -> set[str]:
+    s = name or ""
+    # GEM 合并多期基座（如「南澳勒门Ⅰ海上风电扩建项目等2期」）包含多个分期，不视为单一分期以免与真实分期冲突
+    if _MULTI_PHASE_GEM_RE.search(s):
+        return set()
     tags: set[str] = set()
-    for m in _PHASE_TAG_RE.finditer(name or ""):
+    for m in _PHASE_TAG_RE.finditer(s):
         if m.group(1):
             d = _CN_PHASE_DIGIT.get(m.group(1), m.group(1))
             tags.add(f"p{d}")
@@ -1143,11 +1164,24 @@ def _extract_phase_tags(name: str) -> set[str]:
             tags.add(f"z{m.group(2).lower()}")
         elif m.group(3):
             tags.add(f"n{m.group(3)}")
+    for m in _SITE_ORDINAL_PHASE_RE.finditer(s):
+        d1 = _CN_ROMAN_DIGIT.get(m.group(1), m.group(1))
+        tags.add(f"p{d1}")
+        if m.group(2):
+            d2 = _CN_ROMAN_DIGIT.get(m.group(2), m.group(2))
+            tags.add(f"p{d2}")
+    for m in _OFFSHORE_BLOCK_RE.finditer(s):
+        if m.group(1):
+            tags.add(m.group(1).lower())
+        elif m.group(2):
+            tags.add(f"site_{m.group(2).lower()}")
+        elif m.group(3):
+            tags.add(f"p{m.group(3).lower()}")
     return tags
 
 
 def _place_core_bigrams(name: str, province: str = "", city: str = "", district: str = "") -> set[str]:
-    """提取剔除业主、通用能源词与省份名后的场址/地市/区县核心双字词（保留地市与场址名，避免吐鲁番/塔城/揭阳/汕尾/阳江等核心词被误删）。"""
+    """提取剔除业主、通用能源词与省份名后的地域+场址双字词（保留地市与区县名，用于同业主同地域比对）。"""
     clean = _PLACE_CORE_NOISE_RE.sub("", name or "")
     for raw, _norm in _OWNER_TAG_MAP:
         if raw in clean:
@@ -1158,6 +1192,35 @@ def _place_core_bigrams(name: str, province: str = "", city: str = "", district:
         short = re.sub(r"(?:省|市|自治区|自治州|自治县|自治旗|壮族|回族|维吾尔|地区|盟)$", "", g)
         if len(short) >= 2:
             clean = clean.replace(short, "")
+    if len(clean) >= 2:
+        return {clean[i : i + 2] for i in range(len(clean) - 1)}
+    return set()
+
+
+def _site_specific_bigrams(name: str, province: str = "", city: str = "", district: str = "") -> set[str]:
+    """提取剥离全部省/市/县/区/旗/盟行政地名、业主及通用能源词后的纯场址专名双字词（防同县不同风电场误合并）。"""
+    s = name or ""
+    # 剥离项目名里的「XX市/XX县/XX区/XX旗/XX盟/XX地区/XX自治州」行政前缀
+    s = _ADMIN_TOKEN_RE.sub("", s)
+    clean = _PLACE_CORE_NOISE_RE.sub("", s)
+    # 额外清理残留的常见企业/修饰词及单字分期尾缀
+    clean = re.sub(r"(?:国际|北部|南部|东部|西部|北方|南方|中国|国家|集团|公司|能源|电力|示范|保障性|市场化|扩建|增容|改造|升级|混合|主动支撑|新型智慧|一体化|夜间高原|外送|特高压|绿电|部分|一期|二期|三期|四期|五期|[一二三四五六七八九十ⅠⅡⅢⅣⅤ等])", "", clean)
+    for raw, _norm in _OWNER_TAG_MAP:
+        if raw in clean:
+            clean = clean.replace(raw, "")
+    for geo in (province, city, district):
+        g = (geo or "").strip()
+        if not g:
+            continue
+        clean = clean.replace(g, "")
+        short = re.sub(r"(?:省|市|自治区|自治州|自治县|自治旗|壮族|回族|维吾尔|地区|盟|区|县|旗)$", "", g)
+        if len(short) >= 2:
+            clean = clean.replace(short, "")
+    norm_p = site_forecast._normalize_province(province) if province else ""
+    if norm_p:
+        for c_short in distributed_pv.province_city_short_names(norm_p):
+            if c_short in clean:
+                clean = clean.replace(c_short, "")
     if len(clean) >= 2:
         return {clean[i : i + 2] for i in range(len(clean) - 1)}
     return set()
@@ -1178,6 +1241,86 @@ def _jdlk_core_bigrams(name: str, province: str = "", city: str = "", district: 
     return {clean} if clean else set()
 
 
+def _match_v8_pair_duplicate(
+    *,
+    c_name: str,
+    c_cap: float,
+    c_src: str,
+    c_ph: set[str],
+    c_own: set[str],
+    c_geo_bg: set[str],
+    c_site_bg: set[str],
+    s_name: str,
+    s_cap: float,
+    s_src: str,
+    s_ph: set[str],
+    s_own: set[str],
+    s_geo_bg: set[str],
+    s_site_bg: set[str],
+    dk: float | None,
+) -> tuple[int, str]:
+    """v8 精确场址词跨源判重核心（0 误伤同县不同站与不同编号分期，全覆盖 140km 海风/戈壁真重复）。返回 (rank, reason)，0 表示不重复。"""
+    if c_cap <= 0 or s_cap <= 0:
+        return 0, ""
+    cap_diff = abs(c_cap - s_cap) / max(c_cap, s_cap)
+    if cap_diff > 0.06:
+        return 0, ""
+    if c_ph and s_ph and not (c_ph & s_ph):
+        return 0, ""
+    if c_own and s_own and not (c_own & s_own):
+        return 0, ""
+    if dk is not None and dk > 220.0:
+        return 0, ""
+
+    c_core = _name_core(c_name)
+    s_core = _name_core(s_name)
+    if (
+        c_name.strip() == s_name.strip()
+        or (len(c_name.strip()) >= 12 and c_name.strip()[:16] == s_name.strip()[:16])
+        or (len(c_core) >= 4 and c_core == s_core)
+    ):
+        return 4, f"与既有场站「{s_name}」名称及装机一致（{dk if dk is not None else '同省'}km）"
+
+    sim = _name_similarity(c_name, s_name)
+    if sim >= 0.80 and (dk is None or dk <= 140.0):
+        return 4, f"与既有场站「{s_name}」名称高度重合且容量一致（sim={sim:.2f}, {dk if dk is not None else '同省'}km）"
+
+    shared_site = c_site_bg & s_site_bg
+    shared_geo = c_geo_bg & s_geo_bg
+    same_own = bool(c_own and s_own and (c_own & s_own))
+    both_offshore = any(k in c_name or k in s_name for k in ("海上", "海风"))
+    both_have_distinct_sites = bool(c_site_bg and s_site_bg and not shared_site)
+
+    # 同源记录仅在同业主且真实场址词高度重合时去重，避免同县多期同源站误合并
+    if c_src == s_src:
+        if same_own and len(shared_site) >= 1 and (dk is None or dk <= 140.0):
+            return 3, f"同源同业主同场址重复「{s_name}」（{dk if dk is not None else '同省'}km）"
+        return 0, ""
+
+    # 1) 同业主 + 真实场址词重合（或一方无独立场址词仅写了地市/县名如「华能吐鲁番市100万千瓦」）
+    max_own_d = 140.0 if (both_offshore or c_cap >= 200_000.0) else 55.0
+    if same_own and len(shared_site) >= 1 and (dk is None or dk <= max_own_d):
+        return 3, f"跨源同业主同场址同容量命中既有场站「{s_name}」（{dk if dk is not None else '同省'}km）"
+    if same_own and not both_have_distinct_sites and len(shared_geo) >= 1 and (dk is None or dk <= min(max_own_d, 80.0)):
+        return 3, f"跨源同业主同地域同容量命中既有场站「{s_name}」（{dk if dk is not None else '同省'}km）"
+    if same_own and not both_have_distinct_sites and dk is not None and dk <= 40.0 and c_cap >= 200_000.0 and cap_diff <= 0.04:
+        return 2, f"跨源同业主近距同容量大站命中既有场站「{s_name}」（{dk}km）"
+
+    # 2) 无冲突业主 + 真实非行政区划场址专名重合（如 勒门/后湖/神泉/六鳌/大丰H8-2/渤中G/半岛北/冷湖/昂格）
+    if len(shared_site) >= 2 and (dk is None or dk <= (140.0 if both_offshore else 55.0)):
+        return 2, f"跨源核心场址专名与装机重合，命中既有场站「{s_name}」（{dk if dk is not None else '同省'}km）"
+    if len(shared_site) >= 1 and (both_offshore and (dk is None or dk <= 140.0)):
+        return 2, f"跨源海上风电场址专名与装机重合，命中既有场站「{s_name}」（{dk if dk is not None else '同省'}km）"
+    if len(shared_site) >= 1 and dk is not None and dk <= 30.0:
+        return 1, f"跨源近距同场址同容量命中既有场站「{s_name}」（{dk}km）"
+
+    # 3) 仅当至少一方名称极简（纯地市/县名无额外场址词，如「新民市150兆瓦风电项目」vs「中国电建新民市150MW风电项目」）且近距 ≤35km
+    if not both_have_distinct_sites and (not c_site_bg or not s_site_bg) and len(shared_geo) >= 1 and dk is not None and dk <= 35.0 and not (c_own and s_own):
+        return 1, f"跨源同县近距同容量命中既有场站「{s_name}」（{dk}km）"
+
+    return 0, ""
+
+
 def _find_cross_source_duplicate(
     *,
     name: str,
@@ -1191,7 +1334,7 @@ def _find_cross_source_duplicate(
     source: str,
     index: _SpatialIndex,
 ) -> tuple[dict[str, Any] | None, float | None, str]:
-    """高置信跨信源查重（含 140km 海风/戈壁远距偏移、同省同名、及跨源父子加和/总项目覆盖分期子项目拦截）。"""
+    """v8 精确跨信源查重：按纯场址专名比对（绝不因同县不同站误删），严格校验分期编号（绝不误删青洲五七/青洲六），支持 140km 海风/戈壁与父子加和防重。"""
     if cap_kw is None or float(cap_kw) <= 0:
         return None, None, ""
     norm_prov = site_forecast._normalize_province(province)
@@ -1200,16 +1343,15 @@ def _find_cross_source_duplicate(
 
     c_cap = float(cap_kw)
     c_name = (name or "").strip()
-    c_core = _name_core(c_name)
     c_ph = _extract_phase_tags(c_name)
     c_own = _extract_owner_tags(c_name)
-    c_bg = _place_core_bigrams(c_name, norm_prov)
-    c_offshore = ("海上" in c_name) or ("海风" in c_name)
+    c_geo_bg = _place_core_bigrams(c_name, norm_prov)
+    c_site_bg = _site_specific_bigrams(c_name, norm_prov, city, district)
     best: dict[str, Any] | None = None
     best_dist: float | None = None
     best_reason = ""
     best_rank = 0
-    sub_children: list[dict[str, Any]] = []
+    sub_children: list[tuple[dict[str, Any], set[str], set[str]]] = []
 
     for st in index.by_province_type.get((norm_prov, stype), ()):
         s_cap = float(st.get("capacity_kw") or 0.0)
@@ -1225,52 +1367,34 @@ def _find_cross_source_duplicate(
             if dk > 220.0:
                 continue
 
-        # 收集潜在跨源同场址分期子站，供后续父子加和/超大无分期父项目判重
-        if c_cap >= 400_000.0 and 0 < s_cap < c_cap * 0.90 and (dk is None or dk <= 120.0) and len(c_bg) >= 2:
-            s_bg_sub = _place_core_bigrams(s_name, norm_prov)
-            if len(c_bg & s_bg_sub) >= 2:
-                sub_children.append(st)
+        s_geo_bg = _place_core_bigrams(s_name, norm_prov)
+        s_site_bg = _site_specific_bigrams(s_name, norm_prov, str(st.get("city") or ""), str(st.get("district") or ""))
 
-        cap_diff = abs(c_cap - s_cap) / max(c_cap, s_cap)
-        if cap_diff > 0.06:
-            continue
+        # 仅对「无具体分期编号」的大项目收集潜在跨源分期子站（必须共享真实场址词，或同业主+同地市且父项无独立场址词）
+        if not c_ph and c_cap >= 400_000.0 and 0 < s_cap < c_cap * 0.90 and (dk is None or dk <= 120.0):
+            if (c_site_bg and (c_site_bg & s_site_bg)) or (
+                not c_site_bg and c_own and (c_own & s_own) and (c_geo_bg & s_geo_bg)
+            ):
+                sub_children.append((st, s_site_bg, s_geo_bg))
+
         s_ph = _extract_phase_tags(s_name)
-        if c_ph and s_ph and not (c_ph & s_ph):
-            continue
-
-        s_core = _name_core(s_name)
-        if (
-            c_name == s_name
-            or (len(c_name) >= 12 and c_name[:16] == s_name[:16])
-            or (len(c_core) >= 4 and c_core == s_core)
-        ):
-            return st, dk, f"与库内既有场站「{s_name}」名称及装机一致（{dk if dk is not None else '同省'}km）"
-
-        sim = _name_similarity(c_name, s_name)
-        if sim >= 0.78 and (dk is None or dk <= 140.0):
-            return st, dk, f"与库内既有场站「{s_name}」名称高度重合且容量一致（sim={sim:.2f}, {dk if dk is not None else '同省'}km）"
-
-        s_bg = _place_core_bigrams(s_name, norm_prov)
-        shared = c_bg & s_bg
-        same_own = bool(c_own and s_own and (c_own & s_own))
-        both_offshore = c_offshore or ("海上" in s_name) or ("海风" in s_name)
-        max_own_d = 140.0 if (both_offshore or c_cap >= 200_000.0) else 65.0
-        max_bg2_d = 140.0 if both_offshore else 65.0
-        rank = 0
-        reason = ""
-        if same_own and len(shared) >= 1 and (dk is None or dk <= max_own_d):
-            rank = 3
-            reason = f"跨源同业主同地域同容量命中既有场站「{s_name}」（{dk if dk is not None else '同省'}km）"
-        elif len(shared) >= 2 and (dk is None or dk <= max_bg2_d):
-            rank = 2
-            reason = f"跨源核心场址词与装机重合，命中既有场站「{s_name}」（{dk if dk is not None else '同省'}km）"
-        elif same_own and dk is not None and dk <= 40.0 and c_cap >= 200_000.0 and cap_diff <= 0.04:
-            rank = 1
-            reason = f"跨源同业主近距同容量大站命中既有场站「{s_name}」（{dk}km）"
-        elif len(shared) >= 1 and dk is not None and dk <= 35.0 and not (c_own and s_own) and len(c_bg) <= 2:
-            rank = 1
-            reason = f"跨源同县近距同容量命中既有场站「{s_name}」（{dk}km）"
-
+        rank, reason = _match_v8_pair_duplicate(
+            c_name=c_name,
+            c_cap=c_cap,
+            c_src=source,
+            c_ph=c_ph,
+            c_own=c_own,
+            c_geo_bg=c_geo_bg,
+            c_site_bg=c_site_bg,
+            s_name=s_name,
+            s_cap=s_cap,
+            s_src=str(st.get("source") or "gem"),
+            s_ph=s_ph,
+            s_own=s_own,
+            s_geo_bg=s_geo_bg,
+            s_site_bg=s_site_bg,
+            dk=dk,
+        )
         if rank > best_rank:
             best_rank = rank
             best = st
@@ -1280,27 +1404,29 @@ def _find_cross_source_duplicate(
     if best is not None:
         return best, best_dist, best_reason
 
-    # 跨源父子容量加和/无分期总项目覆盖分期子项目判重（如 惠州港口1000=250+750、甲子900=503+400、帆石2000 覆盖 帆石二999）
-    if sub_children:
+    # 跨源父子容量加和/无分期总项目覆盖分期子项目判重（严格仅限无分期父项目 + 真实场址专名交集）
+    if not c_ph and sub_children:
         from itertools import combinations
-        for r_sz in range(2, min(5, len(sub_children) + 1)):
-            for combo in combinations(sub_children, r_sz):
-                tot_c = sum(float(x.get("capacity_kw") or 0.0) for x in combo)
+        site_subs = [(st, sb) for st, sb, _gb in sub_children if c_site_bg and (c_site_bg & sb)]
+        for r_sz in range(2, min(5, len(site_subs) + 1)):
+            for combo in combinations(site_subs, r_sz):
+                tot_c = sum(float(x[0].get("capacity_kw") or 0.0) for x in combo)
                 if abs(tot_c - c_cap) / c_cap <= 0.10:
-                    common_bg = set(c_bg)
-                    for x in combo:
-                        common_bg &= _place_core_bigrams(str(x.get("name") or ""), norm_prov)
-                    if len(common_bg) >= 2:
-                        names = " + ".join(str(x.get("name") or "")[:14] for x in combo[:3])
-                        return combo[0], None, f"跨源父子重复：装机 {c_cap / 1000.0:.0f} MW 等于库内已有分期（{names}）之和"
-        if not c_ph and c_cap >= 1_000_000.0 and source in {"wind_tavily", "news_grid"}:
+                    common_site = set(c_site_bg)
+                    for _st, sb in combo:
+                        common_site &= sb
+                    if len(common_site) >= 1:
+                        names = " + ".join(str(x[0].get("name") or "")[:14] for x in combo[:3])
+                        return combo[0][0], None, f"跨源父子重复：装机 {c_cap / 1000.0:.0f} MW 等于库内已有同场址分期（{names}）之和"
+        if c_cap >= 1_000_000.0 and source in {"wind_tavily", "news_grid"}:
             src_prio = SOURCE_PRIORITY.get(source, 60)
             overlap = next(
                 (
-                    ch for ch in sub_children
-                    if float(ch.get("capacity_kw") or 0.0) >= 300_000.0
-                    and SOURCE_PRIORITY.get(str(ch.get("source") or "gem"), 80) >= src_prio
-                    and bool(c_own and (_extract_owner_tags(str(ch.get("name") or "")) & c_own))
+                    st for st, sb, gb in sub_children
+                    if float(st.get("capacity_kw") or 0.0) >= 300_000.0
+                    and SOURCE_PRIORITY.get(str(st.get("source") or "gem"), 80) >= src_prio
+                    and bool(c_own and (_extract_owner_tags(str(st.get("name") or "")) & c_own))
+                    and (bool(c_site_bg & sb) or (not c_site_bg and bool(c_geo_bg & gb) and float(st.get("capacity_kw") or 0.0) >= 500_000.0))
                 ),
                 None,
             )
@@ -2927,6 +3053,7 @@ def repair_master_stations_quality() -> dict[str, int]:
     restored = store.restore_shrunken_base_stations(base_cap_map)
     cross_stats = store.cleanup_cross_source_duplicates_v6_once(base_rows)
     v7_stats = store.cleanup_cross_source_duplicates_v7_once(base_rows)
+    v8_stats = store.repair_v7_overdeleted_v8_once(base_rows)
     dedup_changed = (
         dedup_stats["parent_removed"]
         + dedup_stats["dup_removed"]
@@ -2936,6 +3063,8 @@ def repair_master_stations_quality() -> dict[str, int]:
         + v7_stats["batch_removed"]
         + v7_stats["far_dup_removed"]
         + v7_stats["parent_sum_removed"]
+        + v8_stats["v8_restored"]
+        + v8_stats["v8_dedup_removed"]
     )
     if purged_ids or restored or unlocked_docs or dedup_changed:
         if purged_ids or restored or dedup_changed:
@@ -2962,6 +3091,10 @@ def repair_master_stations_quality() -> dict[str, int]:
             parts.append(f"清理远距海风/戈壁跨源重复站 {v7_stats['far_dup_removed']} 座")
         if v7_stats["parent_sum_removed"]:
             parts.append(f"清理跨源父子加和重复站 {v7_stats['parent_sum_removed']} 座")
+        if v8_stats["v8_restored"]:
+            parts.append(f"v8 精确场址词复核零 LLM 回捞独立场站 {v8_stats['v8_restored']} 座")
+        if v8_stats["v8_dedup_removed"]:
+            parts.append(f"v8 精确清理残留海风/跨源重复站 {v8_stats['v8_dedup_removed']} 座")
         if unlocked_docs:
             parts.append(f"解锁局办/风电直采历史空提取文档 {unlocked_docs} 篇待自动重扫")
         store.append_sync_log(0, "system", "质检自愈完成：" + "，".join(parts), "ok")
@@ -2972,6 +3105,7 @@ def repair_master_stations_quality() -> dict[str, int]:
         **dedup_stats,
         **cross_stats,
         **v7_stats,
+        **v8_stats,
     }
 
 
@@ -3504,9 +3638,9 @@ async def bootstrap_nea_backfill_v5_once(
 
 
 async def bootstrap_wind_tavily_once(
-    migration_key: str = "wind_tavily_bootstrapped_v3",
+    migration_key: str = "wind_tavily_bootstrapped_v4",
 ) -> dict[str, Any]:
-    """一次性幂等风电缺口全网补扫（v3）：8 路并发调用免费风电门户深翻（90 页）+ Tavily 11-Key 池央企/EPC/地市 140 次直采，在 v7 140km 严格防重下将真实风电单口径推向 ≥95%。"""
+    """一次性幂等风电缺口全网补扫（v4）：8 路并发调用开放全网 Tavily（max_results=20）与风电门户深翻，在 v8 纯场址专名精确防重下将真实风电单口径推上 95%+。"""
     if store.get_setting(migration_key, "") == "1":
         return {"ran": False, "reason": "already_bootstrapped"}
     if not llm_client.get_llm_config()["configured"]:

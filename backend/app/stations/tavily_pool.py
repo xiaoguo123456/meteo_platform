@@ -204,7 +204,7 @@ async def search_tavily(
                 "api_key": api_key,
                 "query": q,
                 "search_depth": search_depth,
-                "max_results": max(1, min(int(max_results), 15)),
+                "max_results": max(1, min(int(max_results), 20)),
                 "include_raw_content": bool(include_raw_content),
                 "include_answer": False,
             }
