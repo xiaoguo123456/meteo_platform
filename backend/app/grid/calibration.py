@@ -27,6 +27,7 @@ from .dispatch import (
     run_rolling_dispatch,
     synthesize_node_loads_mw,
 )
+from .hydro_nuclear import compute_node_hydro_nuclear_bounds_mw
 from .physics import solar_cf_poa_vec, wind_cf_100m_vec
 from .topology import (
     GRID_CORRIDORS,
@@ -351,6 +352,7 @@ def compute_node_available_series(
     for k, v in pts.items():
         w100_raw = v.get("w100")
         sp_raw = v.get("sp")
+        rh_raw = v.get("rh")
         np_pts[k] = {
             "elevation": float(v.get("elevation") or 0.0),
             "t2m": np.asarray(v["t2m"][:n_t], dtype=float),
@@ -358,6 +360,7 @@ def compute_node_available_series(
             "w100": None if w100_raw is None else np.asarray(w100_raw[:n_t], dtype=float),
             "ghi": np.asarray(v["ghi"][:n_t], dtype=float),
             "sp": None if sp_raw is None else np.asarray(sp_raw[:n_t], dtype=float),
+            "rh": None if rh_raw is None else np.asarray(rh_raw[:n_t], dtype=float),
         }
 
     w_scale_t = np.ones(n_t, dtype=float) if capacity_time_scale_wind is None else np.asarray(capacity_time_scale_wind, dtype=float)
@@ -367,12 +370,17 @@ def compute_node_available_series(
     solar_cent_avail: dict[str, np.ndarray] = {}
     solar_dpv_avail: dict[str, np.ndarray] = {}
     node_temps: dict[str, np.ndarray] = {}
+    node_wind10: dict[str, np.ndarray] = {}
+    node_rh: dict[str, np.ndarray] = {}
 
     for node in GRID_NODES:
         nid = node.node_id
         cl = node_clusters[nid]
         l_pt = np_pts[cl["load_key"]]
         node_temps[nid] = l_pt["t2m"]
+        node_wind10[nid] = l_pt["w10"]
+        if l_pt["rh"] is not None:
+            node_rh[nid] = l_pt["rh"]
 
         w_sum = np.zeros(n_t, dtype=float)
         w_scale_node = _NODE_WIND_MICROSCALE.get(nid, 1.0)
@@ -447,6 +455,8 @@ def compute_node_available_series(
         "solar_cent_avail_mw": solar_cent_avail,
         "solar_dpv_avail_mw": solar_dpv_avail,
         "node_temps_c": node_temps,
+        "node_wind10_ms": node_wind10,
+        "node_rh_pct": node_rh or None,
     }
 
 
@@ -456,12 +466,13 @@ def run_full_backtest(
     *,
     phys: PhysicsCalibration | None = None,
     dispatch_params: DispatchParams | None = None,
+    hydrology: dict[str, Any] | None = None,
     load_scale: float = 1.0,
     window_hours: int = 72,
     capacity_time_scale_wind: np.ndarray | None = None,
     capacity_time_scale_solar: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """执行端到端全国 38 节点 8760h 物理发电 + 跨区联立调度 + 弃风弃光回测并返回完整统计。"""
+    """执行端到端全国 38 节点 8760h 物理发电 + 18 流域水电/核电 + 精细化负荷 + 跨区联立调度回测并返回完整统计。"""
     t0 = time.perf_counter()
     avail = compute_node_available_series(
         cluster_bundle,
@@ -471,8 +482,26 @@ def run_full_backtest(
         capacity_time_scale_solar=capacity_time_scale_solar,
     )
     timestamps = avail["timestamps"]
-    loads_mw = synthesize_node_loads_mw(timestamps, avail["node_temps_c"], load_scale=load_scale)
-    must_run_mw, conv_max_mw = compute_conventional_bounds_mw(timestamps, loads_mw, params=dispatch_params)
+    p = dispatch_params or DispatchParams()
+    loads_mw = synthesize_node_loads_mw(
+        timestamps,
+        avail["node_temps_c"],
+        node_rh_pct=avail.get("node_rh_pct"),
+        node_wind10_ms=avail.get("node_wind10_ms"),
+        load_scale=load_scale,
+    )
+    hn_bounds = compute_node_hydro_nuclear_bounds_mw(
+        timestamps,
+        hydrology,
+        node_wind10_ms=avail.get("node_wind10_ms"),
+        nuclear_must_run_cf=p.nuclear_must_run_cf,
+    )
+    must_run_mw, conv_max_mw = compute_conventional_bounds_mw(
+        timestamps,
+        loads_mw,
+        params=p,
+        hydro_nuclear_bounds=hn_bounds,
+    )
 
     disp = run_rolling_dispatch(
         timestamps=timestamps,
@@ -483,8 +512,9 @@ def run_full_backtest(
         must_run_mw=must_run_mw,
         conv_max_mw=conv_max_mw,
         dpv_red_share=cluster_bundle["dpv_red_share"],
+        node_hydro_wetness=hn_bounds["hydro_wetness"],
         window_hours=window_hours,
-        params=dispatch_params,
+        params=p,
     )
     elapsed_s = round(time.perf_counter() - t0, 2)
 

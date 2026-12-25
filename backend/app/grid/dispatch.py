@@ -23,6 +23,8 @@ import numpy as np
 from scipy import sparse
 from scipy.optimize import linprog
 
+from .hydro_nuclear import compute_node_hydro_nuclear_bounds_mw
+from .load_model import synthesize_node_loads_mw as _synthesize_refined_loads_mw
 from .topology import (
     GRID_CORRIDORS,
     GRID_NODE_BY_ID,
@@ -160,45 +162,20 @@ def synthesize_node_loads_mw(
     timestamps: Sequence[str],
     node_temps_c: dict[str, np.ndarray],
     *,
+    node_rh_pct: dict[str, np.ndarray] | None = None,
+    node_wind10_ms: dict[str, np.ndarray] | None = None,
     nodes: Sequence[GridNode] = GRID_NODES,
     load_scale: float = 1.0,
 ) -> dict[str, np.ndarray]:
-    """合成 38 节点逐小时用电负荷 (MW)：月度季节性 × 节假日/周末 × 日负荷形态 × 气温制冷/采暖弹性，并按时间窗准确守恒电量。"""
-    dts = [datetime.fromisoformat(str(ts).replace(" ", "T")[:16]) for ts in timestamps]
-    n_t = len(dts)
-    if n_t == 0:
-        return {n.node_id: np.zeros(0, dtype=float) for n in nodes}
-
-    months = np.array([dt.month for dt in dts], dtype=int)
-    hours = np.array([dt.hour for dt in dts], dtype=int)
-    month_fac = np.array([_MONTHLY_LOAD_FACTOR[m] for m in months], dtype=float)
-
-    # 若传入不足一整年（如 72h 预报或 9 个月窗口），基准均值按对应月份的真实季节水平缩放，不强行压平到全年均值
-    expected_window_month_mean = float(np.mean(month_fac))
-
-    out: dict[str, np.ndarray] = {}
-    for node in nodes:
-        prof = _DIURNAL_PROFILES.get(node.load_profile, _DIURNAL_PROFILES["mixed"])
-        diurnal = prof[hours]
-        hol = np.array([_holiday_factor(dt, node.load_profile) for dt in dts], dtype=float)
-
-        temps = node_temps_c.get(node.node_id)
-        if temps is not None and len(temps) == n_t:
-            t_arr = np.where(np.isfinite(temps), np.asarray(temps, dtype=float), 18.0)
-            cdd = np.maximum(0.0, t_arr - 27.0)
-            hdd = np.maximum(0.0, 3.0 - t_arr)
-            temp_mult = 1.0 + np.clip(node.cdd_sens * 0.50 * cdd + node.hdd_sens * 0.55 * hdd, 0.0, 0.14)
-        else:
-            temp_mult = np.ones(n_t, dtype=float)
-
-        raw = month_fac * diurnal * hol * temp_mult
-        raw_mean = float(np.mean(raw)) if n_t > 0 else 1.0
-        # 保留季节波动（expected_window_month_mean），同时将年化总电量严格锚定到 annual_load_twh
-        annual_avg_mw = (node.annual_load_twh * 1_000_000.0) / 8760.0 * float(load_scale)
-        target_mean_mw = annual_avg_mw * expected_window_month_mean
-        scale = target_mean_mw / max(raw_mean, 1e-6)
-        out[node.node_id] = np.maximum(10.0, raw * scale)
-    return out
+    """合成 38 节点逐小时精细化气象负荷 (MW)：委托 Phase D `load_model`（湿热体感+风寒+经度错峰+三部门产业结构+调休假日）。"""
+    return _synthesize_refined_loads_mw(
+        timestamps,
+        node_temps_c,
+        node_rh_pct=node_rh_pct,
+        node_wind10_ms=node_wind10_ms,
+        nodes=nodes,
+        load_scale=load_scale,
+    )
 
 
 def compute_conventional_bounds_mw(
@@ -207,15 +184,27 @@ def compute_conventional_bounds_mw(
     *,
     nodes: Sequence[GridNode] = GRID_NODES,
     params: DispatchParams | None = None,
+    hydrology: dict[str, Any] | None = None,
+    node_wind10_ms: dict[str, np.ndarray] | None = None,
+    hydro_nuclear_bounds: dict[str, dict[str, np.ndarray]] | None = None,
 ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
-    """计算每个节点每小时的常规电源刚性必开下限 P_must_run (MW) 与最大可调常规出力上限 P_conv_max (MW)。"""
+    """计算每个节点每小时的常规电源刚性必开下限 P_must_run (MW) 与最大可调常规出力上限 P_conv_max (MW)。
+    其中水电由 18 流域 GloFAS 实测径流与 92 座大型梯级调节特性驱动，核电由 20 座核电基地检修日历与沿海防台风降载驱动。
+    """
     p = params or DispatchParams()
     dts = [datetime.fromisoformat(str(ts).replace(" ", "T")[:16]) for ts in timestamps]
     n_t = len(dts)
     months = np.array([dt.month for dt in dts], dtype=int)
     days = np.array([dt.day for dt in dts], dtype=int)
-    wetness = np.array([_MONTHLY_HYDRO_WETNESS[m] for m in months], dtype=float)
     is_summer_peak = np.isin(months, [7, 8])
+
+    hn = hydro_nuclear_bounds or compute_node_hydro_nuclear_bounds_mw(
+        timestamps,
+        hydrology,
+        nodes=nodes,
+        node_wind10_ms=node_wind10_ms,
+        nuclear_must_run_cf=p.nuclear_must_run_cf,
+    )
 
     # 中国法定集中供暖日历：华北/西北主体 11月15日–3月15日；东北严寒区（黑/吉/蒙东）10月20日–4月15日，过渡半月平滑衰减
     std_heat_w = np.where(
@@ -234,18 +223,17 @@ def compute_conventional_bounds_mw(
     conv_max_map: dict[str, np.ndarray] = {}
 
     for node in nodes:
+        nid = node.node_id
         coal_mw = node.coal_gw * 1000.0
         gas_mw = node.gas_gw * 1000.0
-        nuc_mw = node.nuclear_gw * 1000.0
-        hyd_mw = node.hydro_gw * 1000.0
 
-        # 1) 核电刚性基荷
-        nuc_floor = np.full(n_t, nuc_mw * p.nuclear_must_run_cf, dtype=float)
-        nuc_max = np.full(n_t, nuc_mw * 0.96, dtype=float)
+        # 1) 核电刚性基荷（20 座在运核电基地 + 春秋换料大修 + 沿海强台风预警降载）
+        nuc_floor = hn["nuclear_floor_mw"][nid]
+        nuc_max = hn["nuclear_max_mw"][nid]
 
         # 2) 煤电在线开机率与最小技术出力（北方供热期按真实法定供暖期平滑启停）
         if node.is_heating_north:
-            hw = far_north_heat_w if node.node_id in _far_north_ids else std_heat_w
+            hw = far_north_heat_w if nid in _far_north_ids else std_heat_w
             base_online = np.where(is_summer_peak, p.coal_online_peak, p.coal_online_mild)
             online_share = base_online + hw * (p.coal_online_heating - base_online)
             coal_min_cf = p.coal_min_cf_non_heating + hw * (p.coal_min_cf_heating - p.coal_min_cf_non_heating)
@@ -264,17 +252,15 @@ def compute_conventional_bounds_mw(
         gas_floor = np.full(n_t, gas_mw * p.gas_min_cf, dtype=float)
         gas_max = np.full(n_t, gas_mw * p.gas_max_cf, dtype=float)
 
-        # 4) 水电（汛期 6-10 月径流必发占比高、挤压新能源；枯水期 12-4 月压低为优质调峰电源）
-        hyd_max_cf = p.hydro_dry_max_cf + (p.hydro_wet_max_cf - p.hydro_dry_max_cf) * wetness
-        hyd_min_cf = hyd_max_cf * node.hydro_ror_share * (0.45 + 0.55 * wetness)
-        hyd_floor = hyd_mw * hyd_min_cf
-        hyd_max = hyd_mw * hyd_max_cf
+        # 4) 水电（18 流域 GloFAS 实测径流 + 92 座大型梯级调节特性 + 省内中小径流残差）
+        hyd_floor = hn["hydro_floor_mw"][nid]
+        hyd_max = hn["hydro_max_mw"][nid]
 
         total_floor = nuc_floor + coal_floor + gas_floor + hyd_floor
         total_max = np.maximum(total_floor + 50.0, nuc_max + coal_max + gas_max + hyd_max)
 
-        must_run_map[node.node_id] = total_floor
-        conv_max_map[node.node_id] = total_max
+        must_run_map[nid] = total_floor
+        conv_max_map[nid] = total_max
 
     return must_run_map, conv_max_map
 
@@ -289,6 +275,7 @@ def solve_dispatch_window(
     must_run_mw: dict[str, np.ndarray],
     conv_max_mw: dict[str, np.ndarray],
     dpv_red_share: dict[str, float] | None = None,
+    node_hydro_wetness: dict[str, np.ndarray] | None = None,
     initial_soc_mwh: dict[str, float] | None = None,
     initial_dc_flow_mw: dict[str, float] | None = None,
     nodes: Sequence[GridNode] = GRID_NODES,
@@ -316,8 +303,13 @@ def solve_dispatch_window(
     for i, node in enumerate(nodes):
         base_c = float(getattr(node, "conv_marginal_cost", 4.0)) * cost_scale
         hydro_frac = node.hydro_gw / max(node.coal_gw + node.gas_gw + node.hydro_gw, 1.0)
-        # 丰水期巨型水电送端边际成本显著下探（3.55 → ~1.95），枯水期保持 ~3.35，自然呈现真实水电丰送枯收规律
-        seasonal_c = base_c * (1.0 - 0.52 * hydro_frac * wet_t)
+        wet_node = (
+            node_hydro_wetness[node.node_id]
+            if (node_hydro_wetness is not None and node.node_id in node_hydro_wetness)
+            else wet_t
+        )
+        # 丰水期巨型水电送端边际成本随实测流域径流显著下探，枯水期自动回升，自然呈现真实水电丰送枯收规律
+        seasonal_c = base_c * (1.0 - 0.52 * hydro_frac * wet_node)
         node_conv_cost[i] = np.maximum(1.2, seasonal_c * tod_mult)
 
     # 有效通道上限（乘以安全/检修可用系数）
@@ -660,6 +652,7 @@ def run_rolling_dispatch(
     must_run_mw: dict[str, np.ndarray],
     conv_max_mw: dict[str, np.ndarray],
     dpv_red_share: dict[str, float] | None = None,
+    node_hydro_wetness: dict[str, np.ndarray] | None = None,
     window_hours: int = 72,
     nodes: Sequence[GridNode] = GRID_NODES,
     corridors: Sequence[GridCorridor] = GRID_CORRIDORS,
@@ -695,6 +688,11 @@ def run_rolling_dispatch(
             must_run_mw={nid: arr[sl] for nid, arr in must_run_mw.items()},
             conv_max_mw={nid: arr[sl] for nid, arr in conv_max_mw.items()},
             dpv_red_share=dpv_red_share,
+            node_hydro_wetness=(
+                {nid: arr[sl] for nid, arr in node_hydro_wetness.items()}
+                if node_hydro_wetness is not None
+                else None
+            ),
             initial_soc_mwh=soc_state,
             initial_dc_flow_mw=dc_state,
             nodes=nodes,

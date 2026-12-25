@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173"
     # 站点预测统一走本机自部署 Open-Meteo，不直接让浏览器访问上游。
     open_meteo_base_url: str = "http://127.0.0.1:8090/v1/forecast"
+    open_meteo_flood_base_url: str = "https://flood-api.open-meteo.com/v1/flood"
     open_meteo_satellite_base_url: Optional[str] = None
     open_meteo_satellite_model: str = "jma_jaxa_himawari"
 

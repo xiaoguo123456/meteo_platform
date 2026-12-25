@@ -33,6 +33,11 @@ from .dispatch import (
     solve_dispatch_window,
     synthesize_node_loads_mw,
 )
+from .hydro_nuclear import (
+    compute_node_hydro_nuclear_bounds_mw,
+    fetch_live_basin_hydrology,
+    summarize_hydro_nuclear_status,
+)
 from .topology import (
     GRID_CORRIDORS,
     GRID_NODE_BY_ID,
@@ -44,6 +49,7 @@ from .topology import (
 CST = timezone(timedelta(hours=8))
 log = logging.getLogger(__name__)
 
+_ENGINE_VERSION = "phase_d_v3"
 _FORECAST_CHUNK_SIZE = 72
 _FORECAST_MAX_CONCURRENCY = 6
 _DISPATCH_SOFT_TTL = 900.0
@@ -158,7 +164,7 @@ async def _fetch_chunk_forecast(
         "forecast_days": max(4, math.ceil((hours + 30) / 24)),
         "wind_speed_unit": "ms",
         "timezone": "Asia/Shanghai",
-        "hourly": "wind_speed_100m,wind_speed_10m,shortwave_radiation,temperature_2m,surface_pressure",
+        "hourly": "wind_speed_100m,wind_speed_10m,shortwave_radiation,temperature_2m,surface_pressure,relative_humidity_2m",
     }
     last_err: Exception | None = None
     for attempt in range(2):
@@ -194,6 +200,9 @@ async def _fetch_chunk_forecast(
                 raw_sp = _clean_float_list(hourly.get("surface_pressure"), start_idx, end_idx)
                 has_sp = any(v is not None for v in raw_sp)
                 sp = [1013.0 if v is None else v for v in raw_sp] if has_sp else None
+                raw_rh = _clean_float_list(hourly.get("relative_humidity_2m"), start_idx, end_idx)
+                has_rh = any(v is not None for v in raw_rh)
+                rh = [60.0 if v is None else v for v in raw_rh] if has_rh else None
                 points_out[key] = {
                     "elevation": float(payload.get("elevation") or 0.0),
                     "t2m": t2m,
@@ -201,6 +210,7 @@ async def _fetch_chunk_forecast(
                     "w100": w100,
                     "ghi": ghi,
                     "sp": sp,
+                    "rh": rh,
                 }
             if not times_out or not points_out:
                 raise RuntimeError(f"{model.upper()} 返回空时间序列")
@@ -299,6 +309,7 @@ def _solve_and_format_dispatch(
     station_count: int,
     county_count: int,
     fetch_ms: int,
+    hydrology: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     t_solve_start = time.perf_counter()
     times: list[str] = list(weather["timestamps"])[:hours]
@@ -311,8 +322,24 @@ def _solve_and_format_dispatch(
     params = DispatchParams()
 
     avail = compute_node_available_series(clusters, weather_trimmed, phys=calib)
-    loads_mw = synthesize_node_loads_mw(times, avail["node_temps_c"])
-    must_run_mw, conv_max_mw = compute_conventional_bounds_mw(times, loads_mw, params=params)
+    loads_mw = synthesize_node_loads_mw(
+        times,
+        avail["node_temps_c"],
+        node_rh_pct=avail.get("node_rh_pct"),
+        node_wind10_ms=avail.get("node_wind10_ms"),
+    )
+    hn_bounds = compute_node_hydro_nuclear_bounds_mw(
+        times,
+        hydrology,
+        node_wind10_ms=avail.get("node_wind10_ms"),
+        nuclear_must_run_cf=params.nuclear_must_run_cf,
+    )
+    must_run_mw, conv_max_mw = compute_conventional_bounds_mw(
+        times,
+        loads_mw,
+        params=params,
+        hydro_nuclear_bounds=hn_bounds,
+    )
 
     sol = solve_dispatch_window(
         timestamps=times,
@@ -323,6 +350,7 @@ def _solve_and_format_dispatch(
         must_run_mw=must_run_mw,
         conv_max_mw=conv_max_mw,
         dpv_red_share=clusters["dpv_red_share"],
+        node_hydro_wetness=hn_bounds["hydro_wetness"],
         params=params,
     )
     solve_ms = int(round((time.perf_counter() - t_solve_start) * 1000))
@@ -769,7 +797,8 @@ def _solve_and_format_dispatch(
 
     return {
         "generated_at": datetime.now(CST).isoformat(timespec="seconds"),
-        "engine_version": "phase_c_v2",
+        "engine_version": _ENGINE_VERSION,
+        "load_model": "apparent_temp_lon_sector_v3",
         "hours": T,
         "model": model_used,
         "model_requested": model_requested,
@@ -792,6 +821,7 @@ def _solve_and_format_dispatch(
         "intra_bottlenecks": intra_pairs_out,
         "alerts": alerts[:12],
         "spot_signals": spot_signals,
+        "hydro_nuclear": summarize_hydro_nuclear_status(hydrology, today_str),
     }
 
 
@@ -806,7 +836,7 @@ def _save_disk_cache(hours: int, model: str, payload: dict[str, Any]) -> None:
         tmp = path.with_suffix(".tmp")
         tmp.write_text(
             json.dumps(
-                {"saved_at": time.time(), "engine_version": "phase_c_v2", "payload": payload},
+                {"saved_at": time.time(), "engine_version": _ENGINE_VERSION, "payload": payload},
                 ensure_ascii=False,
                 separators=(",", ":"),
             ),
@@ -823,7 +853,7 @@ def _load_disk_cache(hours: int, model: str) -> dict[str, Any] | None:
         return None
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        if raw.get("engine_version") != "phase_c_v2":
+        if raw.get("engine_version") != _ENGINE_VERSION:
             return None
         if time.time() - float(raw.get("saved_at") or 0.0) > _DISPATCH_DISK_MAX_AGE:
             return None
@@ -838,7 +868,10 @@ def _load_disk_cache(hours: int, model: str) -> dict[str, Any] | None:
 async def _compute_grid_dispatch(hours: int, model: str) -> dict[str, Any]:
     clusters, st_cnt, ct_cnt = await asyncio.to_thread(_get_live_clusters)
     t0 = time.perf_counter()
-    used_model, weather = await _fetch_live_grid_weather(clusters["unique_points"], model, hours)
+    (used_model, weather), hydrology = await asyncio.gather(
+        _fetch_live_grid_weather(clusters["unique_points"], model, hours),
+        fetch_live_basin_hydrology(),
+    )
     fetch_ms = int(round((time.perf_counter() - t0) * 1000))
     payload = await asyncio.to_thread(
         _solve_and_format_dispatch,
@@ -850,6 +883,7 @@ async def _compute_grid_dispatch(hours: int, model: str) -> dict[str, Any]:
         station_count=st_cnt,
         county_count=ct_cnt,
         fetch_ms=fetch_ms,
+        hydrology=hydrology,
     )
     key = (hours, model)
     _DISPATCH_CACHE[key] = (time.monotonic(), payload)

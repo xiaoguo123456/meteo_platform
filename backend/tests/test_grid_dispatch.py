@@ -231,6 +231,8 @@ class GridDispatchTestCase(unittest.TestCase):
                 self.assertEqual(r1.status_code, 200, r1.text)
                 body = r1.json()
                 self.assertEqual(body["hours"], 48)
+                self.assertEqual(body["engine_version"], "phase_d_v3")
+                self.assertEqual(body["load_model"], "apparent_temp_lon_sector_v3")
                 self.assertEqual(body["region_count"], 8)
                 self.assertEqual(body["node_count"], 38)
                 self.assertEqual(body["corridor_count"], len(topology.GRID_CORRIDORS))
@@ -238,6 +240,10 @@ class GridDispatchTestCase(unittest.TestCase):
                 self.assertEqual(len(body["intra_bottlenecks"]), 6)
                 self.assertEqual(len(body["spot_signals"]), 29)
                 self.assertEqual(len(body["national"]["series"]), 48)
+                hn = body.get("hydro_nuclear") or {}
+                self.assertEqual(hn.get("basin_count"), 18)
+                self.assertEqual(len(hn.get("basins") or []), 18)
+                self.assertGreater(hn.get("national_nuclear_gw", 0.0), 65.0)
 
                 # 验证全国逐小时功率严格守恒：actual + curtail == avail，net_load == max(0, load - actual)
                 for pt in body["national"]["series"]:
@@ -306,6 +312,72 @@ class GridDispatchTestCase(unittest.TestCase):
         jan_daily = sum(float(np.mean(lds[n.node_id][: 31 * 24])) for n in topology.GRID_NODES)
         feb_daily = sum(float(np.mean(lds[n.node_id][31 * 24 :])) for n in topology.GRID_NODES)
         self.assertGreater(feb_daily / jan_daily, 0.85)
+
+    def test_phase_d_apparent_temp_and_longitudinal_load(self) -> None:
+        from app.grid import load_model
+
+        # 1) 湿热体感与风寒效应方向性
+        t_hot = np.array([33.0, 33.0])
+        t_app_hot = load_model.apparent_temperature_c(t_hot, rh_pct=np.array([85.0, 30.0]))
+        self.assertGreater(t_app_hot[0], t_app_hot[1] + 2.0)
+
+        t_cold = np.array([-6.0, -6.0])
+        t_app_cold = load_model.apparent_temperature_c(t_cold, wind10_ms=np.array([12.0, 0.5]))
+        self.assertLess(t_app_cold[0], t_app_cold[1] - 2.0)
+
+        # 2) 真实经度太阳时-社会作息错峰：乌鲁木齐 (87.6°E) 晚峰严格晚于上海 (121.5°E)
+        sh_prof = load_model.node_diurnal_profile_24(topology.GRID_NODE_BY_ID["sh"])
+        xj_prof = load_model.node_diurnal_profile_24(topology.GRID_NODE_BY_ID["xj_load"])
+        self.assertAlmostEqual(float(np.mean(sh_prof)), 1.0, places=5)
+        self.assertAlmostEqual(float(np.mean(xj_prof)), 1.0, places=5)
+        self.assertGreater(int(np.argmax(xj_prof)), int(np.argmax(sh_prof)))
+
+        # 3) 调休补班日 (2026-02-28 周六) 不做周末负荷折扣
+        ts_tx = [f"2026-02-28T{h:02d}:00" for h in range(24)] + [f"2026-03-07T{h:02d}:00" for h in range(24)]
+        temps_tx = {n.node_id: np.full(48, 12.0) for n in topology.GRID_NODES}
+        lds_tx = load_model.synthesize_node_loads_mw(ts_tx, temps_tx)
+        # 商业占比高的上海在 2026-02-28 补班负荷明显高于 2026-03-07 普通周六（扣除月度微小差异仍显著偏高）
+        self.assertGreater(float(np.mean(lds_tx["sh"][:24])), float(np.mean(lds_tx["sh"][24:])))
+
+    def test_phase_d_hydro_nuclear_catalog_and_wet_dry_bounds(self) -> None:
+        from app.grid import hydro_nuclear
+
+        # 1) 18 流域、92 座主力梯级水电、20 座核电基地完整性和拓扑对齐
+        self.assertEqual(len(hydro_nuclear.HYDRO_BASINS), 18)
+        self.assertGreaterEqual(len(hydro_nuclear.MAJOR_HYDRO_STATIONS), 85)
+        self.assertGreater(sum(s.installed_gw for s in hydro_nuclear.MAJOR_HYDRO_STATIONS), 230.0)
+        self.assertGreater(sum(nb.installed_gw for nb in hydro_nuclear.NUCLEAR_BASES), 68.0)
+        for b in hydro_nuclear.HYDRO_BASINS:
+            self.assertEqual(len(b.monthly_mean), 12)
+            self.assertLess(b.q_p05, b.q_p50)
+            self.assertLess(b.q_p50, b.q_p95)
+        for st in hydro_nuclear.MAJOR_HYDRO_STATIONS:
+            self.assertIn(st.basin_id, hydro_nuclear.HYDRO_BASIN_BY_ID)
+            self.assertIn(st.node_id, topology.GRID_NODE_BY_ID)
+        for nb in hydro_nuclear.NUCLEAR_BASES:
+            self.assertIn(nb.node_id, topology.GRID_NODE_BY_ID)
+
+        # 2) 丰枯实测径流差异：洪水径流下的四川/云南水电必发底线、可用上限与来水度均应严格高于特枯情境
+        ts_day = [f"2026-07-20T{h:02d}:00" for h in range(24)]
+        flood_h = {"dates": ["2026-07-20"], "basins": {b.basin_id: [b.q_p95 * 1.1] for b in hydro_nuclear.HYDRO_BASINS}}
+        dry_h = {"dates": ["2026-07-20"], "basins": {b.basin_id: [b.q_p05 * 0.9] for b in hydro_nuclear.HYDRO_BASINS}}
+        b_flood = hydro_nuclear.compute_node_hydro_nuclear_bounds_mw(ts_day, flood_h)
+        b_dry = hydro_nuclear.compute_node_hydro_nuclear_bounds_mw(ts_day, dry_h)
+        for nid in ("sc", "yn", "hb_c"):
+            self.assertGreater(float(np.mean(b_flood["hydro_max_mw"][nid])), float(np.mean(b_dry["hydro_max_mw"][nid])) * 1.45)
+            self.assertGreater(float(np.mean(b_flood["hydro_floor_mw"][nid])), float(np.mean(b_dry["hydro_floor_mw"][nid])) * 2.0)
+            self.assertGreater(float(np.mean(b_flood["hydro_wetness"][nid])), 0.90)
+            self.assertLess(float(np.mean(b_dry["hydro_wetness"][nid])), 0.10)
+
+        # 3) 核电春秋换料大修 (4月 < 8月) + 沿海强台风 (>=24 m/s) 预防性降载
+        b_apr = hydro_nuclear.compute_node_hydro_nuclear_bounds_mw([f"2026-04-15T{h:02d}:00" for h in range(6)])
+        b_aug = hydro_nuclear.compute_node_hydro_nuclear_bounds_mw([f"2026-08-15T{h:02d}:00" for h in range(6)])
+        b_typ = hydro_nuclear.compute_node_hydro_nuclear_bounds_mw(
+            [f"2026-08-15T{h:02d}:00" for h in range(6)],
+            node_wind10_ms={"gd_prd": np.full(6, 26.0)},
+        )
+        self.assertLess(float(np.mean(b_apr["nuclear_floor_mw"]["gd_prd"])), float(np.mean(b_aug["nuclear_floor_mw"]["gd_prd"])))
+        self.assertLess(float(np.mean(b_typ["nuclear_floor_mw"]["gd_prd"])), float(np.mean(b_aug["nuclear_floor_mw"]["gd_prd"])) * 0.90)
 
 
 if __name__ == "__main__":
