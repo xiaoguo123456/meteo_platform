@@ -33,7 +33,7 @@ FEATURES = [('temperature', 'temperature_2m', LOAD), ('radiation', 'shortwave_ra
 # 江苏有效地理边界（用于过滤场站目录中的跨省误标异常坐标）。
 JS_BOUNDS = (30.5, 35.3, 116.0, 122.8)
 JS_WIND_GW_DEFAULT = 22.535
-JS_SOLAR_GW_DEFAULT = 15.636
+JS_SOLAR_GW_DEFAULT = 12.469
 
 
 def wind_cf(v_kmh):

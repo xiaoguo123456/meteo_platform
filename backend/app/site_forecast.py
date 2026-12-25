@@ -566,6 +566,7 @@ def _save_outlook_disk_cache(
             json.dumps(
                 {
                     "saved_at": time.time(),
+                    "catalog_count": len(_all_stations()),
                     "result": result,
                     "county_forecasts": county_forecasts,
                 },
@@ -587,6 +588,10 @@ def _load_outlook_disk_cache(hours: int) -> tuple[dict[str, Any], dict[str, dict
         raw = json.loads(path.read_text(encoding="utf-8"))
         saved_at = float(raw.get("saved_at") or 0.0)
         if time.time() - saved_at > _POWER_OUTLOOK_DISK_MAX_AGE:
+            return None
+        cached_cnt = int(raw.get("catalog_count") or 0)
+        cur_cnt = len(_all_stations())
+        if cached_cnt <= 0 or abs(cached_cnt - cur_cnt) > 200:
             return None
         res = raw.get("result")
         cfc = raw.get("county_forecasts") or {}
@@ -611,7 +616,7 @@ def cached_county_forecasts(hours: int = 24) -> dict[str, dict[str, Any]]:
 
 async def _compute_power_outlook(hours: int) -> dict[str, Any]:
     """执行全国高精度四模型功率集合预测：
-    - 集中式场站（18,300+ 座）：严格按每座场站自身经纬度落入 0.25° 模式原生格点逐站算出力再汇总；
+    - 集中式场站（≥5MW 全量目录）：严格按每座场站自身经纬度落入 0.25° 模式原生格点逐站算出力再汇总；
     - 独立分布式光伏（2,846 县）：按各县级行政中心 WGS-84 坐标落入 0.25° 格点逐县算出力再汇总；
     两者共享统一去重格点池，严格分口径隔离，绝不混入集中式场站台账。
     """

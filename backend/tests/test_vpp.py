@@ -254,7 +254,7 @@ class FlowTests(unittest.TestCase):
         solar_pts = [p for p in pts if p['group'] == 'solar']
         self.assertEqual((len(wind_pts), len(solar_pts)), (8, 8))
         self.assertGreater(sum(p['capacity_mw'] for p in wind_pts), 22000)
-        self.assertGreater(sum(p['capacity_mw'] for p in solar_pts), 15000)
+        self.assertGreater(sum(p['capacity_mw'] for p in solar_pts), 12000)
         self.assertTrue(any(p['lon'] > 121.0 for p in wind_pts))   # 包含江苏海上风电集群
         self.assertTrue(all(116.0 <= p['lon'] <= 122.8 for p in pts))
         # 验证 19 点装机加权解析与非线性风电/光伏物理出力（km/h -> m/s 单位正确）
@@ -269,7 +269,7 @@ class FlowTests(unittest.TestCase):
         parsed = weather.parse([place]*len(pts), suffix='', points=pts)['2026-11-10']
         self.assertEqual(len(parsed['wind_gw']), 96)
         self.assertTrue(10.0 < parsed['wind_gw'][0] < 16.0)
-        self.assertTrue(7.0 < parsed['solar_gw'][0] < 9.0)
+        self.assertTrue(5.5 < parsed['solar_gw'][0] < 7.5)
         # 验证未来实盘日优先走自部署 Open-Meteo，历史日走云端 Previous Runs API
         self_calls, cloud_calls = [], []
         async def fake_self(points, dates, transport=None):

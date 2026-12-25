@@ -63,12 +63,16 @@ NEA_LICENSE_FEEDS: tuple[tuple[str, str], ...] = (
     ("福建能源监管办(公告)", "https://fjb.nea.gov.cn/dtyw/tzgg/index.html"),
 )
 
-# 实测可达的无 WAF 高产行业并网快讯源（风电 + 光伏 + 风光配储 + 央媒电力新闻）
+# 实测可达的无 WAF 高产行业并网快讯源（风电 + 集中式光伏项目翻页 + 风光配储 + 央媒电力新闻）
 NEWS_GRID_FEEDS: tuple[tuple[str, str, bool], ...] = (
+    ("索比光伏项目", "https://news.solarbe.com/xiangmu/", True),
     ("北极星风电项目", "https://fd.bjx.com.cn/xm/", True),
     ("北极星风电要闻", "https://fd.bjx.com.cn/yw/", True),
     ("北极星储能项目", "https://chuneng.bjx.com.cn/xm/", True),
     ("中国电力新闻网", "https://www.cpnn.com.cn/news/xny/", True),
+    ("世纪新能源光伏", "https://www.ne21.com/news/list-725.html", False),
+    ("世纪新能源风电", "https://www.ne21.com/news/list-1683.html", False),
+    ("中国能源网", "https://www.china5e.com/", False),
     ("索比光伏网", "https://news.solarbe.com/", False),
     ("世纪新能源网", "https://www.ne21.com/", False),
     ("维科网风电", "https://windpower.ofweek.com/", False),
@@ -121,6 +125,10 @@ _LICENSE_EXCLUDE = (
     "修,试",
     "售电公司",
     "供电类",
+    "输电类",
+    "机组延长服役",
+    "延长服役",
+    "保证安全施工",
     "防范违规代办",
     "责令",
     "提醒",
@@ -145,6 +153,13 @@ _NEWS_EXCLUDE = (
     "核准",
     "备案",
     "规划",
+    "优选",
+    "建档立卡",
+    "征求意见",
+    "管理办法",
+    "论坛",
+    "屋顶",
+    "户用",
     "十五五",
     "产线",
     "电池",
@@ -189,6 +204,7 @@ _NEWS_EXCLUDE = (
     "美国",
     "日本",
     "韩国",
+    "阿塞拜疆",
     "海外",
     "境外",
 )
@@ -1022,9 +1038,15 @@ def _interleave_buckets(buckets: list[list[dict[str, str]]], max_total: int | No
     return merged
 
 
+_HIGH_VOLUME_NEA_HOSTS: tuple[str, ...] = (
+    "sxb.nea.gov.cn",
+    "ynb.nea.gov.cn",
+)
+
+
 async def discover_nea_license_links(max_per_feed: int = 4, max_pages: int = 1) -> list[dict[str, str]]:
     """并发发现全国 18 个区域能源监管局及省级监管办的发电类电力业务许可公示链接（轮询交错、支持深翻多页）。"""
-    pages = max(1, min(max_pages, 24))
+    pages = max(1, min(max_pages, 60))
     sem = asyncio.Semaphore(6)
 
     async def _scan_one(bureau_name: str, list_url: str) -> list[dict[str, str]]:
@@ -1032,7 +1054,12 @@ async def discover_nea_license_links(max_per_feed: int = 4, max_pages: int = 1) 
             local: list[dict[str, str]] = []
             local_seen: set[str] = set()
             empty_streak = 0
-            for p in range(pages):
+            host = (urlparse(list_url).hostname or "").lower()
+            # 山西/云南等按单企发文的混合栏目中供电类/承装类占比极高，历史回溯时自动加深翻页并放宽空页容忍，避免中途截断
+            is_high_vol = any(h in host for h in _HIGH_VOLUME_NEA_HOSTS)
+            feed_pages = min(pages * 3, 60) if (is_high_vol and pages >= 15) else pages
+            max_empty_streak = 10 if is_high_vol else 5
+            for p in range(feed_pages):
                 if len(local) >= max_per_feed:
                     break
                 page_url = _nea_page_url(list_url, p)
@@ -1055,8 +1082,7 @@ async def discover_nea_license_links(max_per_feed: int = 4, max_pages: int = 1) 
                         break
                 if page_hits == 0:
                     empty_streak += 1
-                    # 混合通知公告栏目可能连续 1-2 页是政策文件，允许容忍 3 页空命中再终止翻页
-                    if p > 0 and empty_streak >= 3:
+                    if p > 0 and empty_streak >= max_empty_streak:
                         break
                 else:
                     empty_streak = 0
@@ -1067,8 +1093,8 @@ async def discover_nea_license_links(max_per_feed: int = 4, max_pages: int = 1) 
 
 
 async def discover_grid_news_links(max_links: int = 30, max_pages: int = 2) -> list[dict[str, str]]:
-    """并发从 9 个高产行业媒体发现中国风光并网/投产快讯（标题含 MW 优先，其次高确定性并网标题，按媒体轮询交错）。"""
-    pages = max(1, min(max_pages, 16))
+    """并发从多路无 WAF 高产行业媒体发现中国风光并网/投产快讯（含索比光伏项目深翻分页，标题含 MW 优先、按媒体轮询交错）。"""
+    pages = max(1, min(max_pages, 20))
     sem = asyncio.Semaphore(6)
 
     async def _scan_media(media_name: str, base_url: str, supports_paging: bool) -> list[dict[str, str]]:
@@ -1081,6 +1107,9 @@ async def discover_grid_news_links(max_links: int = 30, max_pages: int = 2) -> l
                 if "cpnn.com.cn" in base_url:
                     for p in range(1, pages):
                         page_urls.append(f"{base_url.rstrip('/')}/index_{p}.html")
+                elif "news.solarbe.com" in base_url:
+                    for p in range(2, pages + 1):
+                        page_urls.append(f"{base_url.rstrip('/')}/?page={p}")
                 else:
                     for p in range(2, pages + 1):
                         page_urls.append(f"{base_url.rstrip('/')}/{p}/")
@@ -1108,7 +1137,7 @@ async def discover_grid_news_links(max_links: int = 30, max_pages: int = 2) -> l
                     elif any(kw in label for kw in _NEWS_STRICT_GRID_KEYWORDS):
                         seen.add(href)
                         secondary_grid.append({"media": media_name, "url": href, "title": label})
-            return priority_mw + secondary_grid[:24]
+            return priority_mw + secondary_grid[:36]
 
     buckets = await asyncio.gather(*(_scan_media(m, u, p) for m, u, p in NEWS_GRID_FEEDS))
     return _interleave_buckets(list(buckets), max_total=max_links)

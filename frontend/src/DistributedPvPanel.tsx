@@ -197,7 +197,7 @@ export default function DistributedPvPanel({
 
   const visibleCounties = showAllCounties ? filteredCounties : filteredCounties.slice(0, 20);
   const totalCounties = distributed.county_count ?? 2846;
-  const countyGridCells = distributed.county_grid_cells ?? 2579;
+  const countyGridCells = distributed.county_grid_cells ?? 2331;
 
   const openProvinceDrill = (provName: string) => {
     if (drillProvince === provName) {
@@ -489,7 +489,7 @@ export default function DistributedPvPanel({
                               {c.is_pilot && <span className="dpv-pilot-tag">整县试点</span>}
                             </div>
                             <small className="dpv-coord-line">
-                              区划码 {c.adcode} · 县中心 {c.latitude.toFixed(2)}°N, {c.longitude.toFixed(2)}°E
+                              区划码 {c.adcode} · {c.latitude.toFixed(2)}°N, {c.longitude.toFixed(2)}°E
                             </small>
                           </td>
                           <td>

@@ -480,7 +480,7 @@
 }
 .dpv-county-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .dpv-county-title strong { font-size: 13px; color: var(--text-1); }
-.dpv-coord-line { display: block; margin-top: 2px; font-size: 10px; font-family: var(--font-mono); color: var(--text-3); }
+.dpv-coord-line { display: block; margin-top: 2px; font-size: 10px; font-family: var(--font-mono); color: var(--text-3); white-space: nowrap; }
 .dpv-pilot-tag {
   font-size: 10px;
   color: #b45309;

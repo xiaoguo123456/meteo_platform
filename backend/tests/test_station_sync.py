@@ -701,7 +701,7 @@ class StationSyncTestCase(unittest.TestCase):
 
     def test_expanded_sources_and_single_line_table_cleaner(self) -> None:
         self.assertGreaterEqual(len(sources.NEA_LICENSE_FEEDS), 18)
-        self.assertEqual(len(sources.NEWS_GRID_FEEDS), 9)
+        self.assertEqual(len(sources.NEWS_GRID_FEEDS), 13)
 
         # 验证 <tr> 内含源码换行符与 <p> 标签时仍保持完整单行
         html = """
@@ -1508,7 +1508,202 @@ class StationSyncTestCase(unittest.TestCase):
         self.assertEqual(len(out), 25)
         self.assertEqual(sorted(chunk_calls), [5, 10, 10])
 
+    def test_cleaned_gem_catalog_invariants(self) -> None:
+        import gzip
+        import json
+        from app import site_forecast
+        from app.stations import dedup, geocode
+
+        with gzip.open(site_forecast.CATALOG_PATH, "rt", encoding="utf-8") as f:
+            rows = json.load(f)
+
+        self.assertGreater(len(rows), 11000)
+        self.assertLess(len(rows), 12000)
+        by_id = {r["id"]: r for r in rows}
+
+        # 确认历史混入的小容量与单位误标记录已彻底剥离
+        self.assertNotIn("gem:L100001015672", by_id)  # 1MW 分布式
+        self.assertNotIn("gem:L100001013756", by_id)  # 19.8kW 误标为 19.8MW
+        self.assertNotIn("gem:L100001015270", by_id)  # 5.9kW 误标为 5.9MW
+
+        # 确认历史跨省错位与缺省记录均已修正到正确县级坐标
+        self.assertEqual(by_id["wri:WRI1071515"]["province"], "宁夏回族自治区")
+        self.assertEqual(by_id["wri:WRI1071515"]["district"], "盐池县")
+        self.assertEqual(by_id["gem:L100001001221"]["province"], "河南省")
+        self.assertEqual(by_id["gem:L100000903455"]["province"], "云南省")
+        self.assertGreater(float(by_id["gem:L100000903455"]["latitude"]), 25.0)  # 不再误落澳门 22.19°N
+
+        # 逐条校验全量硬不变量：>=5MW、无屋顶分布式混入、100% 具省份与区县、无整数省质心、全在中国境内
+        for r in rows:
+            cap_kw = float(r.get("capacity_kw") or 0.0)
+            self.assertGreaterEqual(cap_kw, dedup.MIN_CAPACITY_KW, f"Found <5MW station: {r['id']}")
+            self.assertTrue((r.get("province") or "").strip(), f"Missing province: {r['id']}")
+            self.assertTrue((r.get("district") or "").strip(), f"Missing district: {r['id']}")
+            lat, lon = float(r["latitude"]), float(r["longitude"])
+            self.assertTrue(geocode.is_in_china_bbox(lon, lat), f"Out of China: {r['id']}")
+            self.assertFalse(
+                abs(lat - round(lat)) < 1e-4 and abs(lon - round(lon)) < 1e-4,
+                f"Integer province centroid remains: {r['id']} ({lat}, {lon})",
+            )
+            if r["type"] == "solar":
+                bad_roof, _ = dedup.is_distributed_rooftop_pv(
+                    f"{r.get('name_local') or ''} {r.get('name') or ''}" if cap_kw <= 6000.0 else str(r.get("name_local") or ""),
+                    "solar",
+                    cap_kw,
+                )
+                self.assertFalse(bad_roof, f"Rooftop distributed PV leaked into catalog: {r['id']}")
+
+    def test_rooftop_distributed_pv_guard_and_purge(self) -> None:
+        from app.stations import dedup, pipeline, store
+
+        # 屋顶分布式光伏被明确拦截，大基地地面/渔光互补集中式电站正常放行
+        bad1, _ = dedup.is_distributed_rooftop_pv("河北新河12.18MW屋顶分布式光伏发电项目", "solar", 12180.0)
+        self.assertTrue(bad1)
+        bad2, _ = dedup.is_distributed_rooftop_pv("Anhui Dongzhi 5.8MW Rooftop Solar", "solar", 5800.0)
+        self.assertTrue(bad2)
+        ok1, _ = dedup.is_distributed_rooftop_pv("河南省唐河县150MW渔光互补光伏发电项目", "solar", 150000.0)
+        self.assertFalse(ok1)
+        ok2, _ = dedup.is_distributed_rooftop_pv("山东某厂区屋顶周边10MW分散式风电项目", "wind", 10000.0)
+        self.assertFalse(ok2)
+
+        ok_q, reason = pipeline._evaluate_qualification(
+            name="某物流园10MW屋顶分布式光伏项目",
+            evidence="10MW屋顶光伏",
+            dedup_action="new",
+            dedup_reason="",
+            project_status="operating",
+            stype="solar",
+            cap_kw=10000.0,
+            lat=32.0,
+            lon=118.8,
+            province="江苏省",
+            precision="baidu_poi",
+        )
+        self.assertFalse(ok_q)
+        self.assertIn("分布式", reason)
+
+        # purge_unqualified_master_stations 应自动清理已误入主库的屋顶分布式光伏，保留集中式光伏
+        store.upsert_master_station(
+            {
+                "id": "news_grid:roof1",
+                "name": "某工业园12MW屋顶分布式光伏项目",
+                "type": "solar",
+                "capacity_kw": 12000.0,
+                "latitude": 31.2,
+                "longitude": 120.6,
+                "province": "江苏省",
+                "source": "news_grid",
+            }
+        )
+        store.upsert_master_station(
+            {
+                "id": "news_grid:util1",
+                "name": "盐城大丰200MW渔光互补光伏电站",
+                "type": "solar",
+                "capacity_kw": 200000.0,
+                "latitude": 33.2,
+                "longitude": 120.5,
+                "province": "江苏省",
+                "source": "news_grid",
+            }
+        )
+        purged = store.purge_unqualified_master_stations(5000.0)
+        self.assertEqual(purged, ["news_grid:roof1"])
+        rem_ids = {r["id"] for r in store.list_operating_master_stations()}
+        self.assertNotIn("news_grid:roof1", rem_ids)
+        self.assertIn("news_grid:util1", rem_ids)
+
+    def test_unlock_upgraded_bureaus_once_idempotent(self) -> None:
+        from app.stations import store
+
+        # 写入华北局(0提取 + 有提取)、湖南办(0提取)、江苏办(0提取)四条记录
+        store.record_document("nea_backfill", "https://hbj.nea.gov.cn/a1.html", "华北第1期", extracted_count=0, status="ok")
+        store.record_document("nea_backfill", "https://hbj.nea.gov.cn/a2.html", "华北第2期", extracted_count=3, status="ok")
+        store.record_document("nea_backfill", "https://hunb.nea.gov.cn/h1.html", "湖南第1期", extracted_count=0, status="ok")
+        store.record_document("nea_backfill", "https://jsb.nea.gov.cn/j1.html", "江苏第1期", extracted_count=0, status="ok")
+
+        unlocked1 = store.unlock_upgraded_bureaus_once()
+        self.assertEqual(unlocked1, 2)
+        self.assertFalse(store.is_document_processed("https://hbj.nea.gov.cn/a1.html"))
+        self.assertFalse(store.is_document_processed("https://hunb.nea.gov.cn/h1.html"))
+        # 已成功提取的华北局文档与其他局办文档必须保留，避免浪费 LLM 额度
+        self.assertTrue(store.is_document_processed("https://hbj.nea.gov.cn/a2.html"))
+        self.assertTrue(store.is_document_processed("https://jsb.nea.gov.cn/j1.html"))
+
+        # 幂等性：再次写入 0-提取并重调迁移必须返回 0，绝不循环解锁
+        store.record_document("nea_backfill", "https://hbj.nea.gov.cn/a1.html", "华北第1期", extracted_count=0, status="ok")
+        self.assertEqual(store.unlock_upgraded_bureaus_once(), 0)
+        self.assertTrue(store.is_document_processed("https://hbj.nea.gov.cn/a1.html"))
+
+    def test_solarbe_pagination_and_shanxi_high_volume_discovery(self) -> None:
+        from app.stations import sources
+
+        # 1) 验证索比光伏项目 ?page=N 翻页 URL 生成与过滤
+        fetched_news_urls: list[str] = []
+
+        async def fake_fetch_news(url: str, timeout: float = 14.0):
+            fetched_news_urls.append(url)
+            if "news.solarbe.com/xiangmu" in url:
+                return (
+                    "索比项目",
+                    "",
+                    [
+                        (f"{url}#ok", "华润镇江100MW渔光互补光伏发电项目全容量并网"),
+                        (f"{url}#skip", "某园区10MW屋顶分布式光伏项目并网"),
+                    ],
+                )
+            return ("", "", [])
+
+        with (
+            patch.object(sources, "NEWS_GRID_FEEDS", (("索比光伏项目", "https://news.solarbe.com/xiangmu/", True),)),
+            patch.object(sources, "fetch_webpage_text", side_effect=fake_fetch_news),
+        ):
+            items = asyncio.run(sources.discover_grid_news_links(max_links=20, max_pages=3))
+
+        self.assertEqual(
+            fetched_news_urls,
+            [
+                "https://news.solarbe.com/xiangmu/",
+                "https://news.solarbe.com/xiangmu/?page=2",
+                "https://news.solarbe.com/xiangmu/?page=3",
+            ],
+        )
+        self.assertEqual(len(items), 3)
+        self.assertTrue(all("渔光互补" in x["title"] for x in items))
+
+        # 2) 验证山西办连续 5 页全为供电类/承装类时不会提前截断，能挖出第 6 页发电类新申请
+        fetched_nea_urls: list[str] = []
+
+        async def fake_fetch_nea(url: str, timeout: float = 14.0):
+            fetched_nea_urls.append(url)
+            if "index_5.html" in url:
+                return (
+                    "山西办",
+                    "",
+                    [
+                        ("https://sxb.nea.gov.cn/dtyw/tzgg/202612/t20261216_1.html", "朔州新能源有限公司《发电类电力业务许可证》新申请行政许可公示"),
+                        ("https://sxb.nea.gov.cn/dtyw/tzgg/202612/t20261216_2.html", "某煤电厂《发电类电力业务许可证》机组延长服役行政许可公示"),
+                        ("https://sxb.nea.gov.cn/dtyw/tzgg/202612/t20261216_3.html", "国网山西《输电类电力业务许可证》许可公示"),
+                    ],
+                )
+            return (
+                "山西办",
+                "",
+                [("https://sxb.nea.gov.cn/dtyw/tzgg/202612/t20261216_0.html", "国网万荣《供电类电力业务许可证》许可公示")],
+            )
+
+        with (
+            patch.object(sources, "NEA_LICENSE_FEEDS", (("山西能源监管办", "https://sxb.nea.gov.cn/dtyw/tzgg/index.html"),)),
+            patch.object(sources, "fetch_webpage_text", side_effect=fake_fetch_nea),
+        ):
+            lic_items = asyncio.run(sources.discover_nea_license_links(max_per_feed=20, max_pages=15))
+
+        self.assertEqual(len(lic_items), 1)
+        self.assertIn("朔州新能源", lic_items[0]["title"])
+        self.assertGreaterEqual(len(fetched_nea_urls), 6)
+
 
 if __name__ == "__main__":
     unittest.main()
+
 

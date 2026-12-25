@@ -164,6 +164,23 @@ def is_non_renewable_station(name: str, evidence: str = "") -> tuple[bool, str]:
     return False, ""
 
 
+_DISTRIBUTED_ROOFTOP_RE = re.compile(r"(?:屋顶|屋面|分布式|户用|rooftop|distributed)", re.IGNORECASE)
+_DISTRIBUTED_ROOFTOP_ZH_RE = re.compile(r"(?:屋顶|屋面|分布式|户用)")
+
+
+def is_distributed_rooftop_pv(name: str, stype: str, capacity_kw: float | None) -> tuple[bool, str]:
+    """严防工商业屋顶/户用分布式光伏混入集中式单站主库（分布式光伏已在独立县级台账中全量核算，避免双重计容）。"""
+    if stype != "solar":
+        return False, ""
+    n = (name or "").strip()
+    cap = float(capacity_kw or 0.0)
+    if cap <= 6000.0 and _DISTRIBUTED_ROOFTOP_RE.search(n):
+        return True, "≤6 MW 屋顶/分布式光伏（已在独立分布式台账核算，不混入集中式主库）"
+    if cap <= 25000.0 and _DISTRIBUTED_ROOFTOP_ZH_RE.search(n):
+        return True, "≤25 MW 屋顶/分布式光伏（已在独立分布式台账核算，不混入集中式主库）"
+    return False, ""
+
+
 # ---------------- L1: Canonical URL Normalization ---------------- #
 
 

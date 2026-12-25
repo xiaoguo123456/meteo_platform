@@ -191,6 +191,9 @@ def _evaluate_qualification(
         return False, "缺少有效装机容量（需 ≥ 5 MW），自动排除"
     if float(cap_kw) < dedup.MIN_CAPACITY_KW:
         return False, f"装机容量仅 {float(cap_kw) / 1000.0:.2f} MW（低于 5 MW 集中式入库门槛），自动排除"
+    is_dist_roof, dist_reason = dedup.is_distributed_rooftop_pv(name, stype, cap_kw)
+    if is_dist_roof:
+        return False, f"{dist_reason}，自动排除"
     if lat is None or lon is None or not geocode.is_in_china_bbox(float(lon), float(lat)):
         return False, "无法定位中国境内合法经纬度坐标，自动排除"
     if not province:
@@ -829,19 +832,19 @@ async def sync_nea_licenses(
         return {"ok": False, "source": source_tag, "message": str(exc)}
 
 
-async def sync_nea_backfill(trigger_mode: str = "manual", max_docs: int = 600, max_pages: int = 20) -> dict[str, Any]:
-    """覆盖全国 18 局/办的历史许可公告深翻回溯任务（每局最多 20 页/80 篇，含 PDF 扫描件识图与 DOCX/XLSX/XLS 附件及 L1-L4 防重）。"""
+async def sync_nea_backfill(trigger_mode: str = "manual", max_docs: int = 800, max_pages: int = 24) -> dict[str, Any]:
+    """覆盖全国 18 局/办的历史许可公告深翻回溯任务（每局最多 24 页/100 篇，山西/云南等高密度栏目自动深翻至 60 页，含扫描 PDF 识图与 L1-L4 防重）。"""
     return await sync_nea_licenses(
         trigger_mode=trigger_mode,
         max_docs=max_docs,
         max_pages=max_pages,
-        max_per_feed=80,
+        max_per_feed=100,
         source_tag="nea_backfill",
     )
 
 
-async def sync_grid_news(trigger_mode: str = "scheduled", max_docs: int = 240, max_pages: int = 12) -> dict[str, Any]:
-    """并发采集 9 个高产行业媒体并网/投产快讯，经 L1-L3 四层防重后仅对全新项目调用 LLM 抽取入库。"""
+async def sync_grid_news(trigger_mode: str = "scheduled", max_docs: int = 320, max_pages: int = 16) -> dict[str, Any]:
+    """并发采集多路高产行业媒体风光并网/投产快讯，经 L1-L3 四层防重后仅对全新项目调用 LLM 抽取入库。"""
     run_id = store.start_sync_run("news_grid", trigger_mode)
     docs_scanned = llm_calls = auto_merged = excluded = dedup_saved = l1_skipped = 0
     try:
@@ -861,7 +864,7 @@ async def sync_grid_news(trigger_mode: str = "scheduled", max_docs: int = 240, m
             run_id,
             message=f"正在并发扫描 {len(sources.NEWS_GRID_FEEDS)} 个行业媒体并网快讯列表…",
         )
-        links = await sources.discover_grid_news_links(max_links=450, max_pages=max_pages)
+        links = await sources.discover_grid_news_links(max_links=600, max_pages=max_pages)
         store.append_sync_log(
             run_id,
             "news_grid",
@@ -1292,7 +1295,8 @@ async def ingest_manual_document(
 
 
 def repair_master_stations_quality() -> dict[str, int]:
-    """零 LLM 自动质检修复：清理非风光电源/不合规记录，并恢复被分期小容量覆盖改小的基座存量站。"""
+    """零 LLM 自动质检修复：清理非风光/屋顶分布式误入记录、恢复被分期小容量覆盖改小的基座存量站，并一次性解锁已升级局办的旧 0-提取文档。"""
+    unlocked_docs = store.unlock_upgraded_bureaus_once()
     purged_ids = store.purge_unqualified_master_stations(dedup.MIN_CAPACITY_KW)
     base_cap_map = {
         str(r["id"]): float(r.get("capacity_kw") or 0.0)
@@ -1300,16 +1304,19 @@ def repair_master_stations_quality() -> dict[str, int]:
         if r.get("id") and float(r.get("capacity_kw") or 0.0) > 0
     }
     restored = store.restore_shrunken_base_stations(base_cap_map)
-    if purged_ids or restored:
-        site_forecast.reload_station_catalog()
+    if purged_ids or restored or unlocked_docs:
+        if purged_ids or restored:
+            site_forecast.reload_station_catalog()
         parts = []
         if restored:
             recovered_mw = sum(max(0.0, float(x["base_mw"]) - float(x["old_mw"])) for x in restored)
             parts.append(f"恢复被分期改小的存量站 {len(restored)} 座（回补 +{recovered_mw / 1000.0:.2f} GW）")
         if purged_ids:
-            parts.append(f"清理非风光/不合规误入站 {len(purged_ids)} 座")
+            parts.append(f"清理非风光/屋顶/不合规误入站 {len(purged_ids)} 座")
+        if unlocked_docs:
+            parts.append(f"解锁华北/湖南/福建/浙江局办历史空提取公告 {unlocked_docs} 篇待下次自动重扫")
         store.append_sync_log(0, "system", "质检自愈完成：" + "，".join(parts), "ok")
-    return {"purged": len(purged_ids), "restored": len(restored)}
+    return {"purged": len(purged_ids), "restored": len(restored), "unlocked_docs": unlocked_docs}
 
 
 def reconcile_legacy_pending() -> dict[str, int]:

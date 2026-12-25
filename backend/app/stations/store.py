@@ -383,7 +383,7 @@ def record_document(
 
 
 def purge_unqualified_master_stations(min_capacity_kw: float = 5000.0) -> list[str]:
-    """清理历史误入主库的低于 5 MW、无真实站名、或非风光电源（煤电/热电/水电/核电/抽蓄等）自动同步记录，并同步更新审计状态。"""
+    """清理历史误入主库的低于 5 MW、无真实站名、屋顶分布式光伏或非风光电源（煤电/热电/水电/核电/抽蓄等）自动同步记录，并同步更新审计状态。"""
     from . import dedup
 
     initialize()
@@ -391,21 +391,25 @@ def purge_unqualified_master_stations(min_capacity_kw: float = 5000.0) -> list[s
     ts = now_iso()
     with db() as c:
         rows = c.execute(
-            "SELECT id, name, capacity_kw, source, raw_excerpt FROM stations_master WHERE source != 'custom'"
+            "SELECT id, name, type, capacity_kw, source, raw_excerpt FROM stations_master WHERE source != 'custom'"
         ).fetchall()
         for r in rows:
             sid = str(r["id"])
             name = str(r["name"] or "")
+            stype = str(r["type"] or "")
             cap_kw = float(r["capacity_kw"] or 0.0)
             excerpt = str(r["raw_excerpt"] or "")
             bad_cap = cap_kw < min_capacity_kw
             bad_name = dedup.is_synthetic_or_unnamed(name)
             bad_non_ren, non_ren_reason = dedup.is_non_renewable_station(name, excerpt)
-            if not bad_cap and not bad_name and not bad_non_ren:
+            bad_dist, dist_reason = dedup.is_distributed_rooftop_pv(name, stype, cap_kw)
+            if not bad_cap and not bad_name and not bad_non_ren and not bad_dist:
                 continue
             reasons = []
             if bad_non_ren:
                 reasons.append(non_ren_reason)
+            if bad_dist:
+                reasons.append(dist_reason)
             if bad_name:
                 reasons.append("无真实场站名称（仅 OSM 编号或空泛占位名）")
             if bad_cap:
@@ -422,6 +426,34 @@ def purge_unqualified_master_stations(min_capacity_kw: float = 5000.0) -> list[s
             )
             purged_ids.append(sid)
     return purged_ids
+
+
+_UPGRADED_BUREAU_HOSTS: tuple[str, ...] = (
+    "hbj.nea.gov.cn",
+    "hunb.nea.gov.cn",
+    "fjb.nea.gov.cn",
+    "zjb.nea.gov.cn",
+)
+
+
+def unlock_upgraded_bureaus_once(migration_key: str = "migration_unlock_bureaus_v4") -> int:
+    """一次性幂等迁移：解锁华北局(河北/蒙西)、湖南办、福建办、浙江办在表格压缩与附件优先级修复前产生且 extracted_count=0 的旧文档，使下次历史回溯自动重扫而不重复消耗已成功文档的配额。"""
+    initialize()
+    if get_setting(migration_key, "") == "1":
+        return 0
+    like_clauses = " OR ".join("LOWER(url) LIKE ?" for _ in _UPGRADED_BUREAU_HOSTS)
+    params = [f"%{host}%" for host in _UPGRADED_BUREAU_HOSTS]
+    with db() as c:
+        cur = c.execute(
+            f"DELETE FROM source_documents WHERE extracted_count = 0 AND ({like_clauses})",
+            params,
+        )
+        unlocked = int(cur.rowcount or 0)
+        c.execute(
+            "INSERT OR REPLACE INTO station_settings (key, value, updated_at) VALUES (?, '1', ?)",
+            (migration_key, now_iso()),
+        )
+    return unlocked
 
 
 def restore_shrunken_base_stations(base_cap_map: dict[str, float]) -> list[dict[str, Any]]:
