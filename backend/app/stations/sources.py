@@ -2108,11 +2108,11 @@ WIND_GAP_TARGET_PROVINCES: tuple[str, ...] = (
 
 _WIND_PORTAL_FEEDS: tuple[tuple[str, str, int, bool], ...] = (
     # (媒体名, 列表首页, 最大深翻页数上限, 是否允许标题省略MW数字后由正文复核)
-    ("北极星风电项目", "https://fd.bjx.com.cn/xm/", 55, True),
-    ("北极星海上风电", "https://fd.bjx.com.cn/hsfd/", 25, True),
-    ("北极星风电要闻", "https://fd.bjx.com.cn/yw/", 25, True),
-    ("世纪新能源风电", "https://www.ne21.com/news/list-1683.html", 5, True),
-    ("中国电力新闻网", "https://www.cpnn.com.cn/news/xny/", 12, False),
+    ("北极星风电项目", "https://fd.bjx.com.cn/xm/", 90, True),
+    ("北极星风电要闻", "https://fd.bjx.com.cn/yw/", 65, True),
+    ("北极星海上风电", "https://fd.bjx.com.cn/hsfd/", 35, True),
+    ("中国电力新闻网", "https://www.cpnn.com.cn/news/xny/", 20, False),
+    ("世纪新能源风电", "https://www.ne21.com/news/list-1683.html", 6, True),
 )
 
 _WIND_TAVILY_DOMAINS: tuple[str, ...] = (
@@ -2140,6 +2140,8 @@ _WIND_TAVILY_DOMAINS: tuple[str, ...] = (
     "spic.com.cn",
     "ctg.com.cn",
     "cgnpc.com.cn",
+    "powerchina.cn",
+    "ceec.net.cn",
 )
 
 # 严禁放进泛化的「发电」「首台」「首批」（避免把「光伏发电项目核准」「首台风机吊装」误判为并网）
@@ -2157,7 +2159,6 @@ _WIND_TAVILY_GRID_SIGNALS: tuple[str, ...] = (
     "倒送电",
     "电力业务许可",
     "许可公告",
-    "建档立卡",
 )
 _WIND_TAVILY_HARD_EXCLUDE: tuple[str, ...] = (
     "招标",
@@ -2233,22 +2234,59 @@ _WIND_TAVILY_PRECON_ONLY: tuple[str, ...] = (
 )
 
 _WIND_ROUNDUP_TAVILY_QUERIES: tuple[tuple[str, str], ...] = (
+    # 1) 全国风电与大基地汇总榜
     ("", "2025年 风电项目 并网 投产 汇总 盘点 万千瓦 MW"),
     ("", "2026年 风电项目 并网 投产 汇总 盘点 万千瓦 MW"),
     ("", "2025年 海上风电 全容量并网 投产 项目 汇总 清单 万千瓦"),
     ("", "2026年 海上风电 全容量并网 投产 项目 汇总 清单 万千瓦"),
     ("", "沙戈荒 风电 大基地 全容量并网 投产 2025 2026 万千瓦"),
     ("", "以大代小 老旧风电场 改造 增容 并网 投产 2025 2026 万千瓦"),
-    ("", "国家能源集团 华能 华电 大唐 国电投 三峡 风电 全容量并网 2025 2026"),
-    ("内蒙古自治区", "内蒙古 蒙西 蒙东 锡林郭勒 乌兰察布 通辽 赤峰 风电 并网 投产 2025 2026 万千瓦"),
-    ("新疆维吾尔自治区", "新疆 哈密 准东 塔城 达坂城 阿勒泰 博州 风电 并网 投产 2025 2026 万千瓦"),
-    ("河北省", "河北 张家口 承德 唐山 沧州 邢台 邯郸 风电 并网 投产 2025 2026 万千瓦"),
-    ("山东省", "山东 渤中 半岛南 鲁北 德州 滨州 菏泽 风电 并网 投产 2025 2026 万千瓦"),
-    ("广东省", "广东 阳江 汕尾 湛江 揭阳 茂名 海上风电 全容量并网 投产 2025 2026 万千瓦"),
-    ("江苏省", "江苏 盐城 射阳 大丰 如东 滨海 海上风电 陆上风电 并网 投产 2025 2026"),
-    ("辽宁省", "辽宁 大连 营口 阜新 朝阳 锦州 铁岭 风电 全容量并网 投产 2025 2026 万千瓦"),
-    ("吉林省", "吉林 白城 松原 四平 通榆 乾安 风电 全容量并网 投产 2025 2026 万千瓦"),
-    ("黑龙江省", "黑龙江 大庆 齐齐哈尔 绥化 佳木斯 鸡西 风电 全容量并网 投产 2025 2026 万千瓦"),
+    # 2) 五大六小与大型央国企开发商 + EPC 承建商 2025-2026 全容量并网直采
+    ("", "华能 风电项目 全容量并网 投产 2025 2026 万千瓦 MW"),
+    ("", "国家能源集团 OR 龙源电力 风电项目 全容量并网 投产 2025 2026 万千瓦"),
+    ("", "华电 风电项目 全容量并网 投产 2025 2026 万千瓦 MW"),
+    ("", "大唐 风电项目 全容量并网 投产 2025 2026 万千瓦 MW"),
+    ("", "国家电投 风电项目 全容量并网 投产 2025 2026 万千瓦 MW"),
+    ("", "三峡能源 风电项目 全容量并网 投产 2025 2026 万千瓦 MW"),
+    ("", "中广核 风电项目 全容量并网 投产 2025 2026 万千瓦 MW"),
+    ("", "华润电力 风电项目 全容量并网 投产 2025 2026 万千瓦 MW"),
+    ("", "中核汇能 OR 中核 风电项目 全容量并网 投产 2025 2026 万千瓦"),
+    ("", "京能 OR 申能 OR 粤电 OR 鲁能 OR 陕投 OR 中煤 风电 全容量并网 2025 2026 万千瓦"),
+    ("", "远景 OR 金风 OR 明阳 OR 运达 风电项目 全容量并网 投产 2025 2026 万千瓦"),
+    ("", "中国电建 承建 风电项目 全容量并网 投产 2025 2026 万千瓦 MW"),
+    ("", "中国能建 承建 风电项目 全容量并网 投产 2025 2026 万千瓦 MW"),
+    ("", "水电四局 OR 水电五局 OR 葛洲坝 OR 山东电建 风电 全容量并网 2025 2026 万千瓦"),
+    # 3) 重点缺口省地市级大基地与县域精准深采
+    ("内蒙古自治区", "内蒙古能源集团 OR 蒙能 风电 全容量并网 投产 2025 2026 万千瓦"),
+    ("内蒙古自治区", "锡林郭勒 OR 乌兰察布 OR 巴彦淖尔 风电 全容量并网 2025 2026 万千瓦"),
+    ("内蒙古自治区", "通辽 OR 赤峰 OR 兴安盟 OR 呼伦贝尔 风电 全容量并网 2025 2026 万千瓦"),
+    ("内蒙古自治区", "鄂尔多斯 OR 包头 OR 阿拉善 OR 乌海 风电 全容量并网 2025 2026 万千瓦"),
+    ("新疆维吾尔自治区", "哈密 OR 昌吉 OR 准东 OR 吐鲁番 风电 全容量并网 2025 2026 万千瓦"),
+    ("新疆维吾尔自治区", "塔城 OR 阿勒泰 OR 博州 OR 伊犁 风电 全容量并网 2025 2026 万千瓦"),
+    ("新疆维吾尔自治区", "巴州 OR 若羌 OR 达坂城 OR 喀什 OR 阿克苏 风电 全容量并网 2025 2026 万千瓦"),
+    ("河北省", "张家口 OR 承德 风电项目 全容量并网 投产 2025 2026 万千瓦"),
+    ("河北省", "唐山 OR 沧州 OR 邯郸 OR 邢台 OR 保定 OR 衡水 风电 全容量并网 2025 2026 万千瓦"),
+    ("山东省", "滨州 OR 德州 OR 菏泽 OR 聊城 OR 潍坊 风电 全容量并网 2025 2026 万千瓦"),
+    ("山东省", "东营 OR 烟台 OR 威海 OR 济宁 OR 临沂 风电 全容量并网 2025 2026 万千瓦"),
+    ("甘肃省", "酒泉 OR 瓜州 OR 玉门 OR 张掖 OR 武威 风电 全容量并网 2025 2026 万千瓦"),
+    ("甘肃省", "庆阳 OR 白银 OR 定西 OR 平凉 OR 金昌 风电 全容量并网 2025 2026 万千瓦"),
+    ("辽宁省", "辽宁 阜新 OR 朝阳 OR 锦州 OR 铁岭 OR 大连 OR 营口 风电 全容量并网 2025 2026 万千瓦"),
+    ("吉林省", "吉林 白城 OR 松原 OR 四平 OR 通榆 OR 乾安 OR 大安 风电 全容量并网 2025 2026 万千瓦"),
+    ("黑龙江省", "黑龙江 大庆 OR 齐齐哈尔 OR 绥化 OR 佳木斯 OR 鸡西 OR 双鸭山 风电 并网 2025 2026 万千瓦"),
+    ("山西省", "山西 朔州 OR 大同 OR 忻州 OR 吕梁 OR 长治 OR 运城 风电 全容量并网 2025 2026 万千瓦"),
+    ("陕西省", "陕西 榆林 OR 延安 OR 渭南 OR 咸阳 OR 宝鸡 风电 全容量并网 2025 2026 万千瓦"),
+    ("河南省", "河南 商丘 OR 周口 OR 驻马店 OR 南阳 OR 洛阳 OR 信阳 风电 全容量并网 2025 2026 万千瓦"),
+    ("广西壮族自治区", "广西 百色 OR 河池 OR 桂林 OR 玉林 OR 贵港 OR 防城港 风电 全容量并网 2025 2026 万千瓦"),
+    ("云南省", "云南 曲靖 OR 楚雄 OR 大理 OR 红河 OR 玉溪 OR 昭通 风电 全容量并网 2025 2026 万千瓦"),
+    ("宁夏回族自治区", "宁夏 腾格里 OR 吴忠 OR 中卫 OR 固原 OR 石嘴山 风电 全容量并网 2025 2026 万千瓦"),
+    ("青海省", "青海 海西 OR 海南州 OR 格尔木 OR 共和 OR 德令哈 风电 全容量并网 2025 2026 万千瓦"),
+    ("广东省", "广东 阳江 OR 汕尾 OR 湛江 OR 揭阳 OR 茂名 OR 惠州 风电 全容量并网 2025 2026 万千瓦"),
+    ("江苏省", "江苏 盐城 OR 射阳 OR 大丰 OR 如东 OR 滨海 OR 南通 OR 连云港 风电 并网 2025 2026 万千瓦"),
+    ("湖南省", "湖南 永州 OR 郴州 OR 邵阳 OR 常德 OR 怀化 OR 益阳 风电 全容量并网 2025 2026 万千瓦"),
+    ("湖北省", "湖北 随州 OR 襄阳 OR 荆门 OR 孝感 OR 黄冈 OR 恩施 风电 全容量并网 2025 2026 万千瓦"),
+    ("四川省", "四川 凉山 OR 广元 OR 绵阳 OR 甘孜 OR 阿坝 风电 全容量并网 2025 2026 万千瓦"),
+    ("安徽省", "安徽 宿州 OR 亳州 OR 阜阳 OR 滁州 OR 淮北 OR 蚌埠 风电 全容量并网 2025 2026 万千瓦"),
+    ("贵州省", "贵州 毕节 OR 六盘水 OR 黔南 OR 黔东南 OR 遵义 OR 铜仁 风电 全容量并网 2025 2026 万千瓦"),
 )
 
 
@@ -2285,10 +2323,10 @@ def _is_valid_wind_grid_hit(
     return True
 
 
-async def discover_wind_portal_links(max_pages: int = 55, max_links: int = 520) -> list[dict[str, str]]:
-    """零 Tavily 额度：并发深翻北极星风电项目/海上风电/风电要闻、世纪新能源风电及中电新闻网，覆盖 2024–2026 全国陆上与海上并网风电项目。"""
-    req_pages = max(1, min(int(max_pages), 70))
-    sem = asyncio.Semaphore(8)
+async def discover_wind_portal_links(max_pages: int = 90, max_links: int = 900) -> list[dict[str, str]]:
+    """零 Tavily 额度：并发深翻北极星风电项目/要闻/海上风电、中电新闻网及世纪新能源风电，覆盖 2022–2026 全国陆上与海上并网风电项目。"""
+    req_pages = max(1, min(int(max_pages), 100))
+    sem = asyncio.Semaphore(10)
 
     async def _fetch_page(list_url: str, allow_no_cap: bool) -> list[tuple[str, str]]:
         async with sem:
@@ -2337,12 +2375,12 @@ async def discover_wind_portal_links(max_pages: int = 55, max_links: int = 520) 
 async def discover_tavily_wind_gap_links(
     *,
     priority_provinces: list[str] | None = None,
-    max_queries: int = 72,
+    max_queries: int = 140,
     force_refresh: bool = False,
 ) -> tuple[list[dict[str, str]], int]:
-    """通过 Tavily 11-Key 轮询池并发直采 2024–2026 全国多项目风电并网汇总榜、海上风电清单及分省缺口陆上大基地项目。
+    """通过 Tavily 11-Key 轮询池并发直采 2024–2026 全国多项目风电并网汇总榜、五大六小/EPC承建商投产新闻、海上风电及分省地市陆上大基地。
 
-    - 优先编排高产多项目汇总检索词（单篇含 5–30 座风电场）与大省地市精准词，随后覆盖 24 个缺口省份；
+    - 优先编排高产开发商/EPC 承建商词与重点缺口省地市词，随后覆盖 24 个缺口省份；
     - 自动启用 include_raw_content=True（basic 深度 0 额外额度），遇 403/WAF 自动无缝回落至 Tavily 原文；
     - 按省 10 天冷却（station_settings["tavily_wind_prov_scanned_v1"]），避免每日 03:30 重复烧额度；
     - 返回 (links, queries_used)。
@@ -2387,7 +2425,7 @@ async def discover_tavily_wind_gap_links(
     if not due_provinces:
         return [], 0
 
-    # 先排高产全国汇总/海上风电/大基地专题词，再按缺口优先级编排各省 2–3 条精准词
+    # 先排高产全国汇总/开发商/EPC/地市大基地专题词，再按缺口优先级编排各省 2–3 条精准词
     query_plan: list[tuple[str, str]] = []
     if force_refresh or len(due_provinces) >= 8:
         query_plan.extend(_WIND_ROUNDUP_TAVILY_QUERIES)
@@ -2396,10 +2434,10 @@ async def discover_tavily_wind_gap_links(
         if not sp:
             continue
         query_plan.append((prov, f"{sp} 风电项目 全容量并网 投产 2025 2026 万千瓦 MW"))
-        if idx < 18:
+        if idx < 20:
             query_plan.append((prov, f"{sp} 风电场 并网发电 名单 清单 汇总 2024 2025 2026 万千瓦"))
-        if idx < 12:
-            query_plan.append((prov, f"{sp} 陆上风电 OR 风电基地 并网 投产 2025 2026 兆瓦"))
+        if idx < 16:
+            query_plan.append((prov, f"{sp} 陆上风电 OR 分散式风电 并网 投产 2025 2026 兆瓦"))
         if len(query_plan) >= max_queries:
             break
     query_plan = query_plan[: max(1, max_queries)]
@@ -2408,7 +2446,7 @@ async def discover_tavily_wind_gap_links(
     seen_urls: set[str] = set()
     queries_used = 0
     touched_provs: set[str] = set()
-    sem = asyncio.Semaphore(6)
+    sem = asyncio.Semaphore(8)
 
     async def _run_one(prov: str, q_str: str) -> tuple[str, list[dict[str, str]], bool]:
         async with sem:

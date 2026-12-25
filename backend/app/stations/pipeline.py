@@ -185,6 +185,21 @@ def _score_confidence(
 
 QUALIFIED_PRECISIONS = {"exact_plant", "manual_verified", "baidu_poi", "baidu_town", "baidu_county", "county_adcode"}
 
+_BATCH_AGGREGATE_RE = re.compile(
+    r"(?:(?:省|自治区|全国|全区)第?[一二三四五首]批.{0,18}(?:万千瓦|GW|MW|风电|光伏)|"
+    r"第?[一二三四五首]批.{0,12}(?:大型风电光伏基地|沙戈荒基地|夜间高原风电|新能源基地)项目$)"
+)
+
+
+def is_batch_or_provincial_aggregate(name: str, cap_kw: float | None) -> tuple[bool, str]:
+    """识别省级批次汇总/大基地总包占位项（如「青海省首批200万千瓦夜间高原风电项目」），防与下属具体标段风电场重复计容。"""
+    s = (name or "").strip()
+    if not s or cap_kw is None or float(cap_kw) < 800_000.0:
+        return False, ""
+    if _BATCH_AGGREGATE_RE.search(s):
+        return True, f"识别为省级/大基地批次汇总占位项（{float(cap_kw) / 1000.0:.0f} MW），防与具体子场站重复计容"
+    return False, ""
+
 
 def _evaluate_qualification(
     *,
@@ -207,6 +222,9 @@ def _evaluate_qualification(
         return False, dedup_reason or "与库内既有场站重合，自动排除"
     if dedup.is_synthetic_or_unnamed(name):
         return False, "缺少真实场站名称（禁止仅 OSM 编号或空泛占位名），自动排除"
+    is_batch, batch_reason = is_batch_or_provincial_aggregate(name, cap_kw)
+    if is_batch:
+        return False, f"{batch_reason}，自动排除"
     is_non_ren, non_ren_reason = dedup.is_non_renewable_station(name, evidence)
     if is_non_ren:
         return False, f"{non_ren_reason}，非风电/光伏场站自动排除"
@@ -1026,8 +1044,9 @@ _JDLK_NOISE_RE = re.compile(
 _PLACE_CORE_NOISE_RE = re.compile(
     r"(?:\d+(?:\.\d+)?\s*(?:万千瓦|兆瓦|千瓦|GW|MWp?|kW)|十四五|十五五|十三五|集中式|分布式|陆上|海上|示范|一体化|多能互补|"
     r"农光互补|渔光互补|牧光互补|林光互补|茶光互补|水光互补|水风光互补|风光储|光储氢|光储|风储|储能|源网荷储|农业|光照|光热|"
-    r"新能源|太阳能|光伏|风力|风电|发电|电站|风场|项目|工程|基地|可再生能源|有限责任公司|股份有限公司|有限公司|分公司|集团|"
-    r"开发|投资|科技|电力|能源|公司|第一期|第二期|第三期|第四期|一期|二期|三期|四期|五期|[“”\"'（）()【】\[\]\s·\-—_、，,。.0-9A-Za-z])",
+    r"风力发电场|风力发电|风电场|光伏电站|新能源|太阳能|光伏|风力|风电|发电|电站|风场|项目|工程|基地|可再生能源|"
+    r"有限责任公司|股份有限公司|有限公司|分公司|集团|开发|投资|科技|电力|能源|公司|"
+    r"第?[一二三四五六七八九十1-9](?:期|标段|批|号)|第[一二三四五六七八九十]|一期|二期|三期|四期|五期|[“”\"'（）()【】\[\]\s·\-—_、，,。.0-9A-Za-z])",
     re.IGNORECASE,
 )
 
@@ -1128,15 +1147,13 @@ def _extract_phase_tags(name: str) -> set[str]:
 
 
 def _place_core_bigrams(name: str, province: str = "", city: str = "", district: str = "") -> set[str]:
-    """提取剔除业主、通用能源词与省市名后的场址/区县核心双字词（保留县级地名以便跨源匹配企业名与工程名）。"""
+    """提取剔除业主、通用能源词与省份名后的场址/地市/区县核心双字词（保留地市与场址名，避免吐鲁番/塔城/揭阳/汕尾/阳江等核心词被误删）。"""
     clean = _PLACE_CORE_NOISE_RE.sub("", name or "")
     for raw, _norm in _OWNER_TAG_MAP:
         if raw in clean:
             clean = clean.replace(raw, "")
-    for geo in (province, city):
-        g = (geo or "").strip()
-        if not g:
-            continue
+    g = (province or "").strip()
+    if g:
         clean = clean.replace(g, "")
         short = re.sub(r"(?:省|市|自治区|自治州|自治县|自治旗|壮族|回族|维吾尔|地区|盟)$", "", g)
         if len(short) >= 2:
@@ -1174,7 +1191,7 @@ def _find_cross_source_duplicate(
     source: str,
     index: _SpatialIndex,
 ) -> tuple[dict[str, Any] | None, float | None, str]:
-    """高置信 40km 跨信源查重（严守：不合并不同业主、不合并不同分期、仅在同容量 ±6% 且命中地名/业主/同名时拦截）。"""
+    """高置信跨信源查重（含 140km 海风/戈壁远距偏移、同省同名、及跨源父子加和/总项目覆盖分期子项目拦截）。"""
     if cap_kw is None or float(cap_kw) <= 0:
         return None, None, ""
     norm_prov = site_forecast._normalize_province(province)
@@ -1183,46 +1200,74 @@ def _find_cross_source_duplicate(
 
     c_cap = float(cap_kw)
     c_name = (name or "").strip()
+    c_core = _name_core(c_name)
     c_ph = _extract_phase_tags(c_name)
     c_own = _extract_owner_tags(c_name)
-    c_bg = _place_core_bigrams(c_name, norm_prov, city, district)
+    c_bg = _place_core_bigrams(c_name, norm_prov)
+    c_offshore = ("海上" in c_name) or ("海风" in c_name)
     best: dict[str, Any] | None = None
     best_dist: float | None = None
     best_reason = ""
     best_rank = 0
+    sub_children: list[dict[str, Any]] = []
 
     for st in index.by_province_type.get((norm_prov, stype), ()):
         s_cap = float(st.get("capacity_kw") or 0.0)
-        if s_cap <= 0 or abs(c_cap - s_cap) / max(c_cap, s_cap) > 0.06:
+        if s_cap <= 0:
             continue
         s_name = str(st.get("name") or "").strip()
-        s_ph = _extract_phase_tags(s_name)
-        if c_ph and s_ph and not (c_ph & s_ph):
-            continue
         s_own = _extract_owner_tags(s_name)
         if c_own and s_own and not (c_own & s_own):
             continue
         dk: float | None = None
         if lat is not None and lon is not None and st.get("latitude") is not None and st.get("longitude") is not None:
             dk = round(geocode.haversine_km(float(lon), float(lat), float(st["longitude"]), float(st["latitude"])), 2)
-            if dk > 40.0:
+            if dk > 220.0:
                 continue
 
-        if c_name == s_name or (len(c_name) >= 12 and c_name[:16] == s_name[:16]):
-            return st, dk, f"与库内既有场站「{s_name}」名称及装机完全一致（{dk if dk is not None else '同省'}km）"
+        # 收集潜在跨源同场址分期子站，供后续父子加和/超大无分期父项目判重
+        if c_cap >= 400_000.0 and 0 < s_cap < c_cap * 0.90 and (dk is None or dk <= 120.0) and len(c_bg) >= 2:
+            s_bg_sub = _place_core_bigrams(s_name, norm_prov)
+            if len(c_bg & s_bg_sub) >= 2:
+                sub_children.append(st)
 
-        s_bg = _place_core_bigrams(s_name, norm_prov, str(st.get("city") or ""), str(st.get("district") or ""))
+        cap_diff = abs(c_cap - s_cap) / max(c_cap, s_cap)
+        if cap_diff > 0.06:
+            continue
+        s_ph = _extract_phase_tags(s_name)
+        if c_ph and s_ph and not (c_ph & s_ph):
+            continue
+
+        s_core = _name_core(s_name)
+        if (
+            c_name == s_name
+            or (len(c_name) >= 12 and c_name[:16] == s_name[:16])
+            or (len(c_core) >= 4 and c_core == s_core)
+        ):
+            return st, dk, f"与库内既有场站「{s_name}」名称及装机一致（{dk if dk is not None else '同省'}km）"
+
+        sim = _name_similarity(c_name, s_name)
+        if sim >= 0.78 and (dk is None or dk <= 140.0):
+            return st, dk, f"与库内既有场站「{s_name}」名称高度重合且容量一致（sim={sim:.2f}, {dk if dk is not None else '同省'}km）"
+
+        s_bg = _place_core_bigrams(s_name, norm_prov)
         shared = c_bg & s_bg
         same_own = bool(c_own and s_own and (c_own & s_own))
+        both_offshore = c_offshore or ("海上" in s_name) or ("海风" in s_name)
+        max_own_d = 140.0 if (both_offshore or c_cap >= 200_000.0) else 65.0
+        max_bg2_d = 140.0 if both_offshore else 65.0
         rank = 0
         reason = ""
-        if same_own and len(shared) >= 1 and (dk is None or dk <= 40.0):
+        if same_own and len(shared) >= 1 and (dk is None or dk <= max_own_d):
             rank = 3
             reason = f"跨源同业主同地域同容量命中既有场站「{s_name}」（{dk if dk is not None else '同省'}km）"
-        elif len(shared) >= 2 and (dk is None or dk <= 30.0):
+        elif len(shared) >= 2 and (dk is None or dk <= max_bg2_d):
             rank = 2
             reason = f"跨源核心场址词与装机重合，命中既有场站「{s_name}」（{dk if dk is not None else '同省'}km）"
-        elif len(shared) >= 1 and dk is not None and dk <= 15.0 and not (c_own and s_own):
+        elif same_own and dk is not None and dk <= 40.0 and c_cap >= 200_000.0 and cap_diff <= 0.04:
+            rank = 1
+            reason = f"跨源同业主近距同容量大站命中既有场站「{s_name}」（{dk}km）"
+        elif len(shared) >= 1 and dk is not None and dk <= 35.0 and not (c_own and s_own) and len(c_bg) <= 2:
             rank = 1
             reason = f"跨源同县近距同容量命中既有场站「{s_name}」（{dk}km）"
 
@@ -1232,7 +1277,37 @@ def _find_cross_source_duplicate(
             best_dist = dk
             best_reason = reason
 
-    return best, best_dist, best_reason
+    if best is not None:
+        return best, best_dist, best_reason
+
+    # 跨源父子容量加和/无分期总项目覆盖分期子项目判重（如 惠州港口1000=250+750、甲子900=503+400、帆石2000 覆盖 帆石二999）
+    if sub_children:
+        from itertools import combinations
+        for r_sz in range(2, min(5, len(sub_children) + 1)):
+            for combo in combinations(sub_children, r_sz):
+                tot_c = sum(float(x.get("capacity_kw") or 0.0) for x in combo)
+                if abs(tot_c - c_cap) / c_cap <= 0.10:
+                    common_bg = set(c_bg)
+                    for x in combo:
+                        common_bg &= _place_core_bigrams(str(x.get("name") or ""), norm_prov)
+                    if len(common_bg) >= 2:
+                        names = " + ".join(str(x.get("name") or "")[:14] for x in combo[:3])
+                        return combo[0], None, f"跨源父子重复：装机 {c_cap / 1000.0:.0f} MW 等于库内已有分期（{names}）之和"
+        if not c_ph and c_cap >= 1_000_000.0 and source in {"wind_tavily", "news_grid"}:
+            src_prio = SOURCE_PRIORITY.get(source, 60)
+            overlap = next(
+                (
+                    ch for ch in sub_children
+                    if float(ch.get("capacity_kw") or 0.0) >= 300_000.0
+                    and SOURCE_PRIORITY.get(str(ch.get("source") or "gem"), 80) >= src_prio
+                    and bool(c_own and (_extract_owner_tags(str(ch.get("name") or "")) & c_own))
+                ),
+                None,
+            )
+            if overlap is not None:
+                return overlap, None, f"无分期总项目（{c_cap / 1000.0:.0f} MW）与库内既有权威分期「{overlap.get('name', '')}」重叠"
+
+    return None, None, ""
 
 
 def _station_match_tokens(
@@ -1793,12 +1868,12 @@ async def sync_nea_backfill(trigger_mode: str = "manual", max_docs: int = 1400, 
 
 async def sync_wind_tavily(
     trigger_mode: str = "scheduled",
-    max_queries: int = 72,
-    max_docs: int = 420,
-    portal_max_pages: int = 55,
+    max_queries: int = 140,
+    max_docs: int = 680,
+    portal_max_pages: int = 90,
     force_refresh: bool = False,
 ) -> dict[str, Any]:
-    """风电单口径 95%+ 缺口自动补扫：免费垂直风电门户深翻（北极星风电项目/海上风电/要闻 + 世纪新能源 + 中电新闻网）+ Tavily 11-Key 池汇总与分省直采，5 路并发提取 + 40km 跨源防重 + 国标县码/海风地市保底。"""
+    """风电单口径 95%+ 缺口自动补扫：免费垂直风电门户深翻（北极星风电项目/要闻/海风 + 中电新闻网 + 世纪新能源）+ Tavily 11-Key 池央企/EPC/地市精准直采，8 路并发提取 + 140km 跨源与父子加和防重 + 国标县码/海风地市保底。"""
     store.unlock_wind_tavily_v1_once()
     run_id = store.start_sync_run("wind_tavily", trigger_mode)
     docs_scanned = llm_calls = auto_merged = excluded = dedup_saved = l1_skipped = tavily_queries = 0
@@ -1813,12 +1888,12 @@ async def sync_wind_tavily(
         store.append_sync_log(
             run_id,
             "wind_tavily",
-            f"启动风电缺口全自动补扫（风电门户深翻 {portal_max_pages} 页 + Tavily 11-Key 池 {max_queries} 次检索 · 5 路并发上限 {max_docs} 篇）…",
+            f"启动风电缺口全自动补扫（风电门户深翻 {portal_max_pages} 页 + Tavily 11-Key 池 {max_queries} 次检索 · 8 路并发上限 {max_docs} 篇）…",
             "info",
         )
         store.update_sync_run_progress(run_id, message="正在并发扫描北极星风电/海上风电与 Tavily 分省风电并网清单…")
         portal_links, tavily_res = await asyncio.gather(
-            sources.discover_wind_portal_links(max_pages=portal_max_pages, max_links=max(160, max_docs * 2)),
+            sources.discover_wind_portal_links(max_pages=portal_max_pages, max_links=max(240, max_docs * 2)),
             sources.discover_tavily_wind_gap_links(
                 max_queries=max_queries,
                 force_refresh=force_refresh,
@@ -1875,11 +1950,11 @@ async def sync_wind_tavily(
             run_id,
             "wind_tavily",
             f"发现 {len(links)} 篇风电并网候选（Tavily {len(tavily_links)} 篇/{tavily_queries} 次 · 风电门户 {len(portal_links)} 篇），"
-            f"L1/L3 预筛跳过 {l1_skipped + dedup_saved} 篇，启动 5 路并发解析 {len(pending_items)} 篇全新报道",
+            f"L1/L3 预筛跳过 {l1_skipped + dedup_saved} 篇，启动 8 路并发解析 {len(pending_items)} 篇全新报道",
             "info",
         )
 
-        worker_sem = asyncio.Semaphore(5)
+        worker_sem = asyncio.Semaphore(8)
         state_lock = asyncio.Lock()
         quota_hit = False
         quota_msg = ""
@@ -2851,12 +2926,16 @@ def repair_master_stations_quality() -> dict[str, int]:
     }
     restored = store.restore_shrunken_base_stations(base_cap_map)
     cross_stats = store.cleanup_cross_source_duplicates_v6_once(base_rows)
+    v7_stats = store.cleanup_cross_source_duplicates_v7_once(base_rows)
     dedup_changed = (
         dedup_stats["parent_removed"]
         + dedup_stats["dup_removed"]
         + dedup_stats["cap_adjusted"]
         + cross_stats["upgrade_reverted"]
         + cross_stats["cross_dup_removed"]
+        + v7_stats["batch_removed"]
+        + v7_stats["far_dup_removed"]
+        + v7_stats["parent_sum_removed"]
     )
     if purged_ids or restored or unlocked_docs or dedup_changed:
         if purged_ids or restored or dedup_changed:
@@ -2877,6 +2956,12 @@ def repair_master_stations_quality() -> dict[str, int]:
             parts.append(f"回滚存量小站误扩容重复计容 {cross_stats['upgrade_reverted']} 座")
         if cross_stats["cross_dup_removed"]:
             parts.append(f"清理跨信源(许可↔建档立卡↔基座)重复站 {cross_stats['cross_dup_removed']} 座")
+        if v7_stats["batch_removed"]:
+            parts.append(f"清理省级批次汇总占位项 {v7_stats['batch_removed']} 座")
+        if v7_stats["far_dup_removed"]:
+            parts.append(f"清理远距海风/戈壁跨源重复站 {v7_stats['far_dup_removed']} 座")
+        if v7_stats["parent_sum_removed"]:
+            parts.append(f"清理跨源父子加和重复站 {v7_stats['parent_sum_removed']} 座")
         if unlocked_docs:
             parts.append(f"解锁局办/风电直采历史空提取文档 {unlocked_docs} 篇待自动重扫")
         store.append_sync_log(0, "system", "质检自愈完成：" + "，".join(parts), "ok")
@@ -2886,6 +2971,7 @@ def repair_master_stations_quality() -> dict[str, int]:
         "unlocked_docs": unlocked_docs,
         **dedup_stats,
         **cross_stats,
+        **v7_stats,
     }
 
 
@@ -3418,9 +3504,9 @@ async def bootstrap_nea_backfill_v5_once(
 
 
 async def bootstrap_wind_tavily_once(
-    migration_key: str = "wind_tavily_bootstrapped_v2",
+    migration_key: str = "wind_tavily_bootstrapped_v3",
 ) -> dict[str, Any]:
-    """一次性幂等风电缺口全网补扫（v2）：5 路并发调用免费风电门户深翻（项目/海风/要闻）+ Tavily 11-Key 池汇总与分省直采，将风电单口径推向 ≥95%。"""
+    """一次性幂等风电缺口全网补扫（v3）：8 路并发调用免费风电门户深翻（90 页）+ Tavily 11-Key 池央企/EPC/地市 140 次直采，在 v7 140km 严格防重下将真实风电单口径推向 ≥95%。"""
     if store.get_setting(migration_key, "") == "1":
         return {"ran": False, "reason": "already_bootstrapped"}
     if not llm_client.get_llm_config()["configured"]:

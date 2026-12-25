@@ -3022,6 +3022,226 @@ class StationSyncTestCase(unittest.TestCase):
         self.assertEqual({r["province"] for r in rows}, {"内蒙古自治区", "广东省"})
         self.assertTrue(all(not str(r["id"]).startswith("wind_tavily:wind_tavily:") for r in rows))
 
+    def test_cleanup_cross_source_duplicates_v7_offshore_batch_and_parent_sum(self) -> None:
+        base_rows = [
+            {
+                "id": "gem:L100000903247",
+                "name": "广东汕尾后湖海上风电场",
+                "short_name": "广东汕尾后湖海上风电场",
+                "type": "wind",
+                "capacity_kw": 500_000.0,
+                "latitude": 22.65,
+                "longitude": 115.65,
+                "province": "广东省",
+                "city": "汕尾市",
+                "district": "",
+            },
+            {
+                "id": "gem:L100000903221",
+                "name": "广东惠州港口一海上风电场",
+                "short_name": "广东惠州港口一海上风电场",
+                "type": "wind",
+                "capacity_kw": 250_000.0,
+                "latitude": 22.40,
+                "longitude": 114.90,
+                "province": "广东省",
+                "city": "惠州市",
+                "district": "",
+            },
+            {
+                "id": "gem:L100000903222",
+                "name": "广东惠州港口二 PA 海上风电场等2期",
+                "short_name": "广东惠州港口二 PA 海上风电场等2",
+                "type": "wind",
+                "capacity_kw": 750_000.0,
+                "latitude": 22.36,
+                "longitude": 114.94,
+                "province": "广东省",
+                "city": "惠州市",
+                "district": "",
+            },
+            {
+                "id": "gem:L100001018790",
+                "name": "华能新疆公司吐鲁番风电公司吐鲁番市100万千瓦风电项目",
+                "short_name": "华能新疆公司吐鲁番风电公司吐鲁番市1",
+                "type": "wind",
+                "capacity_kw": 1_000_000.0,
+                "latitude": 42.95,
+                "longitude": 89.18,
+                "province": "新疆维吾尔自治区",
+                "city": "吐鲁番市",
+                "district": "",
+            },
+        ]
+        # 写入各类真实线上复现的重复项 + 1 条必须保留的真新增海风站
+        for rec in [
+            # 1) 省级批次汇总占位项 -> 必删
+            {
+                "id": "wind_tavily:batchqh01",
+                "name": "青海省首批200万千瓦夜间高原风电项目",
+                "short_name": "青海省首批200万千瓦夜间高原风电项目",
+                "type": "wind",
+                "capacity_kw": 2_000_000.0,
+                "latitude": 36.60,
+                "longitude": 96.50,
+                "province": "青海省",
+                "city": "海西州",
+                "district": "",
+                "status": "operating",
+                "source": "wind_tavily",
+                "coord_precision": "county_adcode",
+            },
+            # 2) 64.7km 远距海风重复 -> 必删
+            {
+                "id": "wind_tavily:houhu001",
+                "name": "中国广核集团汕尾后湖50万千瓦海上风电项目",
+                "short_name": "中国广核集团汕尾后湖50万千瓦海上",
+                "type": "wind",
+                "capacity_kw": 500_000.0,
+                "latitude": 23.15,
+                "longitude": 115.35,
+                "province": "广东省",
+                "city": "汕尾市",
+                "district": "",
+                "status": "operating",
+                "source": "wind_tavily",
+                "coord_precision": "baidu_town",
+            },
+            # 3) 42.4km 吐鲁番同业主重复（修复保留市名 bigram 后必命中）-> 必删
+            {
+                "id": "wind_tavily:tulufan1",
+                "name": "华能吐鲁番市100万千瓦风电项目",
+                "short_name": "华能吐鲁番市100万千瓦风电项目",
+                "type": "wind",
+                "capacity_kw": 1_000_000.0,
+                "latitude": 43.25,
+                "longitude": 89.50,
+                "province": "新疆维吾尔自治区",
+                "city": "吐鲁番市",
+                "district": "",
+                "status": "operating",
+                "source": "wind_tavily",
+                "coord_precision": "baidu_county",
+            },
+            # 4) 跨源父子加和重复：惠州港口 1000MW = 250+750 & JDLK 450+300 = GEM 750 -> 全删，仅留 GEM 基座 250+750
+            {
+                "id": "wind_tavily:hzgk1000",
+                "name": "中国广核集团惠州港口海上风电场",
+                "short_name": "中国广核集团惠州港口海上风电场",
+                "type": "wind",
+                "capacity_kw": 1_000_000.0,
+                "latitude": 22.75,
+                "longitude": 114.80,
+                "province": "广东省",
+                "city": "惠州市",
+                "district": "",
+                "status": "operating",
+                "source": "wind_tavily",
+                "coord_precision": "baidu_county",
+            },
+            {
+                "id": "nea_jdlk:PWS1811PA",
+                "name": "中广核惠州港口二PA海上风电场项目",
+                "short_name": "中广核惠州港口二PA海上风电场项目",
+                "type": "wind",
+                "capacity_kw": 450_000.0,
+                "latitude": 22.65,
+                "longitude": 114.82,
+                "province": "广东省",
+                "city": "惠州市",
+                "district": "",
+                "status": "operating",
+                "source": "nea_jdlk",
+                "coord_precision": "county_adcode",
+            },
+            {
+                "id": "nea_jdlk:PWS1812PB",
+                "name": "中广核惠州港口二PB海上风电场项目",
+                "short_name": "中广核惠州港口二PB海上风电场项目",
+                "type": "wind",
+                "capacity_kw": 300_000.0,
+                "latitude": 22.65,
+                "longitude": 114.82,
+                "province": "广东省",
+                "city": "惠州市",
+                "district": "",
+                "status": "operating",
+                "source": "nea_jdlk",
+                "coord_precision": "county_adcode",
+            },
+            # 5) 帆石二 (nea_jdlk 999MW) 与 无分期帆石 (wind_tavily 2000MW) 重叠 -> 保留帆石二、删无分期总项目防双计
+            {
+                "id": "nea_jdlk:PWS1812FS2",
+                "name": "中广核阳江帆石二海上风电场项目",
+                "short_name": "中广核阳江帆石二海上风电场项目",
+                "type": "wind",
+                "capacity_kw": 999_000.0,
+                "latitude": 21.55,
+                "longitude": 111.95,
+                "province": "广东省",
+                "city": "阳江市",
+                "district": "",
+                "status": "operating",
+                "source": "nea_jdlk",
+                "coord_precision": "county_adcode",
+            },
+            {
+                "id": "wind_tavily:fanshi2k",
+                "name": "中广核广东阳江帆石200万千瓦海上风电项目",
+                "short_name": "中广核广东阳江帆石200万千瓦海上",
+                "type": "wind",
+                "capacity_kw": 2_000_000.0,
+                "latitude": 21.85,
+                "longitude": 111.98,
+                "province": "广东省",
+                "city": "阳江市",
+                "district": "",
+                "status": "operating",
+                "source": "wind_tavily",
+                "coord_precision": "baidu_county",
+            },
+            # 6) 真实全新 2000MW 项目（阳江青洲五、青洲七）-> 必须保留！
+            {
+                "id": "wind_tavily:qz57real",
+                "name": "三峡阳江青洲五、青洲七海上风电项目",
+                "short_name": "三峡阳江青洲五、青洲七海上风电项目",
+                "type": "wind",
+                "capacity_kw": 2_000_000.0,
+                "latitude": 21.65,
+                "longitude": 111.88,
+                "province": "广东省",
+                "city": "阳江市",
+                "district": "",
+                "status": "operating",
+                "source": "wind_tavily",
+                "coord_precision": "baidu_county",
+            },
+        ]:
+            store.upsert_master_station(rec)
+
+        res = store.cleanup_cross_source_duplicates_v7_once(base_rows)
+        self.assertEqual(res["batch_removed"], 1)
+        self.assertEqual(res["far_dup_removed"], 2)
+        self.assertEqual(res["parent_sum_removed"], 4)
+
+        kept_ids = {r["id"] for r in store.list_operating_master_stations()}
+        self.assertIn("wind_tavily:qz57real", kept_ids)
+        self.assertIn("nea_jdlk:PWS1812FS2", kept_ids)
+        for bad_id in (
+            "wind_tavily:batchqh01",
+            "wind_tavily:houhu001",
+            "wind_tavily:tulufan1",
+            "wind_tavily:hzgk1000",
+            "nea_jdlk:PWS1811PA",
+            "nea_jdlk:PWS1812PB",
+            "wind_tavily:fanshi2k",
+        ):
+            self.assertNotIn(bad_id, kept_ids)
+
+        # 二次调用严格幂等
+        res2 = store.cleanup_cross_source_duplicates_v7_once(base_rows)
+        self.assertEqual(res2, {"batch_removed": 0, "far_dup_removed": 0, "parent_sum_removed": 0})
+
 
 if __name__ == "__main__":
     unittest.main()

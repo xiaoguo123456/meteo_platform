@@ -792,6 +792,336 @@ def cleanup_cross_source_duplicates_v6_once(
     return {"upgrade_reverted": upgrade_reverted, "cross_dup_removed": cross_dup_removed}
 
 
+def cleanup_cross_source_duplicates_v7_once(
+    base_rows: list[dict[str, Any]],
+    migration_key: str = "migration_dedup_cross_source_v7",
+) -> dict[str, int]:
+    """一次性幂等严格防重自愈（v7）：
+    1) 清理省级批次汇总占位项（如「青海省首批200万千瓦夜间高原风电项目」）；
+    2) 放宽海风/戈壁远距跨源去重上限至 140km（覆盖海上风电与陆上县城坐标 40–110km 偏移及同省同名重复录入）；
+    3) 清理跨源父子加和重复（如 1000MW 总项目与 250+750MW 分期并存、GEM 等X期 750MW 与建档立卡 450+300MW 并存、无分期 2000MW 总项目与已有 999MW 二期并存）。
+    严守：绝不删除 GEM 基座记录、绝不合并冲突业主或冲突分期。
+    """
+    from . import geocode, pipeline
+
+    initialize()
+    if get_setting(migration_key, "") == "1":
+        return {"batch_removed": 0, "far_dup_removed": 0, "parent_sum_removed": 0}
+
+    ts = now_iso()
+    batch_removed = 0
+    far_dup_removed = 0
+    parent_sum_removed = 0
+    base_by_id: dict[str, dict[str, Any]] = {
+        str(r["id"]): dict(r)
+        for r in (base_rows or [])
+        if r.get("id") and float(r.get("capacity_kw") or 0.0) > 0
+    }
+
+    with db() as c:
+        master_rows = [
+            dict(r)
+            for r in c.execute(
+                """
+                SELECT id, name, short_name, type, capacity_kw, latitude, longitude,
+                       province, city, district, source, source_id, source_url, source_title
+                FROM stations_master
+                WHERE status = 'operating' AND source != 'custom'
+                ORDER BY created_at ASC, id ASC
+                """
+            ).fetchall()
+        ]
+        merged_by_id: dict[str, dict[str, Any]] = {
+            sid: {**row, "_is_base": True, "_in_master": False, "_eff_src": "gem"}
+            for sid, row in base_by_id.items()
+        }
+        for mr in master_rows:
+            sid = str(mr["id"])
+            is_base = sid in base_by_id
+            prev = merged_by_id.get(sid)
+            merged_by_id[sid] = {
+                **(prev or {}),
+                **mr,
+                "_is_base": is_base,
+                "_in_master": True,
+                "_eff_src": "gem" if is_base else str(mr.get("source") or "other"),
+            }
+
+        removed_ids: set[str] = set()
+
+        def _delete_master(row: dict[str, Any], reason: str) -> None:
+            sid = str(row["id"])
+            if sid in removed_ids or row["_is_base"]:
+                return
+            removed_ids.add(sid)
+            s_name = str(row.get("name") or row.get("short_name") or "")
+            c.execute("DELETE FROM stations_master WHERE id = ?", (sid,))
+            c.execute(
+                """
+                UPDATE station_candidates
+                SET review_status = 'excluded', llm_reason = ?, reviewed_at = ?
+                WHERE name = ? AND source = ? AND review_status IN ('auto_merged', 'approved')
+                """,
+                (reason[:300], ts, s_name[:140], str(row.get("source") or "")),
+            )
+
+        # 第一遍：清理省级批次汇总占位记录
+        for row in list(merged_by_id.values()):
+            if row["_is_base"] or not row["_in_master"]:
+                continue
+            s_name = str(row.get("name") or row.get("short_name") or "")
+            s_cap = float(row.get("capacity_kw") or 0.0)
+            is_batch, b_reason = pipeline.is_batch_or_provincial_aggregate(s_name, s_cap)
+            if is_batch:
+                _delete_master(row, b_reason)
+                batch_removed += 1
+
+        by_pt: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for sid, row in merged_by_id.items():
+            if sid in removed_ids:
+                continue
+            by_pt.setdefault((str(row.get("province") or ""), str(row.get("type") or "")), []).append(row)
+
+        # 第二遍：0–140km 跨源/同源同名及海风/戈壁远距高精去重
+        prio_map = {"gem": 90, "nea_jdlk": 85, "nea_license": 75, "nea_backfill": 75, "news_grid": 65, "wind_tavily": 62, "wri": 50, "osm": 40}
+        for (prov, _stype), grp in by_pt.items():
+            ordered = sorted(
+                grp,
+                key=lambda r: (
+                    0 if r["_is_base"] else 1,
+                    -prio_map.get(str(r["_eff_src"]), 30),
+                    -float(r.get("capacity_kw") or 0.0),
+                    str(r["id"]),
+                ),
+            )
+            kept: list[dict[str, Any]] = []
+            for row in ordered:
+                sid = str(row["id"])
+                if row["_is_base"] or not row["_in_master"]:
+                    kept.append(row)
+                    continue
+                s_src = str(row["_eff_src"])
+                s_cap = float(row.get("capacity_kw") or 0.0)
+                s_name = str(row.get("name") or row.get("short_name") or "")
+                s_core = pipeline._name_core(s_name)
+                s_ph = pipeline._extract_phase_tags(s_name)
+                s_own = pipeline._extract_owner_tags(s_name)
+                s_bg = pipeline._place_core_bigrams(s_name, prov)
+                s_offshore = ("海上" in s_name) or ("海风" in s_name)
+                dup_reason = ""
+                for prev in kept:
+                    p_src = str(prev["_eff_src"])
+                    p_cap = float(prev.get("capacity_kw") or 0.0)
+                    if p_cap <= 0 or s_cap <= 0:
+                        continue
+                    cap_diff = abs(s_cap - p_cap) / max(s_cap, p_cap)
+                    if cap_diff > 0.06:
+                        continue
+                    p_name = str(prev.get("name") or prev.get("short_name") or "")
+                    p_ph = pipeline._extract_phase_tags(p_name)
+                    if s_ph and p_ph and not (s_ph & p_ph):
+                        continue
+                    p_own = pipeline._extract_owner_tags(p_name)
+                    if s_own and p_own and not (s_own & p_own):
+                        continue
+                    try:
+                        dk = geocode.haversine_km(
+                            float(row["longitude"]), float(row["latitude"]),
+                            float(prev["longitude"]), float(prev["latitude"]),
+                        )
+                    except (TypeError, ValueError):
+                        continue
+                    if dk > 220.0:
+                        continue
+                    p_core = pipeline._name_core(p_name)
+                    if (
+                        s_name.strip() == p_name.strip()
+                        or (len(s_name.strip()) >= 12 and s_name.strip()[:16] == p_name.strip()[:16])
+                        or (len(s_core) >= 4 and s_core == p_core)
+                    ):
+                        dup_reason = f"与既有场站「{p_name}」名称及装机一致（{dk:.1f}km）"
+                        break
+                    sim = pipeline._name_similarity(s_name, p_name)
+                    if sim >= 0.78 and dk <= 140.0:
+                        dup_reason = f"与既有场站「{p_name}」名称高度重合且容量一致（sim={sim:.2f}, {dk:.1f}km）"
+                        break
+                    p_bg = pipeline._place_core_bigrams(p_name, prov)
+                    shared = s_bg & p_bg
+                    same_own = bool(s_own and p_own and (s_own & p_own))
+                    both_offshore = s_offshore or ("海上" in p_name) or ("海风" in p_name)
+                    # 同源记录仅在同业主+高场址重合或海风重名时合并（防止不同期同县同源站误删）
+                    if p_src == s_src:
+                        if same_own and len(shared) >= 2 and dk <= 140.0:
+                            dup_reason = f"同源同业主核心场址重合「{p_name}」（{dk:.1f}km）"
+                            break
+                        continue
+                    max_own_d = 140.0 if (both_offshore or s_cap >= 200_000.0) else 65.0
+                    max_bg2_d = 140.0 if both_offshore else 65.0
+                    if same_own and len(shared) >= 1 and dk <= max_own_d:
+                        dup_reason = f"跨源同业主同地域同容量命中既有场站「{p_name}」（{dk:.1f}km）"
+                        break
+                    if len(shared) >= 2 and dk <= max_bg2_d:
+                        dup_reason = f"跨源核心场址词与装机重合，命中既有场站「{p_name}」（{dk:.1f}km）"
+                        break
+                    if same_own and dk <= 40.0 and s_cap >= 200_000.0 and cap_diff <= 0.04:
+                        dup_reason = f"跨源同业主近距同容量大站命中既有场站「{p_name}」（{dk:.1f}km）"
+                        break
+                    if len(shared) >= 1 and dk <= 35.0 and not (s_own and p_own) and len(s_bg) <= 2:
+                        dup_reason = f"跨源同县近距同容量命中既有场站「{p_name}」（{dk:.1f}km）"
+                        break
+                if dup_reason:
+                    _delete_master(row, dup_reason)
+                    far_dup_removed += 1
+                else:
+                    kept.append(row)
+
+            # 第三遍：跨源父子加和及无分期总项目覆盖分期子项目清理
+            active = list(kept)
+            # 3a) 若存在 GEM 合并多期基座（如「惠州港口二PA等2期 750MW」），其装机精确等于 2+ 条非 GEM 同场址子分期之和（±8%），删非 GEM 子分期防双计
+            for base_parent in [r for r in active if r["_is_base"] and float(r.get("capacity_kw") or 0.0) >= 400_000.0]:
+                bp_name = str(base_parent.get("name") or "")
+                if "等" not in bp_name and "期" not in bp_name and "海上" not in bp_name:
+                    continue
+                bp_cap = float(base_parent.get("capacity_kw") or 0.0)
+                bp_bg = pipeline._place_core_bigrams(bp_name, prov)
+                if len(bp_bg) < 2:
+                    continue
+                subs = []
+                for cand in active:
+                    cid = str(cand["id"])
+                    if cid in removed_ids or cand["_is_base"] or not cand["_in_master"]:
+                        continue
+                    c_cap = float(cand.get("capacity_kw") or 0.0)
+                    if not (0 < c_cap < bp_cap * 0.90):
+                        continue
+                    c_bg = pipeline._place_core_bigrams(str(cand.get("name") or ""), prov)
+                    if len(bp_bg & c_bg) >= 2:
+                        try:
+                            dk = geocode.haversine_km(
+                                float(base_parent["longitude"]), float(base_parent["latitude"]),
+                                float(cand["longitude"]), float(cand["latitude"]),
+                            )
+                        except (TypeError, ValueError):
+                            continue
+                        if dk <= 120.0:
+                            subs.append(cand)
+                if len(subs) >= 2:
+                    from itertools import combinations
+                    matched_combo = None
+                    for r_sz in range(2, min(5, len(subs) + 1)):
+                        for combo in combinations(subs, r_sz):
+                            tot_c = sum(float(x.get("capacity_kw") or 0.0) for x in combo)
+                            if abs(tot_c - bp_cap) / bp_cap <= 0.08:
+                                common_bg = set(bp_bg)
+                                for x in combo:
+                                    common_bg &= pipeline._place_core_bigrams(str(x.get("name") or ""), prov)
+                                if len(common_bg) >= 2:
+                                    matched_combo = combo
+                                    break
+                        if matched_combo:
+                            break
+                    if matched_combo:
+                        for sub in matched_combo:
+                            _delete_master(
+                                sub,
+                                f"已包含在既有基座多期合计数「{bp_name}」（{bp_cap / 1000.0:.0f} MW）中，自动清理防重复计容",
+                            )
+                            parent_sum_removed += 1
+
+            # 3b) 非 GEM 大项目（>=400MW）若装机等于 2+ 条已有同场址子项目之和（±10%），或无分期 >=1000MW 新闻/直采项目覆盖同业主同场址已有高优分期子站（如帆石 2000MW 覆盖帆石二 999MW）
+            for parent in sorted(
+                [r for r in active if not r["_is_base"] and r["_in_master"] and str(r["id"]) not in removed_ids],
+                key=lambda x: -float(x.get("capacity_kw") or 0.0),
+            ):
+                pid = str(parent["id"])
+                if pid in removed_ids:
+                    continue
+                p_cap = float(parent.get("capacity_kw") or 0.0)
+                if p_cap < 400_000.0:
+                    continue
+                p_name = str(parent.get("name") or "")
+                p_bg = pipeline._place_core_bigrams(p_name, prov)
+                p_own = pipeline._extract_owner_tags(p_name)
+                p_ph = pipeline._extract_phase_tags(p_name)
+                if len(p_bg) < 2:
+                    continue
+                children = []
+                for other in active:
+                    oid = str(other["id"])
+                    if oid == pid or oid in removed_ids:
+                        continue
+                    o_cap = float(other.get("capacity_kw") or 0.0)
+                    if not (0 < o_cap < p_cap * 0.90):
+                        continue
+                    o_name = str(other.get("name") or "")
+                    o_own = pipeline._extract_owner_tags(o_name)
+                    if p_own and o_own and not (p_own & o_own):
+                        continue
+                    o_bg = pipeline._place_core_bigrams(o_name, prov)
+                    if len(p_bg & o_bg) < 2:
+                        continue
+                    try:
+                        dk = geocode.haversine_km(
+                            float(parent["longitude"]), float(parent["latitude"]),
+                            float(other["longitude"]), float(other["latitude"]),
+                        )
+                    except (TypeError, ValueError):
+                        continue
+                    if dk <= 120.0:
+                        children.append(other)
+                if not children:
+                    continue
+                from itertools import combinations
+                sum_dup = False
+                for r_sz in range(2, min(5, len(children) + 1)):
+                    for combo in combinations(children, r_sz):
+                        tot_c = sum(float(x.get("capacity_kw") or 0.0) for x in combo)
+                        if abs(tot_c - p_cap) / p_cap <= 0.10:
+                            common_bg = set(p_bg)
+                            for x in combo:
+                                common_bg &= pipeline._place_core_bigrams(str(x.get("name") or ""), prov)
+                            if len(common_bg) >= 2:
+                                sum_dup = True
+                                break
+                    if sum_dup:
+                        break
+                if sum_dup:
+                    _delete_master(parent, f"跨源父子重复：装机 {p_cap / 1000.0:.0f} MW 等于库内已有同场址分期之和，自动清理防重复计容")
+                    parent_sum_removed += 1
+                    continue
+                # 无分期新闻/全网直采超大项目（>=1000MW）与库内更高优分期子站（>=300MW 且同业主同场址 >=2 词）重叠
+                if (
+                    not p_ph
+                    and p_cap >= 1_000_000.0
+                    and str(parent["_eff_src"]) in {"wind_tavily", "news_grid"}
+                ):
+                    overlap_child = next(
+                        (
+                            ch for ch in children
+                            if float(ch.get("capacity_kw") or 0.0) >= 300_000.0
+                            and prio_map.get(str(ch["_eff_src"]), 30) > prio_map.get(str(parent["_eff_src"]), 30)
+                            and bool(p_own and pipeline._extract_owner_tags(str(ch.get("name") or "")) & p_own)
+                        ),
+                        None,
+                    )
+                    if overlap_child is not None:
+                        _delete_master(
+                            parent,
+                            f"无分期总项目（{p_cap / 1000.0:.0f} MW）与库内既有权威分期「{overlap_child.get('name', '')}」重叠，自动清理防重复计容",
+                        )
+                        parent_sum_removed += 1
+
+        c.execute(
+            "INSERT OR REPLACE INTO station_settings (key, value, updated_at) VALUES (?, '1', ?)",
+            (migration_key, ts),
+        )
+    return {
+        "batch_removed": batch_removed,
+        "far_dup_removed": far_dup_removed,
+        "parent_sum_removed": parent_sum_removed,
+    }
+
+
 def unlock_upgraded_bureaus_once(migration_key: str = "migration_unlock_bureaus_v4") -> int:
     """一次性幂等迁移：解锁华北局(河北/蒙西)、湖南办、福建办、浙江办在表格压缩与附件优先级修复前产生且 extracted_count=0 的旧文档，使下次历史回溯自动重扫而不重复消耗已成功文档的配额。"""
     initialize()
