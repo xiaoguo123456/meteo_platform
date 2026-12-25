@@ -1873,6 +1873,96 @@ def list_distributed_pv_projects(
     return [dict(r) for r in rows]
 
 
+def query_distributed_pv_projects(
+    *,
+    province: str = "",
+    adcode: str = "",
+    category: str = "",
+    source: str = "",
+    search: str = "",
+    sort: str = "capacity_desc",
+    page: int = 1,
+    page_size: int = 25,
+) -> dict[str, Any]:
+    """后台全量检索与分页查询有名有坐标分布式光伏项目（含命中总容量统计与可选筛选维度）。"""
+    initialize()
+    clauses: list[str] = []
+    params: list[Any] = []
+    if adcode.strip():
+        clauses.append("adcode = ?")
+        params.append(adcode.strip())
+    if province.strip():
+        clauses.append("province = ?")
+        params.append(province.strip())
+    if category.strip():
+        clauses.append("category = ?")
+        params.append(category.strip())
+    if source.strip():
+        clauses.append("source = ?")
+        params.append(source.strip())
+    if search.strip():
+        q = f"%{search.strip()}%"
+        clauses.append("(name LIKE ? OR county LIKE ? OR city LIKE ? OR province LIKE ? OR owner_name LIKE ? OR adcode LIKE ?)")
+        params.extend([q, q, q, q, q, q])
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+    order_map = {
+        "capacity_desc": "capacity_kw DESC, id ASC",
+        "capacity_asc": "capacity_kw ASC, id ASC",
+        "updated_desc": "updated_at DESC, capacity_kw DESC",
+        "name_asc": "name ASC, capacity_kw DESC",
+    }
+    order_sql = order_map.get(sort, order_map["capacity_desc"])
+    safe_page = max(1, int(page))
+    safe_size = max(1, min(int(page_size), 100))
+    offset = (safe_page - 1) * safe_size
+
+    with db() as c:
+        agg = c.execute(
+            f"""
+            SELECT COUNT(*) AS cnt,
+                   COALESCE(SUM(capacity_kw), 0) AS total_kw,
+                   COUNT(DISTINCT CASE WHEN adcode != '' THEN adcode END) AS covered_counties
+            FROM distributed_pv_projects {where}
+            """,
+            tuple(params),
+        ).fetchone()
+        rows = c.execute(
+            f"SELECT * FROM distributed_pv_projects {where} ORDER BY {order_sql} LIMIT ? OFFSET ?",
+            (*params, safe_size, offset),
+        ).fetchall()
+        provinces = [
+            str(r[0])
+            for r in c.execute(
+                "SELECT DISTINCT province FROM distributed_pv_projects WHERE province != '' ORDER BY province ASC"
+            ).fetchall()
+        ]
+        sources_list = [
+            str(r[0])
+            for r in c.execute(
+                "SELECT DISTINCT source FROM distributed_pv_projects WHERE source != '' ORDER BY source ASC"
+            ).fetchall()
+        ]
+
+    total = int(agg["cnt"] or 0) if agg else 0
+    total_mw = round(float(agg["total_kw"] or 0.0) / 1000.0, 2) if agg else 0.0
+    covered_counties = int(agg["covered_counties"] or 0) if agg else 0
+    total_pages = max(1, (total + safe_size - 1) // safe_size)
+    return {
+        "total": total,
+        "page": safe_page,
+        "page_size": safe_size,
+        "total_pages": total_pages,
+        "summary": {
+            "total_mw": total_mw,
+            "covered_counties": covered_counties,
+        },
+        "provinces": provinces,
+        "sources": sources_list,
+        "items": [dict(r) for r in rows],
+    }
+
+
 def distributed_pv_project_stats() -> dict[str, Any]:
     """按县区/省份/全国汇总已归档的有名有坐标分布式光伏项目统计。"""
     initialize()

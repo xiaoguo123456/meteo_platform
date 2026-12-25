@@ -849,6 +849,98 @@
   color: #e2e8f0;
 }
 
+/* 全量场站与分布式台账检索面板 */
+.admin-ledger-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.admin-ledger-search {
+  flex: 1 1 240px;
+  min-width: 200px;
+}
+
+.admin-select {
+  border: 1px solid #e5e6eb;
+  border-radius: 6px;
+  padding: 7px 10px;
+  font-size: 13px;
+  color: #1d2129;
+  background: #ffffff;
+  outline: none;
+  cursor: pointer;
+}
+
+.admin-select:focus {
+  border-color: #165dff;
+}
+
+.admin-select-sm {
+  padding: 5px 8px;
+  font-size: 12px;
+}
+
+.admin-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  color: #4e5969;
+  cursor: pointer;
+  user-select: none;
+  padding: 0 4px;
+}
+
+.admin-ledger-chip-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.admin-ledger-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  border-radius: 6px;
+  background: #f7f8fa;
+  border: 1px solid #f2f3f5;
+  font-size: 12.5px;
+  color: #1d2129;
+}
+
+.admin-truncate-1 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
+}
+
+.admin-ledger-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #f2f3f5;
+}
+
+.admin-pager-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 @media (max-width: 900px) {
   .admin-ingest-row,
   .admin-edit-grid {

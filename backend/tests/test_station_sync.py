@@ -2360,6 +2360,71 @@ class StationSyncTestCase(unittest.TestCase):
             self.assertIn("370832", sd_ovs)
             self.assertEqual(sd_ovs["370832"]["grid_warning"], "red")
 
+    def test_admin_catalog_and_distributed_search_apis(self) -> None:
+        from app.main import app
+        from app.stations import distributed_pv
+        from app.vpp import auth as vpp_auth
+
+        distributed_pv.ensure_seeded()
+        distributed_pv.ensure_projects_seeded()
+        store.upsert_master_station(
+            {
+                "id": "news_grid:admin-search-test",
+                "name": "测试华能海风示范风电场",
+                "short_name": "测试华能海风示范风电场",
+                "type": "wind",
+                "capacity_kw": 300000.0,
+                "latitude": 33.4,
+                "longitude": 120.5,
+                "province": "江苏省",
+                "city": "盐城市",
+                "district": "大丰区",
+                "owner_name": "华能新能源",
+                "status": "operating",
+                "source": "news_grid",
+                "source_url": "https://example.com/wind-demo",
+                "source_title": "江苏300MW海风并网",
+                "coord_precision": "baidu_poi",
+                "confidence": 0.92,
+            }
+        )
+        site_forecast.reload_station_catalog()
+
+        client = TestClient(app)
+        # 未登录管理员应返回 401
+        self.assertEqual(client.get("/api/admin/stations/catalog").status_code, 401)
+
+        app.dependency_overrides[vpp_auth.require_admin] = lambda: {"id": 1, "role": "admin"}
+        try:
+            # 1) 集中式风光检索（关键词 + 类型 + 仅增量来源）
+            r_cat = client.get("/api/admin/stations/catalog?q=华能海风&type=wind&source=synced")
+            self.assertEqual(r_cat.status_code, 200)
+            cat_body = r_cat.json()
+            self.assertEqual(cat_body["total"], 1)
+            self.assertEqual(cat_body["items"][0]["id"], "news_grid:admin-search-test")
+            self.assertAlmostEqual(cat_body["items"][0]["capacity_mw"], 300.0, places=1)
+            self.assertEqual(cat_body["summary"]["synced_count"], 1)
+
+            # 2) 分布式有名场站分页与省份筛选
+            r_proj = client.get("/api/admin/stations/distributed-projects?province=浙江省&page=1&page_size=10")
+            self.assertEqual(r_proj.status_code, 200)
+            proj_body = r_proj.json()
+            self.assertGreater(proj_body["total"], 1000)
+            self.assertEqual(len(proj_body["items"]), 10)
+            self.assertGreater(proj_body["summary"]["total_mw"], 1000.0)
+            self.assertTrue(all(it["province"] == "浙江省" for it in proj_body["items"]))
+
+            # 3) 分布式县域分配多维筛选与排序
+            r_ct = client.get("/api/admin/stations/distributed-counties?province=浙江省&has_named=true&sort=named_desc&page=1&page_size=10")
+            self.assertEqual(r_ct.status_code, 200)
+            ct_body = r_ct.json()
+            self.assertGreater(ct_body["total"], 30)
+            self.assertEqual(len(ct_body["items"]), 10)
+            self.assertTrue(all(it["named_project_count"] > 0 for it in ct_body["items"]))
+            self.assertGreaterEqual(ct_body["items"][0]["named_project_mw"], ct_body["items"][1]["named_project_mw"])
+        finally:
+            app.dependency_overrides.pop(vpp_auth.require_admin, None)
+
 
 if __name__ == "__main__":
     unittest.main()

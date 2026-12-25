@@ -131,6 +131,255 @@ def admin_stations_overview(
     return pipeline.sync_overview()
 
 
+@router.get("/catalog")
+def admin_stations_catalog(
+    response: Response,
+    q: str = Query(default="", max_length=80),
+    type: str = Query(default="", pattern="^(|wind|solar)$"),
+    province: str = Query(default="", max_length=32),
+    source: str = Query(default="", max_length=40),
+    min_mw: Optional[float] = Query(default=None, ge=0),
+    max_mw: Optional[float] = Query(default=None, ge=0),
+    sort: str = Query(default="capacity_desc", pattern="^(capacity_desc|capacity_asc|updated_desc|name_asc)$"),
+    page: int = Query(default=1, ge=1, le=2000),
+    page_size: int = Query(default=25, ge=1, le=100),
+    _admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    """后台集中式风电/光伏全量场站目录检索与分页（基座 + 增量热合并）。"""
+    vpp_auth.private(response)
+    all_rows = site_forecast._all_stations()
+    all_provinces = sorted({str(r.get("province") or "") for r in all_rows if r.get("province")})
+    all_sources = sorted({str(r.get("source") or "gem") for r in all_rows if r.get("source") or True})
+
+    norm_prov = site_forecast._normalize_province(province) if province.strip() else ""
+    kw = q.strip().lower()
+    src_f = source.strip().lower()
+
+    filtered: list[dict[str, Any]] = []
+    for row in all_rows:
+        if type and row.get("type") != type:
+            continue
+        if norm_prov and row.get("province") != norm_prov:
+            continue
+        row_src = str(row.get("source") or "gem").strip().lower()
+        if src_f == "synced":
+            if row_src in {"gem", "wri", "catalog", ""}:
+                continue
+        elif src_f and row_src != src_f:
+            continue
+        cap_mw = float(row.get("capacity_kw") or 0.0) / 1000.0
+        if min_mw is not None and cap_mw < min_mw:
+            continue
+        if max_mw is not None and cap_mw > max_mw:
+            continue
+        if kw:
+            hay = " ".join(
+                str(row.get(k) or "")
+                for k in ("id", "name", "short_name", "province", "city", "district", "owner_name", "source_title")
+            ).lower()
+            if kw not in hay:
+                continue
+        filtered.append(row)
+
+    if sort == "capacity_asc":
+        filtered.sort(key=lambda r: (float(r.get("capacity_kw") or 0.0), str(r.get("name") or "")))
+    elif sort == "updated_desc":
+        filtered.sort(key=lambda r: (str(r.get("updated_at") or ""), float(r.get("capacity_kw") or 0.0)), reverse=True)
+    elif sort == "name_asc":
+        filtered.sort(key=lambda r: (str(r.get("name") or ""), str(r.get("id") or "")))
+    else:
+        filtered.sort(key=lambda r: (-float(r.get("capacity_kw") or 0.0), str(r.get("name") or "")))
+
+    total = len(filtered)
+    total_mw = round(sum(float(r.get("capacity_kw") or 0.0) for r in filtered) / 1000.0, 2)
+    wind_cnt = sum(1 for r in filtered if r.get("type") == "wind")
+    solar_cnt = sum(1 for r in filtered if r.get("type") == "solar")
+    synced_cnt = sum(1 for r in filtered if str(r.get("source") or "gem").lower() not in {"gem", "wri", "catalog", ""})
+
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    safe_page = min(page, total_pages)
+    start = (safe_page - 1) * page_size
+    sliced = filtered[start : start + page_size]
+
+    items = [
+        {
+            "id": str(r.get("id") or ""),
+            "name": str(r.get("name") or ""),
+            "short_name": str(r.get("short_name") or ""),
+            "type": str(r.get("type") or "wind"),
+            "capacity_mw": round(float(r.get("capacity_kw") or 0.0) / 1000.0, 2),
+            "capacity_kw": float(r.get("capacity_kw") or 0.0),
+            "latitude": float(r["latitude"]) if r.get("latitude") is not None else None,
+            "longitude": float(r["longitude"]) if r.get("longitude") is not None else None,
+            "province": str(r.get("province") or ""),
+            "city": str(r.get("city") or ""),
+            "district": str(r.get("district") or ""),
+            "owner_name": str(r.get("owner_name") or ""),
+            "status": str(r.get("status") or "operating"),
+            "source": str(r.get("source") or "gem"),
+            "source_url": str(r.get("source_url") or ""),
+            "source_title": str(r.get("source_title") or ""),
+            "coord_precision": str(r.get("coord_precision") or ("exact_plant" if str(r.get("source") or "gem") == "gem" else "unknown")),
+            "updated_at": str(r.get("updated_at") or ""),
+        }
+        for r in sliced
+    ]
+    return {
+        "total": total,
+        "page": safe_page,
+        "page_size": page_size,
+        "total_pages": total_pages,
+        "summary": {
+            "total_mw": total_mw,
+            "total_gw": round(total_mw / 1000.0, 2),
+            "wind_count": wind_cnt,
+            "solar_count": solar_cnt,
+            "synced_count": synced_cnt,
+        },
+        "provinces": all_provinces,
+        "sources": all_sources,
+        "items": items,
+    }
+
+
+@router.get("/distributed-projects")
+def admin_distributed_pv_projects(
+    response: Response,
+    q: str = Query(default="", max_length=80),
+    province: str = Query(default="", max_length=32),
+    adcode: str = Query(default="", max_length=12),
+    category: str = Query(default="", pattern="^(|rooftop|industrial_park|commercial|household_cluster)$"),
+    source: str = Query(default="", max_length=40),
+    sort: str = Query(default="capacity_desc", pattern="^(capacity_desc|capacity_asc|updated_desc|name_asc)$"),
+    page: int = Query(default=1, ge=1, le=2000),
+    page_size: int = Query(default=25, ge=1, le=100),
+    _admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    """后台独立分布式光伏有名有坐标场站全量检索与分页。"""
+    vpp_auth.private(response)
+    distributed_pv.ensure_projects_seeded()
+    norm_prov = site_forecast._normalize_province(province) if province.strip() else ""
+    res = store.query_distributed_pv_projects(
+        province=norm_prov,
+        adcode=adcode,
+        category=category,
+        source=source,
+        search=q,
+        sort=sort,
+        page=page,
+        page_size=page_size,
+    )
+    items = [
+        {
+            "id": str(r["id"]),
+            "name": str(r["name"]),
+            "capacity_mw": round(float(r.get("capacity_kw") or 0.0) / 1000.0, 2),
+            "capacity_kw": float(r.get("capacity_kw") or 0.0),
+            "latitude": float(r["latitude"]),
+            "longitude": float(r["longitude"]),
+            "adcode": str(r.get("adcode") or ""),
+            "province": str(r.get("province") or ""),
+            "city": str(r.get("city") or ""),
+            "county": str(r.get("county") or ""),
+            "category": str(r.get("category") or "commercial"),
+            "coord_precision": str(r.get("coord_precision") or "exact_plant"),
+            "owner_name": str(r.get("owner_name") or ""),
+            "source": str(r.get("source") or "gem_distributed"),
+            "source_url": str(r.get("source_url") or ""),
+            "source_title": str(r.get("source_title") or ""),
+            "updated_at": str(r.get("updated_at") or ""),
+        }
+        for r in res["items"]
+    ]
+    return {**res, "items": items}
+
+
+@router.get("/distributed-counties")
+def admin_distributed_pv_counties(
+    response: Response,
+    q: str = Query(default="", max_length=80),
+    province: str = Query(default="", max_length=32),
+    data_source: str = Query(default="", pattern="^(|official_measured|grid_warning_calibrated|nea_provincial_downscaled)$"),
+    grid_warning: str = Query(default="", pattern="^(|red|yellow|green|any)$"),
+    pilot_only: bool = Query(default=False),
+    has_named: bool = Query(default=False),
+    sort: str = Query(default="distributed_desc", pattern="^(distributed_desc|named_desc|open_desc|open_asc|county_asc)$"),
+    page: int = Query(default=1, ge=1, le=500),
+    page_size: int = Query(default=25, ge=1, le=100),
+    _admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    """后台全国 2,846 县独立分布式光伏装机分配、承载力预警与残差全量检索与分页。"""
+    vpp_auth.private(response)
+    norm_prov = site_forecast._normalize_province(province) if province.strip() else ""
+    all_counties = distributed_pv.build_county_ledger(norm_prov)
+    all_provinces = sorted({c["province"] for c in distributed_pv.load_county_catalog()})
+
+    kw = q.strip().lower()
+    filtered: list[dict[str, Any]] = []
+    for c in all_counties:
+        if data_source and c.get("data_source") != data_source:
+            continue
+        if grid_warning == "any":
+            if not c.get("grid_warning"):
+                continue
+        elif grid_warning and c.get("grid_warning") != grid_warning:
+            continue
+        if pilot_only and not c.get("is_pilot"):
+            continue
+        if has_named and int(c.get("named_project_count") or 0) <= 0:
+            continue
+        if kw:
+            hay = f"{c['province']} {c['city']} {c['county']} {c['adcode']} {c.get('source_title') or ''}".lower()
+            if kw not in hay:
+                continue
+        filtered.append(c)
+
+    if sort == "named_desc":
+        filtered.sort(key=lambda x: (-float(x.get("named_project_mw") or 0.0), -float(x["distributed_mw"])))
+    elif sort == "open_desc":
+        filtered.sort(key=lambda x: (x.get("open_capacity_mw") is None, -(float(x["open_capacity_mw"]) if x.get("open_capacity_mw") is not None else -1.0)))
+    elif sort == "open_asc":
+        filtered.sort(key=lambda x: (x.get("open_capacity_mw") is None, float(x["open_capacity_mw"]) if x.get("open_capacity_mw") is not None else 1e12))
+    elif sort == "county_asc":
+        filtered.sort(key=lambda x: (x["province"], x["city"], x["county"]))
+    else:
+        filtered.sort(key=lambda x: (-float(x["distributed_mw"]), x["adcode"]))
+
+    total = len(filtered)
+    total_mw = round(sum(float(x["distributed_mw"]) for x in filtered), 2)
+    house_mw = round(sum(float(x["household_mw"]) for x in filtered), 2)
+    comm_mw = round(sum(float(x["commercial_mw"]) for x in filtered), 2)
+    meas_cnt = sum(1 for x in filtered if x["data_source"] == "official_measured")
+    cal_cnt = sum(1 for x in filtered if x["data_source"] == "grid_warning_calibrated")
+    named_cnt = sum(int(x.get("named_project_count") or 0) for x in filtered)
+    named_mw = round(sum(float(x.get("named_project_mw") or 0.0) for x in filtered), 2)
+
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    safe_page = min(page, total_pages)
+    start = (safe_page - 1) * page_size
+    sliced = filtered[start : start + page_size]
+
+    return {
+        "total": total,
+        "page": safe_page,
+        "page_size": page_size,
+        "total_pages": total_pages,
+        "summary": {
+            "total_mw": total_mw,
+            "total_gw": round(total_mw / 1000.0, 2),
+            "household_mw": house_mw,
+            "commercial_mw": comm_mw,
+            "measured_count": meas_cnt,
+            "calibrated_count": cal_cnt,
+            "downscaled_count": total - meas_cnt - cal_cnt,
+            "named_project_count": named_cnt,
+            "named_project_mw": named_mw,
+        },
+        "provinces": all_provinces,
+        "items": sliced,
+    }
+
+
 @router.get("/candidates")
 def admin_stations_audit_records(
     response: Response,

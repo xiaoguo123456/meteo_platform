@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import AdminStationsCatalogBrowser from './AdminStationsCatalogBrowser';
 import { fetchJson, mutateJson } from './net';
 
 type SyncRunRow = {
@@ -644,6 +645,14 @@ export default function AdminStationsTab({
           )}
         </div>
       )}
+
+      {/* 全量新能源场站与分布式台账多维检索（集中式风光 / 分布式有名场站 / 2,846 县域分配） */}
+      <AdminStationsCatalogBrowser
+        centralizedTotal={overview?.catalog.total_stations}
+        dpvProjectsTotal={distPv?.named_project_count}
+        dpvCountiesTotal={distPv?.county_count}
+        refreshNonce={refreshNonce}
+      />
 
       {/* 全宽：多源自动同步控制台 */}
       <div className="admin-card">
