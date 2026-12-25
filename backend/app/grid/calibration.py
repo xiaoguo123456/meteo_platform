@@ -1,0 +1,518 @@
+"""全国 38 节点 8760 小时 ERA5 历史回测、物理参数校准与官方对账模块。
+
+职责：
+1. 将全量 13,361 座集中式场站 + 2,846 个县域分布式光伏按 38 调度节点做装机加权空间聚类（区分陆上/海上风电、集中式/分布式光伏与负荷中心），
+   生成 ~170 个 0.5° 代表格点；
+2. 批量拉取并本地缓存过去 12 个月（8760 小时）ERA5 逐时气象（100m/10m 风速、地表太阳短波辐射、2m 气温、地表气压与海拔）；
+3. 驱动 physics.py 与 dispatch.py 联立求解全年 38 节点 × 70 走廊 × 储能动态供需平衡，输出与国家能源局/消纳监测预警中心官方口径的逐项对账结果。
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import time
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Sequence
+
+import numpy as np
+
+from .dispatch import (
+    DispatchParams,
+    aggregate_region_summary,
+    compute_conventional_bounds_mw,
+    run_rolling_dispatch,
+    synthesize_node_loads_mw,
+)
+from .physics import solar_cf_poa_vec, wind_cf_100m_vec
+from .topology import (
+    GRID_CORRIDORS,
+    GRID_NODE_BY_ID,
+    GRID_NODES,
+    OFFICIAL_BENCHMARKS,
+    assign_county_to_node,
+    assign_station_to_node,
+)
+
+
+@dataclass(frozen=True)
+class PhysicsCalibration:
+    """物理出力校准参数（所有参数均有明确物理含义，禁止对区域硬写固定弃电率）。"""
+    wind_fleet_eff_onshore: float = 0.78
+    wind_fleet_eff_offshore: float = 0.84
+    solar_dc_ac_cent: float = 1.15
+    solar_dc_ac_dpv: float = 1.08
+    solar_pr_cent: float = 0.69
+    solar_pr_dpv: float = 0.64
+
+
+# ERA5 0.5° 粗格点到风电场微地形轮毂风速的物理订正系数（反映山脊地形加速效应 vs 开阔草原场群尾流/粗糙度）：
+# - 深山/山脊风电（四川凉山、山西太行/吕梁、湖南南岭、重庆、西藏）：ERA5 50km 格点将山谷与山脊平均，严重低估山脊轮毂风速；
+# - 丘陵/高原风电（青海、广西、湖北、江西、河南、云南、贵州、广东沿海陆上过渡格点）：温和地形订正；
+# - 开阔平原/草原大基地（蒙西、蒙东、辽宁、吉林、冀北、甘肃河西、江苏苏北）：轻微扣除 ERA5 无下垫面尾流屏蔽的正偏。
+_NODE_WIND_MICROSCALE: dict[str, float] = {
+    "sc": 2.15,
+    "cq": 2.15,
+    "xz": 2.10,
+    "sx": 1.65,
+    "hn_c": 1.55,
+    "gd_wing": 1.24,  # 粤东西海风/海岸格点 0.5° 向陆地偏移补偿
+    "qh": 1.24,
+    "hb_c": 1.16,
+    "jx": 1.16,
+    "gx": 1.16,
+    "ha": 1.10,
+    "zj": 1.12,
+    "ah": 1.06,
+    "yn": 1.12,
+    "gz": 1.08,
+    "sn": 1.02,
+    "mx_core": 0.88,
+    "ln": 0.88,
+    "md": 0.90,
+    "jl": 0.91,
+    "hb_north": 0.92,
+    "gs_hexi": 0.93,
+    "sd": 0.94,
+    "js_north": 0.94,
+}
+
+
+def _is_offshore_wind(station: dict[str, Any]) -> bool:
+    nm = str(station.get("name") or station.get("short_name") or "")
+    return any(k in nm for k in ("海上", "海风", "场址", "潮间带", "滩涂风"))
+
+
+def _weighted_kmeans_2d(
+    points: list[tuple[float, float, float]],
+    k: int,
+    iters: int = 12,
+) -> list[tuple[float, float, float]]:
+    """轻量级装机加权二维聚类：输入 [(lat, lon, weight_mw), ...]，输出 [(clat, clon, sum_mw), ...]。"""
+    if not points:
+        return []
+    k_eff = min(max(1, k), len(points))
+    if k_eff == 1:
+        tot = sum(w for _, _, w in points)
+        if tot <= 0:
+            return []
+        return [(sum(la * w for la, _, w in points) / tot, sum(lo * w for _, lo, w in points) / tot, tot)]
+
+    # 按权重降序选初始中心（保证空间分散）
+    ordered = sorted(points, key=lambda x: -x[2])
+    centers: list[tuple[float, float]] = [(ordered[0][0], ordered[0][1])]
+    while len(centers) < k_eff:
+        best_pt = max(
+            ordered[: min(len(ordered), 200)],
+            key=lambda pt: pt[2] * min((pt[0] - c[0]) ** 2 + (pt[1] - c[1]) ** 2 for c in centers),
+        )
+        centers.append((best_pt[0], best_pt[1]))
+
+    assign = [0] * len(points)
+    for _ in range(iters):
+        for idx, (la, lo, _) in enumerate(points):
+            assign[idx] = min(
+                range(k_eff),
+                key=lambda ci: (la - centers[ci][0]) ** 2 + (lo - centers[ci][1]) ** 2,
+            )
+        new_centers: list[tuple[float, float]] = []
+        for ci in range(k_eff):
+            sw = sla = slo = 0.0
+            for idx, (la, lo, w) in enumerate(points):
+                if assign[idx] == ci:
+                    sw += w
+                    sla += la * w
+                    slo += lo * w
+            if sw > 0:
+                new_centers.append((sla / sw, slo / sw))
+            else:
+                new_centers.append(centers[ci])
+        centers = new_centers
+
+    clusters: list[tuple[float, float, float]] = []
+    for ci in range(k_eff):
+        sw = sla = slo = 0.0
+        for idx, (la, lo, w) in enumerate(points):
+            if assign[idx] == ci:
+                sw += w
+                sla += la * w
+                slo += lo * w
+        if sw > 0:
+            clusters.append((round(sla / sw, 3), round(slo / sw, 3), round(sw, 2)))
+    return clusters
+
+
+def build_node_clusters(
+    stations: Sequence[dict[str, Any]],
+    dpv_counties: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    """将全量场站与 2,846 县分布式光伏按 38 节点聚类，同时汇总各节点装机与分布式红区占比。"""
+    w_on_pts: dict[str, list[tuple[float, float, float]]] = {n.node_id: [] for n in GRID_NODES}
+    w_off_pts: dict[str, list[tuple[float, float, float]]] = {n.node_id: [] for n in GRID_NODES}
+    sc_pts: dict[str, list[tuple[float, float, float]]] = {n.node_id: [] for n in GRID_NODES}
+    dpv_pts: dict[str, list[tuple[float, float, float]]] = {n.node_id: [] for n in GRID_NODES}
+    dpv_red_mw: dict[str, float] = {n.node_id: 0.0 for n in GRID_NODES}
+    dpv_tot_mw: dict[str, float] = {n.node_id: 0.0 for n in GRID_NODES}
+
+    for st in stations:
+        nid = assign_station_to_node(st)
+        if not nid:
+            continue
+        mw = float(st.get("capacity_kw") or 0.0) / 1000.0
+        if mw <= 0:
+            continue
+        try:
+            la, lo = float(st["latitude"]), float(st["longitude"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not (15.0 <= la <= 56.0 and 70.0 <= lo <= 138.0):
+            continue
+        if st.get("type") == "solar":
+            sc_pts[nid].append((la, lo, mw))
+        else:
+            if _is_offshore_wind(st):
+                w_off_pts[nid].append((la, lo, mw))
+            else:
+                w_on_pts[nid].append((la, lo, mw))
+
+    for ct in dpv_counties:
+        nid = assign_county_to_node(ct)
+        if not nid:
+            continue
+        mw = float(ct.get("distributed_mw") or 0.0)
+        if mw <= 0:
+            continue
+        la = ct.get("latitude") if ct.get("latitude") is not None else ct.get("lat")
+        lo = ct.get("longitude") if ct.get("longitude") is not None else ct.get("lon")
+        try:
+            fla, flo = float(la), float(lo)
+        except (TypeError, ValueError):
+            continue
+        dpv_pts[nid].append((fla, flo, mw))
+        dpv_tot_mw[nid] += mw
+        if str(ct.get("grid_warning") or "").lower() == "red":
+            dpv_red_mw[nid] += mw
+
+    node_clusters: dict[str, dict[str, Any]] = {}
+    unique_grid_points: dict[str, tuple[float, float]] = {}
+
+    def _snap(la: float, lo: float) -> str:
+        gla = round(round(la * 2.0) / 2.0, 2)
+        glo = round(round(lo * 2.0) / 2.0, 2)
+        key = f"{gla:.2f},{glo:.2f}"
+        unique_grid_points[key] = (gla, glo)
+        return key
+
+    wind_cap_gw: dict[str, float] = {}
+    solar_cent_cap_gw: dict[str, float] = {}
+    solar_dpv_cap_gw: dict[str, float] = {}
+    dpv_red_share: dict[str, float] = {}
+
+    for node in GRID_NODES:
+        nid = node.node_id
+        won_tot = sum(x[2] for x in w_on_pts[nid])
+        woff_tot = sum(x[2] for x in w_off_pts[nid])
+        sc_tot = sum(x[2] for x in sc_pts[nid])
+        dpv_tot = sum(x[2] for x in dpv_pts[nid])
+
+        k_won = 2 if won_tot >= 20000 else 1
+        k_woff = 1
+        k_sc = 2 if sc_tot >= 25000 else 1
+        k_dpv = 1
+
+        won_cl = [(_snap(la, lo), la, lo, mw) for la, lo, mw in _weighted_kmeans_2d(w_on_pts[nid], k_won)]
+        woff_cl = [(_snap(la, lo), la, lo, mw) for la, lo, mw in _weighted_kmeans_2d(w_off_pts[nid], k_woff)]
+        sc_cl = [(_snap(la, lo), la, lo, mw) for la, lo, mw in _weighted_kmeans_2d(sc_pts[nid], k_sc)]
+        dpv_cl = [(_snap(la, lo), la, lo, mw) for la, lo, mw in _weighted_kmeans_2d(dpv_pts[nid], k_dpv)]
+        load_key = _snap(node.load_lat, node.load_lon)
+
+        node_clusters[nid] = {
+            "load_key": load_key,
+            "wind_onshore": won_cl,
+            "wind_offshore": woff_cl,
+            "solar_cent": sc_cl,
+            "solar_dpv": dpv_cl,
+        }
+        wind_cap_gw[nid] = (won_tot + woff_tot) / 1000.0
+        solar_cent_cap_gw[nid] = sc_tot / 1000.0
+        solar_dpv_cap_gw[nid] = dpv_tot / 1000.0
+        dpv_red_share[nid] = (dpv_red_mw[nid] / dpv_tot_mw[nid]) if dpv_tot_mw[nid] > 0 else 0.0
+
+    return {
+        "node_clusters": node_clusters,
+        "unique_points": unique_grid_points,
+        "wind_cap_gw": wind_cap_gw,
+        "solar_cent_cap_gw": solar_cent_cap_gw,
+        "solar_dpv_cap_gw": solar_dpv_cap_gw,
+        "dpv_red_share": dpv_red_share,
+    }
+
+
+def fetch_or_load_era5_archive(
+    unique_points: dict[str, tuple[float, float]],
+    *,
+    start_date: str,
+    end_date: str,
+    cache_path: Path,
+    archive_url: str = "https://archive-api.open-meteo.com/v1/archive",
+    batch_size: int = 8,
+    sleep_s: float = 5.0,
+) -> dict[str, Any]:
+    """分批从 Open-Meteo ERA5 `/archive` 拉取指定窗口的逐时气象并缓存至 json，自动处理 429 限流并逐批落盘断点续传。"""
+    keys = sorted(unique_points.keys())
+    existing: dict[str, dict[str, Any]] = {}
+    timestamps: list[str] = []
+
+    if cache_path.exists():
+        raw = json.loads(cache_path.read_text(encoding="utf-8"))
+        if raw.get("start_date") == start_date and raw.get("end_date") == end_date:
+            timestamps = list(raw.get("timestamps") or [])
+            existing = dict(raw.get("points") or {})
+
+    missing = [k for k in keys if k not in existing]
+    if missing:
+        for i in range(0, len(missing), batch_size):
+            chunk = missing[i : i + batch_size]
+            lats = ",".join(f"{unique_points[k][0]:.2f}" for k in chunk)
+            lons = ",".join(f"{unique_points[k][1]:.2f}" for k in chunk)
+            params = urllib.parse.urlencode({
+                "latitude": lats,
+                "longitude": lons,
+                "start_date": start_date,
+                "end_date": end_date,
+                "hourly": "temperature_2m,wind_speed_10m,wind_speed_100m,shortwave_radiation,surface_pressure",
+                "wind_speed_unit": "ms",
+                "timezone": "Asia/Shanghai",
+            })
+            url = f"{archive_url}?{params}"
+            payload = None
+            for attempt in range(5):
+                try:
+                    req = urllib.request.Request(url, headers={"User-Agent": "meteo-platform-calibration/1.0"})
+                    with urllib.request.urlopen(req, timeout=60) as resp:
+                        payload = json.loads(resp.read().decode("utf-8"))
+                    break
+                except Exception as exc:
+                    if attempt == 4:
+                        raise RuntimeError(f"ERA5 批次 {i}/{len(missing)} 抓取失败: {exc}") from exc
+                    wait = 62.0 if "429" in str(exc) else (3.0 * (attempt + 1))
+                    time.sleep(wait)
+
+            items = payload if isinstance(payload, list) else [payload]
+            for k, item in zip(chunk, items):
+                hr = item.get("hourly") or {}
+                if not timestamps and hr.get("time"):
+                    timestamps = list(hr["time"])
+                existing[k] = {
+                    "elevation": float(item.get("elevation") or 0.0),
+                    "t2m": [round(float(x), 1) if x is not None else 15.0 for x in (hr.get("temperature_2m") or [])],
+                    "w10": [round(float(x), 2) if x is not None else 0.0 for x in (hr.get("wind_speed_10m") or [])],
+                    "w100": [round(float(x), 2) if x is not None else 0.0 for x in (hr.get("wind_speed_100m") or [])],
+                    "ghi": [round(float(x), 1) if x is not None else 0.0 for x in (hr.get("shortwave_radiation") or [])],
+                    "sp": [round(float(x), 1) if x is not None else 1013.0 for x in (hr.get("surface_pressure") or [])],
+                }
+            # 逐批原子落盘，确保限流/中断绝不丢失已拉取点位
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = cache_path.with_suffix(".tmp")
+            tmp.write_text(
+                json.dumps(
+                    {"start_date": start_date, "end_date": end_date, "timestamps": timestamps, "points": existing},
+                    separators=(",", ":"),
+                ),
+                encoding="utf-8",
+            )
+            tmp.replace(cache_path)
+            if i + batch_size < len(missing):
+                time.sleep(sleep_s)
+
+    return {"start_date": start_date, "end_date": end_date, "timestamps": timestamps, "points": existing}
+
+
+def compute_node_available_series(
+    cluster_bundle: dict[str, Any],
+    weather_bundle: dict[str, Any],
+    *,
+    phys: PhysicsCalibration | None = None,
+    capacity_time_scale_wind: np.ndarray | None = None,
+    capacity_time_scale_solar: np.ndarray | None = None,
+) -> dict[str, Any]:
+    """基于聚类与 ERA5 逐时气象，向量化计算全部 38 节点逐小时理论风电、集中光伏、分布式光伏出力 (MW) 与负荷中心气温。"""
+    pc = phys or PhysicsCalibration()
+    timestamps = weather_bundle["timestamps"]
+    pts = weather_bundle["points"]
+    n_t = len(timestamps)
+    node_clusters = cluster_bundle["node_clusters"]
+
+    # 预转为 numpy 缓存，避免重复拷贝
+    np_pts: dict[str, dict[str, Any]] = {}
+    for k, v in pts.items():
+        np_pts[k] = {
+            "elevation": float(v.get("elevation") or 0.0),
+            "t2m": np.asarray(v["t2m"][:n_t], dtype=float),
+            "w10": np.asarray(v["w10"][:n_t], dtype=float),
+            "w100": np.asarray(v["w100"][:n_t], dtype=float),
+            "ghi": np.asarray(v["ghi"][:n_t], dtype=float),
+            "sp": np.asarray(v["sp"][:n_t], dtype=float),
+        }
+
+    w_scale_t = np.ones(n_t, dtype=float) if capacity_time_scale_wind is None else np.asarray(capacity_time_scale_wind, dtype=float)
+    s_scale_t = np.ones(n_t, dtype=float) if capacity_time_scale_solar is None else np.asarray(capacity_time_scale_solar, dtype=float)
+
+    wind_avail: dict[str, np.ndarray] = {}
+    solar_cent_avail: dict[str, np.ndarray] = {}
+    solar_dpv_avail: dict[str, np.ndarray] = {}
+    node_temps: dict[str, np.ndarray] = {}
+
+    for node in GRID_NODES:
+        nid = node.node_id
+        cl = node_clusters[nid]
+        l_pt = np_pts[cl["load_key"]]
+        node_temps[nid] = l_pt["t2m"]
+
+        w_sum = np.zeros(n_t, dtype=float)
+        w_scale_node = _NODE_WIND_MICROSCALE.get(nid, 1.0)
+        for key, _la, _lo, mw in cl["wind_onshore"]:
+            wd = np_pts[key]
+            cf = wind_cf_100m_vec(
+                wd["w100"],
+                wd["w10"],
+                temperature_c=wd["t2m"],
+                surface_pressure_hpa=wd["sp"],
+                elevation_m=wd["elevation"],
+                is_offshore=False,
+                fleet_efficiency=pc.wind_fleet_eff_onshore,
+                wind_speed_scale=w_scale_node,
+            )
+            w_sum += mw * cf
+        for key, _la, _lo, mw in cl["wind_offshore"]:
+            wd = np_pts[key]
+            # 若 0.5° 海风代表格点落入陆地高程(>15m)，补偿海陆粗糙度风速衰减
+            off_scale = 1.24 if wd["elevation"] > 15.0 else 1.00
+            cf = wind_cf_100m_vec(
+                wd["w100"],
+                wd["w10"],
+                temperature_c=wd["t2m"],
+                surface_pressure_hpa=wd["sp"],
+                elevation_m=0.0,
+                is_offshore=True,
+                fleet_efficiency=pc.wind_fleet_eff_offshore,
+                wind_speed_scale=off_scale,
+            )
+            w_sum += mw * cf
+
+        sc_sum = np.zeros(n_t, dtype=float)
+        for key, la, lo, mw in cl["solar_cent"]:
+            wd = np_pts[key]
+            cf = solar_cf_poa_vec(
+                wd["ghi"],
+                timestamps,
+                la,
+                lo,
+                temperature_c=wd["t2m"],
+                wind_10m_ms=wd["w10"],
+                is_distributed=False,
+                dc_ac_ratio=pc.solar_dc_ac_cent,
+                system_pr=pc.solar_pr_cent,
+            )
+            sc_sum += mw * cf
+
+        dpv_sum = np.zeros(n_t, dtype=float)
+        for key, la, lo, mw in cl["solar_dpv"]:
+            wd = np_pts[key]
+            cf = solar_cf_poa_vec(
+                wd["ghi"],
+                timestamps,
+                la,
+                lo,
+                temperature_c=wd["t2m"],
+                wind_10m_ms=wd["w10"],
+                is_distributed=True,
+                dc_ac_ratio=pc.solar_dc_ac_dpv,
+                system_pr=pc.solar_pr_dpv,
+            )
+            dpv_sum += mw * cf
+
+        wind_avail[nid] = w_sum * w_scale_t
+        solar_cent_avail[nid] = sc_sum * s_scale_t
+        solar_dpv_avail[nid] = dpv_sum * s_scale_t
+
+    return {
+        "timestamps": timestamps,
+        "wind_avail_mw": wind_avail,
+        "solar_cent_avail_mw": solar_cent_avail,
+        "solar_dpv_avail_mw": solar_dpv_avail,
+        "node_temps_c": node_temps,
+    }
+
+
+def run_full_backtest(
+    cluster_bundle: dict[str, Any],
+    weather_bundle: dict[str, Any],
+    *,
+    phys: PhysicsCalibration | None = None,
+    dispatch_params: DispatchParams | None = None,
+    load_scale: float = 1.0,
+    window_hours: int = 72,
+    capacity_time_scale_wind: np.ndarray | None = None,
+    capacity_time_scale_solar: np.ndarray | None = None,
+) -> dict[str, Any]:
+    """执行端到端全国 38 节点 8760h 物理发电 + 跨区联立调度 + 弃风弃光回测并返回完整统计。"""
+    t0 = time.perf_counter()
+    avail = compute_node_available_series(
+        cluster_bundle,
+        weather_bundle,
+        phys=phys,
+        capacity_time_scale_wind=capacity_time_scale_wind,
+        capacity_time_scale_solar=capacity_time_scale_solar,
+    )
+    timestamps = avail["timestamps"]
+    loads_mw = synthesize_node_loads_mw(timestamps, avail["node_temps_c"], load_scale=load_scale)
+    must_run_mw, conv_max_mw = compute_conventional_bounds_mw(timestamps, loads_mw, params=dispatch_params)
+
+    disp = run_rolling_dispatch(
+        timestamps=timestamps,
+        loads_mw=loads_mw,
+        wind_avail_mw=avail["wind_avail_mw"],
+        solar_cent_avail_mw=avail["solar_cent_avail_mw"],
+        solar_dpv_avail_mw=avail["solar_dpv_avail_mw"],
+        must_run_mw=must_run_mw,
+        conv_max_mw=conv_max_mw,
+        dpv_red_share=cluster_bundle["dpv_red_share"],
+        window_hours=window_hours,
+        params=dispatch_params,
+    )
+    elapsed_s = round(time.perf_counter() - t0, 2)
+
+    full_summary = aggregate_region_summary(
+        disp,
+        wind_cap_gw=cluster_bundle["wind_cap_gw"],
+        solar_cent_cap_gw=cluster_bundle["solar_cent_cap_gw"],
+        solar_dpv_cap_gw=cluster_bundle["solar_dpv_cap_gw"],
+    )
+
+    # 额外切出 2026 Q1-Q3 (2026-01-01 ~ 2026-09-30) 与国家能源局 2026-10-30 发布会精确同窗对账
+    q13_mask = np.array(
+        [("2026-01-01" <= str(ts)[:10] <= "2026-09-30") for ts in timestamps],
+        dtype=bool,
+    )
+    q13_summary = None
+    if int(np.sum(q13_mask)) >= 2000:
+        q13_summary = aggregate_region_summary(
+            disp,
+            wind_cap_gw=cluster_bundle["wind_cap_gw"],
+            solar_cent_cap_gw=cluster_bundle["solar_cent_cap_gw"],
+            solar_dpv_cap_gw=cluster_bundle["solar_dpv_cap_gw"],
+            time_mask=q13_mask,
+        )
+
+    return {
+        "elapsed_s": elapsed_s,
+        "hours": len(timestamps),
+        "full": full_summary,
+        "q1_q3_2026": q13_summary,
+        "dispatch": disp,
+        "benchmarks": OFFICIAL_BENCHMARKS,
+    }

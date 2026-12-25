@@ -1,0 +1,810 @@
+"""全国 38 节点 × 70 条输电走廊 × 抽蓄/新型储能联合逐时调度引擎（SciPy HiGHS 稀疏线性规划）。
+
+核心物理闭环（逐节点 n、逐小时 t）：
+  本地用电负荷 L[n,t] + 走廊送出 sum(F_out) + 储能充电 P_chg
+    = 集中式风光实际并网 P_re_cent + 分布式光伏实际并网 P_dpv + 常规电源 P_conv
+      + 走廊受入(扣线损) sum((1-loss)*F_in) + 储能放电 P_dis + 缺电松弛 P_unserved
+
+严守物理边界：
+1. 负荷建模：月度季节性 + 节假日/周末效应 + 工业/综合/商业/北方供暖日负荷曲线 + 气温制冷(CDD)/采暖(HDD)弹性；
+2. 常规电源刚性底线：核电基荷 + 煤电供热期“以热定电”/非供热期深度调峰下限 × 季节在线开机率 + 水电丰枯季径流必发；
+3. 四级电网容量约束：特高压直流（带额定上限、线损与小时阶梯爬坡）+ 同步网省间双向交流断面 + 5 条省内窝电断面 + 县级红区配网承载力；
+4. 储能跨时段连续守恒：抽水蓄能 + 新型储能功率/能量上下限、往返效率与跨窗 SOC 连续传递。
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Any, Sequence
+
+import numpy as np
+from scipy import sparse
+from scipy.optimize import linprog
+
+from .topology import (
+    GRID_CORRIDORS,
+    GRID_NODE_BY_ID,
+    GRID_NODES,
+    GRID_REGION_ORDER,
+    GridCorridor,
+    GridNode,
+)
+
+
+@dataclass
+class DispatchParams:
+    # 煤电最小技术出力系数（占当前在线开机煤电容量；反映 2025-2026 灵活性改造与电蓄热供暖后的真实深调能力）
+    coal_min_cf_non_heating: float = 0.34
+    coal_min_cf_heating: float = 0.50
+    # 煤电季节在线开机比例（春秋季集中检修低、冬夏大负荷高）
+    coal_online_mild: float = 0.66
+    coal_online_peak: float = 0.85
+    coal_online_heating: float = 0.78
+    # 气电最小必开比例（极灵活）与最大出力系数
+    gas_min_cf: float = 0.08
+    gas_max_cf: float = 0.90
+    # 核电刚性基荷出力系数
+    nuclear_must_run_cf: float = 0.90
+    # 常规水电出力上下限（按月度来水曲线缩放）
+    hydro_wet_max_cf: float = 0.82
+    hydro_dry_max_cf: float = 0.44
+    # 电网通道实际运行有效可用率（扣除 N-1 稳定裕度、中长期固定送电曲线刚性与跨省市场壁垒）
+    corridor_avail_uhvdc: float = 0.78
+    corridor_avail_ac: float = 0.70
+    corridor_avail_intra: float = 0.72
+    # 特高压直流小时最大爬坡率缩放（反映直流按时段阶梯调功约束）
+    uhvdc_ramp_scale: float = 0.85
+    # 电网可统一调用的储能有效调节比例（扣除未参与统一调度的配建储能空置率，对齐 NEA 2026 新型储能等效利用 915h）与往返效率
+    storage_avail: float = 0.55
+    storage_rte: float = 0.82
+    # 弃电在风电与集中光伏间按实时出力拆分时的光伏相对权重（反映午间光伏爬坡更快、AGC 响应更灵敏）
+    solar_curtail_weight: float = 1.25
+    # 分布式光伏红区县在主网/配网过剩时可参与柔性限电的比例上限
+    dpv_curtail_penalty: float = 135.0
+    cent_curtail_penalty: float = 100.0
+    # 常规电源调峰边际成本与通道微成本（调度优先序：本地绿电 > 储能吸纳 > 省间交流 > 特高压直流 > 常规火电）
+    conv_cost: float = 4.0
+    ac_wheel_cost: float = 0.15
+    dc_wheel_cost: float = 0.30
+    storage_cycle_cost: float = 0.45
+    unserved_penalty: float = 10000.0
+
+
+# 24 小时典型日负荷形态（均值归一化为 1.0）
+_DIURNAL_PROFILES: dict[str, np.ndarray] = {
+    "industrial": np.array([
+        0.93, 0.91, 0.90, 0.90, 0.90, 0.92, 0.96, 0.99,
+        1.03, 1.05, 1.05, 1.03, 1.01, 1.02, 1.04, 1.05,
+        1.05, 1.05, 1.05, 1.05, 1.04, 1.01, 0.98, 0.95,
+    ], dtype=float),
+    "mixed": np.array([
+        0.86, 0.83, 0.81, 0.80, 0.81, 0.85, 0.91, 0.97,
+        1.03, 1.06, 1.08, 1.05, 1.01, 1.03, 1.06, 1.08,
+        1.10, 1.11, 1.11, 1.11, 1.10, 1.05, 0.99, 0.92,
+    ], dtype=float),
+    "commercial": np.array([
+        0.80, 0.76, 0.73, 0.72, 0.73, 0.78, 0.86, 0.95,
+        1.03, 1.09, 1.12, 1.09, 1.04, 1.07, 1.11, 1.13,
+        1.15, 1.15, 1.15, 1.15, 1.12, 1.06, 0.98, 0.89,
+    ], dtype=float),
+    "heating_north": np.array([
+        0.87, 0.84, 0.82, 0.82, 0.83, 0.87, 0.93, 1.00,
+        1.04, 1.06, 1.07, 1.04, 1.01, 1.02, 1.05, 1.07,
+        1.09, 1.11, 1.11, 1.10, 1.07, 1.03, 0.96, 0.90,
+    ], dtype=float),
+}
+for _k, _arr in _DIURNAL_PROFILES.items():
+    _DIURNAL_PROFILES[_k] = _arr / float(np.mean(_arr))
+
+# 中国全社会用电量月度基线季节因子（对齐国家能源局月报：7-8 月迎峰度夏破万亿、2 月春节低谷、3-5/9-10 春秋平谷）
+_MONTHLY_LOAD_FACTOR: dict[int, float] = {
+    1: 1.03,
+    2: 0.86,
+    3: 0.95,
+    4: 0.92,
+    5: 0.94,
+    6: 1.03,
+    7: 1.15,
+    8: 1.15,
+    9: 1.00,
+    10: 0.93,
+    11: 0.99,
+    12: 1.05,
+}
+
+# 月度水电来水丰枯系数 (0=最枯, 1=最丰)
+_MONTHLY_HYDRO_WETNESS: dict[int, float] = {
+    1: 0.15,
+    2: 0.10,
+    3: 0.18,
+    4: 0.30,
+    5: 0.55,
+    6: 0.82,
+    7: 0.96,
+    8: 1.00,
+    9: 0.92,
+    10: 0.72,
+    11: 0.42,
+    12: 0.22,
+}
+
+# 2025-2026 主要中国法定长假日期集合（春节/五一/国庆，工业与商业用电显著回落，最易触发全网弃电）
+_SPRING_FESTIVAL_DATES: set[date] = {
+    # 2025 春节 (1月28日-2月4日)
+    *(date(2025, 1, d) for d in range(27, 32)),
+    *(date(2025, 2, d) for d in range(1, 6)),
+    # 2026 春节 (2月16日-2月23日)
+    *(date(2026, 2, d) for d in range(15, 25)),
+}
+
+
+def _holiday_factor(dt: datetime, load_profile: str) -> float:
+    d = dt.date()
+    is_ind = load_profile == "industrial"
+    if d in _SPRING_FESTIVAL_DATES:
+        return 0.88 if is_ind else 0.78
+    # 国庆黄金周 (10.1-10.7) 与 五一 (5.1-5.5)
+    if (d.month == 10 and 1 <= d.day <= 7) or (d.month == 5 and 1 <= d.day <= 5):
+        return 0.93 if is_ind else 0.87
+    # 清明/端午/中秋及普通周末
+    if d.weekday() >= 5:
+        return 0.98 if is_ind else 0.94
+    return 1.0
+
+
+def synthesize_node_loads_mw(
+    timestamps: Sequence[str],
+    node_temps_c: dict[str, np.ndarray],
+    *,
+    nodes: Sequence[GridNode] = GRID_NODES,
+    load_scale: float = 1.0,
+) -> dict[str, np.ndarray]:
+    """合成 38 节点逐小时用电负荷 (MW)：月度季节性 × 节假日/周末 × 日负荷形态 × 气温制冷/采暖弹性，并按时间窗准确守恒电量。"""
+    dts = [datetime.fromisoformat(str(ts).replace(" ", "T")[:16]) for ts in timestamps]
+    n_t = len(dts)
+    if n_t == 0:
+        return {n.node_id: np.zeros(0, dtype=float) for n in nodes}
+
+    months = np.array([dt.month for dt in dts], dtype=int)
+    hours = np.array([dt.hour for dt in dts], dtype=int)
+    month_fac = np.array([_MONTHLY_LOAD_FACTOR[m] for m in months], dtype=float)
+
+    # 若传入不足一整年（如 72h 预报或 9 个月窗口），基准均值按对应月份的真实季节水平缩放，不强行压平到全年均值
+    expected_window_month_mean = float(np.mean(month_fac))
+
+    out: dict[str, np.ndarray] = {}
+    for node in nodes:
+        prof = _DIURNAL_PROFILES.get(node.load_profile, _DIURNAL_PROFILES["mixed"])
+        diurnal = prof[hours]
+        hol = np.array([_holiday_factor(dt, node.load_profile) for dt in dts], dtype=float)
+
+        temps = node_temps_c.get(node.node_id)
+        if temps is not None and len(temps) == n_t:
+            t_arr = np.where(np.isfinite(temps), np.asarray(temps, dtype=float), 18.0)
+            cdd = np.maximum(0.0, t_arr - 27.0)
+            hdd = np.maximum(0.0, 3.0 - t_arr)
+            temp_mult = 1.0 + np.clip(node.cdd_sens * 0.50 * cdd + node.hdd_sens * 0.55 * hdd, 0.0, 0.14)
+        else:
+            temp_mult = np.ones(n_t, dtype=float)
+
+        raw = month_fac * diurnal * hol * temp_mult
+        raw_mean = float(np.mean(raw)) if n_t > 0 else 1.0
+        # 保留季节波动（expected_window_month_mean），同时将年化总电量严格锚定到 annual_load_twh
+        annual_avg_mw = (node.annual_load_twh * 1_000_000.0) / 8760.0 * float(load_scale)
+        target_mean_mw = annual_avg_mw * expected_window_month_mean
+        scale = target_mean_mw / max(raw_mean, 1e-6)
+        out[node.node_id] = np.maximum(10.0, raw * scale)
+    return out
+
+
+def compute_conventional_bounds_mw(
+    timestamps: Sequence[str],
+    loads_mw: dict[str, np.ndarray],
+    *,
+    nodes: Sequence[GridNode] = GRID_NODES,
+    params: DispatchParams | None = None,
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """计算每个节点每小时的常规电源刚性必开下限 P_must_run (MW) 与最大可调常规出力上限 P_conv_max (MW)。"""
+    p = params or DispatchParams()
+    dts = [datetime.fromisoformat(str(ts).replace(" ", "T")[:16]) for ts in timestamps]
+    n_t = len(dts)
+    months = np.array([dt.month for dt in dts], dtype=int)
+    wetness = np.array([_MONTHLY_HYDRO_WETNESS[m] for m in months], dtype=float)
+    is_winter_heat = np.isin(months, [1, 2, 3, 11, 12])
+    is_summer_peak = np.isin(months, [7, 8])
+
+    must_run_map: dict[str, np.ndarray] = {}
+    conv_max_map: dict[str, np.ndarray] = {}
+
+    for node in nodes:
+        coal_mw = node.coal_gw * 1000.0
+        gas_mw = node.gas_gw * 1000.0
+        nuc_mw = node.nuclear_gw * 1000.0
+        hyd_mw = node.hydro_gw * 1000.0
+
+        # 1) 核电刚性基荷
+        nuc_floor = np.full(n_t, nuc_mw * p.nuclear_must_run_cf, dtype=float)
+        nuc_max = np.full(n_t, nuc_mw * 0.96, dtype=float)
+
+        # 2) 煤电在线开机率与最小技术出力（北方供热期 11-3 月因热电联产“以热定电”大幅抬升）
+        if node.is_heating_north:
+            online_share = np.where(
+                is_winter_heat,
+                p.coal_online_heating,
+                np.where(is_summer_peak, p.coal_online_peak, p.coal_online_mild),
+            )
+            coal_min_cf = np.where(is_winter_heat, p.coal_min_cf_heating, p.coal_min_cf_non_heating)
+        else:
+            online_share = np.where(
+                is_summer_peak | np.isin(months, [1, 12]),
+                p.coal_online_peak,
+                p.coal_online_mild,
+            )
+            coal_min_cf = np.full(n_t, p.coal_min_cf_non_heating, dtype=float)
+
+        coal_floor = coal_mw * online_share * coal_min_cf
+        coal_max = coal_mw * np.clip(online_share + 0.12, 0.75, 0.95)
+
+        # 3) 气电（高度灵活，仅极小必开）
+        gas_floor = np.full(n_t, gas_mw * p.gas_min_cf, dtype=float)
+        gas_max = np.full(n_t, gas_mw * p.gas_max_cf, dtype=float)
+
+        # 4) 水电（汛期 6-10 月径流必发占比高、挤压新能源；枯水期 12-4 月压低为优质调峰电源）
+        hyd_max_cf = p.hydro_dry_max_cf + (p.hydro_wet_max_cf - p.hydro_dry_max_cf) * wetness
+        hyd_min_cf = hyd_max_cf * node.hydro_ror_share * (0.45 + 0.55 * wetness)
+        hyd_floor = hyd_mw * hyd_min_cf
+        hyd_max = hyd_mw * hyd_max_cf
+
+        total_floor = nuc_floor + coal_floor + gas_floor + hyd_floor
+        total_max = np.maximum(total_floor + 50.0, nuc_max + coal_max + gas_max + hyd_max)
+
+        must_run_map[node.node_id] = total_floor
+        conv_max_map[node.node_id] = total_max
+
+    return must_run_map, conv_max_map
+
+
+def solve_dispatch_window(
+    *,
+    timestamps: Sequence[str],
+    loads_mw: dict[str, np.ndarray],
+    wind_avail_mw: dict[str, np.ndarray],
+    solar_cent_avail_mw: dict[str, np.ndarray],
+    solar_dpv_avail_mw: dict[str, np.ndarray],
+    must_run_mw: dict[str, np.ndarray],
+    conv_max_mw: dict[str, np.ndarray],
+    dpv_red_share: dict[str, float] | None = None,
+    initial_soc_mwh: dict[str, float] | None = None,
+    initial_dc_flow_mw: dict[str, float] | None = None,
+    nodes: Sequence[GridNode] = GRID_NODES,
+    corridors: Sequence[GridCorridor] = GRID_CORRIDORS,
+    params: DispatchParams | None = None,
+) -> dict[str, Any]:
+    """用 SciPy HiGHS 稀疏线性规划联立求解全网 T 小时（推荐 24h–168h）最优调度。
+
+    返回各节点逐时理论/实际/弃风/弃光/用电/常规电源/储能/净外送、各走廊逐时潮流以及末端 SOC 与直流潮流状态（用于滚窗连续拼接）。
+    """
+    p = params or DispatchParams()
+    n_nodes = len(nodes)
+    n_t = len(timestamps)
+    node_idx = {n.node_id: i for i, n in enumerate(nodes)}
+    red_share = dpv_red_share or {}
+
+    # 有效通道上限（乘以安全/检修可用系数）
+    eff_corridors: list[tuple[int, GridCorridor, float, float]] = []
+    for ci, cor in enumerate(corridors):
+        avail = (
+            p.corridor_avail_uhvdc
+            if cor.kind == "uhvdc"
+            else (p.corridor_avail_intra if cor.kind == "intra_section" else p.corridor_avail_ac)
+        )
+        eff_corridors.append((ci, cor, cor.cap_mw * avail, cor.rev_cap_mw * avail))
+
+    bidir_edges = [(ci, cor, fwd, rev) for ci, cor, fwd, rev in eff_corridors if rev > 0.0]
+    bidir_pos = {ci: bi for bi, (ci, _, _, _) in enumerate(bidir_edges)}
+    n_cor = len(eff_corridors)
+    n_rev = len(bidir_edges)
+
+    # 储能参数（合并抽水蓄能 + 新型储能）
+    st_p_mw = np.array(
+        [(n.pumped_hydro_gw + n.bess_gw) * 1000.0 * p.storage_avail for n in nodes], dtype=float
+    )
+    st_e_mwh = np.array(
+        [(n.pumped_hydro_gwh + n.bess_gwh) * 1000.0 * p.storage_avail for n in nodes], dtype=float
+    )
+    st_nodes = [i for i in range(n_nodes) if st_p_mw[i] > 1.0 and st_e_mwh[i] > 1.0]
+    st_pos = {ni: si for si, ni in enumerate(st_nodes)}
+    n_st = len(st_nodes)
+    eta = math.sqrt(max(0.5, min(0.98, p.storage_rte)))
+
+    # 每个小时的变量布局 (vars_per_step):
+    # [0 .. N-1]             p_re_cent   (集中式风+光总实际并网)
+    # [N .. 2N-1]            p_dpv       (分布式光伏实际并网)
+    # [2N .. 3N-1]           p_conv_base (必开常规电源段 [0, must_run]，高奖励保必开，仅极端低谷允许启停调峰/弃水)
+    # [3N .. 4N-1]           p_conv_flex (灵活常规电源段 [0, conv_max - must_run])
+    # [4N .. 5N-1]           p_unserved  (极端缺电松弛)
+    # [5N .. 5N+E-1]         f_fwd       (走廊正向潮流)
+    # [5N+E .. 5N+E+R-1]     f_rev       (双向走廊反向潮流)
+    # [5N+E+R .. +S-1]       p_chg       (储能充电)
+    # [+S .. +2S-1]          p_dis       (储能放电)
+    # [+2S .. +3S-1]         soc         (时段末储能电量 MWh)
+    off_re = 0
+    off_dpv = n_nodes
+    off_cbase = 2 * n_nodes
+    off_cflex = 3 * n_nodes
+    off_uns = 4 * n_nodes
+    off_fwd = 5 * n_nodes
+    off_rev = off_fwd + n_cor
+    off_chg = off_rev + n_rev
+    off_dis = off_chg + n_st
+    off_soc = off_dis + n_st
+    vps = off_soc + n_st
+    n_vars = vps * n_t
+
+    c = np.zeros(n_vars, dtype=float)
+    lb = np.zeros(n_vars, dtype=float)
+    ub = np.full(n_vars, np.inf, dtype=float)
+
+    # 预抽出矩阵 (N, T)
+    L = np.vstack([loads_mw[n.node_id] for n in nodes])
+    W_av = np.vstack([wind_avail_mw[n.node_id] for n in nodes])
+    SC_av = np.vstack([solar_cent_avail_mw[n.node_id] for n in nodes])
+    DPV_av = np.vstack([solar_dpv_avail_mw[n.node_id] for n in nodes])
+    RE_av = W_av + SC_av
+    MR = np.vstack([must_run_mw[n.node_id] for n in nodes])
+    CM = np.vstack([conv_max_mw[n.node_id] for n in nodes])
+    CFLEX = np.maximum(0.0, CM - MR)
+
+    # 红区分布式光伏配网反向过载硬约束：仅限制红区县的极端配网反送上限，非红区不设额外上限
+    dpv_cap = DPV_av.copy()
+    for i, node in enumerate(nodes):
+        rs = float(red_share.get(node.node_id, 0.0))
+        if rs > 0.01:
+            red_max = DPV_av[i] * (1.0 - rs) + np.minimum(DPV_av[i] * rs, L[i] * rs * 0.85 + 200.0)
+            dpv_cap[i] = np.minimum(DPV_av[i], red_max)
+
+    # 设置目标系数与变量上下界
+    # 优先级（成本越低越优先保留）：必开常规电源 (-600) > 分布式光伏 (-135) > 集中式风光 (-100) > 灵活常规 (+4)
+    for t in range(n_t):
+        base = t * vps
+        c[base + off_re : base + off_re + n_nodes] = -p.cent_curtail_penalty
+        ub[base + off_re : base + off_re + n_nodes] = RE_av[:, t]
+
+        c[base + off_dpv : base + off_dpv + n_nodes] = -p.dpv_curtail_penalty
+        ub[base + off_dpv : base + off_dpv + n_nodes] = dpv_cap[:, t]
+
+        c[base + off_cbase : base + off_cbase + n_nodes] = -600.0
+        ub[base + off_cbase : base + off_cbase + n_nodes] = MR[:, t]
+
+        c[base + off_cflex : base + off_cflex + n_nodes] = p.conv_cost
+        ub[base + off_cflex : base + off_cflex + n_nodes] = CFLEX[:, t]
+
+        c[base + off_uns : base + off_uns + n_nodes] = p.unserved_penalty
+
+        for ci, cor, fwd_cap, _rev_cap in eff_corridors:
+            idx = base + off_fwd + ci
+            c[idx] = p.dc_wheel_cost if cor.kind == "uhvdc" else p.ac_wheel_cost
+            lb[idx] = fwd_cap * cor.min_flow_ratio
+            ub[idx] = fwd_cap
+        for bi, (_ci, cor, _fwd_cap, rev_cap) in enumerate(bidir_edges):
+            idx = base + off_rev + bi
+            c[idx] = p.ac_wheel_cost
+            ub[idx] = rev_cap
+
+        for si, ni in enumerate(st_nodes):
+            c[base + off_chg + si] = p.storage_cycle_cost
+            ub[base + off_chg + si] = st_p_mw[ni]
+            c[base + off_dis + si] = p.storage_cycle_cost
+            ub[base + off_dis + si] = st_p_mw[ni]
+            lb[base + off_soc + si] = 0.08 * st_e_mwh[ni]
+            ub[base + off_soc + si] = 0.95 * st_e_mwh[ni]
+
+    # 等式约束：
+    # 1) 节点逐时功率平衡: N * T 行
+    # 2) 储能 SOC 逐时守恒: S * T 行
+    eq_rows: list[int] = []
+    eq_cols: list[int] = []
+    eq_vals: list[float] = []
+    b_eq = np.zeros((n_nodes + n_st) * n_t, dtype=float)
+
+    out_fwd: list[list[int]] = [[] for _ in range(n_nodes)]
+    in_fwd: list[list[tuple[int, float]]] = [[] for _ in range(n_nodes)]
+    out_rev: list[list[int]] = [[] for _ in range(n_nodes)]
+    in_rev: list[list[tuple[int, float]]] = [[] for _ in range(n_nodes)]
+    for ci, cor, _fwd, rev in eff_corridors:
+        u = node_idx[cor.from_node]
+        v = node_idx[cor.to_node]
+        out_fwd[u].append(ci)
+        in_fwd[v].append((ci, 1.0 - cor.loss_rate))
+        if rev > 0.0:
+            bi = bidir_pos[ci]
+            out_rev[v].append(bi)
+            in_rev[u].append((bi, 1.0 - cor.loss_rate))
+
+    init_soc_arr = np.array(
+        [
+            float((initial_soc_mwh or {}).get(nodes[ni].node_id, 0.35 * st_e_mwh[ni]))
+            for ni in st_nodes
+        ],
+        dtype=float,
+    )
+    init_soc_arr = np.clip(init_soc_arr, 0.08 * st_e_mwh[st_nodes], 0.95 * st_e_mwh[st_nodes]) if n_st else init_soc_arr
+
+    row_cursor = 0
+    for t in range(n_t):
+        base = t * vps
+        for i in range(n_nodes):
+            r = row_cursor
+            row_cursor += 1
+            b_eq[r] = L[i, t]
+            eq_rows.extend((r, r, r, r, r))
+            eq_cols.extend((
+                base + off_re + i,
+                base + off_dpv + i,
+                base + off_cbase + i,
+                base + off_cflex + i,
+                base + off_uns + i,
+            ))
+            eq_vals.extend((1.0, 1.0, 1.0, 1.0, 1.0))
+            if i in st_pos:
+                si = st_pos[i]
+                eq_rows.extend((r, r))
+                eq_cols.extend((base + off_chg + si, base + off_dis + si))
+                eq_vals.extend((-1.0, 1.0))
+            for ci in out_fwd[i]:
+                eq_rows.append(r)
+                eq_cols.append(base + off_fwd + ci)
+                eq_vals.append(-1.0)
+            for ci, keep in in_fwd[i]:
+                eq_rows.append(r)
+                eq_cols.append(base + off_fwd + ci)
+                eq_vals.append(keep)
+            for bi in out_rev[i]:
+                eq_rows.append(r)
+                eq_cols.append(base + off_rev + bi)
+                eq_vals.append(-1.0)
+            for bi, keep in in_rev[i]:
+                eq_rows.append(r)
+                eq_cols.append(base + off_rev + bi)
+                eq_vals.append(keep)
+
+    inv_eta = 1.0 / eta
+    for t in range(n_t):
+        base = t * vps
+        prev_base = (t - 1) * vps
+        for si in range(n_st):
+            r = row_cursor
+            row_cursor += 1
+            eq_rows.extend((r, r, r))
+            eq_cols.extend((base + off_soc + si, base + off_chg + si, base + off_dis + si))
+            eq_vals.extend((1.0, -eta, inv_eta))
+            if t == 0:
+                b_eq[r] = init_soc_arr[si]
+            else:
+                eq_rows.append(r)
+                eq_cols.append(prev_base + off_soc + si)
+                eq_vals.append(-1.0)
+                b_eq[r] = 0.0
+
+    a_eq = sparse.csc_matrix((eq_vals, (eq_rows, eq_cols)), shape=(row_cursor, n_vars))
+
+    # 不等式约束：特高压直流小时阶梯爬坡 |f[t] - f[t-1]| <= ramp_mw
+    ub_rows: list[int] = []
+    ub_cols: list[int] = []
+    ub_vals: list[float] = []
+    b_ub_list: list[float] = []
+    ub_cursor = 0
+    dc_edges = [
+        (ci, cor, fwd_cap, fwd_cap * min(1.0, cor.ramp_ratio_per_h * p.uhvdc_ramp_scale))
+        for ci, cor, fwd_cap, _ in eff_corridors
+        if cor.kind == "uhvdc" and cor.ramp_ratio_per_h * p.uhvdc_ramp_scale < 0.99
+    ]
+    for ci, cor, _fwd_cap, ramp_mw in dc_edges:
+        for t in range(n_t):
+            col_cur = t * vps + off_fwd + ci
+            if t == 0:
+                if initial_dc_flow_mw and cor.corridor_id in initial_dc_flow_mw:
+                    prev_f = float(initial_dc_flow_mw[cor.corridor_id])
+                    ub_rows.append(ub_cursor)
+                    ub_cols.append(col_cur)
+                    ub_vals.append(1.0)
+                    b_ub_list.append(prev_f + ramp_mw)
+                    ub_cursor += 1
+                    ub_rows.append(ub_cursor)
+                    ub_cols.append(col_cur)
+                    ub_vals.append(-1.0)
+                    b_ub_list.append(-prev_f + ramp_mw)
+                    ub_cursor += 1
+            else:
+                col_prev = (t - 1) * vps + off_fwd + ci
+                ub_rows.extend((ub_cursor, ub_cursor))
+                ub_cols.extend((col_cur, col_prev))
+                ub_vals.extend((1.0, -1.0))
+                b_ub_list.append(ramp_mw)
+                ub_cursor += 1
+                ub_rows.extend((ub_cursor, ub_cursor))
+                ub_cols.extend((col_cur, col_prev))
+                ub_vals.extend((-1.0, 1.0))
+                b_ub_list.append(ramp_mw)
+                ub_cursor += 1
+
+    a_ub = sparse.csc_matrix((ub_vals, (ub_rows, ub_cols)), shape=(ub_cursor, n_vars)) if ub_cursor > 0 else None
+    b_ub = np.asarray(b_ub_list, dtype=float) if ub_cursor > 0 else None
+
+    res = linprog(
+        c,
+        A_ub=a_ub,
+        b_ub=b_ub,
+        A_eq=a_eq,
+        b_eq=b_eq,
+        bounds=list(zip(lb, ub)),
+        method="highs",
+    )
+    if not res.success or res.x is None:
+        raise RuntimeError(f"全网联合调度 LP 求解失败: {res.message}")
+
+    x = res.x.reshape(n_t, vps)
+    p_re_mat = np.clip(x[:, off_re : off_re + n_nodes].T, 0.0, RE_av)
+    p_dpv_mat = np.clip(x[:, off_dpv : off_dpv + n_nodes].T, 0.0, DPV_av)
+    p_conv_mat = np.maximum(0.0, x[:, off_cbase : off_cbase + n_nodes].T + x[:, off_cflex : off_cflex + n_nodes].T)
+    p_uns_mat = np.maximum(0.0, x[:, off_uns : off_uns + n_nodes].T)
+    f_fwd_mat = np.maximum(0.0, x[:, off_fwd : off_fwd + n_cor].T)
+    f_rev_mat = np.maximum(0.0, x[:, off_rev : off_rev + n_rev].T)
+
+    # 集中式总弃电按实时出力权重公平拆分为弃风与集中式弃光（杜绝单纯形任意退化）
+    curt_cent = np.maximum(0.0, RE_av - p_re_mat)
+    w_wt = W_av
+    s_wt = SC_av * p.solar_curtail_weight
+    denom = w_wt + s_wt
+    w_share = np.where(denom > 1e-6, w_wt / np.maximum(denom, 1e-6), 0.0)
+    wind_curt = np.minimum(W_av, curt_cent * w_share)
+    solar_cent_curt = np.minimum(SC_av, np.maximum(0.0, curt_cent - wind_curt))
+    # 若光伏权重裁剪后有残差，回补给风电保证严格守恒
+    rem_curt = np.maximum(0.0, curt_cent - wind_curt - solar_cent_curt)
+    wind_curt = np.minimum(W_av, wind_curt + rem_curt)
+
+    wind_act = np.maximum(0.0, W_av - wind_curt)
+    solar_cent_act = np.maximum(0.0, SC_av - solar_cent_curt)
+    dpv_curt = np.maximum(0.0, DPV_av - p_dpv_mat)
+
+    chg_mat = np.zeros((n_nodes, n_t), dtype=float)
+    dis_mat = np.zeros((n_nodes, n_t), dtype=float)
+    end_soc: dict[str, float] = {}
+    for si, ni in enumerate(st_nodes):
+        chg_mat[ni] = np.maximum(0.0, x[:, off_chg + si])
+        dis_mat[ni] = np.maximum(0.0, x[:, off_dis + si])
+        end_soc[nodes[ni].node_id] = float(x[-1, off_soc + si])
+
+    # 计算每节点净送出潮流 (>0 表示净外送, <0 表示净受入) 与每条走廊净潮流
+    net_export = np.zeros((n_nodes, n_t), dtype=float)
+    corridor_net: dict[str, np.ndarray] = {}
+    end_dc_flow: dict[str, float] = {}
+    for ci, cor, _fwd, rev in eff_corridors:
+        u = node_idx[cor.from_node]
+        v = node_idx[cor.to_node]
+        ff = f_fwd_mat[ci]
+        fr = f_rev_mat[bidir_pos[ci]] if rev > 0.0 else np.zeros(n_t, dtype=float)
+        corridor_net[cor.corridor_id] = ff - fr
+        net_export[u] += ff - (1.0 - cor.loss_rate) * fr
+        net_export[v] += fr - (1.0 - cor.loss_rate) * ff
+        if cor.kind == "uhvdc":
+            end_dc_flow[cor.corridor_id] = float(ff[-1])
+
+    node_results: dict[str, dict[str, np.ndarray]] = {}
+    for i, node in enumerate(nodes):
+        nid = node.node_id
+        node_results[nid] = {
+            "load_mw": L[i],
+            "wind_avail_mw": W_av[i],
+            "wind_actual_mw": wind_act[i],
+            "wind_curtail_mw": wind_curt[i],
+            "solar_cent_avail_mw": SC_av[i],
+            "solar_cent_actual_mw": solar_cent_act[i],
+            "solar_cent_curtail_mw": solar_cent_curt[i],
+            "solar_dpv_avail_mw": DPV_av[i],
+            "solar_dpv_actual_mw": p_dpv_mat[i],
+            "solar_dpv_curtail_mw": dpv_curt[i],
+            "conv_mw": p_conv_mat[i],
+            "must_run_mw": MR[i],
+            "storage_chg_mw": chg_mat[i],
+            "storage_dis_mw": dis_mat[i],
+            "net_export_mw": net_export[i],
+            "unserved_mw": p_uns_mat[i],
+        }
+
+    return {
+        "nodes": node_results,
+        "corridors": corridor_net,
+        "end_soc_mwh": end_soc,
+        "end_dc_flow_mw": end_dc_flow,
+    }
+
+
+def run_rolling_dispatch(
+    *,
+    timestamps: Sequence[str],
+    loads_mw: dict[str, np.ndarray],
+    wind_avail_mw: dict[str, np.ndarray],
+    solar_cent_avail_mw: dict[str, np.ndarray],
+    solar_dpv_avail_mw: dict[str, np.ndarray],
+    must_run_mw: dict[str, np.ndarray],
+    conv_max_mw: dict[str, np.ndarray],
+    dpv_red_share: dict[str, float] | None = None,
+    window_hours: int = 72,
+    nodes: Sequence[GridNode] = GRID_NODES,
+    corridors: Sequence[GridCorridor] = GRID_CORRIDORS,
+    params: DispatchParams | None = None,
+) -> dict[str, Any]:
+    """长周期（如全年 8760h）分窗连续滚动求解，跨窗无缝传递储能 SOC 与特高压直流潮流状态。"""
+    n_t = len(timestamps)
+    step = max(24, int(window_hours))
+    keys = (
+        "load_mw",
+        "wind_avail_mw", "wind_actual_mw", "wind_curtail_mw",
+        "solar_cent_avail_mw", "solar_cent_actual_mw", "solar_cent_curtail_mw",
+        "solar_dpv_avail_mw", "solar_dpv_actual_mw", "solar_dpv_curtail_mw",
+        "conv_mw", "must_run_mw", "storage_chg_mw", "storage_dis_mw", "net_export_mw", "unserved_mw",
+    )
+    out_nodes: dict[str, dict[str, np.ndarray]] = {
+        n.node_id: {k: np.zeros(n_t, dtype=float) for k in keys} for n in nodes
+    }
+    out_cors: dict[str, np.ndarray] = {c.corridor_id: np.zeros(n_t, dtype=float) for c in corridors}
+
+    soc_state: dict[str, float] | None = None
+    dc_state: dict[str, float] | None = None
+
+    for start in range(0, n_t, step):
+        end = min(n_t, start + step)
+        sl = slice(start, end)
+        win = solve_dispatch_window(
+            timestamps=timestamps[start:end],
+            loads_mw={nid: arr[sl] for nid, arr in loads_mw.items()},
+            wind_avail_mw={nid: arr[sl] for nid, arr in wind_avail_mw.items()},
+            solar_cent_avail_mw={nid: arr[sl] for nid, arr in solar_cent_avail_mw.items()},
+            solar_dpv_avail_mw={nid: arr[sl] for nid, arr in solar_dpv_avail_mw.items()},
+            must_run_mw={nid: arr[sl] for nid, arr in must_run_mw.items()},
+            conv_max_mw={nid: arr[sl] for nid, arr in conv_max_mw.items()},
+            dpv_red_share=dpv_red_share,
+            initial_soc_mwh=soc_state,
+            initial_dc_flow_mw=dc_state,
+            nodes=nodes,
+            corridors=corridors,
+            params=params,
+        )
+        for nid, ndata in win["nodes"].items():
+            for k in keys:
+                out_nodes[nid][k][sl] = ndata[k]
+        for cid, flow in win["corridors"].items():
+            out_cors[cid][sl] = flow
+        soc_state = win["end_soc_mwh"]
+        dc_state = win["end_dc_flow_mw"]
+
+    return {"timestamps": list(timestamps), "nodes": out_nodes, "corridors": out_cors}
+
+
+def aggregate_region_summary(
+    dispatch_result: dict[str, Any],
+    *,
+    wind_cap_gw: dict[str, float],
+    solar_cent_cap_gw: dict[str, float],
+    solar_dpv_cap_gw: dict[str, float],
+    time_mask: np.ndarray | None = None,
+) -> dict[str, Any]:
+    """将 38 节点逐时调度结果汇总到全国、8 大真实电网区域、省级与 38 节点，并计算弃风/弃光率、时段分布与跨区净外送电量。"""
+    timestamps = dispatch_result["timestamps"]
+    n_t = len(timestamps)
+    mask = np.ones(n_t, dtype=bool) if time_mask is None else np.asarray(time_mask, dtype=bool)
+    hrs = int(np.sum(mask))
+    dts = [datetime.fromisoformat(str(ts).replace(" ", "T")[:16]) for i, ts in enumerate(timestamps) if mask[i]]
+    hours_arr = np.array([dt.hour for dt in dts], dtype=int)
+    months_arr = np.array([dt.month for dt in dts], dtype=int)
+    midday_mask = (hours_arr >= 10) & (hours_arr <= 17)
+    spring_autumn_mask = np.isin(months_arr, [3, 4, 5, 9, 10])
+
+    def _summarize_ids(nids: Sequence[str], label: str) -> dict[str, Any]:
+        w_av = sum(dispatch_result["nodes"][nid]["wind_avail_mw"][mask] for nid in nids)
+        w_ac = sum(dispatch_result["nodes"][nid]["wind_actual_mw"][mask] for nid in nids)
+        w_cu = sum(dispatch_result["nodes"][nid]["wind_curtail_mw"][mask] for nid in nids)
+        sc_av = sum(dispatch_result["nodes"][nid]["solar_cent_avail_mw"][mask] for nid in nids)
+        sc_ac = sum(dispatch_result["nodes"][nid]["solar_cent_actual_mw"][mask] for nid in nids)
+        sc_cu = sum(dispatch_result["nodes"][nid]["solar_cent_curtail_mw"][mask] for nid in nids)
+        dp_av = sum(dispatch_result["nodes"][nid]["solar_dpv_avail_mw"][mask] for nid in nids)
+        dp_ac = sum(dispatch_result["nodes"][nid]["solar_dpv_actual_mw"][mask] for nid in nids)
+        dp_cu = sum(dispatch_result["nodes"][nid]["solar_dpv_curtail_mw"][mask] for nid in nids)
+        ld = sum(dispatch_result["nodes"][nid]["load_mw"][mask] for nid in nids)
+        cv = sum(dispatch_result["nodes"][nid]["conv_mw"][mask] for nid in nids)
+        exp = sum(dispatch_result["nodes"][nid]["net_export_mw"][mask] for nid in nids)
+        chg = sum(dispatch_result["nodes"][nid]["storage_chg_mw"][mask] for nid in nids)
+        dis = sum(dispatch_result["nodes"][nid]["storage_dis_mw"][mask] for nid in nids)
+
+        w_cap = sum(wind_cap_gw.get(nid, 0.0) for nid in nids)
+        s_cap = sum(solar_cent_cap_gw.get(nid, 0.0) + solar_dpv_cap_gw.get(nid, 0.0) for nid in nids)
+        w_av_twh = float(np.sum(w_av)) / 1e6
+        w_ac_twh = float(np.sum(w_ac)) / 1e6
+        w_cu_twh = float(np.sum(w_cu)) / 1e6
+        s_av_twh = float(np.sum(sc_av + dp_av)) / 1e6
+        s_ac_twh = float(np.sum(sc_ac + dp_ac)) / 1e6
+        s_cu_twh = float(np.sum(sc_cu + dp_cu)) / 1e6
+        tot_cu_arr = w_cu + sc_cu + dp_cu
+        tot_cu_twh = float(np.sum(tot_cu_arr)) / 1e6
+        load_twh = float(np.sum(ld)) / 1e6
+        exp_twh = float(np.sum(exp)) / 1e6
+        chg_twh = float(np.sum(chg)) / 1e6
+        dis_twh = float(np.sum(dis)) / 1e6
+
+        return {
+            "name": label,
+            "hours": hrs,
+            "wind_cap_gw": round(w_cap, 2),
+            "solar_cap_gw": round(s_cap, 2),
+            "load_twh": round(load_twh, 2),
+            "peak_load_gw": round(float(np.max(ld)) / 1000.0, 2) if len(ld) else 0.0,
+            "wind_avail_twh": round(w_av_twh, 2),
+            "wind_actual_twh": round(w_ac_twh, 2),
+            "wind_curtail_twh": round(w_cu_twh, 2),
+            "wind_util_pct": round((w_ac_twh / w_av_twh) * 100.0, 2) if w_av_twh > 1e-6 else 100.0,
+            "wind_avail_hours": round((w_av_twh * 1000.0) / w_cap, 1) if w_cap > 1e-4 else 0.0,
+            "wind_actual_hours": round((w_ac_twh * 1000.0) / w_cap, 1) if w_cap > 1e-4 else 0.0,
+            "solar_avail_twh": round(s_av_twh, 2),
+            "solar_actual_twh": round(s_ac_twh, 2),
+            "solar_curtail_twh": round(s_cu_twh, 2),
+            "solar_util_pct": round((s_ac_twh / s_av_twh) * 100.0, 2) if s_av_twh > 1e-6 else 100.0,
+            "solar_avail_hours": round((s_av_twh * 1000.0) / s_cap, 1) if s_cap > 1e-4 else 0.0,
+            "solar_actual_hours": round((s_ac_twh * 1000.0) / s_cap, 1) if s_cap > 1e-4 else 0.0,
+            "re_actual_twh": round(w_ac_twh + s_ac_twh, 2),
+            "re_curtail_twh": round(tot_cu_twh, 2),
+            "re_share_of_load_pct": round(((w_ac_twh + s_ac_twh) / load_twh) * 100.0, 2) if load_twh > 1e-6 else 0.0,
+            "conv_twh": round(float(np.sum(cv)) / 1e6, 2),
+            "net_export_twh": round(exp_twh, 2),
+            "storage_charge_twh": round(chg_twh, 2),
+            "storage_discharge_twh": round(dis_twh, 2),
+            "midday_curtail_share_pct": round((float(np.sum(tot_cu_arr[midday_mask])) / max(float(np.sum(tot_cu_arr)), 1e-6)) * 100.0, 1) if tot_cu_twh > 1e-4 else 0.0,
+            "spring_autumn_curtail_share_pct": round((float(np.sum(tot_cu_arr[spring_autumn_mask])) / max(float(np.sum(tot_cu_arr)), 1e-6)) * 100.0, 1) if tot_cu_twh > 1e-4 else 0.0,
+        }
+
+    all_ids = [n.node_id for n in GRID_NODES]
+    national = _summarize_ids(all_ids, "全国")
+
+    regions = [
+        _summarize_ids([n.node_id for n in GRID_NODES if n.grid_region == reg], reg)
+        for reg in GRID_REGION_ORDER
+    ]
+
+    prov_groups: dict[str, list[str]] = {}
+    for n in GRID_NODES:
+        prov_groups.setdefault(n.province, []).append(n.node_id)
+    provinces = [_summarize_ids(nids, prov) for prov, nids in prov_groups.items()]
+    provinces.sort(key=lambda r: r["re_actual_twh"], reverse=True)
+
+    node_rows = [_summarize_ids([n.node_id], f"{n.node_id}:{n.name}") for n in GRID_NODES]
+
+    # 跨区走廊全年输送电量排行
+    corridor_rows = []
+    for cor in GRID_CORRIDORS:
+        fl = dispatch_result["corridors"][cor.corridor_id][mask]
+        net_twh = float(np.sum(fl)) / 1e6
+        gross_twh = float(np.sum(np.abs(fl))) / 1e6
+        peak_gw = float(np.max(np.abs(fl))) / 1000.0 if len(fl) else 0.0
+        util_pct = (gross_twh * 1e6 / max(1.0, cor.cap_mw * hrs)) * 100.0
+        corridor_rows.append({
+            "corridor_id": cor.corridor_id,
+            "name": cor.name,
+            "kind": cor.kind,
+            "from_node": cor.from_node,
+            "to_node": cor.to_node,
+            "cap_gw": round(cor.cap_mw / 1000.0, 2),
+            "net_twh": round(net_twh, 2),
+            "peak_gw": round(peak_gw, 2),
+            "load_factor_pct": round(util_pct, 1),
+        })
+    corridor_rows.sort(key=lambda r: abs(r["net_twh"]), reverse=True)
+
+    return {
+        "national": national,
+        "regions": regions,
+        "provinces": provinces,
+        "nodes": node_rows,
+        "corridors": corridor_rows,
+    }
