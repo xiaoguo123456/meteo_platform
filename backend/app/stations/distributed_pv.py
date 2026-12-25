@@ -511,6 +511,47 @@ def province_city_short_names(province: str) -> tuple[str, ...]:
     return tuple(cleaned)
 
 
+_PROVINCE_EXTRA_ADMIN_ABBR: dict[str, tuple[str, ...]] = {
+    "新疆维吾尔自治区": ("巴州", "克州", "昌吉", "博州", "伊犁", "塔城", "阿勒泰", "哈密", "吐鲁番", "阿克苏", "喀什", "和田", "克拉玛依", "乌鲁木齐"),
+    "内蒙古自治区": ("兴安", "锡盟", "乌盟", "伊盟", "巴盟", "阿盟", "蒙东", "蒙西", "呼伦贝尔", "通辽", "赤峰", "锡林郭勒", "乌兰察布", "鄂尔多斯", "巴彦淖尔", "阿拉善", "乌拉特中旗", "乌拉特后旗", "阿拉善右旗", "阿拉善左旗"),
+    "宁夏回族自治区": ("宁东",),
+    "青海省": ("海西", "海南", "海北", "海东", "黄南", "果洛", "玉树"),
+    "四川省": ("甘孜", "凉山", "阿坝"),
+    "云南省": ("文山", "红河", "大理", "楚雄", "迪庆", "怒江", "德宏", "西双版纳"),
+    "贵州省": ("黔南", "黔东南", "黔西南"),
+    "湖南省": ("湘西",),
+    "吉林省": ("延边",),
+}
+
+
+@lru_cache(maxsize=64)
+def province_admin_short_names(province: str) -> tuple[str, ...]:
+    """返回指定省份全部地级市、区县及常用地州简称（按长度降序），用于 GEM 英文区县与中文补录对称剥离行政名。"""
+    norm_p = site_forecast._normalize_province(province) if province else ""
+    if not norm_p:
+        return ()
+    idx = _county_lookup_index()
+    names: set[str] = set(_PROVINCE_EXTRA_ADMIN_ABBR.get(norm_p, ()))
+    for it in idx["by_province"].get(norm_p) or ():
+        city_s = _city_short_name(it.get("city") or "")
+        if len(city_s) >= 2:
+            names.add(city_s)
+        full_c = (it.get("county") or "").strip()
+        if len(full_c) >= 2:
+            names.add(full_c)
+        short_c = re.sub(
+            r"(?:自治县|自治旗|联合旗|前旗|中旗|后旗|左旗|右旗|新区|矿区|林区|特区|区|县|市|旗)$",
+            "",
+            full_c,
+        )
+        if len(short_c) >= 2:
+            names.add(short_c)
+    cleaned = [n for n in names if len(n) >= 2]
+    cleaned.sort(key=len, reverse=True)
+    return tuple(cleaned)
+
+
+
 def resolve_county_adcode(
     province: str = "",
     city: str = "",

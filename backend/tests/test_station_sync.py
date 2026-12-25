@@ -3288,9 +3288,90 @@ class StationSyncTestCase(unittest.TestCase):
         res2 = store.repair_v7_overdeleted_v8_once(base_rows)
         self.assertEqual(res2, {"v8_restored": 0, "v8_dedup_removed": 0})
 
+    def test_v9_anti_bloat_symmetric_dedup_and_phase_families(self) -> None:
+        # 1) 裸中文数字保留（六鳌/三山岛）+ 分期族独立冲突（二期七标段 vs 二期六标段，B区 vs C区）
+        self.assertIn("六鳌", pipeline._site_specific_bigrams("三峡福建漳浦六鳌海上风电场二期项目(G 区)", "福建省", "Zhangzhou", "Zhangpu"))
+        self.assertIn("六鳌", pipeline._site_specific_bigrams("福建漳浦六鳌二期海上风电项目", "福建省", "漳州市", "漳浦县"))
+        self.assertTrue(
+            pipeline._phases_conflict(
+                pipeline._extract_phase_tags("青豫直流二期外送项目七标段青海格尔木50万千瓦风电"),
+                pipeline._extract_phase_tags("青豫直流二期海西基地华电六标段50万千瓦风电"),
+            )
+        )
+        self.assertTrue(
+            pipeline._phases_conflict(
+                pipeline._extract_phase_tags("杨家窑第三风光电场"),
+                pipeline._extract_phase_tags("杨家窑第一风电场"),
+            )
+        )
+        # 2) 反虚增门禁：风光混装大基地、以大代小、泛称新闻标题必须被拦截；纯风电基地合法项目必须放行
+        self.assertTrue(pipeline.is_batch_or_provincial_aggregate("新疆华电天山北麓基地600万千瓦新能源项目", 6_000_000.0, source="wind_tavily")[0])
+        self.assertTrue(pipeline.is_batch_or_provincial_aggregate("通辽市防沙治沙和风电光伏一体化工程首批110万千瓦项目", 1_100_000.0, source="wind_tavily")[0])
+        self.assertTrue(pipeline.is_batch_or_provincial_aggregate("宁夏龙源贺兰山“以大代小”等容技改风电项目", 79_500.0, source="wind_tavily")[0])
+        self.assertTrue(pipeline.is_batch_or_provincial_aggregate("全国单体最大陆上风电项目（巴彦淖尔市150万千瓦）", 1_500_000.0, source="wind_tavily")[0])
+        self.assertFalse(pipeline.is_batch_or_provincial_aggregate("国家电投内蒙古乌兰察布基地一期120万千瓦风电项目", 1_200_000.0, source="wind_tavily")[0])
+
+        # 3) 端到端 v9 迁移测试：精准清理真重复/混装/跨省误定位/子标段，同时 100% 保留合法独立站
+        base_rows = [
+            # GEM 英文区县 vs 中文补录对称性：福建六鳌二期 400MW
+            {"id": "gem:liuao", "name": "三峡福建漳浦六鳌海上风电场二期项目(G 区)", "short_name": "六鳌二期", "type": "wind", "capacity_kw": 400_000.0, "latitude": 23.92, "longitude": 118.18, "province": "福建省", "city": "Zhangzhou", "district": "Zhangpu"},
+            # 新疆大西部 310km 巴州混合储能 1000MW
+            {"id": "gem:bazhou", "name": "华电巴州混合储能 100万千瓦风电一体化项目", "short_name": "巴州混合储能", "type": "wind", "capacity_kw": 1_000_000.0, "latitude": 39.23, "longitude": 88.48, "province": "新疆维吾尔自治区", "city": "Bayingolin AP", "district": "Ruoqiang"},
+            # 山东半岛南 U 场址多期 1503.5MW
+            {"id": "gem:bdn_u", "name": "国家电投山东能源山东半岛南U场址海上风电项目一期等4期", "short_name": "半岛南U场址", "type": "wind", "capacity_kw": 1_503_500.0, "latitude": 36.72, "longitude": 121.71, "province": "山东省", "city": "Weihai", "district": "Rushan"},
+            # 河北光伏 中合尚义 600MW（GEM 英文 district vs 中文 尚义县）
+            {"id": "gem:sy_pv", "name": "中合尚义600MW光伏发电项目", "short_name": "中合尚义", "type": "solar", "capacity_kw": 600_000.0, "latitude": 41.08, "longitude": 113.97, "province": "河北省", "city": "Zhangjiakou", "district": "Shangyi"},
+            # 贵州农业光伏 关岭岗乌 200MW（不应与纳雍曙光农业光伏撞词）
+            {"id": "gem:gz_gw", "name": "关岭县岗乌卓阳200兆瓦农业光伏电站", "short_name": "关岭岗乌", "type": "solar", "capacity_kw": 200_000.0, "latitude": 25.80, "longitude": 105.50, "province": "贵州省", "city": "Anshun", "district": "Guanling"},
+        ]
+        for rec in [
+            # 必删 1：风光混装大基地 6000MW
+            {"id": "wind_tavily:tsbl6k", "name": "新疆华电天山北麓基地600万千瓦新能源项目", "short_name": "天山北麓600万", "type": "wind", "capacity_kw": 6_000_000.0, "latitude": 43.79, "longitude": 87.63, "province": "新疆维吾尔自治区", "city": "乌鲁木齐市", "district": "", "status": "operating", "source": "wind_tavily", "coord_precision": "baidu_county"},
+            # 权威分期保留：天山北麓风电 2300MW (nea_jdlk)
+            {"id": "nea_jdlk:tsbl2300", "name": "重能新疆天山北麓新能源基地风电项目（2300MW）", "short_name": "天山北麓2300", "type": "wind", "capacity_kw": 2_300_000.0, "latitude": 43.60, "longitude": 93.02, "province": "新疆维吾尔自治区", "city": "哈密市", "district": "巴里坤哈萨克自治县", "status": "operating", "source": "nea_jdlk", "coord_precision": "county_adcode"},
+            # 必删 2：天山北麓风电主体工程Ⅱ标段 900MW（已被 2300MW 包含）
+            {"id": "wind_tavily:tsbl900", "name": "新疆天山北麓新能源基地风电主体工程Ⅱ标段900兆瓦风电项目", "short_name": "天山北麓Ⅱ标段", "type": "wind", "capacity_kw": 900_000.0, "latitude": 43.76, "longitude": 94.99, "province": "新疆维吾尔自治区", "city": "哈密市", "district": "伊吾县", "status": "operating", "source": "wind_tavily", "coord_precision": "baidu_county"},
+            # 必删 3：福建六鳌二期重复 400MW
+            {"id": "wind_tavily:liuao_dup", "name": "福建漳浦六鳌二期海上风电项目", "short_name": "六鳌二期", "type": "wind", "capacity_kw": 400_000.0, "latitude": 23.94, "longitude": 117.75, "province": "福建省", "city": "漳州市", "district": "漳浦县", "status": "operating", "source": "wind_tavily", "coord_precision": "baidu_county"},
+            # 必删 4：巴州混合储能省略业主 310km 重复 1000MW
+            {"id": "wind_tavily:bazhou_dup", "name": "巴州混合储能+100万千瓦风电一体化项目", "short_name": "巴州混合储能", "type": "wind", "capacity_kw": 1_000_000.0, "latitude": 41.76, "longitude": 86.14, "province": "新疆维吾尔自治区", "city": "巴音郭楞蒙古自治州", "district": "库尔勒市", "status": "operating", "source": "wind_tavily", "coord_precision": "county_adcode"},
+            # 必删 5：山东半岛南 U1 450MW（已含在 GEM U场址等4期 1503.5MW 中）
+            {"id": "wind_tavily:bdn_u1", "name": "国家电投山东半岛南U1场址海上风电项目一期", "short_name": "半岛南U1一期", "type": "wind", "capacity_kw": 450_000.0, "latitude": 36.87, "longitude": 121.50, "province": "山东省", "city": "威海市", "district": "乳山市", "status": "operating", "source": "wind_tavily", "coord_precision": "baidu_county"},
+            # 必删 6：跨省误定位重复（华能北方公司金和 480MW 误定位广东 vs 内蒙古华能金桥和林 480MW）
+            {"id": "wind_tavily:nm_jh", "name": "华能金桥和林48万千瓦风电项目", "short_name": "华能金桥和林", "type": "wind", "capacity_kw": 480_000.0, "latitude": 40.38, "longitude": 111.82, "province": "内蒙古自治区", "city": "呼和浩特市", "district": "和林格尔县", "status": "operating", "source": "wind_tavily", "coord_precision": "baidu_county"},
+            {"id": "wind_tavily:gd_jh_bad", "name": "华能北方公司金和新能源48万千瓦风电项目", "short_name": "华能北方金和", "type": "wind", "capacity_kw": 480_000.0, "latitude": 23.10, "longitude": 114.50, "province": "广东省", "city": "惠州市", "district": "", "status": "operating", "source": "wind_tavily", "coord_precision": "baidu_county"},
+            # 必删 7：同源换序重复（阿拉善右旗 1000MW × 2，只留 1 座）
+            {"id": "wind_tavily:als1", "name": "内蒙古能源集团阿拉善右旗100万千瓦风储基地保障性项目", "short_name": "蒙能阿拉善右旗", "type": "wind", "capacity_kw": 1_000_000.0, "latitude": 39.22, "longitude": 101.67, "province": "内蒙古自治区", "city": "阿拉善盟", "district": "阿拉善右旗", "status": "operating", "source": "wind_tavily", "coord_precision": "county_adcode"},
+            {"id": "wind_tavily:als2", "name": "阿拉善右旗内蒙古能源集团100万千瓦风储基地保障性项目", "short_name": "阿拉善右旗蒙能", "type": "wind", "capacity_kw": 1_000_000.0, "latitude": 40.26, "longitude": 104.51, "province": "内蒙古自治区", "city": "阿拉善盟", "district": "阿拉善右旗", "status": "operating", "source": "wind_tavily", "coord_precision": "baidu_county"},
+            # 必删 8：河北中合尚义 600MW 光伏重复（GEM 英文 vs 中文）
+            {"id": "nea_backfill:sy_pv_dup", "name": "中合信为尚义太阳能发电有限公司光伏发电项目", "short_name": "中合信为尚义", "type": "solar", "capacity_kw": 600_000.0, "latitude": 41.09, "longitude": 114.15, "province": "河北省", "city": "张家口市", "district": "尚义县", "status": "operating", "source": "nea_backfill", "coord_precision": "baidu_county"},
+            # 必留 1：贵州不同农业光伏（纳雍曙光 200MW，不应与关岭岗乌农业光伏冲突）
+            {"id": "nea_backfill:gz_ny", "name": "纳雍县曙光农业光伏电站", "short_name": "纳雍曙光光伏", "type": "solar", "capacity_kw": 200_000.0, "latitude": 26.78, "longitude": 105.38, "province": "贵州省", "city": "毕节市", "district": "纳雍县", "status": "operating", "source": "nea_backfill", "coord_precision": "county_adcode"},
+            # 必留 2：同县不同场址双 500MW（辽宁铁岭昌图润荣 vs 昌图润航）
+            {"id": "nea_jdlk:ct_rr", "name": "铁岭昌图润荣500MW风力发电项目", "short_name": "昌图润荣", "type": "wind", "capacity_kw": 500_000.0, "latitude": 42.78, "longitude": 124.10, "province": "辽宁省", "city": "铁岭市", "district": "昌图县", "status": "operating", "source": "nea_jdlk", "coord_precision": "county_adcode"},
+            {"id": "wind_tavily:ct_rh", "name": "辽宁铁岭昌图润航50万千瓦风力发电项目", "short_name": "昌图润航", "type": "wind", "capacity_kw": 500_000.0, "latitude": 42.78, "longitude": 124.10, "province": "辽宁省", "city": "铁岭市", "district": "昌图县", "status": "operating", "source": "wind_tavily", "coord_precision": "county_adcode"},
+        ]:
+            store.upsert_master_station(rec)
+
+        res = store.cleanup_precision_v9_once(base_rows)
+        self.assertEqual(res["v9_bloat_removed"], 1)  # tsbl6k
+        self.assertEqual(res["v9_dup_removed"], 5)    # liuao_dup, bazhou_dup, gd_jh_bad, als2, sy_pv_dup
+        self.assertEqual(res["v9_parent_removed"], 2) # tsbl900, bdn_u1
+
+        kept_ids = {r["id"] for r in store.list_operating_master_stations()}
+        for must_keep in ("nea_jdlk:tsbl2300", "wind_tavily:nm_jh", "wind_tavily:als1", "nea_backfill:gz_ny", "nea_jdlk:ct_rr", "wind_tavily:ct_rh"):
+            self.assertIn(must_keep, kept_ids)
+        for must_drop in ("wind_tavily:tsbl6k", "wind_tavily:tsbl900", "wind_tavily:liuao_dup", "wind_tavily:bazhou_dup", "wind_tavily:bdn_u1", "wind_tavily:gd_jh_bad", "wind_tavily:als2", "nea_backfill:sy_pv_dup"):
+            self.assertNotIn(must_drop, kept_ids)
+
+        # 幂等复验
+        res2 = store.cleanup_precision_v9_once(base_rows)
+        self.assertEqual(res2, {"v9_bloat_removed": 0, "v9_dup_removed": 0, "v9_parent_removed": 0})
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
 
 
