@@ -162,7 +162,7 @@ def _score_confidence(
     base = (
         0.78
         if source == "nea_jdlk"
-        else (0.72 if source in {"nea_license", "nea_backfill", "news_grid", "manual_llm"} else (0.68 if source == "osm" else 0.55))
+        else (0.72 if source in {"nea_license", "nea_backfill", "news_grid", "wind_tavily", "manual_llm"} else (0.68 if source == "osm" else 0.55))
     )
     if project_status == "operating":
         base += 0.1
@@ -276,13 +276,23 @@ async def _process_candidate_record(
             city = str(geo_res["city"]).strip()
         if not district and geo_res.get("district"):
             district = str(geo_res["district"]).strip()
-        # 百度未命中偏远山区风电场/电站名时，若已识别出明确区县则用国标 2,846 县中心保底落位（零丢站且支持气象网格插值）
-        if (lat is None or lon is None) and (district or location_hint or city):
-            cmeta = distributed_pv.resolve_county_adcode(
-                province=province,
-                city=city,
-                county_name=district or location_hint or name,
-            )
+        # 百度未命中或仅命中地市级（偏远山区/沙戈荒/海上风电常见）时，按国标 2,846 县名精确匹配或海风地市驻地保底落位
+        if lat is None or lon is None or precision not in QUALIFIED_PRECISIONS:
+            cmeta = None
+            if district or location_hint:
+                cmeta = distributed_pv.resolve_county_adcode(
+                    province=province,
+                    city=city,
+                    county_name=district or location_hint,
+                )
+            if cmeta is None:
+                is_offshore = any(k in f"{name} {location_hint}" for k in ("海上风电", "海上风场", "海风"))
+                cmeta = distributed_pv.find_county_in_text(
+                    f"{district} {location_hint} {name}",
+                    province=province,
+                    city=city,
+                    allow_city_seat=bool(is_offshore or (stype == "wind" and (city or precision == "baidu_city"))),
+                )
             if cmeta is not None:
                 lat = round(float(cmeta["lat"]), 6)
                 lon = round(float(cmeta["lon"]), 6)
@@ -1783,11 +1793,13 @@ async def sync_nea_backfill(trigger_mode: str = "manual", max_docs: int = 1400, 
 
 async def sync_wind_tavily(
     trigger_mode: str = "scheduled",
-    max_queries: int = 56,
-    max_docs: int = 180,
+    max_queries: int = 72,
+    max_docs: int = 420,
+    portal_max_pages: int = 55,
     force_refresh: bool = False,
 ) -> dict[str, Any]:
-    """风电单口径 95%+ 缺口自动补扫：免费垂直风电门户深翻（北极星风电/世纪新能源/中电新闻网）+ Tavily 11-Key 池分省定向直采，仅收 ≥5MW 在运风电场，全链路 40km 跨源防重 + 国标县码保底零丢站。"""
+    """风电单口径 95%+ 缺口自动补扫：免费垂直风电门户深翻（北极星风电项目/海上风电/要闻 + 世纪新能源 + 中电新闻网）+ Tavily 11-Key 池汇总与分省直采，5 路并发提取 + 40km 跨源防重 + 国标县码/海风地市保底。"""
+    store.unlock_wind_tavily_v1_once()
     run_id = store.start_sync_run("wind_tavily", trigger_mode)
     docs_scanned = llm_calls = auto_merged = excluded = dedup_saved = l1_skipped = tavily_queries = 0
     wind_added_mw = 0.0
@@ -1801,12 +1813,12 @@ async def sync_wind_tavily(
         store.append_sync_log(
             run_id,
             "wind_tavily",
-            f"启动风电缺口全自动补扫（垂直风电门户深翻 + Tavily 11-Key 池最多 {max_queries} 次分省检索 · 单次上限 {max_docs} 篇）…",
+            f"启动风电缺口全自动补扫（风电门户深翻 {portal_max_pages} 页 + Tavily 11-Key 池 {max_queries} 次检索 · 5 路并发上限 {max_docs} 篇）…",
             "info",
         )
-        store.update_sync_run_progress(run_id, message="正在并发扫描北极星风电/世纪新能源与 Tavily 分省风电并网清单…")
+        store.update_sync_run_progress(run_id, message="正在并发扫描北极星风电/海上风电与 Tavily 分省风电并网清单…")
         portal_links, tavily_res = await asyncio.gather(
-            sources.discover_wind_portal_links(max_pages=8, max_links=120),
+            sources.discover_wind_portal_links(max_pages=portal_max_pages, max_links=max(160, max_docs * 2)),
             sources.discover_tavily_wind_gap_links(
                 max_queries=max_queries,
                 force_refresh=force_refresh,
@@ -1815,177 +1827,262 @@ async def sync_wind_tavily(
         tavily_links, tavily_queries = tavily_res if isinstance(tavily_res, tuple) else ([], 0)
         links = sources._interleave_buckets(
             [b for b in (tavily_links, portal_links) if b],
-            max_total=max(1, max_docs * 2),
-        )
-        store.append_sync_log(
-            run_id,
-            "wind_tavily",
-            f"发现 {len(links)} 篇风电并网/投产高价值候选（Tavily {len(tavily_links)} 篇/{tavily_queries} 次检索 · 风电门户 {len(portal_links)} 篇），开始 L1–L3 过滤与 AI 解析",
-            "info",
+            max_total=max(1, max_docs * 3),
         )
         index = _SpatialIndex(site_forecast._all_stations())
 
+        # 先执行零 HTTP / 零 LLM 的 L1 已读 + L3 标题事件签名预筛，把并发额度全部留给全新风电并网报道
+        pending_items: list[dict[str, str]] = []
         for item in links:
-            if docs_scanned >= max_docs:
+            if len(pending_items) >= max_docs:
                 break
+            url = item["url"]
+            title = item["title"]
+            if store.is_document_processed(url):
+                l1_skipped += 1
+                continue
+            title_ev = dedup.extract_event_signature(title)
+            if title_ev:
+                dup_t = store.find_duplicate_document(event_sig=title_ev)
+                if dup_t:
+                    dedup_saved += 1
+                    store.record_document(
+                        "wind_tavily",
+                        url,
+                        title,
+                        extracted_count=0,
+                        status="ok",
+                        error=f"L3 跨媒体同风电项目重复跳过：{dup_t['title'][:32]}",
+                        event_sig=title_ev["sig_str"],
+                    )
+                    continue
+                cat_hit = _event_exists_in_catalog(title_ev, index)
+                if cat_hit:
+                    dedup_saved += 1
+                    store.record_document(
+                        "wind_tavily",
+                        url,
+                        title,
+                        extracted_count=0,
+                        status="ok",
+                        error=f"L3 库内已有同风电项目「{cat_hit['name'][:24]}」跳过",
+                        event_sig=title_ev["sig_str"],
+                    )
+                    continue
+            pending_items.append(item)
+
+        store.append_sync_log(
+            run_id,
+            "wind_tavily",
+            f"发现 {len(links)} 篇风电并网候选（Tavily {len(tavily_links)} 篇/{tavily_queries} 次 · 风电门户 {len(portal_links)} 篇），"
+            f"L1/L3 预筛跳过 {l1_skipped + dedup_saved} 篇，启动 5 路并发解析 {len(pending_items)} 篇全新报道",
+            "info",
+        )
+
+        worker_sem = asyncio.Semaphore(5)
+        state_lock = asyncio.Lock()
+        quota_hit = False
+        quota_msg = ""
+
+        async def _handle_one(item: dict[str, str]) -> None:
+            nonlocal docs_scanned, llm_calls, auto_merged, excluded, dedup_saved, wind_added_mw, quota_hit, quota_msg
+            if quota_hit:
+                return
             url = item["url"]
             title = item["title"]
             media = item.get("media") or "全网风电"
             prov_hint = item.get("province_hint") or ""
             fallback_text = str(item.get("fallback_text") or "")
-            if store.is_document_processed(url):
-                l1_skipped += 1
-                continue
-            docs_scanned += 1
-            try:
-                store.update_sync_run_progress(
-                    run_id,
-                    docs_scanned=docs_scanned,
-                    llm_calls=llm_calls,
-                    auto_merged=auto_merged,
-                    skipped=excluded,
-                    message=f"正在读取 ({docs_scanned}/{max_docs}) · [{media}] {_short_text(title, 34)}",
-                )
-                doc_text = ""
-                eff_title = title
+
+            async with worker_sem:
+                if quota_hit:
+                    return
                 try:
-                    doc = await sources.fetch_document_rich(url, timeout=16.0, max_attachments=2, max_scan_pages=0)
-                    doc_text = str(doc.get("text") or "")
-                    if doc.get("title"):
-                        eff_title = sources.clean_article_title(str(doc["title"])) or title
-                except Exception:
                     doc_text = ""
-                # 若直抓遇 403/WAF 或正文过短，自动无缝回落至 Tavily raw_content/snippet 正文
-                if len(doc_text.strip()) < 120 and len(fallback_text.strip()) >= 40:
-                    doc_text = fallback_text
-                if len(doc_text.strip()) < 40:
-                    store.record_document("wind_tavily", url, eff_title, extracted_count=0, status="ok", error="正文过短跳过")
-                    continue
+                    eff_title = title
+                    used_fallback = False
+                    try:
+                        doc = await sources.fetch_document_rich(url, timeout=16.0, max_attachments=2, max_scan_pages=0)
+                        doc_text = str(doc.get("text") or "")
+                        if doc.get("title"):
+                            eff_title = sources.clean_article_title(str(doc["title"])) or title
+                    except Exception:
+                        doc_text = ""
 
-                ch = dedup.content_sha256(doc_text)
-                sh = dedup.simhash_to_hex(dedup.simhash64(doc_text))
-                ev = dedup.extract_event_signature(eff_title, doc_text)
-                ev_str = ev["sig_str"] if ev else ""
-                dup = store.find_duplicate_document(content_hash=ch, simhash_hex=sh, event_sig=ev)
-                if dup:
-                    dedup_saved += 1
-                    store.record_document(
-                        "wind_tavily",
-                        url,
-                        eff_title,
-                        extracted_count=0,
-                        status="ok",
-                        error=f"{dup['layer']} 重复/洗稿报道跳过",
-                        content_hash=ch,
-                        simhash_hex=sh,
-                        event_sig=ev_str,
-                    )
-                    continue
-                if not sources.has_capacity_signal(f"{eff_title}\n{doc_text}"):
-                    dedup_saved += 1
-                    store.record_document(
-                        "wind_tavily",
-                        url,
-                        eff_title,
-                        extracted_count=0,
-                        status="ok",
-                        content_hash=ch,
-                        simhash_hex=sh,
-                        event_sig=ev_str,
-                    )
-                    continue
+                    # 若直抓遇 403/WAF 或正文过短，自动无缝回落至 Tavily raw_content/snippet 原文
+                    if len(doc_text.strip()) < 120 and len(fallback_text.strip()) >= 40:
+                        doc_text = fallback_text
+                        used_fallback = True
+                    if len(doc_text.strip()) < 40:
+                        async with state_lock:
+                            docs_scanned += 1
+                            store.record_document("wind_tavily", url, eff_title, extracted_count=0, status="ok", error="正文过短跳过")
+                        return
 
-                store.append_sync_log(
-                    run_id,
-                    "wind_tavily",
-                    f"AI 解析 ({docs_scanned}/{max_docs}) · [{media}] {_short_text(eff_title, 42)}",
-                    "info",
-                )
-                extracted = await llm_client.extract_stations_from_text(
-                    title=eff_title,
-                    text=doc_text,
-                    source_hint=f"wind_tavily:{media}:{prov_hint}",
-                )
-                llm_calls += 1
-                # 严守本通道仅收录在运集中式/分散式风电（>=5MW），不重复碰光伏防虚增
-                wind_only = [
-                    r for r in extracted
-                    if str(r.get("type") or "").strip().lower() == "wind"
-                    and str(r.get("status") or "operating").strip().lower() == "operating"
-                ]
-                wind_only, dropped_parents = dedup.filter_parent_child_duplicates(wind_only, cap_key="capacity_mw")
-                if dropped_parents:
-                    excluded += len(dropped_parents)
+                    clean_body = doc_text
+                    if not used_fallback:
+                        trimmed = sources.extract_news_main_body(doc_text, title=eff_title)
+                        if len(trimmed.strip()) >= 120:
+                            clean_body = trimmed
 
-                doc_merged = 0
-                for raw in wind_only:
-                    if prov_hint and not str(raw.get("province") or "").strip():
-                        raw["province"] = prov_hint
-                    status, detail = await _process_candidate_record(
-                        {
-                            "name": raw["name"],
-                            "type": "wind",
-                            "capacity_kw": raw.get("capacity_kw"),
-                            "province": raw.get("province", ""),
-                            "city": raw.get("city", ""),
-                            "district": raw.get("district", ""),
-                            "location_hint": raw.get("location_hint", ""),
-                            "owner_name": raw.get("owner_name", ""),
-                            "project_status": "operating",
-                            "source": "wind_tavily",
-                            "source_id": _make_station_id("wind_tavily", url, raw["name"], raw.get("province", "")),
-                            "source_url": url,
-                            "source_title": eff_title,
-                            "raw_excerpt": raw.get("evidence", ""),
-                        },
-                        index=index,
-                        use_llm_disambig=False,
-                    )
-                    if status == "auto_merged":
-                        auto_merged += 1
-                        doc_merged += 1
-                        cap_mw = float(detail.get("capacity_mw") or 0.0)
-                        wind_added_mw += max(0.0, cap_mw)
+                    ch = dedup.content_sha256(clean_body)
+                    sh = dedup.simhash_to_hex(dedup.simhash64(clean_body))
+                    ev = dedup.extract_event_signature(eff_title, clean_body)
+                    ev_str = ev["sig_str"] if ev else ""
+
+                    async with state_lock:
+                        if quota_hit:
+                            return
+                        dup = store.find_duplicate_document(content_hash=ch, simhash_hex=sh, event_sig=ev)
+                        if dup:
+                            dedup_saved += 1
+                            store.record_document(
+                                "wind_tavily",
+                                url,
+                                eff_title,
+                                extracted_count=0,
+                                status="ok",
+                                error=f"{dup['layer']} 重复/洗稿报道跳过",
+                                content_hash=ch,
+                                simhash_hex=sh,
+                                event_sig=ev_str,
+                            )
+                            return
+                        if ev:
+                            cat_body = _event_exists_in_catalog(ev, index)
+                            if cat_body:
+                                dedup_saved += 1
+                                store.record_document(
+                                    "wind_tavily",
+                                    url,
+                                    eff_title,
+                                    extracted_count=0,
+                                    status="ok",
+                                    error=f"L3 库内已有「{cat_body['name'][:24]}」跳过",
+                                    content_hash=ch,
+                                    simhash_hex=sh,
+                                    event_sig=ev_str,
+                                )
+                                return
+                        if not sources.has_capacity_signal(f"{eff_title}\n{clean_body}"):
+                            dedup_saved += 1
+                            store.record_document(
+                                "wind_tavily",
+                                url,
+                                eff_title,
+                                extracted_count=0,
+                                status="ok",
+                                error="正文无具体容量信息跳过",
+                                content_hash=ch,
+                                simhash_hex=sh,
+                                event_sig=ev_str,
+                            )
+                            return
+                        docs_scanned += 1
+                        cur_idx = docs_scanned
                         store.append_sync_log(
                             run_id,
                             "wind_tavily",
-                            f"✓ 入库风电：{_short_text(raw['name'], 32)}（{cap_mw:.1f} MW · {detail.get('province') or '待补'}）",
-                            "ok",
+                            f"AI 解析 ({cur_idx}/{len(pending_items)}) · [{media}] {_short_text(eff_title, 42)}",
+                            "info",
                         )
-                    else:
-                        excluded += 1
 
-                if doc_merged > 0:
-                    site_forecast.reload_station_catalog()
-                store.record_document(
-                    "wind_tavily",
-                    url,
-                    eff_title,
-                    extracted_count=doc_merged,
-                    status="ok",
-                    content_hash=ch,
-                    simhash_hex=sh,
-                    event_sig=ev_str,
-                )
-                store.update_sync_run_progress(
-                    run_id,
-                    docs_scanned=docs_scanned,
-                    llm_calls=llm_calls,
-                    auto_merged=auto_merged,
-                    skipped=excluded,
-                    message=f"已扫描 {docs_scanned}/{max_docs} 篇风电报道（Tavily {tavily_queries} 次）· 新入库 {auto_merged} 座（+{wind_added_mw / 1000.0:.2f} GW）",
-                )
-            except llm_client.LlmQuotaExceededError as qerr:
-                store.append_sync_log(run_id, "wind_tavily", f"触达每日大模型配额上限，提前保存进度：{qerr}", "warn")
-                break
-            except Exception as err:
-                store.record_document("wind_tavily", url, title, status="error", error=str(err))
-                store.append_sync_log(
-                    run_id,
-                    "wind_tavily",
-                    f"解析异常 · [{media}] {_short_text(title, 26)}：{str(err)[:90]}",
-                    "error",
-                )
+                    extracted = await llm_client.extract_stations_from_text(
+                        title=eff_title,
+                        text=clean_body,
+                        source_hint=(
+                            f"风电并网/投产报道（{media} {prov_hint} · 仅提取中国境内 ≥ 5 MW 已并网/送电/投产风电场，"
+                            "忽略光伏、未并网的核准/吊装/开工/招标项目及海外项目）"
+                        ),
+                    )
+                    # 严守本通道仅收录在运集中式/分散式风电（>=5MW），不重复碰光伏防虚增
+                    wind_only = [
+                        r for r in extracted
+                        if str(r.get("type") or "").strip().lower() == "wind"
+                        and str(r.get("status") or "operating").strip().lower() == "operating"
+                    ]
+                    wind_only, dropped_parents = dedup.filter_parent_child_duplicates(wind_only, cap_key="capacity_mw")
+
+                    async with state_lock:
+                        llm_calls += 1
+                        if dropped_parents:
+                            excluded += len(dropped_parents)
+                        doc_merged = 0
+                        for raw in wind_only:
+                            if prov_hint and not str(raw.get("province") or "").strip():
+                                raw["province"] = prov_hint
+                            cand_payload = {
+                                "name": raw["name"],
+                                "type": "wind",
+                                "capacity_mw": raw.get("capacity_mw"),
+                                "capacity_kw": raw.get("capacity_kw"),
+                                "province": raw.get("province", ""),
+                                "city": raw.get("city", ""),
+                                "district": raw.get("district", ""),
+                                "location_hint": raw.get("location_hint", ""),
+                                "owner_name": raw.get("owner_name", ""),
+                                "project_status": "operating",
+                                "source": "wind_tavily",
+                                "source_id": "",
+                                "source_url": url,
+                                "source_title": eff_title,
+                                "raw_excerpt": raw.get("evidence", ""),
+                            }
+                            status, detail = await _process_candidate_record(
+                                cand_payload,
+                                index=index,
+                                allow_auto_merge=True,
+                                use_llm_disambig=False,
+                            )
+                            _log_candidate_result(run_id, "wind_tavily", cand_payload, status, detail)
+                            if status == "auto_merged":
+                                auto_merged += 1
+                                doc_merged += 1
+                                cap_mw = float(detail.get("capacity_mw") or 0.0)
+                                wind_added_mw += max(0.0, cap_mw)
+                            else:
+                                excluded += 1
+
+                        if doc_merged > 0:
+                            site_forecast.reload_station_catalog()
+                        store.record_document(
+                            "wind_tavily",
+                            url,
+                            eff_title,
+                            extracted_count=doc_merged,
+                            status="ok",
+                            content_hash=ch,
+                            simhash_hex=sh,
+                            event_sig=ev_str,
+                        )
+                        store.update_sync_run_progress(
+                            run_id,
+                            docs_scanned=docs_scanned,
+                            llm_calls=llm_calls,
+                            auto_merged=auto_merged,
+                            skipped=excluded,
+                            message=(
+                                f"已解析 {docs_scanned}/{len(pending_items)} 篇风电报道（Tavily {tavily_queries} 次）· "
+                                f"新入库 +{auto_merged} 座（+{wind_added_mw / 1000.0:.2f} GW）"
+                            ),
+                        )
+                except llm_client.LlmQuotaExceededError as qerr:
+                    async with state_lock:
+                        if not quota_hit:
+                            quota_hit = True
+                            quota_msg = str(qerr)
+                            store.append_sync_log(run_id, "wind_tavily", f"触达每日大模型配额上限，提前保存进度：{qerr}", "warn")
+                except Exception as err:
+                    async with state_lock:
+                        store.record_document("wind_tavily", url, title, status="error", error=str(err))
+                        store.append_sync_log(
+                            run_id,
+                            "wind_tavily",
+                            f"解析异常 · [{media}] {_short_text(title, 26)}：{str(err)[:90]}",
+                            "error",
+                        )
+
+        await asyncio.gather(*(_handle_one(it) for it in pending_items))
 
         if auto_merged > 0:
             site_forecast.reload_station_catalog()
@@ -1994,8 +2091,10 @@ async def sync_wind_tavily(
             f"（跳过已读 {l1_skipped} · 防重省流 {dedup_saved} · AI {llm_calls} 次）："
             f"自动入库风电 +{auto_merged} 座（净增 +{wind_added_mw / 1000.0:.2f} GW），去重/排除 {excluded} 座"
         )
-        store.finish_sync_run(run_id, "ok", docs_scanned, llm_calls, auto_merged, 0, excluded, msg)
-        store.append_sync_log(run_id, "wind_tavily", f"任务完成：{msg}", "ok")
+        if quota_hit and quota_msg:
+            msg = f"{msg}（配额熔断：{quota_msg}）"
+        store.finish_sync_run(run_id, "partial" if quota_hit else "ok", docs_scanned, llm_calls, auto_merged, 0, excluded, msg)
+        store.append_sync_log(run_id, "wind_tavily", f"任务完成：{msg}", "ok" if not quota_hit else "warn")
         return {
             "ok": True,
             "source": "wind_tavily",
@@ -2735,11 +2834,12 @@ async def ingest_manual_document(
 
 
 def repair_master_stations_quality() -> dict[str, int]:
-    """零 LLM 自动质检修复：清理非风光/屋顶分布式误入记录、跨源高置信去重与误扩容回滚、恢复被分期改小的存量站，并一次性解锁已升级局办的旧 0-提取文档。"""
+    """零 LLM 自动质检修复：清理非风光/屋顶分布式误入记录、跨源高置信去重与误扩容回滚、恢复被分期改小的存量站，并一次性解锁已升级局办与风电直采的旧 0-提取文档。"""
     unlocked_docs = (
         store.unlock_upgraded_bureaus_once()
         + store.unlock_upgraded_bureaus_v5_once()
         + store.unlock_upgraded_bureaus_v6_once()
+        + store.unlock_wind_tavily_v1_once()
     )
     purged_ids = store.purge_unqualified_master_stations(dedup.MIN_CAPACITY_KW)
     dedup_stats = store.cleanup_master_duplicates_once()
@@ -2778,7 +2878,7 @@ def repair_master_stations_quality() -> dict[str, int]:
         if cross_stats["cross_dup_removed"]:
             parts.append(f"清理跨信源(许可↔建档立卡↔基座)重复站 {cross_stats['cross_dup_removed']} 座")
         if unlocked_docs:
-            parts.append(f"解锁华北/东北/河南/湖南/福建/浙江局办历史空提取公告 {unlocked_docs} 篇待下次自动重扫")
+            parts.append(f"解锁局办/风电直采历史空提取文档 {unlocked_docs} 篇待自动重扫")
         store.append_sync_log(0, "system", "质检自愈完成：" + "，".join(parts), "ok")
     return {
         "purged": len(purged_ids),
@@ -2891,7 +2991,7 @@ async def run_sync(source: str = "all", trigger_mode: str = "manual") -> dict[st
         results = [
             await sync_nea_jdlk(trigger_mode=trigger_mode),
             await sync_nea_licenses(trigger_mode=trigger_mode),
-            await sync_wind_tavily(trigger_mode=trigger_mode, max_queries=24, max_docs=60),
+            await sync_wind_tavily(trigger_mode=trigger_mode, max_queries=24, max_docs=60, portal_max_pages=8),
             await sync_grid_news(trigger_mode=trigger_mode),
             await sync_osm(trigger_mode=trigger_mode),
             await sync_nea_stats(trigger_mode=trigger_mode),
@@ -3318,9 +3418,9 @@ async def bootstrap_nea_backfill_v5_once(
 
 
 async def bootstrap_wind_tavily_once(
-    migration_key: str = "wind_tavily_bootstrapped_v1",
+    migration_key: str = "wind_tavily_bootstrapped_v2",
 ) -> dict[str, Any]:
-    """一次性幂等风电缺口全网补扫（v1）：并发调用免费风电门户深翻 + Tavily 11-Key 池分省定向直采，将风电单口径推向 ≥95%。"""
+    """一次性幂等风电缺口全网补扫（v2）：5 路并发调用免费风电门户深翻（项目/海风/要闻）+ Tavily 11-Key 池汇总与分省直采，将风电单口径推向 ≥95%。"""
     if store.get_setting(migration_key, "") == "1":
         return {"ran": False, "reason": "already_bootstrapped"}
     if not llm_client.get_llm_config()["configured"]:
@@ -3361,10 +3461,10 @@ async def station_sync_loop() -> None:
     reconcile_legacy_pending()
     try:
         await rescue_failed_geocodes()
-    except Exception:
-        pass
+    except Exception as exc:
+        store.append_sync_log(0, "system", f"定位补救任务异常：{str(exc)[:140]}", "warn")
     try:
-        # 等待服务就绪后依次执行一次性幂等自愈与权威名录回溯（建档立卡 0 Token → 风电缺口全网直采 → 华北/东北 0-Token 许可回溯）
+        # 等待服务就绪后依次执行一次性幂等自愈与权威名录回溯（建档立卡 0 Token → 风电缺口 5 路并发直采 → 华北/东北 0-Token 许可回溯）
         await asyncio.sleep(6.0)
         await repair_distributed_county_units_once()
         await bootstrap_distributed_counties_once()
@@ -3373,8 +3473,8 @@ async def station_sync_loop() -> None:
         await bootstrap_nea_backfill_v6_once()
     except asyncio.CancelledError:
         raise
-    except Exception:
-        pass
+    except Exception as exc:
+        store.append_sync_log(0, "system", f"启动自动回溯异常：{str(exc)[:160]}", "error")
     while True:
         wait_s = _seconds_until_next_daily_run(3, 30)
         await asyncio.sleep(wait_s)

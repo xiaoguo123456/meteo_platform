@@ -556,6 +556,25 @@ def unlock_upgraded_bureaus_v6_once(migration_key: str = "migration_unlock_burea
     return unlocked
 
 
+def unlock_wind_tavily_v1_once(migration_key: str = "migration_unlock_wind_tavily_v2") -> int:
+    """一次性幂等迁移（v2）：解锁首轮 wind_tavily 因未透传 capacity_mw 字段而误排除的文档与候选记录，并重置分省 Tavily 冷却以干净重扫。"""
+    initialize()
+    if get_setting(migration_key, "") == "1":
+        return 0
+    with db() as c:
+        cur = c.execute("DELETE FROM source_documents WHERE source = 'wind_tavily' AND extracted_count = 0")
+        unlocked = int(cur.rowcount or 0)
+        c.execute(
+            "DELETE FROM station_candidates WHERE source = 'wind_tavily' AND review_status = 'excluded' AND llm_reason LIKE '%缺少有效装机容量%'"
+        )
+        c.execute("DELETE FROM station_settings WHERE key = 'tavily_wind_prov_scanned_v1'")
+        c.execute(
+            "INSERT OR REPLACE INTO station_settings (key, value, updated_at) VALUES (?, '1', ?)",
+            (migration_key, now_iso()),
+        )
+    return unlocked
+
+
 def cleanup_cross_source_duplicates_v6_once(
     base_rows: list[dict[str, Any]],
     migration_key: str = "migration_dedup_cross_source_v6",

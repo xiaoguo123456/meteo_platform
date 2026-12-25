@@ -461,6 +461,8 @@ def _county_lookup_index() -> dict[str, Any]:
     by_city_c: dict[tuple[str, str], list[dict[str, Any]]] = {}
     by_exact_c: dict[str, list[dict[str, Any]]] = {}
     by_short_c: dict[str, list[dict[str, Any]]] = {}
+    by_province: dict[str, list[dict[str, Any]]] = {}
+    by_p_city: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for item in catalog:
         by_adcode[item["adcode"]] = item
         p = item["province"]
@@ -475,6 +477,9 @@ def _county_lookup_index() -> dict[str, Any]:
         by_city_c.setdefault((cs, sh), []).append(item)
         by_exact_c.setdefault(cn, []).append(item)
         by_short_c.setdefault(sh, []).append(item)
+        by_province.setdefault(p, []).append(item)
+        if cs:
+            by_p_city.setdefault((p, cs), []).append(item)
     return {
         "by_adcode": by_adcode,
         "by_p_city_c": by_p_city_c,
@@ -484,6 +489,8 @@ def _county_lookup_index() -> dict[str, Any]:
         "by_city_c": by_city_c,
         "by_exact_c": by_exact_c,
         "by_short_c": by_short_c,
+        "by_province": by_province,
+        "by_p_city": by_p_city,
     }
 
 
@@ -591,6 +598,86 @@ def resolve_county_adcode(
             if len(cands2) == 1:
                 return cands2[0]
 
+    return None
+
+
+_GENERIC_SHORT_COUNTY_STOPWORDS = frozenset(
+    {
+        "中心", "城关", "城区", "郊区", "矿区", "新区", "高新", "开发", "示范",
+        "新华", "前进", "光明", "和平", "胜利", "团结", "红旗", "朝阳", "建设",
+        "长安", "中山", "西山", "东山", "南山", "北山", "金山", "青山", "白云",
+        "振兴", "兴隆", "新安", "平安", "永安", "兴安", "长兴", "宁安", "清河",
+        "东风", "南风", "新风", "大风", "海风", "清风", "长风", "春风", "金风",
+        "龙源", "华能", "华电", "大唐", "三峡", "国能", "中核", "中煤", "京能",
+        "能源", "电力", "风光", "绿能", "新能", "光电", "风电",
+    }
+)
+
+
+def find_county_in_text(
+    text: str,
+    *,
+    province: str = "",
+    city: str = "",
+    allow_city_seat: bool = False,
+) -> dict[str, Any] | None:
+    """从完整场站名/位置描述中扫描匹配国标 2,846 县中心（优先全称最长匹配，次选省内无歧义简称；海上风电或明确地市可按地市驻地县保底）。"""
+    hay = re.sub(r"[\s·•\-—]+", "", (text or "").strip())
+    if len(hay) < 2 and not (allow_city_seat and city):
+        return None
+    idx = _county_lookup_index()
+    norm_p = site_forecast._normalize_province(province) if province else ""
+    city_s = _city_short_name(city) if city else ""
+
+    pool: list[dict[str, Any]] = []
+    if norm_p and city_s:
+        pool = list(idx["by_p_city"].get((norm_p, city_s)) or [])
+    if not pool and norm_p:
+        pool = list(idx["by_province"].get(norm_p) or [])
+
+    if pool and hay:
+        # 1) 全称最长匹配（如 达尔罕茂明安联合旗 / 乌拉特中旗 / 射阳县 / 木垒县）
+        exact_hits = [it for it in pool if len(it["county"]) >= 2 and it["county"] in hay]
+        if exact_hits:
+            exact_hits.sort(key=lambda x: len(x["county"]), reverse=True)
+            return exact_hits[0]
+        # 2) 省/市内简称最长匹配（跳过易撞通用词的 2 字简称，除非在省内唯一且不在停用词表）
+        short_hits: list[tuple[int, dict[str, Any]]] = []
+        for it in pool:
+            sh = _county_short_name(it["county"])
+            if len(sh) < 2 or sh in _GENERIC_SHORT_COUNTY_STOPWORDS:
+                continue
+            if sh in hay:
+                short_hits.append((len(sh), it))
+        if short_hits:
+            short_hits.sort(key=lambda x: x[0], reverse=True)
+            top_len = short_hits[0][0]
+            top_cands = [it for ln, it in short_hits if ln == top_len]
+            if len(top_cands) == 1:
+                return top_cands[0]
+
+    # 3) 若未指明省，从全国地市/唯一县全称（>=3字带行政后缀）里精确扫描
+    if not norm_p and hay:
+        for m in re.finditer(r"([\u4e00-\u9fa5]{2,8}(?:自治县|自治旗|联合旗|县|旗|市|区))", hay):
+            tok = m.group(1)
+            cands = idx["by_exact_c"].get(tok) or []
+            if len(cands) == 1:
+                return cands[0]
+
+    # 4) 海上风电或仅精确到地市的远郊风电：按省+地市驻地县保底落位（兼容阳江/盐城/湛江/张掖/大连等）
+    if allow_city_seat:
+        if norm_p and city_s:
+            c_rows = idx["by_p_city"].get((norm_p, city_s)) or []
+            if c_rows:
+                return c_rows[0]
+        if norm_p and hay:
+            for (p_k, cs_k), c_rows in idx["by_p_city"].items():
+                if p_k == norm_p and len(cs_k) >= 2 and cs_k in hay and c_rows:
+                    return c_rows[0]
+        elif not norm_p and city_s:
+            matched_rows = [rows for (_p, cs_k), rows in idx["by_p_city"].items() if cs_k == city_s and rows]
+            if len(matched_rows) == 1:
+                return matched_rows[0][0]
     return None
 
 

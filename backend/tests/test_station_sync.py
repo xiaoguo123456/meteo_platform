@@ -2893,6 +2893,24 @@ class StationSyncTestCase(unittest.TestCase):
         self.assertEqual(res2, {"upgrade_reverted": 0, "cross_dup_removed": 0})
 
     def test_sync_wind_tavily_wind_only_county_fallback_and_cross_dedup(self) -> None:
+        # 1) 过滤规则验证：剔除吊装/启动优选误报，允许垂直风电门户无标题容量但明确「全容量并网」的大项目
+        self.assertFalse(sources._is_valid_wind_grid_hit("中广核阳江三山岛五海上风电场首台18MW风机完成吊装"))
+        self.assertFalse(sources._is_valid_wind_grid_hit("内蒙古伊金霍洛旗110MW分散式风电、分布式光伏发电项目启动优选"))
+        self.assertTrue(
+            sources._is_valid_wind_grid_hit("三峡青洲五、七海上风电项目全容量并网", allow_no_cap_in_title=True)
+        )
+        self.assertFalse(
+            sources._is_valid_wind_grid_hit("三峡青洲五、七海上风电项目全容量并网", allow_no_cap_in_title=False)
+        )
+
+        # 2) 验证 v1 误排除文档解锁迁移 + 幂等性
+        store.record_document("wind_tavily", "https://wind.in-en.com/html/wind-2499999.shtml", "旧空记录", extracted_count=0, status="ok")
+        store.set_setting("tavily_wind_prov_scanned_v1", '{"内蒙古自治区": "2026-12-25T09:50:00+00:00"}')
+        self.assertEqual(store.unlock_wind_tavily_v1_once(), 1)
+        self.assertFalse(store.is_document_processed("https://wind.in-en.com/html/wind-2499999.shtml"))
+        self.assertEqual(store.get_setting("tavily_wind_prov_scanned_v1", ""), "")
+        self.assertEqual(store.unlock_wind_tavily_v1_once(), 0)
+
         fake_links = [
             {
                 "media": "全网风电(内蒙)",
@@ -2903,59 +2921,85 @@ class StationSyncTestCase(unittest.TestCase):
                     "2026年11月，内蒙古包头市达尔罕茂明安联合旗华润明安237.5MW陆上风电项目全容量并网发电，"
                     "同期配套150MW光伏项目与未开工500MW规划项目也在推进中。"
                 ),
-            }
-        ]
-        extracted_mock = [
-            {
-                "name": "华润明安达尔罕茂明安联合旗237.5MW风电项目",
-                "type": "wind",
-                "capacity_mw": 237.5,
-                "capacity_kw": 237500.0,
-                "province": "内蒙古自治区",
-                "city": "包头市",
-                "district": "达尔罕茂明安联合旗",
-                "location_hint": "达尔罕茂明安联合旗",
-                "owner_name": "华润新能源",
-                "status": "operating",
-                "evidence": "达尔罕茂明安联合旗华润明安237.5MW陆上风电项目全容量并网发电",
             },
             {
-                "name": "达茂旗配套150MW光伏项目",
-                "type": "solar",
-                "capacity_mw": 150.0,
-                "capacity_kw": 150000.0,
-                "province": "内蒙古自治区",
-                "city": "包头市",
-                "district": "达尔罕茂明安联合旗",
-                "status": "operating",
-                "evidence": "同期配套150MW光伏项目",
-            },
-            {
-                "name": "达茂旗规划500MW风电项目",
-                "type": "wind",
-                "capacity_mw": 500.0,
-                "capacity_kw": 500000.0,
-                "province": "内蒙古自治区",
-                "city": "包头市",
-                "district": "达尔罕茂明安联合旗",
-                "status": "planned",
-                "evidence": "未开工500MW规划项目",
+                "media": "北极星海上风电",
+                "url": "https://news.bjx.com.cn/html/20261224/1529999.shtml",
+                "title": "华电阳江三山岛六海上风电场项目全容量并网",
+                "province_hint": "",
+                "fallback_text": (
+                    "2026年12月24日，广东阳江市华电阳江三山岛六海上风电场500MW项目顺利实现全容量并网发电。"
+                ),
             },
         ]
+
+        # 严格模拟 llm_client._normalize_extracted_stations 真实返回（仅含 capacity_mw，不含 capacity_kw！）
+        def _fake_llm_impl(title: str, text: str, source_hint: str = ""):
+            if "三山岛六" in title:
+                return [
+                    {
+                        "name": "华电阳江三山岛六海上风电场项目",
+                        "type": "wind",
+                        "capacity_mw": 500.0,
+                        "province": "广东省",
+                        "city": "阳江市",
+                        "district": "",
+                        "location_hint": "",
+                        "owner_name": "中国华电",
+                        "status": "operating",
+                        "evidence": "广东阳江市华电阳江三山岛六海上风电场500MW项目顺利实现全容量并网发电",
+                    }
+                ]
+            return [
+                {
+                    "name": "华润明安达尔罕茂明安联合旗237.5MW风电项目",
+                    "type": "wind",
+                    "capacity_mw": 237.5,
+                    "province": "内蒙古自治区",
+                    "city": "包头市",
+                    "district": "达尔罕茂明安联合旗",
+                    "location_hint": "达尔罕茂明安联合旗",
+                    "owner_name": "华润新能源",
+                    "status": "operating",
+                    "evidence": "达尔罕茂明安联合旗华润明安237.5MW陆上风电项目全容量并网发电",
+                },
+                {
+                    "name": "达茂旗配套150MW光伏项目",
+                    "type": "solar",
+                    "capacity_mw": 150.0,
+                    "province": "内蒙古自治区",
+                    "city": "包头市",
+                    "district": "达尔罕茂明安联合旗",
+                    "status": "operating",
+                    "evidence": "同期配套150MW光伏项目",
+                },
+                {
+                    "name": "达茂旗规划500MW风电项目",
+                    "type": "wind",
+                    "capacity_mw": 500.0,
+                    "province": "内蒙古自治区",
+                    "city": "包头市",
+                    "district": "达尔罕茂明安联合旗",
+                    "status": "planned",
+                    "evidence": "未开工500MW规划项目",
+                },
+            ]
 
         async def _fake_portal(*_a, **_kw):
-            return []
+            return [fake_links[1]]
 
         async def _fake_tavily(*_a, **_kw):
-            return fake_links, 1
+            return [fake_links[0]], 1
 
         async def _fake_fetch_403(*_a, **_kw):
             raise RuntimeError("403 Forbidden WAF")
 
-        async def _fake_llm(*_a, **_kw):
-            return extracted_mock
+        async def _fake_llm(*a, **kw):
+            return _fake_llm_impl(kw.get("title", a[0] if a else ""), kw.get("text", ""), kw.get("source_hint", ""))
 
-        async def _fake_geo_miss(*_a, **_kw):
+        async def _fake_geo_miss(*_a, **kw):
+            if "三山岛六" in str(kw.get("name", "")):
+                return {"latitude": 21.85, "longitude": 111.98, "precision": "baidu_city", "province": "广东省", "city": "阳江市"}
             return {"latitude": None, "longitude": None, "precision": "none", "province": "内蒙古自治区"}
 
         with (
@@ -2966,16 +3010,17 @@ class StationSyncTestCase(unittest.TestCase):
             patch.object(llm_client, "extract_stations_from_text", side_effect=_fake_llm),
             patch.object(geocode, "geocode_station", side_effect=_fake_geo_miss),
         ):
-            res = asyncio.run(pipeline.sync_wind_tavily(trigger_mode="manual", max_queries=4, max_docs=10))
+            res = asyncio.run(pipeline.sync_wind_tavily(trigger_mode="manual", max_queries=4, max_docs=10, portal_max_pages=2))
 
         self.assertTrue(res["ok"])
-        self.assertEqual(res["auto_merged"], 1)
-        self.assertAlmostEqual(res["wind_added_gw"], 0.24, places=2)
+        self.assertEqual(res["auto_merged"], 2)
+        self.assertAlmostEqual(res["wind_added_gw"], 0.74, places=2)
         rows = [r for r in store.list_operating_master_stations() if r.get("source") == "wind_tavily"]
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["type"], "wind")
-        self.assertEqual(rows[0]["coord_precision"], "county_adcode")
-        self.assertEqual(rows[0]["province"], "内蒙古自治区")
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(r["type"] == "wind" for r in rows))
+        self.assertTrue(all(r["coord_precision"] == "county_adcode" for r in rows))
+        self.assertEqual({r["province"] for r in rows}, {"内蒙古自治区", "广东省"})
+        self.assertTrue(all(not str(r["id"]).startswith("wind_tavily:wind_tavily:") for r in rows))
 
 
 if __name__ == "__main__":
