@@ -433,6 +433,38 @@ async def province_nexus(area_code: str, trade_date: str = '', model: str = 'ifs
     corr = _pearson(xs_power, ys_price)
 
     insights = _build_insights(bucket['name'], hourly_rows, da_96, rt_96, bucket, corr)
+    dispatch_signal = None
+    try:
+        from ..grid.forecast import cached_grid_dispatch
+
+        disp_payload = cached_grid_dispatch(72, model) or cached_grid_dispatch(72, 'ifs')
+        if disp_payload:
+            raw_sig = (disp_payload.get('spot_signals') or {}).get(area_code)
+            if raw_sig:
+                by_date = raw_sig.get('by_date') or {}
+                t_date = raw_sig.get('target_date') or ''
+                dispatch_signal = {
+                    'model': disp_payload.get('model'),
+                    'generated_at': disp_payload.get('generated_at'),
+                    'region': raw_sig.get('region'),
+                    'node_ids': raw_sig.get('node_ids') or [],
+                    'target_date': t_date,
+                    'curtail_gwh': raw_sig.get('curtail_gwh'),
+                    'curtail_hours': raw_sig.get('curtail_hours'),
+                    'peak_curtail_gw': raw_sig.get('peak_curtail_gw'),
+                    're_util_pct': raw_sig.get('re_util_pct'),
+                    'net_load_min_gw': raw_sig.get('net_load_min_gw'),
+                    'net_load_max_gw': raw_sig.get('net_load_max_gw'),
+                    'evening_net_load_ramp_gw': raw_sig.get('evening_net_load_ramp_gw'),
+                    'net_export_gwh': raw_sig.get('net_export_gwh'),
+                    'curtail_risk': raw_sig.get('curtail_risk'),
+                    'bottleneck_note': raw_sig.get('bottleneck_note') or '',
+                    'day_hourly': by_date.get(trade_date),
+                    'forecast_hourly': by_date.get(t_date),
+                }
+    except Exception:
+        dispatch_signal = None
+
     return {
         'area_code': area_code,
         'name': bucket['name'],
@@ -452,6 +484,7 @@ async def province_nexus(area_code: str, trade_date: str = '', model: str = 'ifs
         'hourly': hourly_rows,
         'correlation_power_price': corr,
         'insights': insights,
+        'dispatch_signal': dispatch_signal,
     }
 
 
@@ -580,6 +613,18 @@ async def risk_radar() -> dict[str, Any]:
         model_id=used_source if used_source in site_forecast.MODEL_PARAMS else 'ifs',
     )
 
+    dispatch_signals: dict[str, dict[str, Any]] = {}
+    dispatch_model = None
+    try:
+        from ..grid.forecast import cached_grid_dispatch
+
+        disp_payload = cached_grid_dispatch(72, 'ifs')
+        if disp_payload:
+            dispatch_signals = disp_payload.get('spot_signals') or {}
+            dispatch_model = disp_payload.get('model')
+    except Exception:
+        dispatch_signals = {}
+
     items: list[dict[str, Any]] = []
     for idx, code in enumerate(ordered_codes):
         b = buckets[code]
@@ -587,6 +632,7 @@ async def risk_radar() -> dict[str, Any]:
         s_h = ws_payloads[idx * 2 + 1].get('hourly') or {}
         l_h = load_payloads[idx].get('hourly') or {}
         h_profile = hist.get(code)
+        d_sig = dispatch_signals.get(code)
 
         mid_cfs: list[float] = []
         eve_cfs: list[float] = []
@@ -623,7 +669,7 @@ async def risk_radar() -> dict[str, Any]:
         t_max = round(max(temps), 1) if temps else None
         t_min = round(min(temps), 1) if temps else None
 
-        # 1. 午间深谷 / 负电价风险评分（0–100）
+        # 1. 午间深谷 / 负电价风险评分（0–100），若 38 节点 LP 联合调度已预热则融入动态弃电压力
         valley_score = min(55.0, mid_cf * 0.85) + min(15.0, mid_ghi / 60.0)
         if h_profile:
             if h_profile['neg_days'] > 0:
@@ -632,6 +678,12 @@ async def risk_radar() -> dict[str, Any]:
                 valley_score += 18.0
             elif h_profile['avg_min_price'] < 150:
                 valley_score += 8.0
+        if d_sig and d_sig.get('re_util_pct') is not None:
+            curt_gap = max(0.0, 100.0 - float(d_sig['re_util_pct']))
+            if curt_gap >= 10.0:
+                valley_score += min(22.0, curt_gap * 0.9)
+            elif curt_gap >= 3.0:
+                valley_score += min(10.0, curt_gap * 0.8)
         valley_score = round(min(100.0, valley_score), 1)
         valley_level = 'high' if valley_score >= 68 else ('medium' if valley_score >= 45 else 'low')
 
@@ -650,6 +702,11 @@ async def risk_radar() -> dict[str, Any]:
         peak_level = 'high' if peak_score >= 65 else ('medium' if peak_score >= 42 else 'low')
 
         reasons: list[str] = []
+        if d_sig and (d_sig.get('curtail_gwh') or 0) >= 0.5:
+            b_note = f"（{d_sig['bottleneck_note']}）" if d_sig.get('bottleneck_note') else ''
+            reasons.append(
+                f"38节点联调预计弃电 {d_sig['curtail_gwh']:.1f} GWh（利用率 {d_sig['re_util_pct']:.1f}%，{d_sig['curtail_hours']}h 触底）{b_note}"
+            )
         if valley_level in ('high', 'medium'):
             hist_note = f"，近14天出现{h_profile['neg_days']}天负价" if (h_profile and h_profile['neg_days'] > 0) else (
                 f"，近期谷价均值{h_profile['avg_min_price']:.0f}元" if h_profile else ''
@@ -677,6 +734,15 @@ async def risk_radar() -> dict[str, Any]:
             'temp_max': t_max,
             'hist_neg_days': h_profile['neg_days'] if h_profile else 0,
             'hist_avg_spread': h_profile['avg_spread'] if h_profile else None,
+            'dispatch_region': d_sig.get('region') if d_sig else None,
+            'dispatch_curtail_gwh': d_sig.get('curtail_gwh') if d_sig else None,
+            'dispatch_curtail_hours': d_sig.get('curtail_hours') if d_sig else None,
+            'dispatch_util_pct': d_sig.get('re_util_pct') if d_sig else None,
+            'dispatch_net_load_min_gw': d_sig.get('net_load_min_gw') if d_sig else None,
+            'dispatch_net_load_ramp_gw': d_sig.get('evening_net_load_ramp_gw') if d_sig else None,
+            'dispatch_net_export_gwh': d_sig.get('net_export_gwh') if d_sig else None,
+            'dispatch_curtail_risk': d_sig.get('curtail_risk') if d_sig else None,
+            'dispatch_bottleneck_note': d_sig.get('bottleneck_note') if d_sig else '',
             'reason': '；'.join(reasons),
         })
 
@@ -684,9 +750,11 @@ async def risk_radar() -> dict[str, Any]:
     payload = {
         'target_date': tomorrow,
         'model': used_source,
+        'dispatch_model': dispatch_model,
         'generated_at': datetime.now(CST).isoformat(timespec='seconds'),
         'high_valley_count': sum(1 for i in items if i['valley_risk'] == 'high'),
         'high_peak_count': sum(1 for i in items if i['peak_risk'] == 'high'),
+        'high_curtail_count': sum(1 for i in items if i.get('dispatch_curtail_risk') == 'high'),
         'items': items,
     }
     _radar_cache.update({'ts': now_mono, 'stamp': stamp, 'data': payload})

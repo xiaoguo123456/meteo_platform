@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import { fetchJson } from './net';
 import DistributedPvPanel, { type DistributedPvPayload } from './DistributedPvPanel';
+import GridDispatchPanel, { gridDispatchClientCache, type GridDispatchPayload } from './GridDispatchPanel';
 import NewStationsFeed, { type NewStationsFeedResponse } from './NewStationsFeed';
 import PowerOutlookMap, { type OutlookCatalogPoint, type ProvinceForecast } from './PowerOutlookMap';
 import {
@@ -96,7 +97,7 @@ type Outlook = {
 };
 
 type OutlookScope = 'all' | 'centralized' | 'distributed';
-type OutlookTab = 'overview' | 'distributed' | 'broadcast';
+type OutlookTab = 'overview' | 'dispatch' | 'distributed' | 'broadcast';
 type TrendTab = 'regional' | 'national';
 
 const models: [string, string][] = [
@@ -426,6 +427,9 @@ export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stati
   const [alertFlash, setAlertFlash] = useState(false);
   const [feedData, setFeedData] = useState<NewStationsFeedResponse | null>(null);
   const [feedLoading, setFeedLoading] = useState(true);
+  const [dispatchData, setDispatchData] = useState<GridDispatchPayload | null>(
+    () => gridDispatchClientCache.get('72:ifs') ?? null,
+  );
   const alertCardRef = useRef<HTMLElement | null>(null);
   const trendCardRef = useRef<HTMLElement | null>(null);
   const flashTimerRef = useRef<number | null>(null);
@@ -454,6 +458,27 @@ export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stati
       .finally(() => {
         if (!abort.signal.aborted) setLoading(false);
       });
+    return () => abort.abort();
+  }, [retryKey]);
+
+  useEffect(() => {
+    if (gridDispatchClientCache.has('72:ifs')) {
+      setDispatchData(gridDispatchClientCache.get('72:ifs') ?? null);
+      return;
+    }
+    const abort = new AbortController();
+    fetchJson<GridDispatchPayload>('/api/grid/dispatch?hours=72&model=ifs', {
+      signal: abort.signal,
+      timeout: 45000,
+      retries: 1,
+    })
+      .then((body) => {
+        if (!abort.signal.aborted && body) {
+          gridDispatchClientCache.set('72:ifs', body);
+          setDispatchData(body);
+        }
+      })
+      .catch(() => {});
     return () => abort.abort();
   }, [retryKey]);
 
@@ -771,6 +796,21 @@ export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stati
                 )}
               </button>
 
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'dispatch'}
+                className={`outlook-module-tab ${activeTab === 'dispatch' ? 'active' : ''}`}
+                onClick={() => setActiveTab('dispatch')}
+              >
+                <span className="outlook-module-tab-label">消纳与跨区调度</span>
+                <span className="outlook-module-badge">
+                  {dispatchData
+                    ? `8 大电网 · 利用率 ${dispatchData.national.summary.re_util_pct.toFixed(1)}%`
+                    : '8 大电网 · 72h'}
+                </span>
+              </button>
+
               {dpv && (
                 <button
                   type="button"
@@ -799,7 +839,7 @@ export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stati
               </button>
             </div>
 
-            {activeTab !== 'broadcast' && activeSeries.length > 1 && (
+            {activeTab !== 'broadcast' && activeTab !== 'dispatch' && activeSeries.length > 1 && (
               <div className="outlook-inline-timeline">
                 <span className="outlook-inline-time-current">
                   预报时刻 <strong>{timeLabel(selectedPoint?.time)}</strong>
@@ -827,8 +867,39 @@ export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stati
             )}
           </section>
 
+          {activeTab === 'dispatch' && (
+            <div className="outlook-tab-panel" role="tabpanel" aria-label="全国8大电网区动态消纳与跨区调度模块">
+              <GridDispatchPanel initialData={dispatchData} />
+            </div>
+          )}
+
           {activeTab === 'overview' && (
             <>
+              {dispatchData && (
+                <div className="outlook-dispatch-ribbon" role="region" aria-label="全国动态消纳与弃电实时概览">
+                  <div className="outlook-dispatch-ribbon-left">
+                    <span className="outlook-dispatch-ribbon-tag">72h 联合出清</span>
+                    <span>
+                      全国 8 大同步电网预计消纳利用率 <b>{dispatchData.national.summary.re_util_pct.toFixed(1)}%</b>
+                    </span>
+                    <span>
+                      动态弃电 <b>{dispatchData.national.summary.re_curtail_gwh.toFixed(1)} GWh</b>
+                      （峰值 <b>{dispatchData.national.summary.peak_curtail_gw.toFixed(1)} GW</b>）
+                    </span>
+                    <span>
+                      高风险节点/断面预警 <b>{dispatchData.alerts.filter((a) => a.severity === 'high').length}</b> 条
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="outlook-dispatch-ribbon-btn"
+                    onClick={() => setActiveTab('dispatch')}
+                  >
+                    进入 8 大电网动态调度看板 ▸
+                  </button>
+                </div>
+              )}
+
               {scope === 'distributed' && dpv && (
                 <div className="outlook-scope-notice" role="status">
                   <span>

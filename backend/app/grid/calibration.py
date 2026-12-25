@@ -182,7 +182,7 @@ def build_node_clusters(
         nid = assign_county_to_node(ct)
         if not nid:
             continue
-        mw = float(ct.get("distributed_mw") or 0.0)
+        mw = float(ct.get("distributed_mw") or (float(ct.get("distributed_kw") or 0.0) / 1000.0))
         if mw <= 0:
             continue
         la = ct.get("latitude") if ct.get("latitude") is not None else ct.get("lat")
@@ -349,13 +349,15 @@ def compute_node_available_series(
     # 预转为 numpy 缓存，避免重复拷贝
     np_pts: dict[str, dict[str, Any]] = {}
     for k, v in pts.items():
+        w100_raw = v.get("w100")
+        sp_raw = v.get("sp")
         np_pts[k] = {
             "elevation": float(v.get("elevation") or 0.0),
             "t2m": np.asarray(v["t2m"][:n_t], dtype=float),
             "w10": np.asarray(v["w10"][:n_t], dtype=float),
-            "w100": np.asarray(v["w100"][:n_t], dtype=float),
+            "w100": None if w100_raw is None else np.asarray(w100_raw[:n_t], dtype=float),
             "ghi": np.asarray(v["ghi"][:n_t], dtype=float),
-            "sp": np.asarray(v["sp"][:n_t], dtype=float),
+            "sp": None if sp_raw is None else np.asarray(sp_raw[:n_t], dtype=float),
         }
 
     w_scale_t = np.ones(n_t, dtype=float) if capacity_time_scale_wind is None else np.asarray(capacity_time_scale_wind, dtype=float)

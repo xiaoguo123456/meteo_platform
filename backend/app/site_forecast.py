@@ -210,6 +210,12 @@ def reload_station_catalog() -> None:
     _custom_rows.cache_clear()
     list_station_points.cache_clear()
     _POWER_OUTLOOK_CACHE.clear()
+    try:
+        from .grid.forecast import invalidate_grid_dispatch_cache
+
+        invalidate_grid_dispatch_cache()
+    except Exception:
+        pass
 
 
 def _all_stations() -> list[dict[str, Any]]:

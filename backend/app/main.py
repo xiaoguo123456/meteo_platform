@@ -25,6 +25,7 @@ from .open_api import store as open_api_store
 from .open_api.service import close_http_client, open_api_warmup_loop
 from .open_api.warnings import warnings_sync_loop
 from .stations.pipeline import station_sync_loop
+from .grid.forecast import grid_dispatch_forecast, grid_dispatch_loop
 from .vpp import auth as vpp_auth
 
 
@@ -41,6 +42,7 @@ async def lifespan(app):
     warnings_task = asyncio.create_task(warnings_sync_loop())
     stations_task = asyncio.create_task(station_sync_loop())
     outlook_task = asyncio.create_task(power_outlook_loop())
+    grid_dispatch_task = asyncio.create_task(grid_dispatch_loop())
     yield
     STOP.set()
     task.cancel()
@@ -53,6 +55,7 @@ async def lifespan(app):
     warnings_task.cancel()
     stations_task.cancel()
     outlook_task.cancel()
+    grid_dispatch_task.cancel()
     with suppress(asyncio.CancelledError):
         await satellite_task
     with suppress(asyncio.CancelledError):
@@ -73,6 +76,8 @@ async def lifespan(app):
         await stations_task
     with suppress(asyncio.CancelledError):
         await outlook_task
+    with suppress(asyncio.CancelledError):
+        await grid_dispatch_task
     await close_http_client()
 
 app = FastAPI(
@@ -278,6 +283,27 @@ async def power_outlook_data(
         return await power_outlook(hours=hours, limit=limit)
     except (ValueError, RuntimeError, httpx.HTTPError) as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
+
+
+@app.get("/api/grid/dispatch")
+async def grid_dispatch_data(
+    hours: int = Query(default=72, ge=24, le=72),
+    model: str = Query(default="ifs", pattern="^(ifs|gfs|aifs|grapes)$"),
+) -> dict[str, object]:
+    """全国 8 大真实同步电网区 / 38 节点 / 70 通道 24–72h 动态消纳、弃风弃光与跨区潮流联合调度预报。"""
+    from fastapi.responses import JSONResponse
+
+    try:
+        payload = await grid_dispatch_forecast(hours=hours, model=model)
+        return JSONResponse(
+            payload,
+            headers={
+                "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=300",
+                "CDN-Cache-Control": "max-age=300, stale-while-revalidate=300",
+            },
+        )
+    except (ValueError, RuntimeError, httpx.HTTPError) as error:
+        raise HTTPException(status_code=503, detail=f"全国动态消纳调度预报暂不可用：{error}") from error
 
 
 @app.get("/api/models/{model_id}/runs")

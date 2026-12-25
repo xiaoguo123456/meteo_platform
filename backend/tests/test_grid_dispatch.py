@@ -160,6 +160,104 @@ class GridDispatchTestCase(unittest.TestCase):
         self.assertAlmostEqual(float(np.sum(nd["wind_actual_mw"])), 0.0, places=2)
         self.assertAlmostEqual(float(np.max(nd["conv_mw"])), 5000.0, places=2)
 
+    def test_live_grid_dispatch_api_and_fallback(self) -> None:
+        import tempfile
+        from datetime import datetime, timedelta, timezone
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from fastapi.testclient import TestClient
+
+        from app import main as main_mod
+        from app import site_forecast
+        from app.grid import forecast as grid_fc
+
+        now_cst = datetime.now(timezone(timedelta(hours=8))).replace(minute=0, second=0, microsecond=0)
+        times_96 = [(now_cst + timedelta(hours=h)).strftime("%Y-%m-%dT%H:00") for h in range(96)]
+        ghi_96 = [
+            round(max(0.0, 820.0 * (1.0 - abs((h % 24) - 12.5) / 5.5)), 1) if 7 <= (h % 24) <= 18 else 0.0
+            for h in range(96)
+        ]
+        w10_96 = [round(4.5 + 2.5 * np.sin(h / 7.0), 2) for h in range(96)]
+        t2m_96 = [round(4.0 + 9.0 * max(0.0, np.sin(((h % 24) - 6) * np.pi / 14.0)), 1) for h in range(96)]
+
+        # 刻意模拟上游缺省 wind_speed_100m 与 surface_pressure 的模型（如 GRAPES），验证自动 10m 切变 + 海拔回退
+        def _fake_payload(lat_str: str) -> list[dict]:
+            n_pts = len(lat_str.split(","))
+            return [
+                {
+                    "elevation": 800.0,
+                    "hourly": {
+                        "time": times_96,
+                        "wind_speed_100m": [None] * 96,
+                        "wind_speed_10m": w10_96,
+                        "shortwave_radiation": ghi_96,
+                        "temperature_2m": t2m_96,
+                        "surface_pressure": [None] * 96,
+                    },
+                }
+                for _ in range(n_pts)
+            ]
+
+        class _FakeResp:
+            status_code = 200
+
+            def __init__(self, data):
+                self._data = data
+
+            def json(self):
+                return self._data
+
+        calls = {"n": 0}
+
+        async def _fake_get(url, params=None, **kwargs):
+            calls["n"] += 1
+            return _FakeResp(_fake_payload(str((params or {}).get("latitude", "35.0"))))
+
+        with tempfile.TemporaryDirectory() as td:
+            grid_fc.invalidate_grid_dispatch_cache()
+            grid_fc._DISPATCH_INFLIGHT.clear()
+            fake_settings = SimpleNamespace(
+                data_dir=Path(td),
+                open_meteo_base_url="http://127.0.0.1:8090/v1/forecast",
+            )
+            with (
+                patch.object(grid_fc, "get_settings", return_value=fake_settings),
+                patch.object(site_forecast, "_http_client", return_value=SimpleNamespace(get=_fake_get)),
+            ):
+                client = TestClient(main_mod.app)
+                r1 = client.get("/api/grid/dispatch?hours=48&model=ifs")
+                self.assertEqual(r1.status_code, 200, r1.text)
+                body = r1.json()
+                self.assertEqual(body["hours"], 48)
+                self.assertEqual(body["region_count"], 8)
+                self.assertEqual(body["node_count"], 38)
+                self.assertEqual(body["corridor_count"], len(topology.GRID_CORRIDORS))
+                self.assertEqual([r["region"] for r in body["regions"]], list(topology.GRID_REGION_ORDER))
+                self.assertEqual(len(body["intra_bottlenecks"]), 6)
+                self.assertEqual(len(body["spot_signals"]), 29)
+                self.assertEqual(len(body["national"]["series"]), 48)
+
+                # 验证全国逐小时功率严格守恒：actual + curtail == avail，net_load == max(0, load - actual)
+                for pt in body["national"]["series"]:
+                    self.assertAlmostEqual(pt["re_actual_gw"] + pt["re_curtail_gw"], pt["re_avail_gw"], delta=0.08)
+                    self.assertAlmostEqual(pt["net_load_gw"], max(0.0, pt["load_gw"] - pt["re_actual_gw"]), delta=0.08)
+
+                # 第二次请求命中内存 SWR 缓存，不得再调用上游 Open-Meteo
+                prev_calls = calls["n"]
+                r2 = client.get("/api/grid/dispatch?hours=48&model=ifs")
+                self.assertEqual(r2.status_code, 200)
+                self.assertEqual(calls["n"], prev_calls)
+
+                # 验证磁盘快照可在冷启动时无网读取
+                grid_fc._DISPATCH_CACHE.clear()
+                cached = grid_fc.cached_grid_dispatch(48, "ifs")
+                self.assertIsNotNone(cached)
+                assert cached is not None
+                self.assertIn("320000000000", cached["spot_signals"])
+            grid_fc.invalidate_grid_dispatch_cache()
+
 
 if __name__ == "__main__":
     unittest.main()
