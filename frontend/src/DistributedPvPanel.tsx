@@ -194,13 +194,15 @@ const categoryLabel = (cat: string) =>
 const sourceLabelShort = (src: string) =>
   src === 'gem_distributed'
     ? 'GEM 核验库'
-    : src === 'news_grid'
-      ? '并网快讯'
-      : src === 'nea_license' || src === 'nea_backfill'
-        ? '能源局公告'
-        : src === 'osm'
-          ? 'OSM 坐标'
-          : '自动采集';
+    : src === 'nea_jdlk'
+      ? '建档立卡名录'
+      : src === 'news_grid'
+        ? '并网快讯'
+        : src === 'nea_license' || src === 'nea_backfill'
+          ? '能源局公告'
+          : src === 'osm'
+            ? 'OSM 坐标'
+            : '自动采集';
 
 export default function DistributedPvPanel({
   distributed,

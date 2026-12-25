@@ -647,6 +647,7 @@ def render_pdf_pages_as_data_urls(
     data: bytes,
     *,
     max_pages: int = 6,
+    tail_pages: int = 0,
     scale: float = 1.8,
     max_edge: int = 1440,
     jpeg_quality: int = 80,
@@ -663,8 +664,14 @@ def render_pdf_pages_as_data_urls(
     doc = None
     try:
         doc = pdfium.PdfDocument(data)
-        total = min(len(doc), max_pages)
-        for idx in range(total):
+        num_pages = len(doc)
+        if tail_pages > 0 and num_pages > max_pages:
+            # 告知承诺书等长模板 PDF 的前几页多为固定法条，实际机组/容量填报表集中在尾部几页
+            n_tail = min(tail_pages, max_pages, num_pages)
+            page_indices = list(range(num_pages - n_tail, num_pages))
+        else:
+            page_indices = list(range(min(num_pages, max_pages)))
+        for idx in page_indices:
             page = doc[idx]
             bitmap = page.render(scale=scale)
             pil_img = bitmap.to_pil().convert("RGB")
@@ -879,17 +886,29 @@ async def fetch_document_rich(
     scanned_urls: list[str] = []
     scan_hash_parts: list[str] = []
 
-    # 筛选页面上的结构化文档附件（跳过告知承诺书/压缩包等无关文件）
+    # 筛选页面上的结构化文档附件（注销/撤销/承装直接跳过；「告知承诺书」交由 _select_priority_attachments 仅保留发电类企业附件）
     att_links: list[tuple[str, str]] = []
     for href, label in links:
         low = urlparse(href).path.lower()
         if not low.endswith(_BINARY_DOC_EXTS):
             continue
-        if any(skip in label for skip in ("告知承诺书", "注销", "撤销", "承装")):
+        if any(skip in label for skip in ("注销", "撤销", "承装")):
             continue
         att_links.append((href, label))
 
+    # 若页面不是按企业清单分列（如单份全量承诺书汇编），仍过滤无关的纯「告知承诺书」附件防误下；若页面明确列出了「发电类」企业，则允许精准匹配该发电类企业的告知承诺书 PDF
+    has_gen_table = "发电类" in body_text
+    if not has_gen_table:
+        att_links = [(h, lb) for h, lb in att_links if "告知承诺书" not in lb]
+
     selected_atts = _select_priority_attachments(body_text, att_links, max_attachments=max_attachments)
+    if has_gen_table:
+        # 仅保留真正匹配到发电类企业或核心公告的附件，过滤未被发电类企业命中的无关承诺书
+        selected_atts = [
+            (h, lb)
+            for h, lb in selected_atts
+            if ("告知承诺书" not in lb) or any(k in lb for k in ("发电", "风电", "光伏", "新能源", "太阳能", "能源", "电力", "电厂", "电站"))
+        ]
 
     # 当正文缺少直出容量表或字数偏短时，自动下载解析同页 PDF/DOCX/XLSX/XLS 附件
     need_att = bool(selected_atts) and (not has_capacity_signal(body_text) or len(body_text) < 900)
@@ -912,7 +931,12 @@ async def fetch_document_rich(
                     elif low.endswith(".pdf") and max_scan_pages > len(scanned_imgs):
                         # 扫描版红头文件（如西北/四川/福建/浙江监管局 PDF）：纯文本为空，转为高清 JPEG 供多模态识图
                         remain = max_scan_pages - len(scanned_imgs)
-                        imgs = render_pdf_pages_as_data_urls(resp.content, max_pages=remain)
+                        is_commitment_pdf = "告知承诺书" in (label or "")
+                        imgs = render_pdf_pages_as_data_urls(
+                            resp.content,
+                            max_pages=min(remain, 3) if is_commitment_pdf else remain,
+                            tail_pages=3 if is_commitment_pdf else 0,
+                        )
                         if imgs:
                             scanned_imgs.extend(imgs)
                             scanned_urls.append(href)
@@ -1042,6 +1066,13 @@ def _interleave_buckets(buckets: list[list[dict[str, str]]], max_total: int | No
 _HIGH_VOLUME_NEA_HOSTS: tuple[str, ...] = (
     "sxb.nea.gov.cn",
     "ynb.nea.gov.cn",
+    "hbj.nea.gov.cn",
+    "dbj.nea.gov.cn",
+    "xjb.nea.gov.cn",
+    "sdb.nea.gov.cn",
+    "jsb.nea.gov.cn",
+    "henb.nea.gov.cn",
+    "zjb.nea.gov.cn",
 )
 
 
@@ -1056,9 +1087,9 @@ async def discover_nea_license_links(max_per_feed: int = 4, max_pages: int = 1) 
             local_seen: set[str] = set()
             empty_streak = 0
             host = (urlparse(list_url).hostname or "").lower()
-            # 山西/云南等按单企发文的混合栏目中供电类/承装类占比极高，历史回溯时自动加深翻页并放宽空页容忍，避免中途截断
+            # 华北/东北/新疆/山东/江苏/山西/云南/河南/浙江等高密度或混合栏目历史回溯时自动加深翻页并放宽空页容忍，避免中途截断
             is_high_vol = any(h in host for h in _HIGH_VOLUME_NEA_HOSTS)
-            feed_pages = min(pages * 3, 60) if (is_high_vol and pages >= 15) else pages
+            feed_pages = min(pages * 2, 60) if (is_high_vol and pages >= 15) else pages
             max_empty_streak = 10 if is_high_vol else 5
             for p in range(feed_pages):
                 if len(local) >= max_per_feed:
@@ -1164,6 +1195,285 @@ async def discover_nea_stats_links(max_links: int = 5) -> list[dict[str, str]]:
                 if len(discovered) >= max_links:
                     return discovered
     return discovered
+
+
+# ---------------- 国家能源局月度《全国新增建档立卡新能源发电项目公告》零 LLM 权威直采 ---------------- #
+
+NEA_JDLK_INDEX_BASE = "https://www.nea.gov.cn/sjzz/xny/"
+# 2024 年 5–6 月早期归档页（原挂在 zfxxgk.nea.gov.cn，未在 xny 首页前 3 页列出），与动态翻页合并防遗漏
+NEA_JDLK_ARCHIVE_BULLETINS: tuple[tuple[str, str], ...] = (
+    ("关于2024年6月全国新增建档立卡新能源发电项目情况的公告", "http://zfxxgk.nea.gov.cn/2024-08/01/c_1310783682.htm"),
+    ("关于2024年5月全国新增建档立卡新能源发电项目情况的公告", "http://zfxxgk.nea.gov.cn/2024-06/24/c_1212375050.htm"),
+)
+_JDLK_CODE_RE = re.compile(r"^P[A-Z]{2}\d{10}[0-9A-Z]{1,6}$")
+_JDLK_PERIOD_RE = re.compile(r"(20\d{2})\s*年\s*(\d{1,2})\s*月")
+_JDLK_LOC_RE = re.compile(
+    r"^(?P<prov>[\u4e00-\u9fa5]{2,8}?(?:省|市|自治区|特别行政区))"
+    r"(?P<city>[\u4e00-\u9fa5]{2,12}?(?:市|地区|盟|自治州|省直辖县级行政区划))?"
+    r"(?P<dist>[\u4e00-\u9fa5]{2,14}?(?:自治县|自治旗|林区|特区|新区|矿区|区|县|市|旗))?"
+)
+
+
+def _jdlk_period_from_title(title: str) -> str:
+    m = _JDLK_PERIOD_RE.search(title or "")
+    if not m:
+        return ""
+    return f"{int(m.group(1)):04d}-{int(m.group(2)):02d}"
+
+
+def _parse_jdlk_location(loc: str) -> tuple[str, str, str]:
+    clean = re.sub(r"\s+", "", loc or "")
+    if not clean:
+        return "", "", ""
+    m = _JDLK_LOC_RE.match(clean)
+    if not m:
+        return "", "", clean
+    prov = (m.group("prov") or "").strip()
+    city = (m.group("city") or "").strip()
+    dist = (m.group("dist") or "").strip()
+    if prov in {"北京市", "天津市", "上海市", "重庆市"} and not dist and city:
+        dist = city
+        city = prov
+    return prov, city, dist
+
+
+async def discover_nea_jdlk_links(max_pages: int = 12) -> list[dict[str, str]]:
+    """自动翻页发现国家能源局全部月度《全国新增建档立卡新能源发电项目情况的公告》（2024-05 至今及未来新月份）。"""
+    pages = max(1, min(max_pages, 25))
+    discovered: list[dict[str, str]] = []
+    seen_periods: set[str] = set()
+    seen_urls: set[str] = set()
+
+    async with httpx.AsyncClient(headers=DEFAULT_HEADERS, follow_redirects=True, timeout=18.0) as client:
+        empty_pages = 0
+        for p in range(1, pages + 1):
+            list_url = f"{NEA_JDLK_INDEX_BASE}index.htm" if p == 1 else f"{NEA_JDLK_INDEX_BASE}index_{p}.htm"
+            try:
+                resp = await client.get(list_url)
+                if resp.status_code != 200:
+                    break
+                html = resp.content.decode("utf-8", errors="ignore")
+            except Exception:
+                break
+            page_hits = 0
+            for m in re.finditer(r'<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', html, re.S | re.I):
+                href = m.group(1).strip()
+                title = clean_article_title(re.sub(r"<[^>]+>", "", m.group(2)))
+                if "新增建档立卡" not in title or "公告" not in title:
+                    continue
+                full_url = urljoin(list_url, href)
+                period = _jdlk_period_from_title(title)
+                if full_url in seen_urls or (period and period in seen_periods):
+                    continue
+                seen_urls.add(full_url)
+                if period:
+                    seen_periods.add(period)
+                discovered.append({"title": title, "url": full_url, "period": period})
+                page_hits += 1
+            if page_hits == 0:
+                empty_pages += 1
+                if p >= 3 and empty_pages >= 2:
+                    break
+            else:
+                empty_pages = 0
+
+    for title, url in NEA_JDLK_ARCHIVE_BULLETINS:
+        period = _jdlk_period_from_title(title)
+        if url in seen_urls or (period and period in seen_periods):
+            continue
+        seen_urls.add(url)
+        if period:
+            seen_periods.add(period)
+        discovered.append({"title": title, "url": url, "period": period})
+
+    discovered.sort(key=lambda x: x.get("period") or "", reverse=True)
+    return discovered
+
+
+async def fetch_nea_jdlk_attachment(bulletin_url: str, *, timeout: float = 30.0) -> dict[str, Any]:
+    """抓取单期国家能源局《建档立卡》公告页并下载其官方结构化附件（.docx / .doc），自动跟随 JS 跳转。"""
+    _assert_public_http_url(bulletin_url)
+    async with httpx.AsyncClient(headers=DEFAULT_HEADERS, follow_redirects=True, timeout=timeout) as client:
+        resp = await client.get(bulletin_url)
+        _assert_public_http_url(str(resp.url))
+        resp.raise_for_status()
+        html = resp.content.decode("utf-8", errors="ignore")
+        # 早期 zfxxgk 页面可能用 window.location.href 跳转至正式正文页
+        m_redir = re.search(r'window\.location\.href\s*=\s*["\']([^"\']+)["\']', html)
+        if m_redir:
+            target = urljoin(str(resp.url), m_redir.group(1).strip())
+            _assert_public_http_url(target)
+            resp = await client.get(target)
+            _assert_public_http_url(str(resp.url))
+            resp.raise_for_status()
+            html = resp.content.decode("utf-8", errors="ignore")
+
+        final_url = str(resp.url)
+        m_title = re.search(r"<title[^>]*>(.*?)</title>", html, re.S | re.I)
+        page_title = clean_article_title(re.sub(r"<[^>]+>", "", m_title.group(1))) if m_title else ""
+        atts = list(
+            dict.fromkeys(
+                urljoin(final_url, m.group(1).strip())
+                for m in re.finditer(r'href=["\']([^"\']+\.(?:docx|doc))["\']', html, re.I)
+            )
+        )
+        # 优先选择 .docx，回退 .doc
+        atts.sort(key=lambda u: 0 if urlparse(u).path.lower().endswith(".docx") else 1)
+        if not atts:
+            return {"title": page_title, "bulletin_url": final_url, "attachment_url": "", "filename": "", "content": b""}
+
+        att_url = atts[0]
+        _assert_public_http_url(att_url)
+        att_resp = await client.get(att_url)
+        _assert_public_http_url(str(att_resp.url))
+        att_resp.raise_for_status()
+        if len(att_resp.content) > 25 * 1024 * 1024:
+            raise ValueError("建档立卡附件超过 25 MB 上限")
+        return {
+            "title": page_title,
+            "bulletin_url": final_url,
+            "attachment_url": str(att_resp.url),
+            "filename": Path_name(str(att_resp.url)),
+            "content": att_resp.content,
+        }
+
+
+def _build_jdlk_record(
+    code: str,
+    name: str,
+    mw: float,
+    loc: str,
+    *,
+    source_url: str,
+    source_title: str,
+) -> tuple[str, dict[str, Any]] | None:
+    """将单行建档立卡官方表格记录按项目编码前缀严格分流：PWC/PWS/PWD → 风电，PPC → 集中式光伏，PPD → 独立分布式光伏，其余跳过。"""
+    c = (code or "").strip().upper()
+    if not _JDLK_CODE_RE.match(c):
+        return None
+    pref = c[:3]
+    if pref in {"PWC", "PWS", "PWD"}:
+        bucket = "centralized"
+        stype = "wind"
+        sub_label = "海上风电" if pref == "PWS" else ("分散式风电" if pref == "PWD" else "陆上风电")
+    elif pref == "PPC":
+        bucket = "centralized"
+        stype = "solar"
+        sub_label = "集中式光伏"
+    elif pref == "PPD":
+        bucket = "distributed_ppd"
+        stype = "solar"
+        sub_label = "工商业分布式光伏"
+    else:
+        return None
+
+    clean_name = " ".join((name or "").split()).strip()
+    if not clean_name or mw <= 0 or mw > 20000.0:
+        return None
+
+    adcode = c[7:13] if len(c) >= 13 and c[7:13].isdigit() else ""
+    prov, city, dist = _parse_jdlk_location(loc)
+    cap_kw = round(mw * 1000.0, 1)
+    return bucket, {
+        "project_code": c,
+        "source_id": c,
+        "name": clean_name[:140],
+        "type": stype,
+        "capacity_mw": round(mw, 4),
+        "capacity_kw": cap_kw,
+        "adcode": adcode,
+        "province": prov,
+        "city": city,
+        "district": dist,
+        "location_hint": (loc or "").strip()[:80],
+        "project_status": "operating",
+        "source": "nea_jdlk",
+        "source_url": source_url,
+        "source_title": source_title,
+        "raw_excerpt": f"国家能源局建档立卡编码 {c}（{sub_label} · {mw:g} MW · {loc or '中国'}）",
+    }
+
+
+def _parse_jdlk_docx_rows(content: bytes) -> list[tuple[str, str, float, str]]:
+    """纯标准库解析 .docx XML 表格，提取 (项目编码, 项目名称, 容量MW, 项目所在地)。"""
+    rows_out: list[tuple[str, str, float, str]] = []
+    with zipfile.ZipFile(io.BytesIO(content)) as zf:
+        root = ET.fromstring(zf.read("word/document.xml"))
+    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    for tbl in root.findall(".//w:tbl", ns):
+        trs = tbl.findall(".//w:tr", ns)
+        if len(trs) < 2:
+            continue
+        hdr = ["".join(t.text or "" for t in tc.findall(".//w:t", ns)).strip() for tc in trs[0].findall(".//w:tc", ns)]
+        col_code = next((i for i, h in enumerate(hdr) if "编码" in h), None)
+        col_cap = next((i for i, h in enumerate(hdr) if "容量" in h or "规模" in h), None)
+        col_name = next((i for i, h in enumerate(hdr) if "名称" in h), None)
+        col_loc = next((i for i, h in enumerate(hdr) if "所在" in h or "地区" in h or "地址" in h), None)
+        if col_code is None or col_cap is None or col_name is None:
+            continue
+        unit_mult = 10.0 if any("万千瓦" in h for h in hdr) else (0.001 if any("千瓦" in h and "万千瓦" not in h for h in hdr) else 1.0)
+        for tr in trs[1:]:
+            cells = ["".join(t.text or "" for t in tc.findall(".//w:t", ns)).strip() for tc in tr.findall(".//w:tc", ns)]
+            if len(cells) <= max(col_code, col_cap, col_name):
+                continue
+            code = cells[col_code].strip().upper()
+            cap_s = re.sub(r"[^0-9.]", "", cells[col_cap])
+            if not cap_s:
+                continue
+            try:
+                mw = float(cap_s) * unit_mult
+            except ValueError:
+                continue
+            loc = cells[col_loc].strip() if col_loc is not None and col_loc < len(cells) else ""
+            rows_out.append((code, cells[col_name].strip(), mw, loc))
+    return rows_out
+
+
+def _parse_jdlk_doc_legacy_rows(content: bytes) -> list[tuple[str, str, float, str]]:
+    """纯 Python 解析老版 Word 97-2003 (.doc) 中以 \\x07 分隔的 UTF-16-LE 建档立卡表格（覆盖 2024-05 公告）。"""
+    text = content.decode("utf-16-le", errors="ignore")
+    rows_out: list[tuple[str, str, float, str]] = []
+    # 典型行格式：序号 \x07 项目编码 \x07 项目名称 \x07 装机容量(MW) \x07 项目所在地 \x07\x07
+    pat = re.compile(
+        r"(P[A-Z]{2}\d{10}[0-9A-Z]{1,6})\x07([^\x07\r\n]{2,180})\x07([0-9]+(?:\.[0-9]+)?)\x07([^\x07\r\n]{2,80})\x07"
+    )
+    for m in pat.finditer(text):
+        try:
+            mw = float(m.group(3))
+        except ValueError:
+            continue
+        rows_out.append((m.group(1).strip().upper(), m.group(2).strip(), mw, m.group(4).strip()))
+    return rows_out
+
+
+def parse_nea_jdlk_document(
+    content: bytes,
+    filename: str,
+    *,
+    source_url: str = "",
+    source_title: str = "",
+) -> dict[str, list[dict[str, Any]]]:
+    """零 LLM 解析国家能源局月度《建档立卡》.docx / .doc 附件，严格分流集中式风光与工商业分布式光伏。"""
+    if not content:
+        return {"centralized": [], "distributed_ppd": []}
+    is_zip = content[:4] == b"PK\x03\x04" or (filename or "").lower().endswith(".docx")
+    raw_rows = _parse_jdlk_docx_rows(content) if is_zip else _parse_jdlk_doc_legacy_rows(content)
+    centralized: list[dict[str, Any]] = []
+    distributed_ppd: list[dict[str, Any]] = []
+    seen_codes: set[str] = set()
+    for code, name, mw, loc in raw_rows:
+        if code in seen_codes:
+            continue
+        built = _build_jdlk_record(code, name, mw, loc, source_url=source_url, source_title=source_title)
+        if not built:
+            continue
+        seen_codes.add(code)
+        bucket, rec = built
+        if bucket == "centralized":
+            centralized.append(rec)
+        else:
+            distributed_ppd.append(rec)
+    return {"centralized": centralized, "distributed_ppd": distributed_ppd}
 
 
 # 实测无 WAF 的全国县级分布式光伏承载力/可开放容量自动检索源（世纪新能源网 + 索比光伏网 + 省级能源局官网 + Tavily 全网 .gov.cn）

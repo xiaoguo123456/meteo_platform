@@ -502,6 +502,34 @@ _UPGRADED_BUREAU_HOSTS: tuple[str, ...] = (
 )
 
 
+_UPGRADED_BUREAU_HOSTS_V5: tuple[str, ...] = (
+    "hbj.nea.gov.cn",
+    "dbj.nea.gov.cn",
+    "henb.nea.gov.cn",
+    "zjb.nea.gov.cn",
+)
+
+
+def unlock_upgraded_bureaus_v5_once(migration_key: str = "migration_unlock_bureaus_v5") -> int:
+    """一次性幂等迁移（v5）：解锁华北局/东北局/河南办/浙江办在多表直解与发电类告知承诺书附件修复前 extracted_count=0 的旧文档。"""
+    initialize()
+    if get_setting(migration_key, "") == "1":
+        return 0
+    like_clauses = " OR ".join("LOWER(url) LIKE ?" for _ in _UPGRADED_BUREAU_HOSTS_V5)
+    params = [f"%{host}%" for host in _UPGRADED_BUREAU_HOSTS_V5]
+    with db() as c:
+        cur = c.execute(
+            f"DELETE FROM source_documents WHERE extracted_count = 0 AND ({like_clauses})",
+            params,
+        )
+        unlocked = int(cur.rowcount or 0)
+        c.execute(
+            "INSERT OR REPLACE INTO station_settings (key, value, updated_at) VALUES (?, '1', ?)",
+            (migration_key, now_iso()),
+        )
+    return unlocked
+
+
 def unlock_upgraded_bureaus_once(migration_key: str = "migration_unlock_bureaus_v4") -> int:
     """一次性幂等迁移：解锁华北局(河北/蒙西)、湖南办、福建办、浙江办在表格压缩与附件优先级修复前产生且 extracted_count=0 的旧文档，使下次历史回溯自动重扫而不重复消耗已成功文档的配额。"""
     initialize()
@@ -848,6 +876,147 @@ def add_candidate(item: dict[str, Any]) -> int:
             ),
         )
         return int(cur.lastrowid)
+
+
+def bulk_upsert_master_and_candidates(
+    master_records: list[dict[str, Any]],
+    candidate_records: list[dict[str, Any]],
+) -> int:
+    """单事务批量写入主库场站与自动入库溯源记录，消除建档立卡月度批量同步的逐行 SQLite 提交开销。"""
+    initialize()
+    if not master_records and not candidate_records:
+        return 0
+    ts = now_iso()
+    written = 0
+    with db() as c:
+        existing_map: dict[str, sqlite3.Row] = {}
+        ids = [str(r["id"]).strip() for r in master_records if r.get("id")]
+        for chunk_start in range(0, len(ids), 400):
+            chunk = ids[chunk_start : chunk_start + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = c.execute(
+                f"SELECT id, sources_json, created_at, source_title, raw_excerpt FROM stations_master WHERE id IN ({placeholders})",
+                chunk,
+            ).fetchall()
+            for row in rows:
+                existing_map[str(row["id"])] = row
+
+        master_rows = []
+        for record in master_records:
+            sid = str(record["id"]).strip()
+            if not sid:
+                continue
+            name = str(record["name"]).strip()[:128]
+            short_name = (str(record.get("short_name") or name).strip())[:18]
+            source_entry = {
+                "source": record.get("source", "manual"),
+                "source_id": record.get("source_id", ""),
+                "source_url": record.get("source_url", ""),
+                "source_title": (record.get("source_title", "") or "")[:200],
+                "updated_at": ts,
+            }
+            existing = existing_map.get(sid)
+            sources: list[dict[str, Any]] = []
+            if existing:
+                try:
+                    sources = json.loads(existing["sources_json"] or "[]")
+                except ValueError:
+                    sources = []
+            if not any(
+                s.get("source") == source_entry["source"] and s.get("source_id") == source_entry["source_id"]
+                for s in sources
+            ):
+                sources.append(source_entry)
+            sources = sources[-10:]
+            created_at = existing["created_at"] if existing else ts
+            source_title = (record.get("source_title") or (existing["source_title"] if existing else "") or "")[:200]
+            raw_excerpt = (record.get("raw_excerpt") or (existing["raw_excerpt"] if existing else "") or "")[:360]
+            master_rows.append(
+                (
+                    sid,
+                    name,
+                    short_name,
+                    record["type"],
+                    float(record["capacity_kw"]),
+                    float(record["latitude"]),
+                    float(record["longitude"]),
+                    record.get("province", "") or "",
+                    record.get("city", "") or "",
+                    record.get("district", "") or "",
+                    record.get("owner_name", "") or "",
+                    record.get("status", "operating") or "operating",
+                    record.get("source", "manual") or "manual",
+                    record.get("source_id", "") or "",
+                    record.get("source_url", "") or "",
+                    source_title,
+                    raw_excerpt,
+                    record.get("coord_precision", "unknown") or "unknown",
+                    float(record.get("confidence", 0.85)),
+                    json.dumps(sources, ensure_ascii=False),
+                    created_at,
+                    ts,
+                )
+            )
+            written += 1
+
+        if master_rows:
+            c.executemany(
+                """
+                INSERT OR REPLACE INTO stations_master (
+                    id, name, short_name, type, capacity_kw, latitude, longitude,
+                    province, city, district, owner_name, status, source, source_id,
+                    source_url, source_title, raw_excerpt, coord_precision, confidence,
+                    sources_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                master_rows,
+            )
+
+        if candidate_records:
+            cand_rows = [
+                (
+                    item.get("dedup_action", "new"),
+                    item.get("matched_station_id", "") or "",
+                    item.get("matched_station_name", "") or "",
+                    item.get("match_distance_km"),
+                    str(item["name"]).strip()[:140],
+                    item["type"],
+                    item.get("capacity_kw"),
+                    item.get("province", "") or "",
+                    item.get("city", "") or "",
+                    item.get("district", "") or "",
+                    item.get("location_hint", "") or "",
+                    item.get("latitude"),
+                    item.get("longitude"),
+                    item.get("coord_precision", "unknown") or "unknown",
+                    item.get("owner_name", "") or "",
+                    item.get("project_status", "operating") or "operating",
+                    item.get("source", "manual"),
+                    item.get("source_id", "") or "",
+                    item.get("source_url", "") or "",
+                    (item.get("source_title", "") or "")[:200],
+                    (item.get("raw_excerpt", "") or "")[:360],
+                    (item.get("llm_reason", "") or "")[:300],
+                    float(item.get("confidence", 0.5)),
+                    item.get("review_status", "excluded"),
+                    ts,
+                    ts if item.get("review_status") in {"auto_merged", "excluded", "approved", "rejected"} else None,
+                )
+                for item in candidate_records
+            ]
+            c.executemany(
+                """
+                INSERT INTO station_candidates (
+                    dedup_action, matched_station_id, matched_station_name, match_distance_km,
+                    name, type, capacity_kw, province, city, district, location_hint,
+                    latitude, longitude, coord_precision, owner_name, project_status,
+                    source, source_id, source_url, source_title, raw_excerpt,
+                    llm_reason, confidence, review_status, created_at, reviewed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                cand_rows,
+            )
+    return written
 
 
 def has_audit_record(source: str, name: str, review_status: str) -> bool:
@@ -1216,6 +1385,7 @@ def master_summary() -> dict[str, Any]:
 
 
 SOURCE_PUBLIC_LABELS: dict[str, str] = {
+    "nea_jdlk": "国家能源局建档立卡名录",
     "nea_license": "国家能源局发电业务许可",
     "nea_backfill": "国家能源局发电业务许可",
     "news_grid": "行业并网快讯",

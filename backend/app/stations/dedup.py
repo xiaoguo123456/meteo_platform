@@ -187,7 +187,9 @@ def is_distributed_rooftop_pv(
     t = (title or "").strip()
     combined = f"{n} {t}".strip()
     cap = float(capacity_kw or 0.0)
-    # 能源局发电类电力业务许可公告按法规已豁免分布式光伏，仅在 ≤6MW 且显式写屋顶/户用/分布式时拦截
+    # 能源局发电类许可公告及建档立卡集中式(PPC)编码均已按官方口径严格区分分布式光伏，绝不因公告标题含「不含户用光伏」误杀
+    if source == "nea_jdlk":
+        return False, ""
     if source in {"nea_license", "nea_backfill"}:
         if cap <= 6000.0 and _DISTRIBUTED_ROOFTOP_RE.search(n):
             return True, "≤6 MW 屋顶/分布式光伏（已在独立分布式台账核算，不混入集中式主库）"
@@ -511,11 +513,135 @@ def _parse_row_capacity_kw(text: str, *, header_unit: str = "", raw_cap_cell: st
     return round(mw * 1000.0, 1)
 
 
+_HBJ_PDF_ROW_RE = re.compile(
+    r"^\s*\d+\s+([^\s]{4,60}(?:公司|电厂|电站|风电场|发电厂|分公司|项目部))\s+"
+    r"(新申请|许可事项变更|登记事项变更|延续|续期|注销|变更)\s+"
+    r"(\d+(?:\.\d+)?|/)\s+([\dA-Za-z-]{6,})"
+)
+# 国家能源局电力业务许可证编码第 3-5 位省级机构代码（华北区域：101北京/102天津/103河北/105内蒙古）
+_NEA_LICENSE_PROV_MAP: dict[str, str] = {
+    "101": "北京市",
+    "102": "天津市",
+    "103": "河北省",
+    "105": "内蒙古自治区",
+}
+
+
+def _parse_hbj_plain_pdf_table(text: str, bureau_name: str = "") -> tuple[list[dict[str, Any]], bool]:
+    """解析华北能源监管局等纯文本 PDF 发电类许可表格（格式：`序号 单位名称 许可类型 容量（MW） 许可证号`），零 LLM 提取。"""
+    s = text or ""
+    if "电力业务许可审批企业名单" not in s and "容量（MW）" not in s and "容量(MW)" not in s:
+        return [], True
+    # 截断到「二、承装（修、试）」之前，只读发电类清单
+    cut = s.find("承装（修、试）")
+    if cut < 0:
+        cut = s.find("承装(修、试)")
+    section = s[:cut] if cut > 40 else s
+    default_prov = _BUREAU_PROVINCE_MAP.get(bureau_name, "")
+    extracted: list[dict[str, Any]] = []
+    ambiguous = 0
+    seen_rows = 0
+    from .. import site_forecast
+
+    for ln in section.splitlines():
+        m = _HBJ_PDF_ROW_RE.match(ln.strip())
+        if not m:
+            continue
+        seen_rows += 1
+        entity_name, action_txt, cap_str, lic_no = (
+            m.group(1).strip(),
+            m.group(2).strip(),
+            m.group(3).strip(),
+            m.group(4).strip(),
+        )
+        if cap_str == "/" or _TABLE_SKIP_ACTION_RE.search(action_txt):
+            continue
+        try:
+            mw = float(cap_str)
+        except ValueError:
+            continue
+        cap_kw = round(mw * 1000.0, 1)
+        if cap_kw < MIN_CAPACITY_KW:
+            continue
+        if _NON_RENEWABLE_RE.search(entity_name) and not (_WIND_HINT_RE.search(entity_name) or _SOLAR_HINT_RE.search(entity_name)):
+            continue
+        has_wind = bool(_WIND_HINT_RE.search(entity_name))
+        has_solar = bool(_SOLAR_HINT_RE.search(entity_name))
+        if has_wind == has_solar:
+            ambiguous += 1
+            continue
+        stype = "wind" if has_wind else "solar"
+        lic_prov = _NEA_LICENSE_PROV_MAP.get(lic_no[2:5], "") if len(lic_no) >= 5 else ""
+        prov = site_forecast._normalize_province(_extract_province_from_text(entity_name) or lic_prov or default_prov)
+        extracted.append(
+            {
+                "name": entity_name[:140],
+                "type": stype,
+                "capacity_mw": round(mw, 3),
+                "capacity_kw": cap_kw,
+                "province": prov,
+                "city": "",
+                "district": "",
+                "location_hint": "",
+                "owner_name": entity_name[:100] if "公司" in entity_name else "",
+                "status": "operating",
+                "evidence": ln.strip()[:140],
+            }
+        )
+    if seen_rows == 0 or ambiguous > 0:
+        return [], True
+    return extracted, False
+
+
+def _match_table_header(cells: list[str]) -> dict[str, Any] | None:
+    """识别含企业/项目名称及容量/许可事项列的发电类表头，跳过纯承装（修、试）等级表头。"""
+    if len(cells) < 3:
+        return None
+    joined = " ".join(cells)
+    if not any(k in joined for k in ("企业名称", "申请企业", "单位名称", "项目名称")):
+        return None
+    if not any(k in joined for k in ("许可事项", "装机", "容量", "机组", "申请事项", "许可内容", "许可类型")):
+        return None
+    # 承装（修、试）表头多含「承装」「等级」，不含「容量」「机组」「许可内容」时直接跳过，继续找后面的发电类表
+    if any(k in joined for k in ("承装", "承修", "承试", "类别和等级")) and not any(k in joined for k in ("容量", "机组", "装机", "许可内容")):
+        return None
+
+    name_col = cat_col = action_col = detail_col = cap_col = addr_col = -1
+    cap_header_unit = ""
+    for ci, h in enumerate(cells):
+        if name_col < 0 and any(k in h for k in ("项目名称", "企业名称", "申请企业", "单位名称")):
+            name_col = ci
+        elif cat_col < 0 and any(k in h for k in ("类别", "许可证类别", "业务类别")):
+            cat_col = ci
+        elif action_col < 0 and any(k in h for k in ("申请事项", "办理类型", "事项类型", "申请类型", "许可性质", "许可类型")):
+            action_col = ci
+        elif cap_col < 0 and any(k in h for k in ("装机容量", "装机规模", "总容量", "许可机组及容量", "容量")):
+            cap_col = ci
+            mu = re.search(r"[（(]\s*(GW|MW|kW|万千瓦|兆瓦|千瓦)\s*[）)]", h, re.IGNORECASE)
+            if mu:
+                cap_header_unit = mu.group(1)
+        elif detail_col < 0 and any(k in h for k in ("许可事项", "许可内容", "业务内容", "机组", "备注")):
+            detail_col = ci
+        elif addr_col < 0 and any(k in h for k in ("地址", "地区", "所在地", "市", "县")):
+            addr_col = ci
+    if name_col < 0 or (detail_col < 0 and cap_col < 0):
+        return None
+    return {
+        "name_col": name_col,
+        "cat_col": cat_col,
+        "action_col": action_col,
+        "detail_col": detail_col,
+        "cap_col": cap_col,
+        "cap_header_unit": cap_header_unit,
+        "addr_col": addr_col,
+    }
+
+
 def parse_structured_nea_table(
     text: str,
     bureau_name: str = "",
 ) -> tuple[list[dict[str, Any]], bool]:
-    """L4 规则直解：尝试零 LLM 直接解析表头规范的能源局发电类电力业务许可表格。
+    """L4 规则直解：尝试零 LLM 直接解析表头规范的能源局发电类电力业务许可表格（支持多表公告如河南办及华北局纯文本 PDF 表）。
 
     返回 (items, needs_llm):
     - 若整篇表格结构清晰且所有含容量的发电类行都能明确判定类型（风/光/非风光），returns (items, False) -> 省掉整次 LLM 调用！
@@ -523,58 +649,45 @@ def parse_structured_nea_table(
     """
     lines = [ln.strip() for ln in (text or "").splitlines() if "|" in ln]
     if len(lines) < 2:
-        return [], True
-
-    header_idx = -1
-    name_col = -1
-    cat_col = -1
-    action_col = -1
-    detail_col = -1
-    cap_col = -1
-    cap_header_unit = ""
-    addr_col = -1
-
-    for idx, ln in enumerate(lines[:30]):
-        cells = [c.strip() for c in ln.split("|") if c.strip()]
-        if len(cells) < 3:
-            continue
-        joined = " ".join(cells)
-        if not any(k in joined for k in ("企业名称", "申请企业", "单位名称", "项目名称")):
-            continue
-        if not any(k in joined for k in ("许可事项", "装机", "容量", "机组", "申请事项", "许可内容")):
-            continue
-        header_idx = idx
-        for ci, h in enumerate(cells):
-            if name_col < 0 and any(k in h for k in ("项目名称", "企业名称", "申请企业", "单位名称")):
-                name_col = ci
-            elif cat_col < 0 and any(k in h for k in ("类别", "许可证类别", "业务类别")):
-                cat_col = ci
-            elif action_col < 0 and any(k in h for k in ("申请事项", "办理类型", "事项类型", "申请类型", "许可性质")):
-                action_col = ci
-            elif cap_col < 0 and any(k in h for k in ("装机容量", "装机规模", "总容量", "容量")):
-                cap_col = ci
-                mu = re.search(r"[（(]\s*(GW|MW|kW|万千瓦|兆瓦|千瓦)\s*[）)]", h, re.IGNORECASE)
-                if mu:
-                    cap_header_unit = mu.group(1)
-            elif detail_col < 0 and any(k in h for k in ("许可事项", "许可内容", "机组", "备注")):
-                detail_col = ci
-            elif addr_col < 0 and any(k in h for k in ("地址", "地区", "所在地", "市", "县")):
-                addr_col = ci
-        break
-
-    if header_idx < 0 or name_col < 0 or (detail_col < 0 and cap_col < 0):
-        return [], True
+        return _parse_hbj_plain_pdf_table(text, bureau_name=bureau_name)
 
     default_prov = _BUREAU_PROVINCE_MAP.get(bureau_name, "")
     extracted: list[dict[str, Any]] = []
     ambiguous_rows = 0
     seen_data_rows = 0
+    found_any_header = False
+    active_hdr: dict[str, Any] | None = None
 
-    for ln in lines[header_idx + 1 :]:
+    from .. import site_forecast
+
+    for ln in lines:
         cells = [c.strip() for c in ln.split("|") if c.strip()]
+        if len(cells) < 3:
+            continue
+        # 检测新表格的表头（支持同页先「一、承装（修、试）」再「二、电力业务许可（发电类）」的多表公告）
+        maybe_hdr = _match_table_header(cells)
+        if maybe_hdr is not None:
+            active_hdr = maybe_hdr
+            found_any_header = True
+            continue
+        # 若遇到承装（修、试）新表头，重置 active_hdr 以免把承装行错读为发电类行
+        joined_line = " ".join(cells)
+        if any(k in joined_line for k in ("企业名称", "单位名称")) and any(k in joined_line for k in ("承装", "类别和等级")):
+            active_hdr = None
+            continue
+        if active_hdr is None:
+            continue
+
+        name_col = active_hdr["name_col"]
+        cat_col = active_hdr["cat_col"]
+        action_col = active_hdr["action_col"]
+        detail_col = active_hdr["detail_col"]
+        cap_col = active_hdr["cap_col"]
+        cap_header_unit = active_hdr["cap_header_unit"]
+        addr_col = active_hdr["addr_col"]
+
         if len(cells) <= name_col:
             continue
-        # 跳过重复表头行
         if any(k in cells[name_col] for k in ("企业名称", "项目名称", "单位名称")):
             continue
         seen_data_rows += 1
@@ -588,7 +701,7 @@ def parse_structured_nea_table(
 
         if cat_txt and any(k in cat_txt for k in ("承装", "承修", "承试", "供电", "输电")):
             continue
-        if _TABLE_SKIP_ACTION_RE.search(action_txt) and not re.search(r"新建|新增|扩建|投产", detail_txt):
+        if _TABLE_SKIP_ACTION_RE.search(action_txt) and not re.search(r"新建|新增|扩建|投产", f"{detail_txt} {cap_txt}"):
             continue
         if _NON_RENEWABLE_RE.search(row_text) and not (_WIND_HINT_RE.search(row_text) or _SOLAR_HINT_RE.search(row_text)):
             continue
@@ -609,8 +722,6 @@ def parse_structured_nea_table(
             continue
 
         stype = "wind" if has_wind else "solar"
-        from .. import site_forecast
-
         prov = site_forecast._normalize_province(_extract_province_from_text(f"{entity_name} {addr_txt} {detail_txt}") or default_prov)
         extracted.append(
             {
@@ -628,6 +739,8 @@ def parse_structured_nea_table(
             }
         )
 
-    if seen_data_rows == 0 or ambiguous_rows > 0:
+    if not found_any_header or seen_data_rows == 0:
+        return _parse_hbj_plain_pdf_table(text, bureau_name=bureau_name)
+    if ambiguous_rows > 0:
         return [], True
     return extracted, False

@@ -69,6 +69,7 @@ type Props = {
 };
 
 const SOURCE_CODE_LABELS: Record<string, string> = {
+  nea_jdlk: '国家能源局建档立卡名录',
   nea_license: '国家能源局发电业务许可',
   nea_backfill: '国家能源局发电业务许可',
   news_grid: '行业并网快讯',
@@ -83,11 +84,12 @@ const PRECISION_META: Record<string, { label: string; tone: 'green' | 'blue' | '
   baidu_poi: { label: '百度 POI 定位', tone: 'green' },
   baidu_town: { label: '乡镇级定位', tone: 'blue' },
   baidu_county: { label: '区县级定位', tone: 'blue' },
+  county_adcode: { label: '国标县级定位', tone: 'blue' },
   unknown: { label: '已核验坐标', tone: 'gray' },
 };
 
 function sourceTone(code: string): 'official' | 'news' | 'osm' | 'other' {
-  if (code === 'nea_license' || code === 'nea_backfill') return 'official';
+  if (code === 'nea_jdlk' || code === 'nea_license' || code === 'nea_backfill') return 'official';
   if (code === 'news_grid') return 'news';
   if (code === 'osm') return 'osm';
   return 'other';

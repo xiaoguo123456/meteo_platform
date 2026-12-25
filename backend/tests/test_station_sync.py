@@ -2575,6 +2575,189 @@ class StationSyncTestCase(unittest.TestCase):
         self.assertAlmostEqual(ovs["445281"]["distributed_mw"], 554.0, places=1)
         self.assertAlmostEqual(ovs["445281"]["open_capacity_mw"], 120.0, places=1)
 
+    def _build_jdlk_docx_bytes(self, tables_rows: list[list[list[str]]]) -> bytes:
+        ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        tbl_xmls = []
+        for rows in tables_rows:
+            tr_xmls = []
+            for r in rows:
+                tc_xmls = "".join(f"<w:tc><w:p><w:r><w:t>{c}</w:t></w:r></w:p></w:tc>" for c in r)
+                tr_xmls.append(f"<w:tr>{tc_xmls}</w:tr>")
+            tbl_xmls.append(f"<w:tbl>{''.join(tr_xmls)}</w:tbl>")
+        doc_xml = f'<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="{ns}"><w:body>{"".join(tbl_xmls)}</w:body></w:document>'
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("word/document.xml", doc_xml.encode("utf-8"))
+        return buf.getvalue()
+
+    def test_parse_nea_jdlk_docx_and_legacy_doc_prefix_isolation(self) -> None:
+        docx_bytes = self._build_jdlk_docx_bytes(
+            [
+                [
+                    ["序号", "项目编码", "项目名称", "装机容量(MW)", "项目所在地"],
+                    ["1", "PWC2410620702001L", "中电建平山湖一期100MW风力发电项目", "100", "甘肃省张掖市甘州区"],
+                    ["2", "PWS1812441704002N", "中广核阳江帆石二海上风电场项目", "999", "广东省阳江市阳东区"],
+                    ["3", "PPC2406341004001H", "中广核徽州区徽韵200MW茶光互补光伏发电项目", "200", "安徽省黄山市徽州区"],
+                    ["4", "PPD2406320115001A", "江宁汽车产业园8MW屋顶分布式光伏项目", "8", "江苏省南京市江宁区"],
+                    ["5", "PBW2210445224001I", "惠来县生活垃圾焚烧发电项目", "25", "广东省揭阳市惠来县"],
+                ]
+            ]
+        )
+        res = sources.parse_nea_jdlk_document(
+            docx_bytes,
+            "202611.docx",
+            source_url="https://www.nea.gov.cn/demo.html",
+            source_title="关于2026年11月全国新增建档立卡新能源发电（不含户用光伏）项目情况的公告",
+        )
+        # 集中式仅保留 PWC/PWS/PPC（生物质 PBW 跳过、PPD 严守隔离）
+        self.assertEqual(len(res["centralized"]), 3)
+        self.assertEqual([r["type"] for r in res["centralized"]], ["wind", "wind", "solar"])
+        self.assertEqual(res["centralized"][0]["adcode"], "620702")
+        self.assertEqual(res["centralized"][2]["capacity_kw"], 200000.0)
+        # PPD 独立分流至 distributed_ppd
+        self.assertEqual(len(res["distributed_ppd"]), 1)
+        self.assertEqual(res["distributed_ppd"][0]["project_code"], "PPD2406320115001A")
+        self.assertEqual(res["distributed_ppd"][0]["adcode"], "320115")
+
+        # 老版 Word .doc（UTF-16-LE \x07 分隔表，覆盖 2024-05 公告）
+        legacy_text = (
+            "一、风电\r序号\x07项目编码\x07项目名称\x07装机容量(MW)\x07项目所在地\x07\x07"
+            "1\x07PWC2112500236001J\x07重庆华电奉节龙家坪50MW风电项目\x0750\x07重庆市奉节县\x07\x07"
+            "2\x07PPD2405330110001K\x07余杭工业园3.5MW分布式光伏\x073.5\x07浙江省杭州市余杭区\x07\x07"
+        )
+        res_doc = sources.parse_nea_jdlk_document(
+            legacy_text.encode("utf-16-le"),
+            "202405.doc",
+            source_url="http://zfxxgk.nea.gov.cn/demo.htm",
+            source_title="关于2024年5月全国新增建档立卡新能源发电项目情况的公告",
+        )
+        self.assertEqual(len(res_doc["centralized"]), 1)
+        self.assertEqual(res_doc["centralized"][0]["project_code"], "PWC2112500236001J")
+        self.assertEqual(res_doc["centralized"][0]["adcode"], "500236")
+        self.assertEqual(len(res_doc["distributed_ppd"]), 1)
+
+    def test_sync_nea_jdlk_end_to_end_zero_llm_and_phase_dedup(self) -> None:
+        # 预置一座「一期 100MW」老站，验证同期同名被去重、二期独立入库、标题含「不含户用光伏」绝不误杀 PPC 集中式光伏、PPD 独立归档不进主库
+        store.upsert_master_station(
+            {
+                "id": "gem:TEST_PHASE1",
+                "name": "测试平山湖一期风电场",
+                "type": "wind",
+                "capacity_kw": 100000.0,
+                "latitude": 38.93,
+                "longitude": 100.45,
+                "province": "甘肃省",
+                "city": "张掖市",
+                "district": "甘州区",
+                "source": "gem",
+                "source_id": "TEST_PHASE1",
+                "coord_precision": "exact_plant",
+                "confidence": 0.9,
+            }
+        )
+        site_forecast.reload_station_catalog()
+
+        docx_bytes = self._build_jdlk_docx_bytes(
+            [
+                [
+                    ["序号", "项目编码", "项目名称", "装机容量(MW)", "项目所在地"],
+                    ["1", "PWC2410620702001L", "中电建（张掖）新能源有限公司测试平山湖一期10万千瓦风力发电项目", "100", "甘肃省张掖市甘州区"],
+                    ["2", "PWC2510620702002M", "中电建（张掖）新能源有限公司测试平山湖二期15万千瓦风力发电项目", "150", "甘肃省张掖市甘州区"],
+                    ["3", "PPC2508341004009Z", "中广核徽州独有测试站30MW光伏发电项目", "30", "安徽省黄山市徽州区"],
+                    ["4", "PPD2408320115009X", "江宁独有测试屋顶分布式2.5MW光伏项目", "2.5", "江苏省南京市江宁区"],
+                ]
+            ]
+        )
+        fake_buls = [
+            {
+                "title": "关于2026年11月全国新增建档立卡新能源发电（不含户用光伏）项目情况的公告",
+                "url": "https://www.nea.gov.cn/sjzz/xny/20261218/test_jdlk.html",
+                "period": "2026-11",
+            }
+        ]
+        fake_att = {
+            "title": fake_buls[0]["title"],
+            "bulletin_url": fake_buls[0]["url"],
+            "attachment_url": "https://www.nea.gov.cn/sjzz/xny/20261218/test_jdlk.docx",
+            "filename": "test_jdlk.docx",
+            "content": docx_bytes,
+        }
+        with patch.object(sources, "discover_nea_jdlk_links", new=AsyncMock(return_value=fake_buls)), patch.object(
+            sources, "fetch_nea_jdlk_attachment", new=AsyncMock(return_value=fake_att)
+        ), patch.object(geocode, "baidu_ak", return_value=""):
+            res1 = asyncio.run(pipeline.sync_nea_jdlk(trigger_mode="manual", max_months=5))
+            res2 = asyncio.run(pipeline.sync_nea_jdlk(trigger_mode="manual", max_months=5))
+
+        self.assertTrue(res1["ok"])
+        self.assertEqual(res1["llm_calls"], 0)
+        # 一期被去重排除，二期(150MW) + 徽州30MW集中光伏(虽公告标题含「户用」)均入库，PPD 独立入分布式表
+        self.assertEqual(res1["auto_merged"], 2)
+        self.assertEqual(res1["excluded"], 1)
+        self.assertEqual(res1["ppd_archived"], 1)
+        self.assertAlmostEqual(res1["wind_added_gw"], 0.15, places=2)
+        self.assertAlmostEqual(res1["solar_added_gw"], 0.03, places=2)
+
+        master_ids = {r["id"] for r in store.list_operating_master_stations()}
+        self.assertIn("nea_jdlk:PWC2510620702002M", master_ids)
+        self.assertIn("nea_jdlk:PPC2508341004009Z", master_ids)
+        self.assertNotIn("nea_jdlk:PWC2410620702001L", master_ids)
+        self.assertNotIn("nea_jdlk:PPD2408320115009X", master_ids)
+
+        dpv_rows = store.query_distributed_pv_projects(search="江宁独有测试屋顶")["items"]
+        self.assertEqual(len(dpv_rows), 1)
+        self.assertEqual(dpv_rows[0]["adcode"], "320115")
+
+        # 二次运行 L1 跳过已处理月份
+        self.assertEqual(res2["docs_scanned"], 0)
+        self.assertEqual(res2["auto_merged"], 0)
+
+    def test_parse_structured_nea_table_multi_table_and_hbj_pdf(self) -> None:
+        # 1) 河南办多表公告：表一为承装（修、试），表二为电力业务许可（发电类）
+        henan_text = "\n".join(
+            [
+                "一、承装（修、试）电力设施许可",
+                "| 序号 | 企业名称 | 申请事项 | 承装 | 承修 | 承试 |",
+                "| 1 | 河南甲电力工程有限公司 | 新申请 | 3 | 3 | 3 |",
+                "二、电力业务许可（发电类）",
+                "| 序号 | 单位名称 | 许可类型 | 业务内容 | 申请方式 | 许可机组及容量 |",
+                "| 1 | 南阳国电投方城风力发电有限公司 | 新申请 | 方城风电项目 | 承诺制 | 100MW |",
+                "| 2 | 淅川丹源水电有限公司 | 登记事项变更 | 法定代表人变更 | 承诺制 | / |",
+            ]
+        )
+        items_hn, needs_llm_hn = dedup.parse_structured_nea_table(henan_text, bureau_name="河南能源监管办")
+        self.assertFalse(needs_llm_hn)
+        self.assertEqual(len(items_hn), 1)
+        self.assertEqual(items_hn[0]["type"], "wind")
+        self.assertEqual(items_hn[0]["capacity_mw"], 100.0)
+        self.assertEqual(items_hn[0]["province"], "河南省")
+
+        # 2) 华北局纯文本 PDF 表（无 | 分隔符）
+        hbj_pdf_text = "\n".join(
+            [
+                "华北能源监管局行政许可公告（2026年第50期）",
+                "一、电力业务许可审批企业名单",
+                "序号 单位名称 许可类型 容量（MW） 许可证号",
+                "1 河北建投西柏坡第三发电有限责任公司 新申请 660 1910326-01771",
+                "2 邯郸市宏强风力发电有限公司 新申请 50 1910326-01770",
+                "3 天津中天恩能光伏发电有限公司 登记事项变更 / 1010217-00049",
+                "二、承装（修、试）电力设施许可审批企业名单",
+                "1 天津市国为电力科技有限公司 新申请 3级 1-2-00210-2026",
+            ]
+        )
+        # 1 号为煤电/火电未标风/光 -> ambiguous 应回退 LLM；仅含明确风/光与火电标注时 0 Token 直解
+        items_hb_amb, needs_llm_hb_amb = dedup.parse_structured_nea_table(hbj_pdf_text, bureau_name="华北能源监管局")
+        self.assertTrue(needs_llm_hb_amb)
+        self.assertEqual(items_hb_amb, [])
+
+        hbj_clean = hbj_pdf_text.replace("河北建投西柏坡第三发电有限责任公司", "河北建投西柏坡热电有限责任公司")
+        items_hb, needs_llm_hb = dedup.parse_structured_nea_table(hbj_clean, bureau_name="华北能源监管局")
+        self.assertFalse(needs_llm_hb)
+        self.assertEqual(len(items_hb), 1)
+        self.assertEqual(items_hb[0]["name"], "邯郸市宏强风力发电有限公司")
+        self.assertEqual(items_hb[0]["type"], "wind")
+        self.assertEqual(items_hb[0]["capacity_mw"], 50.0)
+        self.assertEqual(items_hb[0]["province"], "河北省")
+
 
 if __name__ == "__main__":
     unittest.main()

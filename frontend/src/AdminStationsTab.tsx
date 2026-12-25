@@ -137,6 +137,7 @@ type AuditFilter = 'all' | 'auto_merged' | 'excluded';
 
 const SOURCE_LABELS: Record<string, string> = {
   all: '全源同步',
+  nea_jdlk: '建档立卡名录',
   osm: 'OSM 增量',
   nea_license: '能源局许可',
   nea_backfill: '历史许可回溯',
@@ -163,6 +164,7 @@ const PRECISION_LABELS: Record<string, { label: string; tone: string }> = {
   baidu_poi: { label: '百度 POI', tone: 'green' },
   baidu_town: { label: '乡镇级', tone: 'blue' },
   baidu_county: { label: '区县级', tone: 'blue' },
+  county_adcode: { label: '国标县级', tone: 'blue' },
   baidu_city: { label: '地市级（过粗）', tone: 'amber' },
   baidu_province: { label: '省级（过粗）', tone: 'red' },
   none: { label: '未定位', tone: 'red' },
@@ -291,6 +293,7 @@ export default function AdminStationsTab({
   const triggerSync = async (
     source:
       | 'all'
+      | 'nea_jdlk'
       | 'osm'
       | 'nea_license'
       | 'nea_backfill'
@@ -670,6 +673,14 @@ export default function AdminStationsTab({
             onClick={() => void triggerSync('all')}
           >
             {syncBusy === 'all' ? '启动中…' : '立即全源同步'}
+          </button>
+          <button
+            className="admin-btn"
+            disabled={Boolean(syncBusy) || Boolean(overview?.sync_running)}
+            onClick={() => void triggerSync('nea_jdlk')}
+            title="零 LLM 消耗权威直采国家能源局月度《新增建档立卡》.docx/.doc 名录（含 6 位国标县码，严守集中式风光与分布式隔离）"
+          >
+            {syncBusy === 'nea_jdlk' ? '启动中…' : '建档立卡名录'}
           </button>
           <button
             className="admin-btn"

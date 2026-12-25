@@ -121,6 +121,7 @@ const SOURCE_LABELS: Record<string, string> = {
   gem: 'GEM 基座',
   wri: 'WRI 基座',
   gem_distributed: 'GEM 分布式核验',
+  nea_jdlk: '建档立卡名录',
   nea_license: '能源局许可',
   nea_backfill: '历史许可回溯',
   news_grid: '并网快讯',
@@ -142,6 +143,7 @@ const PRECISION_LABELS: Record<string, string> = {
   baidu_poi: '百度 POI',
   baidu_town: '乡镇级',
   baidu_county: '区县级',
+  county_adcode: '国标县级',
   unknown: '基座坐标',
 };
 

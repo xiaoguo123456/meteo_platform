@@ -407,3 +407,56 @@ async def geocode_station(
     if not best:
         return {"latitude": None, "longitude": None, "precision": "none", "province": province}
     return best
+
+
+async def refine_station_within_county(
+    *,
+    name: str,
+    province: str,
+    city: str,
+    district: str,
+    county_lat: float,
+    county_lon: float,
+    max_drift_km: float = 55.0,
+) -> dict[str, Any]:
+    """针对自带国标 6 位县级区划码的项目（如建档立卡），尝试单次快速百度精定位并硬校验距县中心 ≤55km，防跨县漂移且零丢站。"""
+    fallback = {
+        "latitude": round(float(county_lat), 6),
+        "longitude": round(float(county_lon), 6),
+        "province": province,
+        "city": city,
+        "district": district,
+        "precision": "county_adcode",
+        "provider": "gb2260_adcode",
+    }
+    if not baidu_ak():
+        return fallback
+
+    clean_name = name.replace("有限公司", "").replace("有限责任公司", "").replace("发电项目", "").strip()
+    short_q = _UNIT_PAREN_RE.sub("", clean_name).strip()
+    if len(short_q) < 3:
+        return fallback
+
+    region = district or city or province or "全国"
+    try:
+        hit = await _query_baidu_place(short_q, region)
+    except Exception:
+        hit = None
+    if hit and hit.get("latitude") is not None and hit.get("longitude") is not None:
+        lat_f, lon_f = float(hit["latitude"]), float(hit["longitude"])
+        hit_prov = str(hit.get("province") or "")
+        if (
+            is_in_china_bbox(lon_f, lat_f)
+            and (not province or not hit_prov or hit_prov[:2] == province[:2])
+            and haversine_km(lon_f, lat_f, float(county_lon), float(county_lat)) <= max_drift_km
+        ):
+            return {
+                "latitude": lat_f,
+                "longitude": lon_f,
+                "province": province or hit_prov,
+                "city": city or str(hit.get("city") or ""),
+                "district": district or str(hit.get("district") or ""),
+                "precision": str(hit.get("precision") or "baidu_poi"),
+                "provider": "baidu_place",
+            }
+    return fallback
