@@ -4,6 +4,12 @@ import { fetchJson } from './net';
 import DistributedPvPanel, { type DistributedPvPayload } from './DistributedPvPanel';
 import NewStationsFeed, { type NewStationsFeedResponse } from './NewStationsFeed';
 import PowerOutlookMap, { type OutlookCatalogPoint, type ProvinceForecast } from './PowerOutlookMap';
+import {
+  buildRegionWindSolarMap,
+  RegionalTrendPanel,
+  SelectedRegionRailCard,
+  type RegionSummaryItem,
+} from './RegionalTrendPanel';
 import './power-outlook.css';
 import './power-outlook-map.css';
 
@@ -91,7 +97,7 @@ type Outlook = {
 
 type OutlookScope = 'all' | 'centralized' | 'distributed';
 type OutlookTab = 'overview' | 'distributed' | 'broadcast';
-type RankViewMode = 'bars' | 'table';
+type TrendTab = 'regional' | 'national';
 
 const models: [string, string][] = [
   ['gfs', 'GFS'],
@@ -332,18 +338,6 @@ const regionForProvince = (province: string) =>
 
 const regionOrder = ['西北', '华北', '东北', '华东', '华中', '华南', '西南', '其他'];
 
-type RegionSummary = {
-  region: string;
-  members: OutlookStation[];
-  stationCount: number;
-  capacity: number;
-  p10: number;
-  p50: number;
-  p90: number;
-  ramp: number;
-  confidence: number;
-};
-
 type CatalogPointResponse = { station_count: number; stations: OutlookCatalogPoint[] };
 
 const forwardRamp = (series: PowerPoint[], index: number) => {
@@ -356,13 +350,15 @@ const summarizeRegions = (
   stations: OutlookStation[],
   timeIndex: number,
   forecastRegions?: RegionForecast[],
-): RegionSummary[] =>
-  forecastRegions?.length
+  provinces?: ProvinceForecast[],
+): RegionSummaryItem[] => {
+  const windSolarMap = buildRegionWindSolarMap(provinces, timeIndex);
+  const items: RegionSummaryItem[] = forecastRegions?.length
     ? forecastRegions.map((item) => {
         const point = item.series[Math.min(timeIndex, Math.max(item.series.length - 1, 0))];
+        const mix = windSolarMap.get(item.region);
         return {
           region: item.region,
-          members: [],
           stationCount: item.station_count,
           capacity: item.capacity_kw,
           p10: point?.p10_kw ?? 0,
@@ -370,154 +366,50 @@ const summarizeRegions = (
           p90: point?.p90_kw ?? 0,
           ramp: forwardRamp(item.series, timeIndex),
           confidence: point?.confidence ?? 0,
+          series: item.series,
+          windKw: mix ? mix.windKw : null,
+          solarKw: mix ? mix.solarKw : null,
         };
       })
     : regionOrder
         .map((region) => {
           const members = stations.filter((item) => regionForProvince(item.station.province) === region);
-          const points = members
-            .map((item) => item.series[Math.min(timeIndex, item.series.length - 1)])
-            .filter((item): item is PowerPoint => Boolean(item));
+          if (!members.length) return null;
+          const seriesLen = members[0]?.series.length ?? 0;
+          const series: PowerPoint[] = Array.from({ length: seriesLen }, (_, idx) => {
+            const pts = members
+              .map((m) => m.series[Math.min(idx, m.series.length - 1)])
+              .filter((p): p is PowerPoint => Boolean(p));
+            return {
+              time: pts[0]?.time ?? '',
+              p10_kw: pts.reduce((s, p) => s + p.p10_kw, 0),
+              p50_kw: pts.reduce((s, p) => s + p.p50_kw, 0),
+              p90_kw: pts.reduce((s, p) => s + p.p90_kw, 0),
+              ramp_kw: pts.reduce((s, p) => s + p.ramp_kw, 0),
+              confidence: pts.length ? Math.round(pts.reduce((s, p) => s + p.confidence, 0) / pts.length) : 0,
+            };
+          });
+          const point = series[Math.min(timeIndex, Math.max(series.length - 1, 0))];
           const capacity = members.reduce((sum, item) => sum + item.station.capacity_kw, 0);
+          const mix = windSolarMap.get(region);
           return {
             region,
-            members,
             stationCount: members.length,
             capacity,
-            p10: points.reduce((sum, item) => sum + item.p10_kw, 0),
-            p50: points.reduce((sum, item) => sum + item.p50_kw, 0),
-            p90: points.reduce((sum, item) => sum + item.p90_kw, 0),
-            ramp: members.reduce((sum, item) => sum + forwardRamp(item.series, timeIndex), 0),
-            confidence: points.length
-              ? Math.round(points.reduce((sum, item) => sum + item.confidence, 0) / points.length)
-              : 0,
+            p10: point?.p10_kw ?? 0,
+            p50: point?.p50_kw ?? 0,
+            p90: point?.p90_kw ?? 0,
+            ramp: forwardRamp(series, timeIndex),
+            confidence: point?.confidence ?? 0,
+            series,
+            windKw: mix ? mix.windKw : null,
+            solarKw: mix ? mix.solarKw : null,
           };
         })
-        .filter((item) => item.members.length > 0);
+        .filter((item): item is RegionSummaryItem => Boolean(item));
 
-const catalogRegionCount = (points: OutlookCatalogPoint[], region: string) =>
-  points.filter((item) => regionForProvince(item.province) === region).length;
-
-function RegionalPowerRanking({
-  regions,
-  catalogPoints,
-  selectedRegion,
-  onSelect,
-}: {
-  regions: RegionSummary[];
-  catalogPoints: OutlookCatalogPoint[];
-  selectedRegion: string;
-  onSelect: (region: string) => void;
-}) {
-  const total = regions.reduce((sum, item) => sum + item.p50, 0);
-  const maxOutput = Math.max(...regions.map((item) => item.p50), 1);
-  return (
-    <div className="outlook-ranking-content" aria-label="区域功率排名">
-      <div className="outlook-map-ranking-head">
-        <span>区域排名</span>
-        <span>当前出力 · 未来1h变化</span>
-      </div>
-      {regions.map((group, index) => {
-        const active = group.region === selectedRegion;
-        const share = total ? Math.round((group.p50 / total) * 100) : 0;
-        const catalogCount = group.stationCount || catalogRegionCount(catalogPoints, group.region);
-        return (
-          <button
-            key={group.region}
-            type="button"
-            className={`outlook-map-rank ${active ? 'active' : ''}`}
-            onClick={() => onSelect(group.region)}
-          >
-            <span className="outlook-map-rank-index">{String(index + 1).padStart(2, '0')}</span>
-            <span className="outlook-map-rank-name">
-              <strong>{group.region}</strong>
-              <small>
-                集中式 {catalogCount.toLocaleString('zh-CN')} 座 · {share}% 全国
-              </small>
-            </span>
-            <span className="outlook-map-rank-bar">
-              <i style={{ width: `${Math.max(4, (group.p50 / Math.max(maxOutput, 1)) * 100)}%` }} />
-            </span>
-            <span className="outlook-map-rank-value">
-              {mw(group.p50)} <small>MW</small>
-            </span>
-            <span className={`outlook-map-rank-ramp ${group.ramp < 0 ? 'down' : ''}`}>
-              {signedMw(group.ramp)}
-            </span>
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-function RegionalCompactTable({
-  regions,
-  catalogPoints,
-  selectedRegion,
-  onSelect,
-}: {
-  regions: RegionSummary[];
-  catalogPoints: OutlookCatalogPoint[];
-  selectedRegion: string;
-  onSelect: (region: string) => void;
-}) {
-  return (
-    <div className="outlook-rank-table-wrap" aria-label="区域预测明细表">
-      <table className="outlook-rank-compact-table">
-        <thead>
-          <tr>
-            <th>区域</th>
-            <th>当前出力</th>
-            <th>装机</th>
-            <th>1h变化</th>
-            <th>一致</th>
-          </tr>
-        </thead>
-        <tbody>
-          {regions.map((group) => {
-            const active = group.region === selectedRegion;
-            const count = group.stationCount || catalogRegionCount(catalogPoints, group.region);
-            return (
-              <tr
-                key={group.region}
-                className={active ? 'active' : ''}
-                tabIndex={0}
-                onClick={() => onSelect(group.region)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    onSelect(group.region);
-                  }
-                }}
-              >
-                <td>
-                  <strong>{group.region}</strong>
-                  <small>{count.toLocaleString('zh-CN')} 站</small>
-                </td>
-                <td>
-                  <b className="outlook-table-number">{mw(group.p50)}</b>
-                  <small>MW</small>
-                </td>
-                <td>
-                  <span className="outlook-table-muted">{gw(group.capacity, 1)} GW</span>
-                </td>
-                <td>
-                  <b className={`outlook-table-number ${group.ramp < 0 ? 'down' : 'up'}`}>
-                    {signedMw(group.ramp)}
-                  </b>
-                </td>
-                <td>
-                  <span className="outlook-table-confidence">{group.confidence}%</span>
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
-  );
-}
+  return items.sort((a, b) => b.p50 - a.p50);
+};
 
 export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stationId: string) => void } = {}) {
   const [data, setData] = useState<Outlook | null>(null);
@@ -529,12 +421,13 @@ export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stati
   const [selectedRegion, setSelectedRegion] = useState('');
   const [scope, setScope] = useState<OutlookScope>('all');
   const [activeTab, setActiveTab] = useState<OutlookTab>('overview');
-  const [rankView, setRankView] = useState<RankViewMode>('bars');
+  const [trendTab, setTrendTab] = useState<TrendTab>('regional');
   const [alertsExpanded, setAlertsExpanded] = useState(false);
   const [alertFlash, setAlertFlash] = useState(false);
   const [feedData, setFeedData] = useState<NewStationsFeedResponse | null>(null);
   const [feedLoading, setFeedLoading] = useState(true);
   const alertCardRef = useRef<HTMLElement | null>(null);
+  const trendCardRef = useRef<HTMLElement | null>(null);
   const flashTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -548,7 +441,7 @@ export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stati
     })
       .then((body) => {
         if (!body) throw new Error('新能源态势接口返回为空');
-        const initialRegions = summarizeRegions(body.stations, 0, body.regions);
+        const initialRegions = summarizeRegions(body.stations, 0, body.regions, body.provinces);
         setData(body);
         setTimeIndex(0);
         setSelectedRegion((current) =>
@@ -632,7 +525,7 @@ export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stati
   const selectedDistRamp = forwardRamp(distSeries, timeIndex);
   const isLastHour = activeSeries.length > 0 && timeIndex >= activeSeries.length - 1;
   const regionSummaries = useMemo(
-    () => summarizeRegions(data?.stations ?? [], timeIndex, data?.regions),
+    () => summarizeRegions(data?.stations ?? [], timeIndex, data?.regions, data?.provinces),
     [data, timeIndex],
   );
   const selectedRegionSummary =
@@ -690,10 +583,14 @@ export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stati
     });
   };
 
+  const handleOpenRegionalComparison = () => {
+    setTrendTab('regional');
+    window.requestAnimationFrame(() => {
+      trendCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  };
+
   const visibleAlerts = alertsExpanded ? data?.alerts ?? [] : (data?.alerts ?? []).slice(0, 4);
-  const selectedRegionStationCount =
-    selectedRegionSummary?.stationCount ||
-    (selectedRegionSummary ? catalogRegionCount(catalogPoints, selectedRegionSummary.region) : 0);
 
   return (
     <main className="outlook-page">
@@ -980,78 +877,15 @@ export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stati
                 </article>
 
                 <aside className="outlook-side-rail">
-                  <article className="outlook-card outlook-ranking-card">
-                    <div className="outlook-card-head outlook-ranking-head">
-                      <div>
-                        <span className="outlook-card-kicker">REGIONAL RANKING · 集中式</span>
-                        <h2>区域功率排名</h2>
-                      </div>
-                      <div className="outlook-ranking-head-right">
-                        <span className="outlook-time">
-                          {mw(centSeries[Math.min(timeIndex, Math.max(0, centSeries.length - 1))]?.p50_kw)} MW
-                        </span>
-                        <div className="outlook-mini-switch" role="tablist" aria-label="区域展示形式">
-                          <button
-                            type="button"
-                            role="tab"
-                            aria-selected={rankView === 'bars'}
-                            className={rankView === 'bars' ? 'active' : ''}
-                            onClick={() => setRankView('bars')}
-                          >
-                            排名条
-                          </button>
-                          <button
-                            type="button"
-                            role="tab"
-                            aria-selected={rankView === 'table'}
-                            className={rankView === 'table' ? 'active' : ''}
-                            onClick={() => setRankView('table')}
-                          >
-                            明细表
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-
-                    {rankView === 'bars' ? (
-                      <RegionalPowerRanking
-                        regions={regionSummaries}
-                        catalogPoints={catalogPoints}
-                        selectedRegion={selectedRegionSummary?.region || ''}
-                        onSelect={setSelectedRegion}
-                      />
-                    ) : (
-                      <RegionalCompactTable
-                        regions={regionSummaries}
-                        catalogPoints={catalogPoints}
-                        selectedRegion={selectedRegionSummary?.region || ''}
-                        onSelect={setSelectedRegion}
-                      />
-                    )}
-
-                    {selectedRegionSummary && (
-                      <div className="outlook-region-focus" aria-label="当前选中区域指标">
-                        <div className="outlook-region-focus-top">
-                          <span className="outlook-region-focus-tag">{selectedRegionSummary.region}区域</span>
-                          <span className="outlook-region-focus-stations">
-                            集中式 {selectedRegionStationCount.toLocaleString('zh-CN')} 座 · 一致性{' '}
-                            <b>{selectedRegionSummary.confidence}%</b>
-                          </span>
-                        </div>
-                        <div className="outlook-region-focus-metrics">
-                          <span>
-                            纳入容量 <strong>{gw(selectedRegionSummary.capacity)} GW</strong>
-                          </span>
-                          <span>
-                            当前出力 <strong>{mw(selectedRegionSummary.p50)} MW</strong>
-                          </span>
-                          <span className={selectedRegionSummary.ramp < 0 ? 'down' : 'up'}>
-                            1h变化 <strong>{signedMw(selectedRegionSummary.ramp)}</strong>
-                          </span>
-                        </div>
-                      </div>
-                    )}
-                  </article>
+                  <SelectedRegionRailCard
+                    regions={regionSummaries}
+                    catalogPoints={catalogPoints}
+                    selectedRegion={selectedRegionSummary?.region || ''}
+                    timeIndex={timeIndex}
+                    onSelectRegion={setSelectedRegion}
+                    onSelectTimeIndex={setTimeIndex}
+                    onOpenComparison={handleOpenRegionalComparison}
+                  />
 
                   <article
                     ref={alertCardRef}
@@ -1092,7 +926,9 @@ export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stati
                                 <i className={alert.type} />
                                 <span>
                                   <strong>
-                                    {alertRegion ? `${alertRegion} · ` : ''}
+                                    {alertRegion && !alert.station_name.startsWith(alertRegion)
+                                      ? `${alertRegion} · `
+                                      : ''}
                                     {alert.station_name}
                                   </strong>
                                   <small>
@@ -1125,54 +961,100 @@ export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stati
                   </article>
                 </aside>
 
-                <article className="outlook-card outlook-chart-card">
-                  <div className="outlook-card-head">
+                <article ref={trendCardRef} className="outlook-card outlook-chart-card">
+                  <div className="outlook-card-head outlook-trend-head">
                     <div>
-                      <span className="outlook-card-kicker">NATIONAL ENSEMBLE</span>
-                      <h2>{scopeTitle}</h2>
-                    </div>
-                    <span className="outlook-time">未来 {data.hours} 小时 · 点击曲线可切换时刻</span>
-                  </div>
-                  <PowerChart
-                    series={activeSeries}
-                    selected={timeIndex}
-                    tone={scope === 'distributed' ? 'amber' : 'brand'}
-                    overlaySeries={scope === 'all' ? distSeries : undefined}
-                    onSelectIndex={setTimeIndex}
-                  />
-                  <div className="outlook-chart-readout">
-                    <div>
-                      <span>P50 中心预测</span>
-                      <strong>
-                        {mw(selectedPoint?.p50_kw)} <small>MW</small>
-                      </strong>
-                    </div>
-                    <div>
-                      <span>P10—P90 区间</span>
-                      <strong>
-                        {mw(selectedPoint?.p10_kw)}—{mw(selectedPoint?.p90_kw)} <small>MW</small>
-                      </strong>
-                    </div>
-                    <div>
-                      <span>{isLastHour ? '当小时变化' : '未来 1 小时变化'}</span>
-                      <strong>{signedMw(selectedRamp)}</strong>
-                    </div>
-                  </div>
-                  <div className="outlook-models">
-                    {models.map(([id, label]) => (
-                      <span key={id}>
-                        <i className={id} />
-                        {label}
+                      <span className="outlook-card-kicker">
+                        {trendTab === 'regional'
+                          ? 'REGIONAL TRENDS & RANKING · 集中式场站'
+                          : 'NATIONAL ENSEMBLE'}
                       </span>
-                    ))}
-                    {scope === 'all' && distSeries.length > 0 && (
-                      <span>
-                        <i style={{ background: '#ff7d00' }} />
-                        虚线：独立分布式光伏
-                      </span>
-                    )}
-                    <span className="outlook-model-note">最大小时爬坡 {mw(maxRamp)} MW</span>
+                      <h2>
+                        {trendTab === 'regional'
+                          ? '各区域 24 小时功率走势与实时排名'
+                          : scopeTitle}
+                      </h2>
+                    </div>
+                    <div className="outlook-trend-head-right">
+                      {trendTab === 'national' && (
+                        <span className="outlook-time">未来 {data.hours} 小时 · 点击曲线可切换时刻</span>
+                      )}
+                      <div className="outlook-trend-tabs" role="tablist" aria-label="功率趋势分析视图">
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={trendTab === 'regional'}
+                          className={trendTab === 'regional' ? 'active' : ''}
+                          onClick={() => setTrendTab('regional')}
+                        >
+                          区域走势与排名
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={trendTab === 'national'}
+                          className={trendTab === 'national' ? 'active' : ''}
+                          onClick={() => setTrendTab('national')}
+                        >
+                          全国集合曲线
+                        </button>
+                      </div>
+                    </div>
                   </div>
+
+                  {trendTab === 'regional' ? (
+                    <RegionalTrendPanel
+                      regions={regionSummaries}
+                      catalogPoints={catalogPoints}
+                      selectedRegion={selectedRegionSummary?.region || ''}
+                      timeIndex={timeIndex}
+                      onSelectRegion={setSelectedRegion}
+                      onSelectTimeIndex={setTimeIndex}
+                    />
+                  ) : (
+                    <>
+                      <PowerChart
+                        series={activeSeries}
+                        selected={timeIndex}
+                        tone={scope === 'distributed' ? 'amber' : 'brand'}
+                        overlaySeries={scope === 'all' ? distSeries : undefined}
+                        onSelectIndex={setTimeIndex}
+                      />
+                      <div className="outlook-chart-readout">
+                        <div>
+                          <span>P50 中心预测</span>
+                          <strong>
+                            {mw(selectedPoint?.p50_kw)} <small>MW</small>
+                          </strong>
+                        </div>
+                        <div>
+                          <span>P10—P90 区间</span>
+                          <strong>
+                            {mw(selectedPoint?.p10_kw)}—{mw(selectedPoint?.p90_kw)} <small>MW</small>
+                          </strong>
+                        </div>
+                        <div>
+                          <span>{isLastHour ? '当小时变化' : '未来 1 小时变化'}</span>
+                          <strong>{signedMw(selectedRamp)}</strong>
+                        </div>
+                      </div>
+                      <div className="outlook-models">
+                        {models.map(([id, label]) => (
+                          <span key={id}>
+                            <i className={id} />
+                            {label}
+                          </span>
+                        ))}
+                        {scope === 'all' && distSeries.length > 0 && (
+                          <span>
+                            <i style={{ background: '#ff7d00' }} />
+                            虚线：独立分布式光伏
+                          </span>
+                        )}
+                        <span className="outlook-model-note">最大小时爬坡 {mw(maxRamp)} MW</span>
+                      </div>
+                    </>
+                  )}
                 </article>
               </section>
             </>

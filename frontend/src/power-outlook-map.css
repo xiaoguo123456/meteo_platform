@@ -1,9 +1,12 @@
 /* 新能源态势工作台地图与侧栏 — Arco Design 风格 */
 .outlook-main-grid { grid-template-columns: minmax(0, 1.65fr) minmax(320px, .85fr); gap: 18px; align-items: start; }
+.outlook-main-grid > .outlook-card { margin-bottom: 0; }
 .outlook-map-card { min-width: 0; }
-.outlook-side-rail { display: grid; gap: 16px; min-width: 0; }
-.outlook-side-rail .outlook-card { margin: 0; padding: 18px 20px; border: 1px solid var(--border-default); border-radius: 10px; background: var(--bg-surface); }
+.outlook-side-rail { display: grid; gap: 12px; min-width: 0; }
+.outlook-side-rail .outlook-card { margin: 0; padding: 14px 16px; border: 1px solid var(--border-default); border-radius: 10px; background: var(--bg-surface); }
 .outlook-side-rail .outlook-alert-card { border-top: 2px solid var(--warning); }
+.outlook-side-rail .outlook-alert-list { gap: 6px; margin-top: 10px; }
+.outlook-side-rail .outlook-alert { padding: 8px 10px; }
 
 .outlook-ranking-content { margin-top: 14px; }
 .outlook-map-ranking-head { display: flex; justify-content: space-between; padding: 0 6px 8px; color: var(--text-3); font-size: 10px; }
