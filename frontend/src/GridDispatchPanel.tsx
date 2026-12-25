@@ -750,7 +750,7 @@ export default function GridDispatchPanel({
           </strong>
           <em className="gd-kpi-sub">
             {activeTarget.kind === 'national'
-              ? `70 条跨区/省间/省内走廊联调 · 新能源占比 ${sum.re_share_pct.toFixed(1)}%`
+              ? `${data.corridor_count} 条跨区/省间/省内走廊联调 · 新能源占比 ${sum.re_share_pct.toFixed(1)}%`
               : `${sum.net_export_gwh >= 0 ? '净送出' : '净受入'} ${fmtGwh(Math.abs(sum.net_export_gwh))}`}
           </em>
         </div>
@@ -1208,7 +1208,7 @@ export default function GridDispatchPanel({
       </section>
 
       <div className="gd-footnote">
-        模型口径：基于 100m 轮毂风速 + 空气密度修正与 Hay-Davies 倾角 POA 光伏物理模型，在 8 大真实同步电网（蒙西独立、蒙东归东北、江西归华中、西藏归西南、滇黔归南方）× 38 节点 × 70 条走廊 × 储能约束下逐小时联合出清，零硬编码弃电率；预报模式 {data.model.toUpperCase()}，生成于 {fmtTime(data.generated_at)}。
+        模型口径：基于 100m 轮毂风速 + 空气密度修正与 Hay-Davies 倾角 POA 光伏物理模型，在 8 大真实同步电网（蒙西独立、蒙东归东北、江西归华中、西藏归西南、滇黔归南方）× 38 节点 × {data.corridor_count} 条走廊 × 储能约束下逐小时联合出清，零硬编码弃电率；预报模式 {data.model.toUpperCase()}，生成于 {fmtTime(data.generated_at)}。
       </div>
     </div>
   );

@@ -1,4 +1,4 @@
-"""全国 38 节点 × 70 条输电走廊 × 抽蓄/新型储能联合逐时调度引擎（SciPy HiGHS 稀疏线性规划）。
+"""全国 38 节点 × 72 条输电走廊 × 抽蓄/新型储能联合逐时调度引擎（SciPy HiGHS 稀疏线性规划）。
 
 核心物理闭环（逐节点 n、逐小时 t）：
   本地用电负荷 L[n,t] + 走廊送出 sum(F_out) + 储能充电 P_chg
@@ -35,13 +35,13 @@ from .topology import (
 
 @dataclass
 class DispatchParams:
-    # 煤电最小技术出力系数（占当前在线开机煤电容量；反映 2025-2026 灵活性改造与电蓄热供暖后的真实深调能力）
-    coal_min_cf_non_heating: float = 0.34
-    coal_min_cf_heating: float = 0.50
+    # 煤电最小技术出力系数（占当前在线开机煤电容量；反映 2025-2026 “三改联动”灵活性改造与电蓄热供暖后的真实深调能力）
+    coal_min_cf_non_heating: float = 0.35
+    coal_min_cf_heating: float = 0.45
     # 煤电季节在线开机比例（春秋季集中检修低、冬夏大负荷高）
-    coal_online_mild: float = 0.66
+    coal_online_mild: float = 0.67
     coal_online_peak: float = 0.85
-    coal_online_heating: float = 0.78
+    coal_online_heating: float = 0.76
     # 气电最小必开比例（极灵活）与最大出力系数
     gas_min_cf: float = 0.08
     gas_max_cf: float = 0.90
@@ -51,9 +51,9 @@ class DispatchParams:
     hydro_wet_max_cf: float = 0.82
     hydro_dry_max_cf: float = 0.44
     # 电网通道实际运行有效可用率（扣除 N-1 稳定裕度、中长期固定送电曲线刚性与跨省市场壁垒）
-    corridor_avail_uhvdc: float = 0.78
-    corridor_avail_ac: float = 0.70
-    corridor_avail_intra: float = 0.72
+    corridor_avail_uhvdc: float = 0.76
+    corridor_avail_ac: float = 0.68
+    corridor_avail_intra: float = 0.70
     # 特高压直流小时最大爬坡率缩放（反映直流按时段阶梯调功约束）
     uhvdc_ramp_scale: float = 0.85
     # 电网可统一调用的储能有效调节比例（扣除未参与统一调度的配建储能空置率，对齐 NEA 2026 新型储能等效利用 915h）与往返效率
@@ -64,54 +64,54 @@ class DispatchParams:
     # 分布式光伏红区县在主网/配网过剩时可参与柔性限电的比例上限
     dpv_curtail_penalty: float = 135.0
     cent_curtail_penalty: float = 100.0
-    # 常规电源调峰边际成本与通道微成本（调度优先序：本地绿电 > 储能吸纳 > 省间交流 > 特高压直流 > 常规火电）
+    # 常规电源调峰基准边际成本（节点侧按 GridNode.conv_marginal_cost 展开）与发改委实盘过网费（省间交流 ~3.5 分/度，特高压直流 ~8.5 分/度）
     conv_cost: float = 4.0
-    ac_wheel_cost: float = 0.15
-    dc_wheel_cost: float = 0.30
+    ac_wheel_cost: float = 0.35
+    dc_wheel_cost: float = 0.85
     storage_cycle_cost: float = 0.45
     unserved_penalty: float = 10000.0
 
 
-# 24 小时典型日负荷形态（均值归一化为 1.0）
+# 24 小时典型日负荷形态（均值归一化为 1.0；体现中国高比例制造业谷电平滑、午间 11-13h 午休浅谷与 17-21h 晚峰主导特征）
 _DIURNAL_PROFILES: dict[str, np.ndarray] = {
     "industrial": np.array([
-        0.93, 0.91, 0.90, 0.90, 0.90, 0.92, 0.96, 0.99,
-        1.03, 1.05, 1.05, 1.03, 1.01, 1.02, 1.04, 1.05,
-        1.05, 1.05, 1.05, 1.05, 1.04, 1.01, 0.98, 0.95,
+        0.95, 0.94, 0.93, 0.93, 0.94, 0.95, 0.97, 0.99,
+        1.02, 1.03, 1.02, 0.99, 0.97, 0.99, 1.01, 1.02,
+        1.04, 1.06, 1.07, 1.07, 1.06, 1.03, 1.00, 0.97,
     ], dtype=float),
     "mixed": np.array([
-        0.86, 0.83, 0.81, 0.80, 0.81, 0.85, 0.91, 0.97,
-        1.03, 1.06, 1.08, 1.05, 1.01, 1.03, 1.06, 1.08,
-        1.10, 1.11, 1.11, 1.11, 1.10, 1.05, 0.99, 0.92,
+        0.92, 0.90, 0.89, 0.88, 0.89, 0.91, 0.95, 0.98,
+        1.01, 1.02, 1.01, 0.97, 0.95, 0.97, 1.00, 1.03,
+        1.07, 1.11, 1.13, 1.13, 1.11, 1.07, 1.01, 0.96,
     ], dtype=float),
     "commercial": np.array([
-        0.80, 0.76, 0.73, 0.72, 0.73, 0.78, 0.86, 0.95,
-        1.03, 1.09, 1.12, 1.09, 1.04, 1.07, 1.11, 1.13,
-        1.15, 1.15, 1.15, 1.15, 1.12, 1.06, 0.98, 0.89,
+        0.87, 0.85, 0.84, 0.83, 0.84, 0.87, 0.92, 0.97,
+        1.02, 1.04, 1.03, 0.99, 0.96, 0.99, 1.02, 1.06,
+        1.10, 1.14, 1.16, 1.15, 1.12, 1.07, 1.01, 0.94,
     ], dtype=float),
     "heating_north": np.array([
-        0.87, 0.84, 0.82, 0.82, 0.83, 0.87, 0.93, 1.00,
-        1.04, 1.06, 1.07, 1.04, 1.01, 1.02, 1.05, 1.07,
-        1.09, 1.11, 1.11, 1.10, 1.07, 1.03, 0.96, 0.90,
+        0.90, 0.89, 0.88, 0.88, 0.89, 0.92, 0.96, 1.00,
+        1.02, 1.02, 1.01, 0.98, 0.96, 0.98, 1.01, 1.04,
+        1.09, 1.13, 1.14, 1.12, 1.09, 1.04, 0.99, 0.94,
     ], dtype=float),
 }
 for _k, _arr in _DIURNAL_PROFILES.items():
     _DIURNAL_PROFILES[_k] = _arr / float(np.mean(_arr))
 
-# 中国全社会用电量月度基线季节因子（对齐国家能源局月报：7-8 月迎峰度夏破万亿、2 月春节低谷、3-5/9-10 春秋平谷）
+# 中国全社会用电量月度基线季节因子（不含春节专项扣减：春节低谷由 _holiday_factor 独立刻画，避免 2 月双重压低）
 _MONTHLY_LOAD_FACTOR: dict[int, float] = {
-    1: 1.03,
-    2: 0.86,
+    1: 1.02,
+    2: 0.98,
     3: 0.95,
     4: 0.92,
     5: 0.94,
-    6: 1.03,
-    7: 1.15,
-    8: 1.15,
+    6: 1.02,
+    7: 1.13,
+    8: 1.13,
     9: 1.00,
     10: 0.93,
-    11: 0.99,
-    12: 1.05,
+    11: 0.98,
+    12: 1.04,
 }
 
 # 月度水电来水丰枯系数 (0=最枯, 1=最丰)
@@ -130,13 +130,15 @@ _MONTHLY_HYDRO_WETNESS: dict[int, float] = {
     12: 0.22,
 }
 
-# 2025-2026 主要中国法定长假日期集合（春节/五一/国庆，工业与商业用电显著回落，最易触发全网弃电）
+# 2025-2027 主要中国法定春节长假日期集合（工业与商业用电显著回落，最易触发全网弃电）
 _SPRING_FESTIVAL_DATES: set[date] = {
     # 2025 春节 (1月28日-2月4日)
     *(date(2025, 1, d) for d in range(27, 32)),
     *(date(2025, 2, d) for d in range(1, 6)),
     # 2026 春节 (2月16日-2月23日)
     *(date(2026, 2, d) for d in range(15, 25)),
+    # 2027 春节 (2月5日-2月14日)
+    *(date(2027, 2, d) for d in range(5, 15)),
 }
 
 
@@ -144,13 +146,13 @@ def _holiday_factor(dt: datetime, load_profile: str) -> float:
     d = dt.date()
     is_ind = load_profile == "industrial"
     if d in _SPRING_FESTIVAL_DATES:
-        return 0.88 if is_ind else 0.78
+        return 0.89 if is_ind else 0.80
     # 国庆黄金周 (10.1-10.7) 与 五一 (5.1-5.5)
     if (d.month == 10 and 1 <= d.day <= 7) or (d.month == 5 and 1 <= d.day <= 5):
-        return 0.93 if is_ind else 0.87
-    # 清明/端午/中秋及普通周末
+        return 0.94 if is_ind else 0.88
+    # 普通周末
     if d.weekday() >= 5:
-        return 0.98 if is_ind else 0.94
+        return 0.98 if is_ind else 0.95
     return 1.0
 
 
@@ -211,9 +213,22 @@ def compute_conventional_bounds_mw(
     dts = [datetime.fromisoformat(str(ts).replace(" ", "T")[:16]) for ts in timestamps]
     n_t = len(dts)
     months = np.array([dt.month for dt in dts], dtype=int)
+    days = np.array([dt.day for dt in dts], dtype=int)
     wetness = np.array([_MONTHLY_HYDRO_WETNESS[m] for m in months], dtype=float)
-    is_winter_heat = np.isin(months, [1, 2, 3, 11, 12])
     is_summer_peak = np.isin(months, [7, 8])
+
+    # 中国法定集中供暖日历：华北/西北主体 11月15日–3月15日；东北严寒区（黑/吉/蒙东）10月20日–4月15日，过渡半月平滑衰减
+    std_heat_w = np.where(
+        np.isin(months, [12, 1, 2]) | ((months == 3) & (days <= 15)) | ((months == 11) & (days >= 15)),
+        1.0,
+        np.where(((months == 3) & (days > 15)) | ((months == 11) & (days < 15)), 0.40, 0.0),
+    )
+    far_north_heat_w = np.where(
+        np.isin(months, [11, 12, 1, 2, 3]),
+        1.0,
+        np.where(((months == 4) & (days <= 15)) | ((months == 10) & (days >= 20)), 0.45, 0.0),
+    )
+    _far_north_ids = {"hl", "jl", "md"}
 
     must_run_map: dict[str, np.ndarray] = {}
     conv_max_map: dict[str, np.ndarray] = {}
@@ -228,14 +243,12 @@ def compute_conventional_bounds_mw(
         nuc_floor = np.full(n_t, nuc_mw * p.nuclear_must_run_cf, dtype=float)
         nuc_max = np.full(n_t, nuc_mw * 0.96, dtype=float)
 
-        # 2) 煤电在线开机率与最小技术出力（北方供热期 11-3 月因热电联产“以热定电”大幅抬升）
+        # 2) 煤电在线开机率与最小技术出力（北方供热期按真实法定供暖期平滑启停）
         if node.is_heating_north:
-            online_share = np.where(
-                is_winter_heat,
-                p.coal_online_heating,
-                np.where(is_summer_peak, p.coal_online_peak, p.coal_online_mild),
-            )
-            coal_min_cf = np.where(is_winter_heat, p.coal_min_cf_heating, p.coal_min_cf_non_heating)
+            hw = far_north_heat_w if node.node_id in _far_north_ids else std_heat_w
+            base_online = np.where(is_summer_peak, p.coal_online_peak, p.coal_online_mild)
+            online_share = base_online + hw * (p.coal_online_heating - base_online)
+            coal_min_cf = p.coal_min_cf_non_heating + hw * (p.coal_min_cf_heating - p.coal_min_cf_non_heating)
         else:
             online_share = np.where(
                 is_summer_peak | np.isin(months, [1, 12]),
@@ -291,6 +304,21 @@ def solve_dispatch_window(
     n_t = len(timestamps)
     node_idx = {n.node_id: i for i, n in enumerate(nodes)}
     red_share = dpv_red_share or {}
+
+    # 解析时间戳以构建逐小时水电丰枯折价与晚峰调峰边际成本矩阵 (N, T)
+    dts = [datetime.fromisoformat(str(ts).replace(" ", "T")[:16]) for ts in timestamps]
+    wet_t = np.array([_MONTHLY_HYDRO_WETNESS[dt.month] for dt in dts], dtype=float)
+    hr_t = np.array([dt.hour for dt in dts], dtype=int)
+    # 晚峰 (17-21h) 启用高成本气电/次临界煤电 (+16%)，深夜 (01-06h) 运行高效率基荷 (-8%)
+    tod_mult = np.where((hr_t >= 17) & (hr_t <= 21), 1.16, np.where((hr_t >= 1) & (hr_t <= 6), 0.92, 1.00))
+    cost_scale = p.conv_cost / 4.0
+    node_conv_cost = np.zeros((n_nodes, n_t), dtype=float)
+    for i, node in enumerate(nodes):
+        base_c = float(getattr(node, "conv_marginal_cost", 4.0)) * cost_scale
+        hydro_frac = node.hydro_gw / max(node.coal_gw + node.gas_gw + node.hydro_gw, 1.0)
+        # 丰水期巨型水电送端边际成本显著下探（3.55 → ~1.95），枯水期保持 ~3.35，自然呈现真实水电丰送枯收规律
+        seasonal_c = base_c * (1.0 - 0.52 * hydro_frac * wet_t)
+        node_conv_cost[i] = np.maximum(1.2, seasonal_c * tod_mult)
 
     # 有效通道上限（乘以安全/检修可用系数）
     eff_corridors: list[tuple[int, GridCorridor, float, float]] = []
@@ -366,7 +394,7 @@ def solve_dispatch_window(
             dpv_cap[i] = np.minimum(DPV_av[i], red_max)
 
     # 设置目标系数与变量上下界
-    # 优先级（成本越低越优先保留）：必开常规电源 (-600) > 分布式光伏 (-135) > 集中式风光 (-100) > 灵活常规 (+4)
+    # 优先级（成本越低越优先保留）：必开常规电源 (-600) > 分布式光伏 (-135) > 集中式风光 (-100) > 灵活常规 (+1.2~+6.1 区域梯度)
     for t in range(n_t):
         base = t * vps
         c[base + off_re : base + off_re + n_nodes] = -p.cent_curtail_penalty
@@ -378,7 +406,7 @@ def solve_dispatch_window(
         c[base + off_cbase : base + off_cbase + n_nodes] = -600.0
         ub[base + off_cbase : base + off_cbase + n_nodes] = MR[:, t]
 
-        c[base + off_cflex : base + off_cflex + n_nodes] = p.conv_cost
+        c[base + off_cflex : base + off_cflex + n_nodes] = node_conv_cost[:, t]
         ub[base + off_cflex : base + off_cflex + n_nodes] = CFLEX[:, t]
 
         c[base + off_uns : base + off_uns + n_nodes] = p.unserved_penalty
@@ -506,7 +534,7 @@ def solve_dispatch_window(
             col_cur = t * vps + off_fwd + ci
             if t == 0:
                 if initial_dc_flow_mw and cor.corridor_id in initial_dc_flow_mw:
-                    prev_f = float(initial_dc_flow_mw[cor.corridor_id])
+                    prev_f = max(_fwd_cap * cor.min_flow_ratio, min(_fwd_cap, float(initial_dc_flow_mw[cor.corridor_id])))
                     ub_rows.append(ub_cursor)
                     ub_cols.append(col_cur)
                     ub_vals.append(1.0)

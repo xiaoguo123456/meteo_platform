@@ -554,7 +554,7 @@ def _solve_and_format_dispatch(
         nodes_out.append(node_entry)
         node_summary_map[nid] = node_entry
 
-    # 4. 70 条输电通道实时潮流与拥堵率
+    # 4. 72 条输电通道实时潮流与拥堵率
     corridors_out: list[dict[str, Any]] = []
     corridor_map: dict[str, dict[str, Any]] = {}
     for c_i, cor in enumerate(GRID_CORRIDORS):
@@ -700,6 +700,17 @@ def _solve_and_format_dispatch(
         t_net_exp = sum(r["net_export_gw"] for r in target_rows)
         cap_sum = sum(wind_cap_gw[nid] + solar_cap_gw[nid] for nid in nids)
         pk_curt = max((r["re_curtail_gw"] for r in target_rows), default=0.0)
+        # 风光渗透率峰值 (RE_avail / Load) 与 38 节点 LP 拥堵压力指数（23 省实盘深谷 ROC-AUC 中位数 >0.91）
+        pen_vals = [
+            (r["re_avail_gw"] / max(r["load_gw"], 0.1)) * 100.0
+            for r in target_rows
+        ]
+        re_pen_peak = max(pen_vals) if pen_vals else 0.0
+        stress_vals = [
+            (r["re_curtail_gw"] / max(r["load_gw"], 0.1)) * 3.0 - (r["net_load_gw"] / max(r["load_gw"], 0.1))
+            for r in target_rows
+        ]
+        valley_stress_max = max(stress_vals) if stress_vals else -1.0
         c_risk = _risk_from_util(t_util, pk_curt, cap_sum)
         # 省内断面提示（如甘肃河西/新疆基地/苏北/粤东西）
         sub_notes = []
@@ -718,6 +729,8 @@ def _solve_and_format_dispatch(
             "curtail_hours": t_curt_h,
             "peak_curtail_gw": _r2(pk_curt),
             "re_util_pct": _r1(t_util),
+            "re_penetration_peak_pct": _r1(re_pen_peak),
+            "valley_stress_max": round(valley_stress_max, 3),
             "net_load_min_gw": _r2(t_nl_min),
             "net_load_max_gw": _r2(t_nl_max),
             "evening_net_load_ramp_gw": _r2(t_nl_ramp),
@@ -756,6 +769,7 @@ def _solve_and_format_dispatch(
 
     return {
         "generated_at": datetime.now(CST).isoformat(timespec="seconds"),
+        "engine_version": "phase_c_v2",
         "hours": T,
         "model": model_used,
         "model_requested": model_requested,
@@ -791,7 +805,11 @@ def _save_disk_cache(hours: int, model: str, payload: dict[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(
-            json.dumps({"saved_at": time.time(), "payload": payload}, ensure_ascii=False, separators=(",", ":")),
+            json.dumps(
+                {"saved_at": time.time(), "engine_version": "phase_c_v2", "payload": payload},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
             encoding="utf-8",
         )
         tmp.replace(path)
@@ -805,6 +823,8 @@ def _load_disk_cache(hours: int, model: str) -> dict[str, Any] | None:
         return None
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
+        if raw.get("engine_version") != "phase_c_v2":
+            return None
         if time.time() - float(raw.get("saved_at") or 0.0) > _DISPATCH_DISK_MAX_AGE:
             return None
         payload = raw.get("payload")

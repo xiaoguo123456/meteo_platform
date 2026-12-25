@@ -256,7 +256,56 @@ class GridDispatchTestCase(unittest.TestCase):
                 self.assertIsNotNone(cached)
                 assert cached is not None
                 self.assertIn("320000000000", cached["spot_signals"])
+                self.assertIn("re_penetration_peak_pct", cached["spot_signals"]["320000000000"])
+                self.assertIn("valley_stress_max", cached["spot_signals"]["320000000000"])
             grid_fc.invalidate_grid_dispatch_cache()
+
+    def test_phase_c_calibration_invariants(self) -> None:
+        # 1) 北京多向进京通道完备（冀北 + 天津 + 河北南网），且全部 25 条特高压直流均配置最小换相/基荷下限
+        bj_in = {c.corridor_id for c in topology.GRID_CORRIDORS if c.to_node == "bj"}
+        self.assertTrue({"ac_hbn_bj", "ac_tj_bj", "ac_hbs_bj"}.issubset(bj_in))
+        uhvdcs = [c for c in topology.GRID_CORRIDORS if c.kind == "uhvdc"]
+        self.assertEqual(len(uhvdcs), 25)
+        self.assertTrue(all(0.10 <= c.min_flow_ratio <= 0.35 for c in uhvdcs))
+
+        # 2) 区域边际成本梯度 + 直流基荷：送端低成本水/煤电应稳定经直流东送至高成本受端，且严格满足 min_flow_ratio
+        cheap_send = topology.GridNode(
+            "s", "西部低价基地", "新疆维吾尔自治区", "西北", "哈密", 42.8, 93.5, 950,
+            50.0, "industrial", 0.0, 0.0, 20.0, 0.0, 0.0, 0.0, 0.0, False, 0.0, 0.0, 0.0, 0.0, "", True, 3.10,
+        )
+        costly_recv = topology.GridNode(
+            "r", "沿海受端中心", "浙江省", "华东", "杭州", 30.2, 120.2, 30,
+            200.0, "mixed", 0.0, 0.0, 30.0, 0.0, 0.0, 0.0, 0.0, False, 0.0, 0.0, 0.0, 0.0, "", False, 4.95,
+        )
+        cor_dc = (topology.GridCorridor("dc_sr", "西电东送直流", "s", "r", "uhvdc", 8000.0, 0.0, 0.05, 0.35, 0.25),)
+        ts = [f"2026-07-15T{h:02d}:00" for h in range(24)]
+        p = dispatch.DispatchParams()
+        r_dc = dispatch.solve_dispatch_window(
+            timestamps=ts,
+            loads_mw={"s": np.full(24, 4000.0), "r": np.full(24, 20000.0)},
+            wind_avail_mw={"s": np.zeros(24), "r": np.zeros(24)},
+            solar_cent_avail_mw={"s": np.zeros(24), "r": np.zeros(24)},
+            solar_dpv_avail_mw={"s": np.zeros(24), "r": np.zeros(24)},
+            must_run_mw={"s": np.full(24, 2000.0), "r": np.full(24, 6000.0)},
+            conv_max_mw={"s": np.full(24, 18000.0), "r": np.full(24, 28000.0)},
+            nodes=(cheap_send, costly_recv),
+            corridors=cor_dc,
+            params=p,
+        )
+        fl = r_dc["corridors"]["dc_sr"]
+        eff_cap = 8000.0 * p.corridor_avail_uhvdc
+        self.assertGreaterEqual(float(np.min(fl)), eff_cap * 0.25 - 1e-3)
+        self.assertGreater(float(np.mean(fl)), eff_cap * 0.65)
+
+        # 3) 2 月春节不再与月度系数双降：2026-02 全月日均负荷相对 2026-01 不得低于 84%
+        ts_jf = [f"2026-01-{d:02d}T{h:02d}:00" for d in range(1, 32) for h in range(24)] + [
+            f"2026-02-{d:02d}T{h:02d}:00" for d in range(1, 29) for h in range(24)
+        ]
+        temps_jf = {n.node_id: np.full(len(ts_jf), 5.0) for n in topology.GRID_NODES}
+        lds = dispatch.synthesize_node_loads_mw(ts_jf, temps_jf)
+        jan_daily = sum(float(np.mean(lds[n.node_id][: 31 * 24])) for n in topology.GRID_NODES)
+        feb_daily = sum(float(np.mean(lds[n.node_id][31 * 24 :])) for n in topology.GRID_NODES)
+        self.assertGreater(feb_daily / jan_daily, 0.85)
 
 
 if __name__ == "__main__":

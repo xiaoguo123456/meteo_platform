@@ -684,6 +684,9 @@ async def risk_radar() -> dict[str, Any]:
                 valley_score += min(22.0, curt_gap * 0.9)
             elif curt_gap >= 3.0:
                 valley_score += min(10.0, curt_gap * 0.8)
+            pen_pk = float(d_sig.get('re_penetration_peak_pct') or 0.0)
+            if pen_pk >= 45.0:
+                valley_score += min(12.0, (pen_pk - 40.0) * 0.25)
         valley_score = round(min(100.0, valley_score), 1)
         valley_level = 'high' if valley_score >= 68 else ('medium' if valley_score >= 45 else 'low')
 

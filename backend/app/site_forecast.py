@@ -14,9 +14,16 @@ from typing import Any
 from uuid import uuid4
 
 import httpx
+import numpy as np
 from pydantic import BaseModel, Field
 
 from .config import get_settings
+from .grid.calibration import PhysicsCalibration, _NODE_WIND_MICROSCALE, _is_offshore_wind
+from .grid.physics import solar_cf_poa, solar_cf_poa_vec, wind_cf_100m, wind_cf_100m_vec
+from .grid.topology import assign_station_to_node
+
+_PHYSICS_ENGINE_VERSION = "100m_rho_poa_v2"
+_PHYS_CAL = PhysicsCalibration()
 
 
 STATIONS: list[dict[str, Any]] = [
@@ -364,7 +371,18 @@ async def forecast(station_id: str, model: str = "gfs", include_satellite: bool 
     if cached and now_mono - cached[0] < _FORECAST_CACHE_TTL:
         _FORECAST_CACHE.move_to_end(cache_key)
         return cached[1]
-    query = {"latitude": station["latitude"], "longitude": station["longitude"], "models": params["models"], "past_days": 7, "forecast_days": 7, "wind_speed_unit": "ms", "timezone": "Asia/Shanghai", "current": "temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m,cloud_cover,precipitation,shortwave_radiation", "hourly": "temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m,cloud_cover,precipitation,shortwave_radiation", "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum,wind_speed_10m_max,sunrise,sunset"}
+    query = {
+        "latitude": station["latitude"],
+        "longitude": station["longitude"],
+        "models": params["models"],
+        "past_days": 7,
+        "forecast_days": 7,
+        "wind_speed_unit": "ms",
+        "timezone": "Asia/Shanghai",
+        "current": "temperature_2m,relative_humidity_2m,wind_speed_100m,wind_speed_10m,wind_direction_10m,cloud_cover,precipitation,shortwave_radiation,surface_pressure",
+        "hourly": "temperature_2m,relative_humidity_2m,wind_speed_100m,wind_speed_10m,wind_direction_10m,cloud_cover,precipitation,shortwave_radiation,surface_pressure",
+        "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum,wind_speed_10m_max,sunrise,sunset",
+    }
     satellite_base = None
     satellite_query = None
     if include_satellite and station["type"] == "solar":
@@ -377,14 +395,84 @@ async def forecast(station_id: str, model: str = "gfs", include_satellite: bool 
     if response.status_code >= 400:
         raise RuntimeError(f"自部署 Open-Meteo 返回 {response.status_code}")
     raw = response.json()
+    elevation_m = float(raw.get("elevation") or 0.0)
     hourly_raw = raw.get("hourly") or {}
-    arrays = {key: hourly_raw.get(key) or [] for key in ("wind_speed_10m", "wind_direction_10m", "cloud_cover", "shortwave_radiation", "temperature_2m", "relative_humidity_2m", "precipitation")}
+    arrays = {
+        key: hourly_raw.get(key) or []
+        for key in ("wind_speed_100m", "wind_speed_10m", "wind_direction_10m", "cloud_cover", "shortwave_radiation", "temperature_2m", "relative_humidity_2m", "precipitation", "surface_pressure")
+    }
+    raw_times = list(hourly_raw.get("time") or [])
+    n_h = len(raw_times)
+    iso_times = [_iso(t) for t in raw_times]
+    cap_kw = float(station.get("capacity_kw") or 0.0)
+    lat_f = float(station.get("latitude") or 35.0)
+    lon_f = float(station.get("longitude") or 105.0)
+    is_offshore = _is_offshore_wind(station)
+    node_id = assign_station_to_node(station)
+    w_micro = 1.0 if is_offshore else _NODE_WIND_MICROSCALE.get(node_id, 1.0)
+    w_eff = _PHYS_CAL.wind_fleet_eff_offshore if is_offshore else _PHYS_CAL.wind_fleet_eff_onshore
+
+    def _to_arr(vals: list[Any], default_v: float) -> tuple[np.ndarray, list[bool]]:
+        present = [i < len(vals) and vals[i] is not None for i in range(n_h)]
+        arr = np.array([float(vals[i]) if present[i] else default_v for i in range(n_h)], dtype=float)
+        return arr, present
+
+    t2m_arr, _ = _to_arr(arrays["temperature_2m"], 15.0)
+    w10_arr, w10_ok = _to_arr(arrays["wind_speed_10m"], 0.0)
+    w100_arr, w100_ok = _to_arr(arrays["wind_speed_100m"], 0.0)
+    sp_arr, sp_ok = _to_arr(arrays["surface_pressure"], 1013.25)
+    ghi_arr, ghi_ok = _to_arr(arrays["shortwave_radiation"], 0.0)
+
+    if n_h > 0:
+        if station["type"] == "solar":
+            cf_arr = solar_cf_poa_vec(
+                ghi_arr,
+                [t or "" for t in iso_times],
+                lat_f,
+                lon_f,
+                temperature_c=t2m_arr,
+                wind_10m_ms=w10_arr,
+                is_distributed=False,
+                dc_ac_ratio=_PHYS_CAL.solar_dc_ac_cent,
+                system_pr=_PHYS_CAL.solar_pr_cent,
+            )
+            hourly_powers = [round(cap_kw * float(cf_arr[i]), 1) if ghi_ok[i] else None for i in range(n_h)]
+        else:
+            has_w100 = any(w100_ok)
+            cf_arr = wind_cf_100m_vec(
+                w100_arr if has_w100 else None,
+                w10_arr,
+                temperature_c=t2m_arr,
+                surface_pressure_hpa=sp_arr if any(sp_ok) else None,
+                elevation_m=elevation_m,
+                is_offshore=is_offshore,
+                fleet_efficiency=w_eff,
+                wind_speed_scale=w_micro,
+            )
+            hourly_powers = [
+                round(cap_kw * float(cf_arr[i]), 1) if (w100_ok[i] if has_w100 else w10_ok[i]) else None
+                for i in range(n_h)
+            ]
+    else:
+        hourly_powers = []
+
     hourly = []
-    for i, value_time in enumerate(hourly_raw.get("time") or []):
+    for i in range(n_h):
         wind = arrays["wind_speed_10m"][i] if i < len(arrays["wind_speed_10m"]) else None
         radiation = arrays["shortwave_radiation"][i] if i < len(arrays["shortwave_radiation"]) else None
         cloud = arrays["cloud_cover"][i] if i < len(arrays["cloud_cover"]) else None
-        hourly.append({"time": _iso(value_time), "temperature": arrays["temperature_2m"][i] if i < len(arrays["temperature_2m"]) else None, "humidity": arrays["relative_humidity_2m"][i] if i < len(arrays["relative_humidity_2m"]) else None, "wind_speed": wind, "wind_direction": arrays["wind_direction_10m"][i] if i < len(arrays["wind_direction_10m"]) else None, "cloud_cover": cloud, "precipitation": arrays["precipitation"][i] if i < len(arrays["precipitation"]) else None, "radiation": radiation, "power_kw": _power(station, wind, radiation, cloud)})
+        hourly.append({
+            "time": iso_times[i],
+            "temperature": arrays["temperature_2m"][i] if i < len(arrays["temperature_2m"]) else None,
+            "humidity": arrays["relative_humidity_2m"][i] if i < len(arrays["relative_humidity_2m"]) else None,
+            "wind_speed": wind,
+            "wind_speed_100m": arrays["wind_speed_100m"][i] if i < len(arrays["wind_speed_100m"]) else None,
+            "wind_direction": arrays["wind_direction_10m"][i] if i < len(arrays["wind_direction_10m"]) else None,
+            "cloud_cover": cloud,
+            "precipitation": arrays["precipitation"][i] if i < len(arrays["precipitation"]) else None,
+            "radiation": radiation,
+            "power_kw": hourly_powers[i],
+        })
     daily_raw, days = raw.get("daily") or {}, []
     for i, day in enumerate(daily_raw.get("time") or []):
         chunk, powers = hourly[i * 24:i * 24 + 24], []
@@ -394,9 +482,34 @@ async def forecast(station_id: str, model: str = "gfs", include_satellite: bool 
             return values[i] if i < len(values) else None
         days.append({"date": day, "temperature_max": daily("temperature_2m_max"), "temperature_min": daily("temperature_2m_min"), "precipitation": daily("precipitation_sum"), "wind_speed_max": daily("wind_speed_10m_max"), "sunrise": _iso(daily("sunrise")), "sunset": _iso(daily("sunset")), "power_peak_kw": round(max(powers), 1) if powers else None, "energy_kwh": round(sum(powers), 1) if powers else None})
     current, satellite_raw = raw.get("current") or {}, satellite_response.json() if satellite_response and satellite_response.is_success else None
+    cur_iso = _iso(current.get("time"))
+    if station["type"] == "solar":
+        cur_cf = solar_cf_poa(
+            current.get("shortwave_radiation"),
+            cur_iso or datetime.now(timezone(timedelta(hours=8))).isoformat(timespec="minutes"),
+            lat_f,
+            lon_f,
+            temperature_c=current.get("temperature_2m"),
+            wind_10m_ms=current.get("wind_speed_10m"),
+            is_distributed=False,
+            dc_ac_ratio=_PHYS_CAL.solar_dc_ac_cent,
+            system_pr=_PHYS_CAL.solar_pr_cent,
+        )
+    else:
+        cur_cf = wind_cf_100m(
+            current.get("wind_speed_100m"),
+            current.get("wind_speed_10m"),
+            temperature_c=current.get("temperature_2m"),
+            surface_pressure_hpa=current.get("surface_pressure"),
+            elevation_m=elevation_m,
+            is_offshore=is_offshore,
+            fleet_efficiency=w_eff,
+            wind_speed_scale=w_micro,
+        )
+    cur_power_kw = None if cur_cf is None else round(cap_kw * cur_cf, 1)
     today_str = (current.get("time") or "")[:10] or datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
     today_index = next((idx for idx, d in enumerate(days) if d["date"] == today_str), max(0, len(days) - 7))
-    result = {"station": station, "model": model, "model_name": params["name"], "source": "Open-Meteo 自部署服务", "timezone": raw.get("timezone", "Asia/Shanghai"), "updated_at": datetime.now(timezone.utc).isoformat(), "today_index": today_index, "current": {"time": _iso(current.get("time")), "temperature": current.get("temperature_2m"), "humidity": current.get("relative_humidity_2m"), "wind_speed": current.get("wind_speed_10m"), "wind_direction": current.get("wind_direction_10m"), "cloud_cover": current.get("cloud_cover"), "precipitation": current.get("precipitation"), "radiation": current.get("shortwave_radiation"), "power_kw": _power(station, current.get("wind_speed_10m"), current.get("shortwave_radiation"), current.get("cloud_cover"))}, "satellite": _satellite_latest(satellite_raw) if satellite_raw else {"status": "unavailable", "source": "JAXA / P-Tree 葵花卫星", "series": []}, "hourly": hourly, "days": days}
+    result = {"station": station, "model": model, "model_name": params["name"], "source": "Open-Meteo 自部署服务", "physics_engine": _PHYSICS_ENGINE_VERSION, "timezone": raw.get("timezone", "Asia/Shanghai"), "updated_at": datetime.now(timezone.utc).isoformat(), "today_index": today_index, "current": {"time": cur_iso, "temperature": current.get("temperature_2m"), "humidity": current.get("relative_humidity_2m"), "wind_speed": current.get("wind_speed_10m"), "wind_speed_100m": current.get("wind_speed_100m"), "wind_direction": current.get("wind_direction_10m"), "cloud_cover": current.get("cloud_cover"), "precipitation": current.get("precipitation"), "radiation": current.get("shortwave_radiation"), "power_kw": cur_power_kw}, "satellite": _satellite_latest(satellite_raw) if satellite_raw else {"status": "unavailable", "source": "JAXA / P-Tree 葵花卫星", "series": []}, "hourly": hourly, "days": days}
     _FORECAST_CACHE[cache_key] = (time.monotonic(), result)
     _FORECAST_CACHE.move_to_end(cache_key)
     while len(_FORECAST_CACHE) > _FORECAST_CACHE_MAX:
@@ -489,7 +602,7 @@ async def _fetch_weather_chunk(
         "forecast_days": max(2, math.ceil((hours + 25) / 24)),
         "wind_speed_unit": "ms",
         "timezone": "Asia/Shanghai",
-        "hourly": "wind_speed_10m,cloud_cover,shortwave_radiation",
+        "hourly": "wind_speed_100m,wind_speed_10m,shortwave_radiation,temperature_2m,surface_pressure,cloud_cover",
     }
     last_err: Exception | None = None
     for attempt in range(2):
@@ -502,7 +615,7 @@ async def _fetch_weather_chunk(
             payloads = raw if isinstance(raw, list) else [raw]
             if len(payloads) != len(chunk):
                 raise RuntimeError(f"{model.upper()} 全量区域天气返回数量异常")
-            part: dict[str, dict[str, list[Any]]] = {}
+            part: dict[str, dict[str, Any]] = {}
             for bucket, payload in zip(chunk, payloads):
                 hourly = payload.get("hourly") or {}
                 raw_times = list(hourly.get("time") or [])
@@ -512,10 +625,18 @@ async def _fetch_weather_chunk(
                 end_idx = start_idx + hours
                 key = str(bucket.get("key") or bucket["province"])
                 part[key] = {
+                    "elevation": float(payload.get("elevation") or 0.0),
                     "time": [_iso(str(t)) for t in raw_times[start_idx:end_idx]],
                     **{
                         field: list(hourly.get(field) or [])[start_idx:end_idx]
-                        for field in ("wind_speed_10m", "cloud_cover", "shortwave_radiation")
+                        for field in (
+                            "wind_speed_100m",
+                            "wind_speed_10m",
+                            "shortwave_radiation",
+                            "temperature_2m",
+                            "surface_pressure",
+                            "cloud_cover",
+                        )
                     },
                 }
             return part
@@ -586,6 +707,7 @@ def _save_outlook_disk_cache(
             json.dumps(
                 {
                     "saved_at": time.time(),
+                    "physics_engine": _PHYSICS_ENGINE_VERSION,
                     "catalog_count": len(_all_stations()),
                     "result": result,
                     "county_forecasts": county_forecasts,
@@ -606,6 +728,8 @@ def _load_outlook_disk_cache(hours: int) -> tuple[dict[str, Any], dict[str, dict
         return None
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
+        if raw.get("physics_engine") != _PHYSICS_ENGINE_VERSION:
+            return None
         saved_at = float(raw.get("saved_at") or 0.0)
         if time.time() - saved_at > _POWER_OUTLOOK_DISK_MAX_AGE:
             return None
@@ -657,8 +781,8 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
     county_cell_keys: set[str] = set()
 
     province_meta: dict[str, dict[str, Any]] = {}
-    # cell_key -> list[(province, region, wind_kw, solar_kw)]
-    cent_by_cell_prov: dict[tuple[str, str], list[float]] = {}
+    # (cell_key, province, node_id) -> [wind_onshore_kw, wind_offshore_kw, solar_kw]
+    cent_by_cell_prov_node: dict[tuple[str, str, str], list[float]] = {}
     for row in rows:
         prov = row.get("province") or "未标注"
         reg = _region_for_province(prov)
@@ -695,17 +819,22 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
         centralized_cell_keys.add(cell_key)
         if cell_key not in unified_cells:
             unified_cells[cell_key] = {"key": cell_key, "province": prov, "latitude": glat, "longitude": glon}
-        pair = cent_by_cell_prov.setdefault((cell_key, prov), [0.0, 0.0])
+        nid = assign_station_to_node(row)
+        triple = cent_by_cell_prov_node.setdefault((cell_key, prov, nid), [0.0, 0.0, 0.0])
         if stype == "solar":
-            pair[1] += cap
+            triple[2] += cap
+        elif _is_offshore_wind(row):
+            triple[1] += cap
         else:
-            pair[0] += cap
+            triple[0] += cap
 
-    cell_to_cent_entries: dict[str, list[tuple[str, str, float, float]]] = {}
-    for (cell_key, prov), (w_kw, s_kw) in cent_by_cell_prov.items():
-        cell_to_cent_entries.setdefault(cell_key, []).append((prov, _region_for_province(prov), w_kw, s_kw))
+    cell_to_cent_entries: dict[str, list[tuple[str, str, str, float, float, float]]] = {}
+    for (cell_key, prov, nid), (w_on_kw, w_off_kw, s_kw) in cent_by_cell_prov_node.items():
+        cell_to_cent_entries.setdefault(cell_key, []).append(
+            (prov, _region_for_province(prov), nid, w_on_kw, w_off_kw, s_kw)
+        )
 
-    # 独立分布式光伏挂载（0.92 屋顶倾角与朝向综合折减系数）：
+    # 独立分布式光伏挂载（由 physics.solar_cf_poa_vec(is_distributed=True) 内生体现屋顶倾角 8–22° 与 PR=0.64 物理折减，无需人工 0.92 系数）：
     # 先按县整理有名有坐标项目，按精确坐标挂载至对应格点；县中心仅挂载扣减后的残差装机，严格守恒绝不重复计算
     named_by_adcode: dict[str, list[dict[str, Any]]] = {}
     for proj in dpv_named_projects:
@@ -713,12 +842,12 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
         if ac:
             named_by_adcode.setdefault(ac, []).append(proj)
 
-    # (cell_key, adcode) 聚合减少内层循环开销：cell_key -> list[(adcode, prov, reg, eff_kw, glat, glon)]
+    # (cell_key, adcode) 聚合减少内层循环开销：cell_key -> list[(adcode, prov, reg, cap_kw, glat, glon)]
     cell_adcode_eff: dict[tuple[str, str], list[Any]] = {}
     county_grid_coord: dict[str, tuple[float, float]] = {}
 
-    def _add_dpv_mount(adcode: str, prov: str, reg: str, lat: float, lon: float, eff_kw: float, is_center: bool = False) -> None:
-        if eff_kw <= 0.0 or not (15.0 <= lat <= 56.0 and 70.0 <= lon <= 138.0):
+    def _add_dpv_mount(adcode: str, prov: str, reg: str, lat: float, lon: float, cap_kw: float, is_center: bool = False) -> None:
+        if cap_kw <= 0.0 or not (15.0 <= lat <= 56.0 and 70.0 <= lon <= 138.0):
             return
         cell_key, glat, glon = _snap_grid_cell(lat, lon)
         county_cell_keys.add(cell_key)
@@ -734,9 +863,9 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
         k = (cell_key, adcode)
         slot = cell_adcode_eff.get(k)
         if slot is None:
-            cell_adcode_eff[k] = [adcode, prov, reg, eff_kw, glat, glon]
+            cell_adcode_eff[k] = [adcode, prov, reg, cap_kw, glat, glon]
         else:
-            slot[3] += eff_kw
+            slot[3] += cap_kw
 
     for county in dpv_counties:
         adcode = county["adcode"]
@@ -758,7 +887,7 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
                 plat, plon = float(p["latitude"]), float(p["longitude"])
             except (KeyError, TypeError, ValueError):
                 continue
-            _add_dpv_mount(adcode, prov, reg, plat, plon, p_kw * 0.92, is_center=False)
+            _add_dpv_mount(adcode, prov, reg, plat, plon, p_kw, is_center=False)
             mounted_exact_kw += p_kw
 
         residual_kw = max(0.0, total_kw - mounted_exact_kw)
@@ -769,7 +898,7 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
                 reg,
                 float(county["latitude"]),
                 float(county["longitude"]),
-                residual_kw * 0.92,
+                residual_kw,
                 is_center=True,
             )
 
@@ -790,7 +919,7 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
     )
     fetch_elapsed_ms = int(round((time.perf_counter() - t_fetch_start) * 1000))
 
-    weather_by_model: dict[str, dict[str, dict[str, list[Any]]]] = {}
+    weather_by_model: dict[str, dict[str, dict[str, Any]]] = {}
     errors: list[str] = []
     for model, result in zip(model_ids, reads):
         if isinstance(result, Exception):
@@ -798,7 +927,7 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
         else:
             weather_by_model[model] = result
 
-    # 3. 逐格点、逐站坐标、逐县中心计算四模型逐小时功率并向上聚合
+    # 3. 逐格点、逐站坐标、逐县中心按统一物理引擎（100m风电+空气密度+POA光伏）计算四模型逐小时功率并向上聚合
     all_times_set: set[str] = set()
     region_model_series: dict[str, dict[str, dict[str, float]]] = {
         region: {model: {} for model in weather_by_model} for region in REGION_ORDER
@@ -816,6 +945,24 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
     county_model_curr: dict[str, dict[str, float]] = {}
     county_model_peak: dict[str, dict[str, float]] = {}
 
+    def _clean_arr(vals: Any, n_len: int, default_v: float) -> tuple[np.ndarray, bool]:
+        if not isinstance(vals, list) or not vals:
+            return np.full(n_len, default_v, dtype=float), False
+        has_any = False
+        out_v = np.full(n_len, default_v, dtype=float)
+        lim = min(len(vals), n_len)
+        for idx_i in range(lim):
+            v = vals[idx_i]
+            if v is not None:
+                try:
+                    fv = float(v)
+                    if math.isfinite(fv):
+                        out_v[idx_i] = fv
+                        has_any = True
+                except (TypeError, ValueError):
+                    pass
+        return out_v, has_any
+
     for model, cell_weather_map in weather_by_model.items():
         reg_m = {r: region_model_series[r][model] for r in REGION_ORDER}
         prov_m = {p: province_model_series[p][model] for p in province_meta}
@@ -828,24 +975,78 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
                 continue
             if len(all_times_set) < hours:
                 all_times_set.update(times)
-            winds = weather.get("wind_speed_10m") or []
-            clouds = weather.get("cloud_cover") or []
-            rads = weather.get("shortwave_radiation") or []
             n_t = len(times)
-            w_len, c_len, r_len = len(winds), len(clouds), len(rads)
+            cell_info = unified_cells.get(cell_key)
+            glat = float(cell_info["latitude"]) if cell_info else 35.0
+            glon = float(cell_info["longitude"]) if cell_info else 105.0
+            elev_m = float(weather.get("elevation") or 0.0)
 
-            w_cfs = [_wind_cf(winds[i] if i < w_len else None) or 0.0 for i in range(n_t)]
-            s_cfs = [_solar_cf(rads[i] if i < r_len else None, clouds[i] if i < c_len else None) or 0.0 for i in range(n_t)]
+            w100_arr, has_w100 = _clean_arr(weather.get("wind_speed_100m"), n_t, 0.0)
+            w10_arr, _ = _clean_arr(weather.get("wind_speed_10m"), n_t, 0.0)
+            ghi_arr, _ = _clean_arr(weather.get("shortwave_radiation"), n_t, 0.0)
+            t2m_arr, _ = _clean_arr(weather.get("temperature_2m"), n_t, 15.0)
+            sp_arr, has_sp = _clean_arr(weather.get("surface_pressure"), n_t, 1013.25)
 
             cent_entries = cell_to_cent_entries.get(cell_key)
             if cent_entries:
-                for prov, reg, w_kw, s_kw in cent_entries:
+                need_solar = any(s_kw > 0.0 for _, _, _, _, _, s_kw in cent_entries)
+                need_offshore = any(w_off_kw > 0.0 for _, _, _, _, w_off_kw, _ in cent_entries)
+                s_cfs = (
+                    solar_cf_poa_vec(
+                        ghi_arr,
+                        times,
+                        glat,
+                        glon,
+                        temperature_c=t2m_arr,
+                        wind_10m_ms=w10_arr,
+                        is_distributed=False,
+                        dc_ac_ratio=_PHYS_CAL.solar_dc_ac_cent,
+                        system_pr=_PHYS_CAL.solar_pr_cent,
+                    ).tolist()
+                    if need_solar
+                    else None
+                )
+                w_off_cfs = (
+                    wind_cf_100m_vec(
+                        w100_arr if has_w100 else None,
+                        w10_arr,
+                        temperature_c=t2m_arr,
+                        surface_pressure_hpa=sp_arr if has_sp else None,
+                        elevation_m=elev_m,
+                        is_offshore=True,
+                        fleet_efficiency=_PHYS_CAL.wind_fleet_eff_offshore,
+                        wind_speed_scale=1.0,
+                    ).tolist()
+                    if need_offshore
+                    else None
+                )
+                w_on_cache: dict[float, list[float]] = {}
+                for prov, reg, nid, w_on_kw, w_off_kw, s_kw in cent_entries:
+                    w_on_cfs = None
+                    if w_on_kw > 0.0:
+                        m_scale = _NODE_WIND_MICROSCALE.get(nid, 1.0)
+                        w_on_cfs = w_on_cache.get(m_scale)
+                        if w_on_cfs is None:
+                            w_on_cfs = wind_cf_100m_vec(
+                                w100_arr if has_w100 else None,
+                                w10_arr,
+                                temperature_c=t2m_arr,
+                                surface_pressure_hpa=sp_arr if has_sp else None,
+                                elevation_m=elev_m,
+                                is_offshore=False,
+                                fleet_efficiency=_PHYS_CAL.wind_fleet_eff_onshore,
+                                wind_speed_scale=m_scale,
+                            ).tolist()
+                            w_on_cache[m_scale] = w_on_cfs
                     rm_dict = reg_m[reg]
                     pm_dict = prov_m[prov]
                     for idx in range(n_t):
                         ts = times[idx]
-                        wp = w_kw * w_cfs[idx] if w_kw > 0.0 else 0.0
-                        sp = s_kw * s_cfs[idx] if s_kw > 0.0 else 0.0
+                        wp = (
+                            (w_on_kw * w_on_cfs[idx] if w_on_cfs is not None else 0.0)
+                            + (w_off_kw * w_off_cfs[idx] if (w_off_kw > 0.0 and w_off_cfs is not None) else 0.0)
+                        )
+                        sp = s_kw * s_cfs[idx] if (s_kw > 0.0 and s_cfs is not None) else 0.0
                         rm_dict[ts] = rm_dict.get(ts, 0.0) + wp + sp
                         pair = pm_dict.get(ts)
                         if pair is None:
@@ -856,23 +1057,34 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
 
             counties_here = cell_to_counties.get(cell_key)
             if counties_here:
-                max_s_cf = max(s_cfs) if s_cfs else 0.0
-                first_s_cf = s_cfs[0] if s_cfs else 0.0
-                for adcode, prov, reg, eff_kw, glat, glon in counties_here:
+                dpv_cfs = solar_cf_poa_vec(
+                    ghi_arr,
+                    times,
+                    glat,
+                    glon,
+                    temperature_c=t2m_arr,
+                    wind_10m_ms=w10_arr,
+                    is_distributed=True,
+                    dc_ac_ratio=_PHYS_CAL.solar_dc_ac_dpv,
+                    system_pr=_PHYS_CAL.solar_pr_dpv,
+                ).tolist()
+                max_dpv_cf = max(dpv_cfs) if dpv_cfs else 0.0
+                first_dpv_cf = dpv_cfs[0] if dpv_cfs else 0.0
+                for adcode, prov, reg, cap_kw_c, c_glat, c_glon in counties_here:
                     dr_dict = dreg_m[reg]
                     dp_dict = dprov_m.get(prov)
                     for idx in range(n_t):
                         ts = times[idx]
-                        dp_kw = eff_kw * s_cfs[idx]
+                        dp_kw = cap_kw_c * dpv_cfs[idx]
                         dr_dict[ts] = dr_dict.get(ts, 0.0) + dp_kw
                         if dp_dict is not None:
                             dp_dict[ts] = dp_dict.get(ts, 0.0) + dp_kw
                     cm_c = county_model_curr.setdefault(adcode, {})
-                    cm_c[model] = cm_c.get(model, 0.0) + eff_kw * first_s_cf
+                    cm_c[model] = cm_c.get(model, 0.0) + cap_kw_c * first_dpv_cf
                     cm_p = county_model_peak.setdefault(adcode, {})
-                    cm_p[model] = cm_p.get(model, 0.0) + eff_kw * max_s_cf
+                    cm_p[model] = cm_p.get(model, 0.0) + cap_kw_c * max_dpv_cf
                     if adcode not in county_grid_coord:
-                        county_grid_coord[adcode] = (glat, glon)
+                        county_grid_coord[adcode] = (c_glat, c_glon)
 
     all_times = sorted(all_times_set)[:hours]
 
@@ -1146,6 +1358,7 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
         "models": [{"id": key, "name": value["name"]} for key, value in MODEL_PARAMS.items()],
         "station_count": len(rows),
         "spatial_resolution": {
+            "physics_engine": _PHYSICS_ENGINE_VERSION,
             "grid_step_deg": _WEATHER_GRID_STEP_DEG,
             "centralized_mode": "station_coordinate_native_grid",
             "centralized_stations": len(rows),

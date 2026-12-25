@@ -1451,19 +1451,43 @@ class StationSyncTestCase(unittest.TestCase):
         ):
             res = asyncio.run(site_forecast._compute_power_outlook(24))
 
-        # 集中式：两座站各 100MW，仅鲁西站发电 -> 合计精确等于 100,000 kW（而非省中心全亮或全暗！）
-        self.assertAlmostEqual(res["totals"]["current_kw"], 100000.0, delta=1.0)
+        # 集中式与分布式统一使用 physics.solar_cf_poa_vec（100m风电/POA光伏物理引擎）：仅鲁西亮、胶东为 0
+        import numpy as np
+        from app.grid.physics import solar_cf_poa_vec
+
+        iso_24 = [f"{t}+08:00" for t in times[:24]]
+        exp_cent_cfs = solar_cf_poa_vec(
+            np.full(24, 850.0), iso_24, 35.25, 115.50,
+            temperature_c=np.full(24, 15.0),
+            wind_10m_ms=np.zeros(24),
+            is_distributed=False,
+            dc_ac_ratio=site_forecast._PHYS_CAL.solar_dc_ac_cent,
+            system_pr=site_forecast._PHYS_CAL.solar_pr_cent,
+        )
+        exp_dpv_cfs = solar_cf_poa_vec(
+            np.full(24, 850.0), iso_24, 35.25, 115.50,
+            temperature_c=np.full(24, 15.0),
+            wind_10m_ms=np.zeros(24),
+            is_distributed=True,
+            dc_ac_ratio=site_forecast._PHYS_CAL.solar_dc_ac_dpv,
+            system_pr=site_forecast._PHYS_CAL.solar_pr_dpv,
+        )
+        self.assertGreater(float(np.max(exp_cent_cfs)), 0.5)
+        self.assertAlmostEqual(res["totals"]["peak_kw"], 100000.0 * float(np.max(exp_cent_cfs)), delta=2.0)
+        self.assertAlmostEqual(res["totals"]["current_kw"], 100000.0 * float(exp_cent_cfs[0]), delta=2.0)
+        self.assertEqual(res["spatial_resolution"]["physics_engine"], site_forecast._PHYSICS_ENGINE_VERSION)
         self.assertEqual(res["spatial_resolution"]["centralized_mode"], "station_coordinate_native_grid")
         self.assertEqual(res["spatial_resolution"]["centralized_grid_cells"], 2)
         self.assertEqual(res["spatial_resolution"]["distributed_mode"], "county_center_native_grid")
         self.assertEqual(res["spatial_resolution"]["distributed_grid_cells"], 2)
         self.assertEqual(res["spatial_resolution"]["total_unique_grid_cells"], 2)
 
-        # 分布式：仅牡丹区(500MW * 0.92 = 460MW)发电，环翠区为 0 MW
-        self.assertAlmostEqual(res["distributed_pv"]["current_kw"], 460000.0, delta=1.0)
+        # 分布式：仅牡丹区(500MW)按屋顶 POA 模型发电，环翠区为 0 MW
+        self.assertAlmostEqual(res["distributed_pv"]["peak_kw"], 500000.0 * float(np.max(exp_dpv_cfs)), delta=5.0)
+        self.assertAlmostEqual(res["distributed_pv"]["current_kw"], 500000.0 * float(exp_dpv_cfs[0]), delta=5.0)
         cfc = site_forecast.cached_county_forecasts(24)
-        self.assertAlmostEqual(cfc["371702"]["current_kw"], 460000.0, delta=1.0)
-        self.assertAlmostEqual(cfc["371002"]["current_kw"], 0.0, delta=1.0)
+        self.assertAlmostEqual(cfc["371702"]["peak_kw"], 500000.0 * float(np.max(exp_dpv_cfs)), delta=5.0)
+        self.assertAlmostEqual(cfc["371002"]["peak_kw"], 0.0, delta=1.0)
 
     def test_batch_model_weather_chunked_concurrency(self) -> None:
         from datetime import datetime, timedelta, timezone

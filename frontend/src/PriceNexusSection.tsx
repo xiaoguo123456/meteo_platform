@@ -1072,7 +1072,7 @@ export function UnifiedNexusBoard({
                 {dispatchSignal.net_export_gwh >= 0 ? '净送出 +' : '净受电 '}
                 {dispatchSignal.net_export_gwh.toFixed(1)} GWh
               </strong>
-              <small>含 70 条特高压直流、交流与省内瓶颈断面</small>
+              <small>含 72 条特高压直流、交流与省内瓶颈断面</small>
             </div>
           </div>
           {dispatchSignal.bottleneck_note && (
