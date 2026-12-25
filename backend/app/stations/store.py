@@ -1650,6 +1650,57 @@ def delete_distributed_pv_county_overrides_by_url(source_url: str) -> int:
     return int(cur.rowcount or 0)
 
 
+def clear_county_override_open_capacity(adcode: str, *, min_open_mw: float = 2000.0) -> int:
+    """清空单县已确认属于源表小数点遗漏/超量纲异常的 open_capacity_mw（保留其红黄绿预警等级与实测装机）。"""
+    initialize()
+    code = (adcode or "").strip()
+    if not code:
+        return 0
+    with db() as c:
+        cur = c.execute(
+            "UPDATE distributed_pv_county_overrides SET open_capacity_mw = NULL, updated_at = ? WHERE adcode = ? AND open_capacity_mw >= ?",
+            (now_iso(), code, float(min_open_mw)),
+        )
+    return int(cur.rowcount or 0)
+
+
+def purge_distributed_pv_projects(project_ids: list[str] | tuple[str, ...]) -> int:
+    """批量清理已确认坐标跨省漂移的有名分布式项目记录。"""
+    initialize()
+    ids = [str(pid or "").strip() for pid in project_ids if str(pid or "").strip()]
+    if not ids:
+        return 0
+    placeholders = ",".join("?" for _ in ids)
+    with db() as c:
+        cur = c.execute(f"DELETE FROM distributed_pv_projects WHERE id IN ({placeholders})", ids)
+    return int(cur.rowcount or 0)
+
+
+def rebind_distributed_pv_project_county(
+    project_id: str,
+    *,
+    adcode: str,
+    province: str,
+    city: str,
+    county: str,
+) -> int:
+    """修正因县界邻近质心匹配偏差导致的有名分布式项目所属区县。"""
+    initialize()
+    pid = (project_id or "").strip()
+    if not pid:
+        return 0
+    with db() as c:
+        cur = c.execute(
+            """
+            UPDATE distributed_pv_projects
+            SET adcode = ?, province = ?, city = ?, county = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (adcode.strip(), province.strip(), city.strip(), county.strip(), now_iso(), pid),
+        )
+    return int(cur.rowcount or 0)
+
+
 def list_distributed_county_urls_for_repair(
     url_substrings: tuple[str, ...] = (),
     *,

@@ -168,12 +168,21 @@ def _custom_rows() -> tuple[dict[str, Any], ...]:
         return ()
     try:
         items = json.loads(path.read_text(encoding="utf-8"))
+        from .stations import geocode as stations_geocode
+
         cleaned = []
         for item in items:
             if not isinstance(item, dict):
                 continue
             row = dict(item)
-            row["province"] = _normalize_province(row.get("province"))
+            prov = _normalize_province(row.get("province"))
+            if not prov:
+                try:
+                    lat, lon = float(row.get("latitude")), float(row.get("longitude"))
+                    prov = _normalize_province(stations_geocode.province_for_point(lon, lat))
+                except (TypeError, ValueError):
+                    prov = ""
+            row["province"] = prov
             cleaned.append(row)
         return tuple(cleaned)
     except (OSError, ValueError, TypeError):
@@ -267,7 +276,12 @@ def _station(station_id: str) -> dict[str, Any]:
 
 def create_station(payload: SiteCreate) -> dict[str, Any]:
     row = payload.model_dump()
-    row["province"] = _normalize_province(row.get("province"))
+    prov = _normalize_province(row.get("province"))
+    if not prov:
+        from .stations import geocode as stations_geocode
+
+        prov = _normalize_province(stations_geocode.province_for_point(float(payload.longitude), float(payload.latitude)))
+    row["province"] = prov
     row.update({"id": f"custom-{uuid4().hex[:12]}", "short_name": payload.name[:18], "is_custom": True})
     rows = [dict(item) for item in _custom_rows()]
     rows.append(row)

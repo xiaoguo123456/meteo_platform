@@ -225,7 +225,9 @@ function DayChart({day}:{day:DayDetail}){
   const activeTiers=(day.bid?.tiers??[]).filter(t=>!t.idle&&t.pc!=null&&t.pd!=null);
   const marks:[string,number][]=day.bid&&!day.bid.idle&&kind==='day_ahead'?(activeTiers.length>=2?activeTiers.flatMap((t,i)=>[[`${i===0?'基荷':'尖峰'}充电阈值`,t.pc!],[`${i===0?'基荷':'尖峰'}放电阈值`,t.pd!]] as [string,number][]):day.bid.pc!=null&&day.bid.pd!=null?[['充电阈值',day.bid.pc],['放电阈值',day.bid.pd]]:[]):[];
   const values=[...predicted,...actual,...marks.map(m=>m[1])].filter((v):v is number=>v!=null);
-  const pad=Math.max((Math.max(...values)-Math.min(...values))*.08,5),lo=Math.floor((Math.min(...values)-pad)/50)*50,hi=Math.ceil((Math.max(...values)+pad)/50)*50;
+  const hasPrices=values.length>0;
+  const minVal=hasPrices?Math.min(...values):0,maxVal=hasPrices?Math.max(...values):400;
+  const pad=Math.max((maxVal-minVal)*.08,5),lo=Math.floor((minVal-pad)/50)*50,hi=Math.max(lo+50,Math.ceil((maxVal+pad)/50)*50);
   const x=(i:number)=>(i+.5)/96*100,y=(v:number)=>100-(v-lo)/(hi-lo)*100;
   const path=(list:(number|null)[])=>{let d='',open=false;list.forEach((v,i)=>{if(v==null){open=false;return;}d+=`${open?'L':'M'}${x(i).toFixed(2)},${y(v).toFixed(2)} `;open=true;});return d.trim();};
   const peak=day.params.power_mw*.25;
@@ -245,9 +247,10 @@ function DayChart({day}:{day:DayDetail}){
         <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="预测与实际电价">
           {[hi,(hi+lo)/2,lo].map(t=><path key={t} d={`M0 ${y(t)}H100`} className="price-grid" vectorEffect="non-scaling-stroke"/>)}
           {marks.map(([name,v])=><path key={name} d={`M0 ${y(v)}H100`} className="vpp-threshold" vectorEffect="non-scaling-stroke"><title>{name} {Math.round(v)}</title></path>)}
-          <path d={path(actual)} stroke={COLORS.actual} className="price-line" vectorEffect="non-scaling-stroke"/>
-          <path d={path(predicted)} stroke={COLORS.predicted} className="price-line vpp-predicted" vectorEffect="non-scaling-stroke"/>
+          {hasPrices&&<path d={path(actual)} stroke={COLORS.actual} className="price-line" vectorEffect="non-scaling-stroke"/>}
+          {hasPrices&&<path d={path(predicted)} stroke={COLORS.predicted} className="price-line vpp-predicted" vectorEffect="non-scaling-stroke"/>}
         </svg>
+        {!hasPrices&&<div className="price-chart-empty" style={{position:'absolute',inset:0,display:'flex',alignItems:'center',justifyContent:'center',background:'rgba(255,255,255,0.72)',pointerEvents:'none'}}>当日该市场暂无出清或预测价格曲线</div>}
         {guide}
         {hover!=null&&<div className="price-tip" style={{left:`${x(hover)}%`,transform:`translateX(${hover>70?'-100%':hover<25?'0':'-50%'})`}}>
           <strong>{slotTime(hover)}–{slotTime(hover+1)}</strong>

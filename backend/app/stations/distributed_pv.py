@@ -212,13 +212,50 @@ def load_projects_seed() -> tuple[dict[str, Any], ...]:
         return ()
 
 
+_MISGEOCODED_GEM_PROJECT_IDS: tuple[str, ...] = (
+    "dpv_gem:L100001031255",  # 太原杏花岭 -> 错标青海玛沁
+    "dpv_gem:L100001030552",  # 四川广元宝珠寺 -> 错标湖南渌口
+    "dpv_gem:L100001031337",  # 天津蓟州 -> 错标湖南南县
+    "dpv_gem:L100001030449",  # 安徽康恒生物 -> 错标新疆霍城
+    "dpv_gem:L100001030616",  # 浙江双兔新材料 -> 错标四川广安
+    "dpv_gem:L100001031386",  # 钱塘区杭州交联物流 -> 错标四川广安
+    "dpv_gem:L100001030561",  # 钱塘区杭州味全 -> 错标四川广安
+    "dpv_gem:L100001030723",  # 钱塘区杭州网捷 -> 错标四川广安
+    "dpv_gem:L100001030465",  # 广州发展南沙珠江啤酒 -> 错标海南三亚
+    "dpv_gem:L100001030637",  # 广州发展广州电缆厂 -> 错标海南三亚
+    "dpv_gem:L100001031385",  # 杭州微光电子 -> 错标广东揭阳
+    "dpv_gem:L100001030887",  # 深圳奔达康电缆 -> 错标云南文山
+    "dpv_gem:L100001030885",  # 深圳光明区联想 -> 错标黑龙江伊春
+    "dpv_gem:L100001011793",  # 海南金盘电气武汉分公司 -> 错标海南白沙
+    "dpv_gem:L100001014157",  # 上海电气安徽矿机 -> 错标上海黄浦(总部坐标)
+    "dpv_gem:L100001014158",  # 上海电气安徽矿机 -> 错标上海黄浦(总部坐标)
+)
+
+
+def _apply_dpv_data_hygiene_once() -> None:
+    """一次性幂等清理已确认跨省漂移的 16 条 GEM 种子坐标、修正青海大通县跨界归属，并清理攀枝花盐边县 2841 MW 源表异常值。"""
+    if store.get_setting("dpv_data_hygiene_v1", "") == "1":
+        return
+    store.purge_distributed_pv_projects(_MISGEOCODED_GEM_PROJECT_IDS)
+    store.rebind_distributed_pv_project_county(
+        "dpv_gem:L100001011335",
+        adcode="630121",
+        province="青海省",
+        city="西宁市",
+        county="大通回族土族自治县",
+    )
+    store.clear_county_override_open_capacity("510422", min_open_mw=2000.0)
+    store.set_setting("dpv_data_hygiene_v1", "1")
+
+
 def ensure_projects_seeded() -> int:
-    """幂等确保独立有名有坐标分布式光伏项目库已完成历史种子加载（零 LLM 消耗，仅首次执行）。"""
-    if store.get_setting("dpv_projects_seeded_v1", "") == "1":
-        return 0
-    seed = load_projects_seed()
-    inserted = store.bulk_seed_distributed_pv_projects(list(seed)) if seed else 0
-    store.set_setting("dpv_projects_seeded_v1", "1")
+    """幂等确保独立有名有坐标分布式光伏项目库已完成历史种子加载与坐标质检（零 LLM 消耗，仅首次执行）。"""
+    inserted = 0
+    if store.get_setting("dpv_projects_seeded_v1", "") != "1":
+        seed = load_projects_seed()
+        inserted = store.bulk_seed_distributed_pv_projects(list(seed)) if seed else 0
+        store.set_setting("dpv_projects_seeded_v1", "1")
+    _apply_dpv_data_hygiene_once()
     return inserted
 
 
@@ -644,17 +681,19 @@ def _build_county_rows_for_province(
         else:
             unmeasured.append(base)
 
-    # 2) 全县实测但实测期数早于能源局最新期数时（如海南 2025-Q1 vs 2026-09），保留各县实测份额等比同步到最新省总
+    # 2) 全县实测但实测期数早于能源局最新期数，或地方电网仅报配电网侧口径明显低于能源局全口径（如海南 2786 MW vs 3820 MW）时，
+    # 保留各县官方实测相对份额，等比对齐至国家能源局权威省总，确保全国 31 省严密守恒
     if not unmeasured and measured_rows and prov_dist_mw > 0:
         sum_meas_total = sum(m["distributed_mw"] for m in measured_rows.values())
         prov_key = store._period_sort_key(period)
         max_meas_key = max((store._period_sort_key(m["period"]) for m in measured_rows.values()), default=(0, 0))
-        if (
-            sum_meas_total > 0
-            and max_meas_key > (0, 0)
+        older_vintage_gap = (
+            max_meas_key > (0, 0)
             and max_meas_key < prov_key
             and abs(sum_meas_total - prov_dist_mw) / prov_dist_mw > 0.03
-        ):
+        )
+        grid_scope_shortfall = sum_meas_total < prov_dist_mw * 0.95
+        if sum_meas_total > 0 and (older_vintage_gap or grid_scope_shortfall):
             scale = prov_dist_mw / sum_meas_total
             for m in measured_rows.values():
                 scaled_dist = round(m["distributed_mw"] * scale, 2)
