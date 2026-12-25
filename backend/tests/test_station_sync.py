@@ -2153,24 +2153,212 @@ class StationSyncTestCase(unittest.TestCase):
         finally:
             app.dependency_overrides.pop(vpp_auth.require_admin, None)
 
-        # 4) 验证 v2 增量补跑幂等引导：仅解锁 extracted_count=0 的稠密长表，保留已成功解析的 L1 缓存，且严格只执行一次
-        store.record_document("distributed_county", "https://www.ne21.com/news/show-231802.html", "黑龙江Q4", extracted_count=0, status="ok")
+        # 4) 验证 v3 增量补跑幂等引导：加载有名分布式种子、零 LLM 回捞并保留 L1 缓存，且严格只执行一次
         with (
             patch.object(llm_client, "get_llm_config", return_value={"configured": True, "model": "deepseek-flash", "daily_calls_limit": 1000, "daily_tokens_limit": 1000000}),
             patch.object(pipeline, "run_sync", new=AsyncMock(return_value={"ok": True, "updated": 120})) as mock_run,
         ):
-            boot1 = asyncio.run(pipeline.bootstrap_distributed_counties_once("test_boot_key_v2"))
+            boot1 = asyncio.run(pipeline.bootstrap_distributed_counties_once("test_boot_key_v3"))
             self.assertTrue(boot1["ran"])
-            self.assertEqual(boot1["unlocked_zero_docs"], 1)
             self.assertEqual(mock_run.await_count, 1)
-            # 0-提取的黑龙江被解锁，而已成功解析的青海仍 L1 锁定绝不浪费额度
-            self.assertFalse(store.is_document_processed("https://www.ne21.com/news/show-231802.html"))
             self.assertTrue(store.is_document_processed("https://www.ne21.com/news/show-235111.html"))
 
-            boot2 = asyncio.run(pipeline.bootstrap_distributed_counties_once("test_boot_key_v2"))
+            boot2 = asyncio.run(pipeline.bootstrap_distributed_counties_once("test_boot_key_v3"))
             self.assertFalse(boot2["ran"])
             self.assertEqual(boot2["reason"], "already_bootstrapped")
             self.assertEqual(mock_run.await_count, 1)
+
+    def test_tavily_key_pool_rotation_failover_and_zero_secret_leak(self) -> None:
+        from app.stations import tavily_pool
+
+        fake_keys = "tvly-fake-alpha-001,tvly-fake-beta-002,tvly-fake-gamma-003"
+        seen_keys: list[str] = []
+
+        async def fake_post(self_client, url, json=None, headers=None):
+            used = (json or {}).get("api_key", "")
+            seen_keys.append(used)
+            if used == "tvly-fake-alpha-001":
+                return httpx.Response(432, json={"detail": "Plan usage limit exceeded"})
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "url": "https://www.sd.gov.cn/art/2026/10/demo.html",
+                            "title": "山东省某县2026年Q4分布式光伏可开放容量公示",
+                            "content": "某县2026年第四季度分布式光伏可开放容量为 128.5 MW，评估等级为绿区。",
+                            "published_date": "2026-10-20",
+                        }
+                    ]
+                },
+            )
+
+        with (
+            patch.dict(os.environ, {"TAVILY_API_KEYS": fake_keys}, clear=False),
+            patch.object(httpx.AsyncClient, "post", new=fake_post),
+        ):
+            tavily_pool._rr_cursor = 0
+            results = asyncio.run(tavily_pool.search_tavily("山东 分布式光伏 可开放容量 2026", include_domains=["gov.cn"]))
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0]["url"], "https://www.sd.gov.cn/art/2026/10/demo.html")
+            # 第 1 个 Key 命中 432 自动熔断，立即无缝切到第 2 个 Key 成功返回
+            self.assertEqual(seen_keys, ["tvly-fake-alpha-001", "tvly-fake-beta-002"])
+
+            # 状态接口绝不暴露任何明文 Key，仅返回健康计数
+            st = tavily_pool.get_tavily_pool_status()
+            self.assertTrue(st["configured"])
+            self.assertEqual(st["total_keys"], 3)
+            self.assertEqual(st["healthy_keys"], 2)
+            self.assertEqual(st["exhausted_keys"], 1)
+            self.assertEqual(st["calls_today"], 1)
+            self.assertNotIn("tvly-fake", str(st))
+
+            # 下一次查询自动绕过已冷却的 alpha，直接轮询到 gamma
+            results2 = asyncio.run(tavily_pool.search_tavily("河南 分布式光伏 可开放容量 2026", include_domains=["gov.cn"]))
+            self.assertEqual(len(results2), 1)
+            self.assertEqual(seen_keys[-1], "tvly-fake-gamma-003")
+
+    def test_named_distributed_pv_projects_seed_autoroute_floor_and_api(self) -> None:
+        from app.main import app
+        from app.stations import distributed_pv
+
+        # 1) 历史种子库应加载 6,000+ 座精确坐标项目，且绝不写入集中式 stations_master
+        distributed_pv.ensure_seeded()
+        seeded = distributed_pv.ensure_projects_seeded()
+        self.assertGreater(seeded, 5000)
+        self.assertEqual(store.master_summary()["master_total"], 0)
+
+        # 2) 新闻同步遇到有名有坐标工商业屋顶光伏（≤50 MW）时，不再丢弃，而是自动分流进独立 distributed_pv_projects
+        idx = pipeline._SpatialIndex([])
+        status, rec = asyncio.run(
+            pipeline._process_candidate_record(
+                {
+                    "name": "中天钢铁常州智造科技产业园45.12MW屋顶分布式光伏项目",
+                    "type": "solar",
+                    "capacity_mw": 45.12,
+                    "province": "江苏省",
+                    "city": "常州市",
+                    "district": "武进区",
+                    "latitude": 31.7186,
+                    "longitude": 119.9542,
+                    "coord_precision": "baidu_poi",
+                    "project_status": "operating",
+                    "source": "news_grid",
+                    "source_url": "https://news.solarbe.com/202612/25/test-dpv.html",
+                    "source_title": "45.12MW屋顶分布式光伏项目成功并网",
+                },
+                idx,
+                allow_auto_merge=True,
+                use_llm_disambig=False,
+            )
+        )
+        # 绝不进入集中式主库
+        self.assertEqual(status, "excluded")
+        self.assertEqual(store.master_summary()["master_total"], 0)
+        self.assertIn("独立分布式光伏项目台账", rec["reason"])
+
+        # 但已成功落入独立分布式项目台账并绑定武进区 320412
+        client = TestClient(app)
+        p_resp = client.get("/api/distributed-pv/projects?adcode=320412&q=中天钢铁")
+        self.assertEqual(p_resp.status_code, 200)
+        p_body = p_resp.json()
+        self.assertTrue(p_body["isolated_from_centralized"])
+        self.assertEqual(p_body["count"], 1)
+        self.assertAlmostEqual(p_body["items"][0]["capacity_mw"], 45.12, places=2)
+        self.assertEqual(p_body["items"][0]["county"], "武进区")
+
+        # 3) 县级台账中武进区工商业装机 >= 县内已观测有名项目之和，且 exact_coord_mw + residual_mw == distributed_mw
+        c_resp = client.get("/api/distributed-pv/counties?province=江苏省&q=武进")
+        self.assertEqual(c_resp.status_code, 200)
+        wujin = next(c for c in c_resp.json()["counties"] if c["adcode"] == "320412")
+        self.assertGreaterEqual(wujin["named_project_count"], 1)
+        self.assertGreaterEqual(wujin["commercial_mw"], wujin["named_project_mw"] - 0.1)
+        self.assertAlmostEqual(
+            wujin["exact_coord_mw"] + wujin["residual_mw"],
+            wujin["distributed_mw"],
+            places=1,
+        )
+
+    def test_vintage_scaling_rooftop_prior_and_solarbe_fallback_extraction(self) -> None:
+        from app.stations import distributed_pv
+
+        # 1) 验证 351 城卫星屋顶面积先验加载正常
+        priors = distributed_pv.load_rooftop_priors()
+        self.assertGreater(len(priors), 300)
+        self.assertIn("浙江省|杭州市", priors)
+
+        # 2) 验证海南 24/24 全县均为 2025-Q1 旧期实测（2786 MW）vs 能源局 2026-09（3820 MW）时，等比放缩对齐省总并保持县间真实占比
+        distributed_pv.ensure_seeded()
+        hainan_counties = [c for c in distributed_pv.load_county_catalog() if c["province"] == "海南省"]
+        self.assertGreaterEqual(len(hainan_counties), 18)
+        old_overrides = [
+            {
+                "adcode": c["adcode"],
+                "province": c["province"],
+                "city": c["city"],
+                "county": c["county"],
+                "distributed_mw": 200.0 if i == 0 else 100.0,
+            }
+            for i, c in enumerate(hainan_counties)
+        ]
+        store.upsert_distributed_pv_county_overrides(
+            old_overrides,
+            period="2025-Q1",
+            source_title="海南2025Q1旧期实测",
+        )
+        hn_rows = distributed_pv.build_county_ledger("海南省")
+        hn_sum = sum(r["distributed_mw"] for r in hn_rows)
+        # 应自动等比放缩至 2026-09 海南省总量 3820 MW（误差 < 1 MW）
+        self.assertAlmostEqual(hn_sum, 3820.0, delta=1.0)
+        # 第一县（200 MW）仍严格是其余县（100 MW）的 2.0 倍
+        by_code = {r["adcode"]: r for r in hn_rows}
+        ratio = by_code[hainan_counties[0]["adcode"]]["distributed_mw"] / by_code[hainan_counties[1]["adcode"]]["distributed_mw"]
+        self.assertAlmostEqual(ratio, 2.0, places=2)
+        self.assertIn("2025-Q1→2026-09", by_code[hainan_counties[0]["adcode"]]["period"])
+
+        # 3) 验证索比光伏网 `<article>` 精确去广告提图，以及 .gov.cn 直连失败时自动回退 Tavily 摘要兜底
+        solarbe_html = (
+            '<div class="detail-left"><a class="detail-top-ad"><img src="https://public1.solarbe.com/solarbe_news/public/images/detail-top-ad.jpg"></a>'
+            '<article><div><p>河北省公布2026年第四季度可开放容量</p>'
+            '<img src="https://public.solarbe.com/webupload/image/News/20261026/hebei_q4.png">'
+            '</div></article>'
+            '<div class="recommend-content"><img src="https://public.solarbe.com/webupload/image/News/ad_rec.png"></div></div>'
+        )
+        body = sources._extract_article_body_html(solarbe_html)
+        imgs = sources._extract_article_image_urls(body, "https://news.solarbe.com/202610/26/50030882.html")
+        self.assertEqual(imgs, ["https://public.solarbe.com/webupload/image/News/20261026/hebei_q4.png"])
+
+        fake_tavily_link = [
+            {
+                "media": "政府官网(山东)",
+                "url": "https://liangshan.gov.cn/art/2026/1/6/test.html",
+                "title": "梁山县2026年1月份分布式光伏可开放容量公告",
+                "province_hint": "山东省",
+                "fallback_text": "关于梁山县2026年1月份分布式光伏可开放容量信息公开发布的公告：经测算，梁山县2026年1月分布式光伏可开放容量为 0 MW，电网承载力等级为红区受限，请各开发企业合理安排建设时序。" * 2,
+                "published_at": "2026-01-06",
+            }
+        ]
+        fake_extracted = (
+            {
+                "period": "2026-01",
+                "province": "",
+                "counties": [{"province": "", "city": "济宁市", "county": "梁山县", "installed_mw": None, "open_capacity_mw": 0.0, "grid_warning": "red"}],
+            },
+            1,
+        )
+        with (
+            patch.object(llm_client, "get_llm_config", return_value={"configured": True, "model": "deepseek-flash", "daily_calls_limit": 1000, "daily_tokens_limit": 1000000}),
+            patch.object(sources, "discover_distributed_county_links", new=AsyncMock(return_value=fake_tavily_link)),
+            patch.object(sources, "fetch_article_body_and_images", new=AsyncMock(side_effect=httpx.ConnectTimeout("timeout"))),
+            patch.object(llm_client, "extract_county_distributed_pv", new=AsyncMock(return_value=fake_extracted)),
+        ):
+            r_fb = asyncio.run(pipeline.sync_distributed_counties(trigger_mode="manual", max_docs=5))
+            self.assertTrue(r_fb["ok"])
+            self.assertEqual(r_fb["updated"], 1)
+            self.assertIn("Tavily 摘要兜底 1 篇", r_fb["message"])
+            sd_ovs = {o["adcode"]: o for o in store.list_distributed_pv_county_overrides("山东省")}
+            self.assertIn("370832", sd_ovs)
+            self.assertEqual(sd_ovs["370832"]["grid_warning"], "red")
 
 
 if __name__ == "__main__":

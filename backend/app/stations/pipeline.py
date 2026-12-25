@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .. import site_forecast
-from . import dedup, distributed_pv, geocode, llm_client, sources, store
+from . import dedup, distributed_pv, geocode, llm_client, sources, store, tavily_pool
 
 SHANGHAI_TZ = timezone(timedelta(hours=8))
 
@@ -372,12 +372,59 @@ async def _process_candidate_record(
         precision=precision,
     )
     should_merge = allow_auto_merge and qualified
+    archived_dpv: dict[str, Any] | None = None
+    if (
+        not should_merge
+        and stype == "solar"
+        and project_status == "operating"
+        and not dedup.is_synthetic_or_unnamed(name)
+        and cap_kw is not None
+        and 500.0 <= float(cap_kw) <= 50000.0
+        and lat is not None
+        and lon is not None
+        and geocode.is_in_china_bbox(float(lon), float(lat))
+        and precision in QUALIFIED_PRECISIONS
+    ):
+        is_dist_roof_flag, _ = dedup.is_distributed_rooftop_pv(
+            name,
+            stype,
+            cap_kw,
+            title=str(raw.get("source_title") or ""),
+            source=source,
+        )
+        small_named_dist = float(cap_kw) < dedup.MIN_CAPACITY_KW and any(
+            k in f"{name} {raw.get('source_title') or ''}" for k in ("分布式", "屋顶", "屋面", "厂房", "园区", "车棚", "户用")
+        )
+        if is_dist_roof_flag or small_named_dist:
+            archived_dpv = distributed_pv.archive_named_distributed_project(
+                {
+                    "name": name,
+                    "capacity_kw": float(cap_kw),
+                    "latitude": float(lat),
+                    "longitude": float(lon),
+                    "province": province,
+                    "city": city,
+                    "district": district,
+                    "coord_precision": precision,
+                    "owner_name": raw.get("owner_name", "") or "",
+                    "source": source,
+                    "source_id": raw.get("source_id", "") or "",
+                    "source_url": raw.get("source_url", "") or "",
+                    "source_title": raw.get("source_title", "") or "",
+                    "raw_excerpt": raw_evidence,
+                }
+            )
+
     final_status = "auto_merged" if should_merge else "excluded"
-    final_reason = (
-        llm_reason or "容量、坐标与状态齐备，AI 质检合格自动入库"
-        if should_merge
-        else (exclude_reason or llm_reason or "字段不完整，自动排除")
-    )
+    if should_merge:
+        final_reason = llm_reason or "容量、坐标与状态齐备，AI 质检合格自动入库"
+    elif archived_dpv:
+        final_reason = (
+            f"已自动分流归档至独立分布式光伏项目台账（{archived_dpv['province']}{archived_dpv['county']}，"
+            f"保留站名与精确坐标），不混入集中式主库"
+        )
+    else:
+        final_reason = exclude_reason or llm_reason or "字段不完整，自动排除"
 
     # 对重复/自动排除记录去重，防止定时任务每天重复写入同一条排除记录
     cand_id = 0
@@ -1256,34 +1303,60 @@ _WARNING_SEVERITY = {"": 0, "green": 1, "yellow": 2, "red": 3}
 
 async def sync_distributed_counties(
     trigger_mode: str = "scheduled",
-    max_docs: int = 35,
+    max_docs: int = 120,
+    force_tavily: bool = False,
 ) -> dict[str, Any]:
-    """全自动采集全国省/市/县级分布式光伏承载力预警（红/黄/绿）、可开放容量及已并网容量，多模态 AI 抽表并精确落位到 6 位行政区划码。"""
+    """四通道全自动采集全国省/市/县级分布式光伏承载力预警（红/黄/绿）、可开放容量及已并网容量，多模态 AI 抽表并精确落位到 6 位行政区划码。"""
     run_id = store.start_sync_run("distributed_county", trigger_mode)
-    docs_scanned = llm_calls = counties_updated = unmatched_total = dedup_saved = l1_skipped = 0
+    docs_scanned = llm_calls = counties_updated = unmatched_total = dedup_saved = l1_skipped = fallback_used = 0
     try:
         distributed_pv.ensure_seeded()
+        distributed_pv.ensure_projects_seeded()
         if not llm_client.get_llm_config()["configured"]:
             msg = "未配置大模型环境变量，跳过县级分布式光伏承载力自动解析"
             store.finish_sync_run(run_id, "skipped", 0, 0, 0, 0, 0, msg)
             store.append_sync_log(run_id, "distributed_county", msg, "warn")
             return {"ok": False, "source": "distributed_county", "message": msg}
 
+        # 动态按「低覆盖率 × 高分布式装机」对 31 省排序，优先让 Tavily 补齐山东/河南/安徽/湖北等缺口大省
+        dpv_ov = distributed_pv.get_overview()
+        prov_scores: list[tuple[float, str]] = []
+        for p in dpv_ov.get("provinces") or []:
+            cnt = max(1, int(p.get("county_count") or 1))
+            aligned = int(p.get("measured_county_count") or 0) + int(p.get("calibrated_county_count") or 0)
+            missing_ratio = max(0.0, 1.0 - aligned / float(cnt))
+            gw = float(p.get("distributed_pv_gw") or 0.0)
+            prov_scores.append((missing_ratio * (gw + 2.0), str(p["province"])))
+        prov_scores.sort(key=lambda x: x[0], reverse=True)
+        priority_provs = [p for _sc, p in prov_scores]
+
+        tv_status = tavily_pool.get_tavily_pool_status()
+        tv_desc = (
+            f" · Tavily 密钥池 {tv_status['healthy_keys']}/{tv_status['total_keys']} 可用"
+            if tv_status["configured"]
+            else ""
+        )
         store.append_sync_log(
             run_id,
             "distributed_county",
-            f"启动县级分布式光伏承载力全自动采集（单次上限 {max_docs} 篇，含正文表格图多模态 AI 识图与 6 位区划码自动对齐）…",
+            f"启动四通道县级分布式光伏承载力全自动采集（索比光伏+世纪新能源+省级官网+Tavily .gov.cn · 上限 {max_docs} 篇{tv_desc}）…",
             "info",
         )
         store.update_sync_run_progress(
             run_id,
-            message="正在全自动检索全国省/市/县分布式光伏承载力与可开放容量公示…",
+            message="正在四通道并发检索全国省/市/县分布式光伏承载力与 .gov.cn 原文公示…",
         )
-        links = await sources.discover_distributed_county_links(max_links=120)
+        links = await sources.discover_distributed_county_links(
+            max_links=max(180, max_docs * 2),
+            priority_provinces=priority_provs,
+            use_tavily=True,
+            max_tavily_queries=34 if trigger_mode == "manual" or force_tavily else 24,
+            force_tavily=force_tavily,
+        )
         store.append_sync_log(
             run_id,
             "distributed_county",
-            f"发现 {len(links)} 篇 2025–2026 县级分布式承载力公示，开始 L1–L2 去重与 AI 抽表落位",
+            f"四通道共发现 {len(links)} 篇 2025–2026 县级分布式承载力公示，开始 L1–L2 去重与多模态 AI 抽表落位",
             "info",
         )
         store.update_sync_run_progress(
@@ -1299,12 +1372,37 @@ async def sync_distributed_counties(
                 l1_skipped += 1
                 continue
             try:
-                doc = await sources.fetch_article_body_and_images(url, max_images=12)
-                title = sources.clean_article_title(link.get("title") or str(doc.get("title") or ""))
-                body_text = str(doc.get("text") or "")
-                imgs = list(doc.get("image_data_urls") or [])
-                published_at = str(doc.get("published_at") or "")
-                ch = str(doc.get("content_hash") or "")
+                title = sources.clean_article_title(link.get("title") or "")
+                body_text = ""
+                imgs: list[str] = []
+                published_at = str(link.get("published_at") or "")
+                ch = ""
+                used_fallback = False
+
+                try:
+                    doc = await sources.fetch_article_body_and_images(url, max_images=12)
+                    title = sources.clean_article_title(link.get("title") or str(doc.get("title") or ""))
+                    body_text = str(doc.get("text") or "")
+                    imgs = list(doc.get("image_data_urls") or [])
+                    published_at = str(doc.get("published_at") or published_at)
+                    ch = str(doc.get("content_hash") or "")
+                except Exception as fetch_err:
+                    fb = str(link.get("fallback_text") or "").strip()
+                    if len(fb) >= 100 and any(k in fb for k in ("可开放容量", "承载力", "红区", "黄区", "绿区", "MW", "万千瓦")):
+                        body_text = f"【政府官网检索正文摘要】\n{fb}"
+                        ch = hashlib.sha256(body_text[:4000].encode("utf-8", errors="ignore")).hexdigest()[:32]
+                        used_fallback = True
+                        fallback_used += 1
+                    else:
+                        raise fetch_err
+
+                if len(body_text) < 80 and not imgs:
+                    fb = str(link.get("fallback_text") or "").strip()
+                    if len(fb) >= 100 and any(k in fb for k in ("可开放容量", "承载力", "红区", "黄区", "绿区", "MW", "万千瓦")):
+                        body_text = f"【政府官网检索正文摘要】\n{fb}"
+                        ch = hashlib.sha256(body_text[:4000].encode("utf-8", errors="ignore")).hexdigest()[:32]
+                        used_fallback = True
+                        fallback_used += 1
 
                 if len(body_text) < 40 and not imgs:
                     store.record_document("distributed_county", url, title, status="ok", error="正文与表格图均为空，跳过")
@@ -1332,19 +1430,24 @@ async def sync_distributed_counties(
                         continue
 
                 docs_scanned += 1
-                img_hint = f" · 识图 {len(imgs)} 张" if imgs else " · 纯文本/表格"
+                media_tag = f"[{link.get('media')}] " if link.get("media") else ""
+                img_hint = (
+                    f" · 识图 {len(imgs)} 张"
+                    if imgs
+                    else (" · Tavily 摘要兜底" if used_fallback else " · 纯文本/表格")
+                )
                 store.update_sync_run_progress(
                     run_id,
                     docs_scanned=docs_scanned,
                     llm_calls=llm_calls,
                     auto_merged=counties_updated,
                     skipped=unmatched_total,
-                    message=f"AI 抽表 ({docs_scanned}/{max_docs}) · {_short_text(title, 26)}{img_hint}",
+                    message=f"AI 抽表 ({docs_scanned}/{max_docs}) · {media_tag}{_short_text(title, 24)}{img_hint}",
                 )
                 store.append_sync_log(
                     run_id,
                     "distributed_county",
-                    f"AI 抽表 ({docs_scanned}/{max_docs}) · {_short_text(title)}{img_hint}",
+                    f"AI 抽表 ({docs_scanned}/{max_docs}) · {media_tag}{_short_text(title)}{img_hint}",
                     "info",
                 )
 
@@ -1356,7 +1459,10 @@ async def sync_distributed_counties(
                 )
                 llm_calls += calls_used
                 period = str(parsed.get("period") or "").strip()
-                doc_prov = site_forecast._normalize_province(parsed.get("province"))
+                doc_prov = (
+                    site_forecast._normalize_province(parsed.get("province"))
+                    or site_forecast._normalize_province(link.get("province_hint"))
+                )
                 raw_counties = parsed.get("counties") or []
 
                 # 按 6 位行政区划码确定性对齐，同篇多图重叠或分站重复命中同一区县时安全合并
@@ -1471,8 +1577,10 @@ async def sync_distributed_counties(
         if counties_updated > 0:
             site_forecast.reload_station_catalog()
         msg = (
-            f"扫描发现 {len(links)} 篇县级分布式承载力公示，新解析 {docs_scanned} 篇"
-            f"（防重省流 {dedup_saved} 篇 · 跳过已读 {l1_skipped} 篇）：更新区县记录 {counties_updated} 条"
+            f"四通道发现 {len(links)} 篇县级分布式承载力公示，新解析 {docs_scanned} 篇"
+            f"（防重省流 {dedup_saved} 篇 · 跳过已读 {l1_skipped} 篇"
+            + (f" · Tavily 摘要兜底 {fallback_used} 篇" if fallback_used else "")
+            + f"）：更新区县记录 {counties_updated} 条"
         )
         store.finish_sync_run(run_id, "ok", docs_scanned, llm_calls, counties_updated, 0, unmatched_total, msg)
         store.append_sync_log(run_id, "distributed_county", f"任务完成：{msg}", "ok")
@@ -1708,13 +1816,17 @@ async def run_sync(source: str = "all", trigger_mode: str = "manual") -> dict[st
         if source == "nea_stats":
             return await sync_nea_stats(trigger_mode=trigger_mode)
         if source == "distributed_county":
-            return await sync_distributed_counties(trigger_mode=trigger_mode, max_docs=90)
+            return await sync_distributed_counties(
+                trigger_mode=trigger_mode,
+                max_docs=160,
+                force_tavily=(trigger_mode == "manual"),
+            )
         results = [
             await sync_nea_licenses(trigger_mode=trigger_mode),
             await sync_grid_news(trigger_mode=trigger_mode),
             await sync_osm(trigger_mode=trigger_mode),
             await sync_nea_stats(trigger_mode=trigger_mode),
-            await sync_distributed_counties(trigger_mode=trigger_mode, max_docs=15),
+            await sync_distributed_counties(trigger_mode=trigger_mode, max_docs=30),
         ]
         return {"ok": any(r.get("ok") for r in results), "source": "all", "results": results}
 
@@ -1764,7 +1876,8 @@ def sync_overview() -> dict[str, Any]:
         "sources_coverage": {
             "nea_bureaus": len(sources.NEA_LICENSE_FEEDS),
             "news_portals": len(sources.NEWS_GRID_FEEDS),
-            "distributed_county_queries": len(sources.DISTRIBUTED_COUNTY_QUERIES),
+            "distributed_county_queries": len(sources.DISTRIBUTED_COUNTY_QUERIES) + len(sources.SOLARBE_COUNTY_SOURCES),
+            "distributed_gov_feeds": len(sources.DISTRIBUTED_GOV_FEEDS),
             "min_capacity_mw": dedup.MIN_CAPACITY_MW,
         },
         "llm": {
@@ -1776,6 +1889,7 @@ def sync_overview() -> dict[str, Any]:
             "tokens_today": usage["total_tokens"],
             "tokens_limit": cfg["daily_tokens_limit"],
         },
+        "tavily_pool": tavily_pool.get_tavily_pool_status(),
         "baidu_geocoder_configured": bool(geocode.baidu_ak()),
         "sync_running": _sync_lock.locked(),
         "calibration": store.latest_calibration(),
@@ -1789,6 +1903,10 @@ def sync_overview() -> dict[str, Any]:
             "measured_county_count": dpv_sum["measured_county_count"],
             "calibrated_county_count": dpv_sum["calibrated_county_count"],
             "warning_county_count": dpv_sum["warning_county_count"],
+            "named_project_count": dpv_sum.get("named_project_count", 0),
+            "named_project_mw": dpv_sum.get("named_project_mw", 0.0),
+            "exact_coord_project_count": dpv_sum.get("exact_coord_project_count", 0),
+            "rooftop_prior_cities": dpv_sum.get("rooftop_prior_cities", 0),
         },
         "recent_runs": store.recent_sync_runs(15),
     }
@@ -1940,30 +2058,29 @@ async def rescue_failed_geocodes(limit: int = 250) -> dict[str, int]:
 
 
 async def bootstrap_distributed_counties_once(
-    migration_key: str = "distributed_county_bootstrapped_v2",
+    migration_key: str = "distributed_county_bootstrapped_v3",
 ) -> dict[str, Any]:
-    """一次性幂等增量补跑（v2）：仅解锁此前因 4 图/批截断导致的 0-提取长表（如黑龙江 121 县），保留全部已成功解析公告的 L1 缓存不重复花钱，并把剩余 2025–2026 县级公示补齐；后续重启严格幂等跳过。"""
-    if store.get_setting(migration_key, "") == "1":
-        return {"ran": False, "reason": "already_bootstrapped"}
-    if not llm_client.get_llm_config()["configured"]:
-        return {"ran": False, "reason": "llm_not_configured"}
-    unlocked = 0
-    with store.db() as c:
-        cur = c.execute(
-            "DELETE FROM source_documents WHERE source = 'distributed_county' AND extracted_count = 0"
-        )
-        unlocked = int(cur.rowcount or 0)
-    if unlocked:
+    """一次性幂等增量补跑（v3）：零 LLM 加载有名有坐标分布式光伏种子与历史回捞，随后通过索比光伏网 + 省级官网 + Tavily 11-Key 全网 .gov.cn 四通道自动补齐缺口省份（已解析公告保留 L1 缓存绝不重花额度）。"""
+    seeded_cnt = distributed_pv.ensure_projects_seeded()
+    rescued_dpv = distributed_pv.rescue_excluded_distributed_candidates()
+    if seeded_cnt or rescued_dpv:
         store.append_sync_log(
             0,
             "distributed_county",
-            f"v2 2图/批防截断升级：已解锁 {unlocked} 篇历史 0-提取稠密长表等待补扫（已成功落位公告继续 L1 零消耗跳过）",
-            "info",
+            f"独立有名分布式项目台账初始化：加载历史精确坐标项目 {seeded_cnt} 座 · 零 LLM 回捞被拦截屋顶项目 {rescued_dpv} 座",
+            "ok",
         )
-    res = await run_sync("distributed_county", trigger_mode="scheduled")
+        site_forecast.reload_station_catalog()
+
+    if store.get_setting(migration_key, "") == "1":
+        return {"ran": False, "reason": "already_bootstrapped", "seeded": seeded_cnt, "rescued_dpv": rescued_dpv}
+    if not llm_client.get_llm_config()["configured"]:
+        return {"ran": False, "reason": "llm_not_configured", "seeded": seeded_cnt, "rescued_dpv": rescued_dpv}
+
+    res = await run_sync("distributed_county", trigger_mode="manual")
     if res.get("ok"):
         store.set_setting(migration_key, "1")
-    return {"ran": True, "unlocked_zero_docs": unlocked, "result": res}
+    return {"ran": True, "seeded": seeded_cnt, "rescued_dpv": rescued_dpv, "result": res}
 
 
 async def station_sync_loop() -> None:
@@ -1972,6 +2089,7 @@ async def station_sync_loop() -> None:
         return
     store.initialize()
     distributed_pv.ensure_seeded()
+    distributed_pv.ensure_projects_seeded()
     interrupted = store.mark_interrupted_runs()
     if interrupted:
         store.append_sync_log(
@@ -1986,7 +2104,7 @@ async def station_sync_loop() -> None:
     except Exception:
         pass
     try:
-        # 等待服务就绪后执行首次县级分布式承载力全自动冷启动采集（幂等，仅首次空库触发一次）
+        # 等待服务就绪后执行四通道县级分布式承载力全自动补跑与有名分布式种子回捞（幂等，仅首次执行）
         await asyncio.sleep(6.0)
         await bootstrap_distributed_counties_once()
     except asyncio.CancelledError:

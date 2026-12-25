@@ -542,6 +542,146 @@
   font-weight: 500;
   white-space: nowrap;
 }
+.dpv-prov-named-tag {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #fff7e8;
+  color: #c25700;
+  border: 1px solid #ffe0b2;
+  font-size: 10px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.dpv-drill-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dpv-drill-tabs {
+  display: inline-flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.dpv-drill-tab {
+  border: 1px solid var(--border-light);
+  background: var(--bg-surface);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 4px 11px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all .14s ease;
+}
+.dpv-drill-tab:hover { border-color: #ff9a2e; color: #c25700; }
+.dpv-drill-tab.active {
+  background: #ff7d00;
+  border-color: #ff7d00;
+  color: #fff;
+}
+.dpv-named-expand-btn {
+  border: 1px solid #ffd599;
+  background: #fff9f0;
+  color: #c25700;
+  font-size: 10px;
+  font-weight: 500;
+  padding: 1px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all .14s ease;
+}
+.dpv-named-expand-btn:hover, .dpv-named-expand-btn.active {
+  background: #ff7d00;
+  border-color: #ff7d00;
+  color: #fff;
+}
+.dpv-subprojects-row td {
+  background: #fffaf0 !important;
+  padding: 10px 14px !important;
+}
+.dpv-subprojects-box {
+  border: 1px solid #ffe4ba;
+  border-radius: 8px;
+  background: #fff;
+  padding: 10px 12px;
+}
+.dpv-subprojects-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.dpv-subprojects-head strong { color: #b45309; font-weight: 600; }
+.dpv-subprojects-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+.dpv-subproject-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #fafbfc;
+  border: 1px solid var(--border-light);
+  font-size: 11.5px;
+}
+.dpv-subproject-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.dpv-subproject-main strong {
+  color: var(--text-1);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dpv-subproject-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.dpv-subproject-meta b { color: #d25f00; }
+.dpv-coord-inline {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.dpv-proj-cat-tag {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #fff2de;
+  color: #b45309;
+  border: 1px solid #ffd8a8;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.outlook-station-table.dpv-proj-table th:nth-child(2),
+.outlook-station-table.dpv-proj-table td:nth-child(2) { text-align: left; }
+.outlook-station-table.dpv-proj-table th:nth-child(3),
+.outlook-station-table.dpv-proj-table td:nth-child(3) { text-align: left; white-space: nowrap; }
+.outlook-station-table.dpv-proj-table th:last-child,
+.outlook-station-table.dpv-proj-table td:last-child { text-align: left; white-space: nowrap; }
 
 /* 模块化工作台 Tab 切换 + 全局时间轴 + 区域合并视图 */
 .outlook-kpis > div.is-clickable {

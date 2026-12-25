@@ -5,6 +5,7 @@ import asyncio
 import base64
 import io
 import ipaddress
+import json
 import re
 import xml.etree.ElementTree as ET
 import zipfile
@@ -1129,7 +1130,9 @@ async def discover_grid_news_links(max_links: int = 30, max_pages: int = 2) -> l
                     if has_mw:
                         caps = [parse_capacity_kw(m.group(0)) for m in _CAPACITY_RE.finditer(label)]
                         valid_caps = [c for c in caps if c is not None]
-                        if valid_caps and max(valid_caps) < 5000.0:
+                        is_dist_hint = any(dk in label for dk in ("分布式", "屋顶", "屋面", "厂房"))
+                        min_cap_kw = 1000.0 if is_dist_hint else 5000.0
+                        if valid_caps and max(valid_caps) < min_cap_kw:
                             continue
                     if has_mw and any(kw in label for kw in _NEWS_GRID_KEYWORDS):
                         seen.add(href)
@@ -1163,7 +1166,7 @@ async def discover_nea_stats_links(max_links: int = 5) -> list[dict[str, str]]:
     return discovered
 
 
-# 实测无 WAF 的全国县级分布式光伏承载力/可开放容量自动检索源（世纪新能源网多关键词翻页，覆盖 2025–2026 全国省/市/县公示）
+# 实测无 WAF 的全国县级分布式光伏承载力/可开放容量自动检索源（世纪新能源网 + 索比光伏网 + 省级能源局官网 + Tavily 全网 .gov.cn）
 DISTRIBUTED_COUNTY_QUERIES: tuple[tuple[str, int], ...] = (
     ("可开放容量", 3),
     ("承载力评估", 2),
@@ -1172,6 +1175,34 @@ DISTRIBUTED_COUNTY_QUERIES: tuple[tuple[str, int], ...] = (
     ("分布式光伏红区", 1),
     ("接网预警", 1),
     ("消纳受限", 1),
+)
+SOLARBE_COUNTY_SOURCES: tuple[tuple[str, int], ...] = (
+    ("tag:可开放容量", 1),
+    ("tag:承载力", 1),
+    ("kw:可开放容量", 4),
+    ("kw:承载力", 3),
+    ("kw:河北 可开放容量", 1),
+    ("kw:辽宁 可开放容量", 1),
+    ("kw:广东 可开放容量", 1),
+    ("kw:山东 可开放容量", 1),
+    ("kw:江苏 可开放容量", 1),
+    ("kw:浙江 可开放容量", 1),
+    ("kw:海南 可开放容量", 1),
+    ("kw:河南 可开放容量", 1),
+    ("kw:安徽 可开放容量", 1),
+    ("kw:湖北 可开放容量", 1),
+    ("kw:湖南 可开放容量", 1),
+    ("kw:江西 可开放容量", 1),
+    ("kw:山西 可开放容量", 1),
+    ("kw:陕西 可开放容量", 1),
+    ("kw:福建 可开放容量", 1),
+    ("kw:四川 可开放容量", 1),
+)
+DISTRIBUTED_GOV_FEEDS: tuple[tuple[str, str], ...] = (
+    ("吉林省能源局", "https://nyj.jl.gov.cn/zwgk/tzgg/"),
+    ("辽宁省发改委", "https://fgw.ln.gov.cn/fgw/index/tzgg/"),
+    ("江苏省发改委", "https://fzggw.jiangsu.gov.cn/"),
+    ("广东省发改委", "https://drc.gd.gov.cn/"),
 )
 _DIST_COUNTY_TITLE_KEYWORDS = (
     "可开放容量",
@@ -1203,6 +1234,9 @@ _DIST_COUNTY_TITLE_EXCLUDE = (
     "绿电直连",
     "行业标准",
     "暂停备案",
+    "现货市场",
+    "竞价细则",
+    "机制电价",
     "2021",
     "2022",
     "2023",
@@ -1220,8 +1254,19 @@ _IMG_SKIP_PATTERNS = (
     "share",
     "avatar",
     "201902",
+    "detail-top-ad",
+    "sbgf.png",
+    "2code.png",
+    "top-triangle",
+    "sprite",
+    "jiucuo",
+    "red.png",
+    "blue.png",
+    "gov_icon",
+    "conac",
 )
 _BODY_STOP_MARKERS = (
+    "</article>",
     "标签：",
     "标签:",
     'class="bshare',
@@ -1231,6 +1276,7 @@ _BODY_STOP_MARKERS = (
     "相关新闻",
     "相关阅读",
     'class="related',
+    'class="recommend',
     'class="comment',
     'id="comment',
     "免责声明",
@@ -1239,11 +1285,24 @@ _BODY_STOP_MARKERS = (
 
 
 def _extract_article_body_html(html: str) -> str:
-    """精确裁剪文章正文容器（优先 `id="article"`，兼容主流政务/资讯站点），剔除侧边栏广告与推荐缩略图。"""
+    """精确裁剪文章正文容器（兼容世纪新能源网、索比光伏网 `<article>` 与各级 `.gov.cn` 政务 CMS），剔除侧边栏广告与推荐缩略图。"""
     if not html:
         return ""
     start_idx = -1
-    for marker in ('id="article"', "id='article'", 'class="article-content"', 'id="content"', 'class="content"'):
+    for marker in (
+        "<article",
+        'id="article"',
+        "id='article'",
+        'class="TRS_Editor"',
+        'class="view TRS_UEDITOR',
+        'class="pages_content"',
+        'class="article-content"',
+        'class="detailContentEditor"',
+        'class="zwgk-content"',
+        'id="zoom"',
+        'id="content"',
+        'class="content"',
+    ):
         pos = html.find(marker)
         if pos >= 0:
             gt = html.find(">", pos)
@@ -1341,7 +1400,7 @@ async def fetch_article_body_and_images(
         if att_chunks:
             body_text = f"{body_text}\n\n" + "\n\n".join(att_chunks)
 
-        # 下载正文表格图片并校验尺寸（过滤小图标/二维码），缩放至 <= 1600px JPEG 保证小字清晰可读
+        # 下载正文表格图片并校验尺寸（过滤小图标/二维码），缩放至 <= 2000px JPEG 保证小字清晰可读
         img_urls = _extract_article_image_urls(body_html, final_url)
         image_data_urls: list[str] = []
         kept_img_urls: list[str] = []
@@ -1406,12 +1465,238 @@ async def fetch_article_body_and_images(
     }
 
 
-async def discover_distributed_county_links(max_links: int = 80) -> list[dict[str, str]]:
-    """全自动并发发现 2025–2026 全国省/市/县级分布式光伏承载力预警与可开放容量公示文章（按最新优先排序）。"""
-    sem = asyncio.Semaphore(4)
-    seen: dict[str, tuple[int, str]] = {}
+def _short_province_for_search(province: str) -> str:
+    return re.sub(r"(?:省|市|壮族自治区|回族自治区|维吾尔自治区|自治区)$", "", (province or "").strip())
 
-    async def _scan_query(kw: str, pages: int) -> list[tuple[int, str, str]]:
+
+def _is_valid_dist_county_title(title: str) -> bool:
+    clean_lbl = clean_article_title(title)
+    if len(clean_lbl) < 8:
+        return False
+    if not any(k in clean_lbl for k in _DIST_COUNTY_TITLE_KEYWORDS):
+        return False
+    if any(ex in clean_lbl for ex in _DIST_COUNTY_TITLE_EXCLUDE):
+        return False
+    return True
+
+
+async def _discover_solarbe_distributed_links() -> list[dict[str, str]]:
+    """通道 2：索比光伏网（无 WAF、自带高清 PNG 原表）全自动按标签与关键词翻页发现 2025–2026 省/市/县承载力公示。"""
+    sem = asyncio.Semaphore(4)
+    seen: dict[str, tuple[str, str]] = {}
+
+    async def _scan(spec: str, pages: int) -> list[tuple[str, str, str]]:
+        hits: list[tuple[str, str, str]] = []
+        async with sem:
+            for p in range(1, max(1, pages) + 1):
+                if spec.startswith("tag:"):
+                    tag_val = spec[4:]
+                    url = f"https://news.solarbe.com/tag/{quote(tag_val)}/"
+                else:
+                    kw_val = spec[3:]
+                    url = f"https://news.solarbe.com/search?kw={quote(kw_val)}" + (f"&page={p}" if p > 1 else "")
+                try:
+                    _, _, links = await fetch_webpage_text(url, timeout=14.0)
+                except Exception:
+                    break
+                page_found = 0
+                for href, label in links:
+                    m_art = re.search(r"solarbe\.com/(202[56]\d{2}/\d{2}/\d+)\.html$", href, re.IGNORECASE)
+                    if not m_art:
+                        continue
+                    clean_lbl = clean_article_title(re.sub(r"202\d-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}$", "", label).strip())
+                    if not _is_valid_dist_county_title(clean_lbl):
+                        continue
+                    sort_key = m_art.group(1)
+                    hits.append((sort_key, href, clean_lbl))
+                    page_found += 1
+                if page_found == 0 and p > 1:
+                    break
+        return hits
+
+    batches = await asyncio.gather(*(_scan(spec, pgs) for spec, pgs in SOLARBE_COUNTY_SOURCES))
+    for batch in batches:
+        for sk, href, lbl in batch:
+            if href not in seen or len(lbl) > len(seen[href][1]):
+                seen[href] = (sk, lbl)
+
+    ordered = sorted(((sk, href, lbl) for href, (sk, lbl) in seen.items()), key=lambda x: x[0], reverse=True)
+    return [{"media": "索比光伏网", "url": href, "title": lbl} for _sk, href, lbl in ordered]
+
+
+async def _discover_gov_direct_distributed_links() -> list[dict[str, str]]:
+    """通道 3：省级能源局/发改委直连官网公示扫描。"""
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for media_name, feed_url in DISTRIBUTED_GOV_FEEDS:
+        try:
+            _, _, links = await fetch_webpage_text(feed_url, timeout=14.0)
+        except Exception:
+            continue
+        for href, label in links:
+            if href in seen or not _is_article_link(href, label):
+                continue
+            clean_lbl = clean_article_title(label)
+            if not _is_valid_dist_county_title(clean_lbl):
+                continue
+            seen.add(href)
+            out.append({"media": media_name, "url": href, "title": clean_lbl})
+    return out
+
+
+async def discover_tavily_gov_distributed_links(
+    *,
+    priority_provinces: list[str] | None = None,
+    max_queries: int = 28,
+    force_refresh: bool = False,
+) -> tuple[list[dict[str, str]], int]:
+    """通道 4：通过 Tavily 11-Key 轮询密钥池直扫全国各级 `.gov.cn` 2025–2026 县级分布式光伏承载力与可开放容量公示。
+
+    自动按省 10 天冷却防重复烧额度，并保留 Tavily 返回的 clean snippet 作为防火墙/超时政府站的兜底正文。
+    返回 (links, queries_used)。
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from . import store, tavily_pool
+
+    status = tavily_pool.get_tavily_pool_status()
+    if not status["configured"] or status["healthy_keys"] <= 0:
+        return [], 0
+
+    default_provinces = [
+        "山东省", "河南省", "安徽省", "湖北省", "江西省", "山西省", "陕西省",
+        "福建省", "湖南省", "辽宁省", "江苏省", "河北省", "广东省", "浙江省",
+        "四川省", "云南省", "贵州省", "甘肃省", "广西壮族自治区", "吉林省",
+        "重庆市", "内蒙古自治区", "宁夏回族自治区", "新疆维吾尔自治区",
+        "海南省", "上海市", "北京市", "天津市", "青海省", "黑龙江省",
+    ]
+    target_provinces = list(priority_provinces) if priority_provinces else default_provinces
+
+    # 读取各省上次 Tavily 扫描时间戳（10 天冷却避免每日任务重复烧额度）
+    cache_key = "tavily_dpv_prov_scanned_v1"
+    raw_ts = store.get_setting(cache_key, "")
+    scanned_ts: dict[str, str] = {}
+    if raw_ts:
+        try:
+            loaded = json.loads(raw_ts)
+            if isinstance(loaded, dict):
+                scanned_ts = {str(k): str(v) for k, v in loaded.items()}
+        except Exception:
+            scanned_ts = {}
+
+    now_utc = datetime.now(timezone.utc)
+    due_provinces: list[str] = []
+    for prov in target_provinces:
+        if force_refresh:
+            due_provinces.append(prov)
+            continue
+        last_iso = scanned_ts.get(prov, "")
+        if not last_iso:
+            due_provinces.append(prov)
+            continue
+        try:
+            dt = datetime.fromisoformat(last_iso)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            if now_utc - dt >= timedelta(days=10):
+                due_provinces.append(prov)
+        except Exception:
+            due_provinces.append(prov)
+
+    if not due_provinces:
+        return [], 0
+
+    # 为重点大省构造精准查询词（每省 1 次 basic 查询 = 1 credit；前 6 个缺口大省额外补 1 次红黄绿承载力查询）
+    query_plan: list[tuple[str, str]] = []
+    for idx, prov in enumerate(due_provinces):
+        sp = _short_province_for_search(prov)
+        if not sp:
+            continue
+        query_plan.append((prov, f"{sp} 分布式光伏 可开放容量 2026 县 承载力"))
+        if idx < 6 and len(query_plan) < max_queries:
+            query_plan.append((prov, f"{sp} 分布式光伏 承载力评估 红区 黄区 2026"))
+        if len(query_plan) >= max_queries:
+            break
+    query_plan = query_plan[: max(1, max_queries)]
+
+    discovered: list[dict[str, str]] = []
+    seen_urls: set[str] = set()
+    queries_used = 0
+    touched_provs: set[str] = set()
+
+    for prov, q_str in query_plan:
+        try:
+            items = await tavily_pool.search_tavily(
+                q_str,
+                include_domains=["gov.cn"],
+                max_results=10,
+                search_depth="basic",
+                timeout=16.0,
+            )
+            queries_used += 1
+            touched_provs.add(prov)
+        except (tavily_pool.TavilyPoolExhaustedError, tavily_pool.TavilyNotConfiguredError):
+            break
+        except Exception:
+            continue
+
+        for it in items:
+            href = it["url"]
+            if href in seen_urls:
+                continue
+            title = clean_article_title(it["title"])
+            snippet = it.get("content", "")
+            # 标题或摘要中须明确含承载力/可开放容量信号，且剔除 2021–2024 旧政策/无关意见稿
+            title_ok = _is_valid_dist_county_title(title)
+            snip_ok = (
+                not any(ex in title for ex in _DIST_COUNTY_TITLE_EXCLUDE)
+                and any(k in (title + " " + snippet[:300]) for k in ("可开放容量", "承载力", "承载能力", "红区", "黄区", "绿区"))
+                and any(yr in (title + " " + href + " " + snippet[:300]) for yr in ("2025", "2026", "2027"))
+            )
+            if not (title_ok or snip_ok):
+                continue
+            seen_urls.add(href)
+            discovered.append(
+                {
+                    "media": f"政府官网({prov[:2]})",
+                    "url": href,
+                    "title": title,
+                    "province_hint": prov,
+                    "fallback_text": snippet,
+                    "published_at": it.get("published_date", ""),
+                }
+            )
+
+    if touched_provs:
+        stamp = now_utc.isoformat(timespec="seconds")
+        for p in touched_provs:
+            scanned_ts[p] = stamp
+        try:
+            store.set_setting(cache_key, json.dumps(scanned_ts, ensure_ascii=False))
+        except Exception:
+            pass
+
+    return discovered, queries_used
+
+
+async def discover_distributed_county_links(
+    max_links: int = 180,
+    *,
+    priority_provinces: list[str] | None = None,
+    use_tavily: bool = True,
+    max_tavily_queries: int = 28,
+    force_tavily: bool = False,
+) -> list[dict[str, str]]:
+    """四通道全自动并发发现 2025–2026 全国省/市/县级分布式光伏承载力预警与可开放容量公示：
+    1) 索比光伏网（最新全省高清原表，优先排前）
+    2) 世纪新能源网（历史与最新全覆盖）
+    3) 省级能源局/发改委直连官网
+    4) Tavily 11-Key 密钥池全网 `.gov.cn` 县/市级原文直扫（优先补齐低覆盖省份）
+    """
+    sem = asyncio.Semaphore(4)
+    ne21_seen: dict[str, tuple[int, str]] = {}
+
+    async def _scan_ne21(kw: str, pages: int) -> list[tuple[int, str, str]]:
         hits: list[tuple[int, str, str]] = []
         async with sem:
             for p in range(1, max(1, pages) + 1):
@@ -1426,15 +1711,10 @@ async def discover_distributed_county_links(max_links: int = 80) -> list[dict[st
                     if not m_id:
                         continue
                     article_id = int(m_id.group(1))
-                    # 仅保留 2025 年以来最新公示，避免在 2021–2024 过时历史文上耗费配额
                     if article_id < 205000:
                         continue
                     clean_lbl = clean_article_title(label)
-                    if len(clean_lbl) < 10:
-                        continue
-                    if not any(k in clean_lbl for k in _DIST_COUNTY_TITLE_KEYWORDS):
-                        continue
-                    if any(ex in clean_lbl for ex in _DIST_COUNTY_TITLE_EXCLUDE):
+                    if not _is_valid_dist_county_title(clean_lbl):
                         continue
                     hits.append((article_id, href, clean_lbl))
                     page_found += 1
@@ -1442,18 +1722,41 @@ async def discover_distributed_county_links(max_links: int = 80) -> list[dict[st
                     break
         return hits
 
-    batches = await asyncio.gather(*(_scan_query(kw, pgs) for kw, pgs in DISTRIBUTED_COUNTY_QUERIES))
-    for batch in batches:
-        for aid, href, lbl in batch:
-            if href not in seen or len(lbl) > len(seen[href][1]):
-                seen[href] = (aid, lbl)
-
-    ordered = sorted(
-        ((aid, href, lbl) for href, (aid, lbl) in seen.items()),
-        key=lambda x: x[0],
-        reverse=True,
+    ne21_task = asyncio.gather(*(_scan_ne21(kw, pgs) for kw, pgs in DISTRIBUTED_COUNTY_QUERIES))
+    solarbe_task = _discover_solarbe_distributed_links()
+    gov_task = _discover_gov_direct_distributed_links()
+    tavily_task = (
+        discover_tavily_gov_distributed_links(
+            priority_provinces=priority_provinces,
+            max_queries=max_tavily_queries,
+            force_refresh=force_tavily,
+        )
+        if use_tavily
+        else asyncio.sleep(0, result=([], 0))
     )
-    return [
+
+    ne21_batches, solarbe_links, gov_links, tavily_res = await asyncio.gather(
+        ne21_task,
+        solarbe_task,
+        gov_task,
+        tavily_task,
+    )
+    tavily_links = tavily_res[0] if isinstance(tavily_res, tuple) else []
+
+    for batch in ne21_batches:
+        for aid, href, lbl in batch:
+            if href not in ne21_seen or len(lbl) > len(ne21_seen[href][1]):
+                ne21_seen[href] = (aid, lbl)
+    ne21_links = [
         {"media": "世纪新能源网", "url": href, "title": lbl}
-        for _aid, href, lbl in ordered[: max(1, max_links)]
+        for _aid, href, lbl in sorted(
+            ((aid, href, lbl) for href, (aid, lbl) in ne21_seen.items()),
+            key=lambda x: x[0],
+            reverse=True,
+        )
     ]
+
+    # 轮询交错合并四路发现，确保索比最新全省表、Tavily `.gov.cn` 缺口省原文、省级官网与世纪新能源网均衡消费
+    buckets = [b for b in (solarbe_links, tavily_links, gov_links, ne21_links) if b]
+    return _interleave_buckets(buckets, max_total=max(1, max_links))
+

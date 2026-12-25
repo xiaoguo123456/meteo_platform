@@ -63,6 +63,14 @@ type StationSyncOverview = {
     tokens_limit: number;
   };
   baidu_geocoder_configured: boolean;
+  tavily_pool?: {
+    configured: boolean;
+    total_keys: number;
+    healthy_keys: number;
+    exhausted_keys: number;
+    calls_today: number;
+    daily_limit: number;
+  };
   sync_running: boolean;
   calibration: {
     period: string | null;
@@ -79,6 +87,10 @@ type StationSyncOverview = {
     measured_county_count?: number;
     calibrated_county_count?: number;
     warning_county_count?: number;
+    named_project_count?: number;
+    named_project_mw?: number;
+    exact_coord_project_count?: number;
+    rooftop_prior_cities?: number;
   };
   recent_runs: SyncRunRow[];
 };
@@ -480,23 +492,38 @@ export default function AdminStationsTab({
         </div>
 
         <div className="admin-kpi">
-          <span className="admin-kpi-label">百度地理编码 &amp; 能源局校准</span>
-          <span className="admin-kpi-val" style={{ fontSize: 18, lineHeight: 1.5 }}>
+          <span className="admin-kpi-label">地理编码、Tavily 密钥池与分布式台账</span>
+          <span className="admin-kpi-val" style={{ fontSize: 16, lineHeight: 1.5, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             <span
               className={`admin-badge ${
                 overview?.baidu_geocoder_configured ? 'admin-badge-green' : 'admin-badge-red'
               }`}
             >
-              {overview?.baidu_geocoder_configured ? '百度 AK 已连通 (WGS-84 纠偏)' : '百度 AK 未配置'}
+              {overview?.baidu_geocoder_configured ? '百度 AK 已连通' : '百度 AK 未配置'}
             </span>
+            {overview?.tavily_pool && (
+              <span
+                className={`admin-badge ${
+                  overview.tavily_pool.configured && overview.tavily_pool.healthy_keys > 0
+                    ? 'admin-badge-blue'
+                    : 'admin-badge-amber'
+                }`}
+                title={`今日已用 ${overview.tavily_pool.calls_today} / ${overview.tavily_pool.daily_limit} 次（自动轮询切 Key 防限流）`}
+              >
+                {overview.tavily_pool.configured
+                  ? `Tavily 池 ${overview.tavily_pool.healthy_keys}/${overview.tavily_pool.total_keys}`
+                  : 'Tavily 未配置'}
+              </span>
+            )}
           </span>
           <span className="admin-kpi-sub">
             {distPv
               ? (() => {
                   const aligned =
                     (distPv.measured_county_count ?? 0) + (distPv.calibrated_county_count ?? 0);
-                  return aligned > 0
-                    ? `独立分布式 ${distPv.total_distributed_gw.toFixed(1)} GW · AI 已对齐 ${aligned} 县承载力`
+                  const namedCnt = distPv.named_project_count ?? 0;
+                  return aligned > 0 || namedCnt > 0
+                    ? `独立分布式 ${distPv.total_distributed_gw.toFixed(1)} GW · 承载力 ${aligned} 县 · 有名站 ${namedCnt.toLocaleString()} 座`
                     : `独立分布式光伏 ${distPv.total_distributed_gw.toFixed(1)} GW（${distPv.period} · ${distPv.province_count} 省）`;
                 })()
               : natCal

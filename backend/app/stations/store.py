@@ -233,6 +233,30 @@ def initialize() -> None:
                     updated_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_dist_pv_county_prov ON distributed_pv_county_overrides(province);
+
+                CREATE TABLE IF NOT EXISTS distributed_pv_projects (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    capacity_kw REAL NOT NULL,
+                    latitude REAL NOT NULL,
+                    longitude REAL NOT NULL,
+                    adcode TEXT NOT NULL DEFAULT '',
+                    province TEXT NOT NULL DEFAULT '',
+                    city TEXT NOT NULL DEFAULT '',
+                    county TEXT NOT NULL DEFAULT '',
+                    category TEXT NOT NULL DEFAULT 'commercial',
+                    coord_precision TEXT NOT NULL DEFAULT 'exact_plant',
+                    owner_name TEXT NOT NULL DEFAULT '',
+                    source TEXT NOT NULL DEFAULT 'gem_distributed',
+                    source_id TEXT NOT NULL DEFAULT '',
+                    source_url TEXT NOT NULL DEFAULT '',
+                    source_title TEXT NOT NULL DEFAULT '',
+                    raw_excerpt TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_dpv_proj_adcode ON distributed_pv_projects(adcode, capacity_kw DESC);
+                CREATE INDEX IF NOT EXISTS idx_dpv_proj_prov ON distributed_pv_projects(province, capacity_kw DESC);
                 """
             )
             # 兼容既有生产库：无损补充 source_title 与 raw_excerpt 溯源字段，供用户端播报展示信息源
@@ -1613,4 +1637,326 @@ def delete_distributed_pv_county_override(adcode: str) -> bool:
     with db() as c:
         cur = c.execute("DELETE FROM distributed_pv_county_overrides WHERE adcode = ?", (adcode.strip(),))
     return cur.rowcount > 0
+
+
+def _dpv_project_precision_rank(precision: str) -> int:
+    return {
+        "manual_verified": 5,
+        "exact_plant": 4,
+        "baidu_poi": 4,
+        "baidu_town": 3,
+        "baidu_county": 2,
+        "county_center": 1,
+    }.get((precision or "").strip().lower(), 0)
+
+
+def upsert_distributed_pv_project(rec: dict[str, Any]) -> bool:
+    """写入或无损更新单条有名有坐标的独立分布式光伏项目（严格隔离于 stations_master，不混入集中式台账）。"""
+    initialize()
+    pid = str(rec.get("id") or "").strip()
+    name = str(rec.get("name") or "").strip()[:140]
+    if not pid or not name:
+        return False
+    cap_kw = float(rec.get("capacity_kw") or 0.0)
+    if cap_kw <= 0 or cap_kw > 60000.0:
+        return False
+    lat = rec.get("latitude")
+    lon = rec.get("longitude")
+    if lat is None or lon is None:
+        return False
+    lat_f, lon_f = float(lat), float(lon)
+    if not (15.0 <= lat_f <= 56.0 and 70.0 <= lon_f <= 138.0):
+        return False
+
+    adcode = str(rec.get("adcode") or "").strip()[:12]
+    province = str(rec.get("province") or "").strip()[:32]
+    city = str(rec.get("city") or "").strip()[:32]
+    county = str(rec.get("county") or "").strip()[:48]
+    category = str(rec.get("category") or "commercial").strip()[:32]
+    precision = str(rec.get("coord_precision") or "exact_plant").strip()[:32]
+    owner_name = str(rec.get("owner_name") or "").strip()[:100]
+    source = str(rec.get("source") or "news_grid").strip()[:40]
+    source_id = str(rec.get("source_id") or "").strip()[:80]
+    source_url = str(rec.get("source_url") or "").strip()[:500]
+    source_title = str(rec.get("source_title") or "").strip()[:200]
+    raw_excerpt = str(rec.get("raw_excerpt") or "").strip()[:500]
+    ts = now_iso()
+
+    with db() as c:
+        existing = c.execute(
+            "SELECT * FROM distributed_pv_projects WHERE id = ?",
+            (pid,),
+        ).fetchone()
+        if not existing and adcode:
+            # 同县同名防重：按原名精确匹配避免重复写入
+            existing = c.execute(
+                "SELECT * FROM distributed_pv_projects WHERE adcode = ? AND name = ? LIMIT 1",
+                (adcode, name),
+            ).fetchone()
+        if existing:
+            target_id = str(existing["id"])
+            old_cap = float(existing["capacity_kw"] or 0.0)
+            old_prec = str(existing["coord_precision"] or "")
+            keep_new_coord = _dpv_project_precision_rank(precision) >= _dpv_project_precision_rank(old_prec)
+            final_lat = lat_f if keep_new_coord else float(existing["latitude"])
+            final_lon = lon_f if keep_new_coord else float(existing["longitude"])
+            final_prec = precision if keep_new_coord else old_prec
+            final_cap = max(old_cap, cap_kw)
+            c.execute(
+                """
+                UPDATE distributed_pv_projects
+                SET name = ?, capacity_kw = ?, latitude = ?, longitude = ?,
+                    adcode = COALESCE(NULLIF(?, ''), adcode),
+                    province = COALESCE(NULLIF(?, ''), province),
+                    city = COALESCE(NULLIF(?, ''), city),
+                    county = COALESCE(NULLIF(?, ''), county),
+                    category = COALESCE(NULLIF(?, ''), category),
+                    coord_precision = ?,
+                    owner_name = COALESCE(NULLIF(?, ''), owner_name),
+                    source_url = COALESCE(NULLIF(?, ''), source_url),
+                    source_title = COALESCE(NULLIF(?, ''), source_title),
+                    raw_excerpt = COALESCE(NULLIF(?, ''), raw_excerpt),
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    name,
+                    round(final_cap, 1),
+                    round(final_lat, 5),
+                    round(final_lon, 5),
+                    adcode,
+                    province,
+                    city,
+                    county,
+                    category,
+                    final_prec,
+                    owner_name,
+                    source_url,
+                    source_title,
+                    raw_excerpt,
+                    ts,
+                    target_id,
+                ),
+            )
+            return True
+
+        c.execute(
+            """
+            INSERT INTO distributed_pv_projects (
+                id, name, capacity_kw, latitude, longitude, adcode, province, city, county,
+                category, coord_precision, owner_name, source, source_id, source_url,
+                source_title, raw_excerpt, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                pid,
+                name,
+                round(cap_kw, 1),
+                round(lat_f, 5),
+                round(lon_f, 5),
+                adcode,
+                province,
+                city,
+                county,
+                category,
+                precision,
+                owner_name,
+                source,
+                source_id,
+                source_url,
+                source_title,
+                raw_excerpt,
+                ts,
+                ts,
+            ),
+        )
+    return True
+
+
+def bulk_seed_distributed_pv_projects(records: list[dict[str, Any]]) -> int:
+    """幂等批量导入历史有名有坐标分布式光伏项目种子（INSERT OR IGNORE，零 LLM 消耗、不覆盖后续增量更新）。"""
+    initialize()
+    if not records:
+        return 0
+    ts = now_iso()
+    rows_to_insert = []
+    for r in records:
+        pid = str(r.get("id") or "").strip()
+        name = str(r.get("name") or "").strip()[:140]
+        cap_kw = float(r.get("capacity_kw") or 0.0)
+        lat = r.get("latitude")
+        lon = r.get("longitude")
+        if not pid or not name or cap_kw <= 0 or lat is None or lon is None:
+            continue
+        rows_to_insert.append(
+            (
+                pid,
+                name,
+                round(cap_kw, 1),
+                round(float(lat), 5),
+                round(float(lon), 5),
+                str(r.get("adcode") or "").strip()[:12],
+                str(r.get("province") or "").strip()[:32],
+                str(r.get("city") or "").strip()[:32],
+                str(r.get("county") or "").strip()[:48],
+                str(r.get("category") or "commercial").strip()[:32],
+                str(r.get("coord_precision") or "exact_plant").strip()[:32],
+                str(r.get("owner_name") or "").strip()[:100],
+                str(r.get("source") or "gem_distributed").strip()[:40],
+                str(r.get("source_id") or "").strip()[:80],
+                str(r.get("source_url") or "").strip()[:500],
+                str(r.get("source_title") or "").strip()[:200],
+                str(r.get("raw_excerpt") or "").strip()[:500],
+                ts,
+                ts,
+            )
+        )
+    if not rows_to_insert:
+        return 0
+    with db() as c:
+        before = int(c.execute("SELECT COUNT(*) FROM distributed_pv_projects").fetchone()[0])
+        c.executemany(
+            """
+            INSERT OR IGNORE INTO distributed_pv_projects (
+                id, name, capacity_kw, latitude, longitude, adcode, province, city, county,
+                category, coord_precision, owner_name, source, source_id, source_url,
+                source_title, raw_excerpt, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows_to_insert,
+        )
+        after = int(c.execute("SELECT COUNT(*) FROM distributed_pv_projects").fetchone()[0])
+    return max(0, after - before)
+
+
+def count_distributed_pv_projects() -> int:
+    initialize()
+    with db() as c:
+        return int(c.execute("SELECT COUNT(*) FROM distributed_pv_projects").fetchone()[0])
+
+
+def list_distributed_pv_projects(
+    *,
+    province: str = "",
+    adcode: str = "",
+    city: str = "",
+    search: str = "",
+    limit: int = 80,
+    exact_only: bool = False,
+) -> list[dict[str, Any]]:
+    """查询有名有坐标的独立分布式光伏项目列表（按装机容量降序）。"""
+    initialize()
+    clauses: list[str] = []
+    params: list[Any] = []
+    if adcode.strip():
+        clauses.append("adcode = ?")
+        params.append(adcode.strip())
+    if province.strip():
+        clauses.append("province = ?")
+        params.append(province.strip())
+    if city.strip():
+        clauses.append("city LIKE ?")
+        params.append(f"%{city.strip()}%")
+    if search.strip():
+        q = f"%{search.strip()}%"
+        clauses.append("(name LIKE ? OR county LIKE ? OR city LIKE ? OR owner_name LIKE ?)")
+        params.extend([q, q, q, q])
+    if exact_only:
+        clauses.append("coord_precision IN ('exact_plant', 'manual_verified', 'baidu_poi', 'baidu_town')")
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    sql = f"SELECT * FROM distributed_pv_projects {where} ORDER BY capacity_kw DESC, id ASC"
+    if limit and limit > 0:
+        sql += " LIMIT ?"
+        params.append(int(limit))
+    with db() as c:
+        rows = c.execute(sql, tuple(params)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def distributed_pv_project_stats() -> dict[str, Any]:
+    """按县区/省份/全国汇总已归档的有名有坐标分布式光伏项目统计。"""
+    initialize()
+    with db() as c:
+        by_adcode_rows = c.execute(
+            """
+            SELECT adcode,
+                   COUNT(*) AS cnt,
+                   SUM(capacity_kw) AS total_kw,
+                   SUM(CASE WHEN coord_precision IN ('exact_plant', 'manual_verified', 'baidu_poi', 'baidu_town') THEN 1 ELSE 0 END) AS exact_cnt,
+                   SUM(CASE WHEN coord_precision IN ('exact_plant', 'manual_verified', 'baidu_poi', 'baidu_town') THEN capacity_kw ELSE 0 END) AS exact_kw
+            FROM distributed_pv_projects
+            WHERE adcode != ''
+            GROUP BY adcode
+            """
+        ).fetchall()
+        by_prov_rows = c.execute(
+            """
+            SELECT province,
+                   COUNT(*) AS cnt,
+                   SUM(capacity_kw) AS total_kw,
+                   COUNT(DISTINCT CASE WHEN adcode != '' THEN adcode END) AS covered_counties
+            FROM distributed_pv_projects
+            WHERE province != ''
+            GROUP BY province
+            """
+        ).fetchall()
+        totals = c.execute(
+            """
+            SELECT COUNT(*) AS cnt,
+                   COALESCE(SUM(capacity_kw), 0) AS total_kw,
+                   COUNT(DISTINCT CASE WHEN adcode != '' THEN adcode END) AS covered_counties,
+                   SUM(CASE WHEN coord_precision IN ('exact_plant', 'manual_verified', 'baidu_poi', 'baidu_town') THEN 1 ELSE 0 END) AS exact_cnt
+            FROM distributed_pv_projects
+            """
+        ).fetchone()
+    by_adcode = {
+        str(r["adcode"]): {
+            "count": int(r["cnt"] or 0),
+            "total_mw": round(float(r["total_kw"] or 0.0) / 1000.0, 2),
+            "exact_count": int(r["exact_cnt"] or 0),
+            "exact_mw": round(float(r["exact_kw"] or 0.0) / 1000.0, 2),
+        }
+        for r in by_adcode_rows
+    }
+    by_province = {
+        str(r["province"]): {
+            "count": int(r["cnt"] or 0),
+            "total_mw": round(float(r["total_kw"] or 0.0) / 1000.0, 2),
+            "covered_counties": int(r["covered_counties"] or 0),
+        }
+        for r in by_prov_rows
+    }
+    return {
+        "total_projects": int(totals["cnt"] or 0) if totals else 0,
+        "total_mw": round(float(totals["total_kw"] or 0.0) / 1000.0, 2) if totals else 0.0,
+        "covered_counties": int(totals["covered_counties"] or 0) if totals else 0,
+        "exact_coord_projects": int(totals["exact_cnt"] or 0) if totals else 0,
+        "by_adcode": by_adcode,
+        "by_province": by_province,
+    }
+
+
+def list_excluded_distributed_candidates(limit: int = 500) -> list[dict[str, Any]]:
+    """查询历史上因分布式/屋顶属性被集中式门禁排除、但具备有效容量与坐标的候选项目，供零 LLM 自动回捞至独立分布式项目台账。"""
+    initialize()
+    with db() as c:
+        rows = c.execute(
+            """
+            SELECT * FROM station_candidates
+            WHERE review_status = 'excluded'
+              AND type = 'solar'
+              AND project_status = 'operating'
+              AND capacity_kw IS NOT NULL
+              AND capacity_kw >= 500
+              AND capacity_kw <= 50000
+              AND latitude IS NOT NULL
+              AND longitude IS NOT NULL
+              AND (llm_reason LIKE '%分布式%' OR llm_reason LIKE '%屋顶%')
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
 

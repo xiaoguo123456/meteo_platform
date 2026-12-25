@@ -626,10 +626,12 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
 
     dpv_overview = dpv_mod.get_overview()
     dpv_counties = dpv_mod.all_counties_for_forecast()
+    dpv_named_projects = dpv_mod.all_named_projects_for_forecast()
 
     # 1. 统一构建 0.25° 原生气象格点池：
     #    - 集中式场站按自身坐标映射至 (province, cell_key)
-    #    - 分布式光伏按 2,846 个县中心坐标映射至 cell_key
+    #    - 有名有坐标的工商业/屋顶分布式光伏按自身精确经纬度映射至 cell_key
+    #    - 2,846 县剩余散户与未有名分布式按县中心坐标映射至 cell_key（严格扣减县内有名项目装机，绝不重算）
     unified_cells: dict[str, dict[str, Any]] = {}
     centralized_cell_keys: set[str] = set()
     county_cell_keys: set[str] = set()
@@ -683,23 +685,78 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
     for (cell_key, prov), (w_kw, s_kw) in cent_by_cell_prov.items():
         cell_to_cent_entries.setdefault(cell_key, []).append((prov, _region_for_province(prov), w_kw, s_kw))
 
-    # 2,846 县独立分布式光伏按县中心坐标挂载至格点（0.92 屋顶倾角与朝向综合折减系数）
-    cell_to_counties: dict[str, list[tuple[str, str, str, float, float, float]]] = {}
-    for county in dpv_counties:
-        eff_kw = float(county["distributed_kw"]) * 0.92
-        if eff_kw <= 0:
-            continue
-        cell_key, glat, glon = _snap_grid_cell(float(county["latitude"]), float(county["longitude"]))
+    # 独立分布式光伏挂载（0.92 屋顶倾角与朝向综合折减系数）：
+    # 先按县整理有名有坐标项目，按精确坐标挂载至对应格点；县中心仅挂载扣减后的残差装机，严格守恒绝不重复计算
+    named_by_adcode: dict[str, list[dict[str, Any]]] = {}
+    for proj in dpv_named_projects:
+        ac = str(proj.get("adcode") or "").strip()
+        if ac:
+            named_by_adcode.setdefault(ac, []).append(proj)
+
+    # (cell_key, adcode) 聚合减少内层循环开销：cell_key -> list[(adcode, prov, reg, eff_kw, glat, glon)]
+    cell_adcode_eff: dict[tuple[str, str], list[Any]] = {}
+    county_grid_coord: dict[str, tuple[float, float]] = {}
+
+    def _add_dpv_mount(adcode: str, prov: str, reg: str, lat: float, lon: float, eff_kw: float, is_center: bool = False) -> None:
+        if eff_kw <= 0.0 or not (15.0 <= lat <= 56.0 and 70.0 <= lon <= 138.0):
+            return
+        cell_key, glat, glon = _snap_grid_cell(lat, lon)
         county_cell_keys.add(cell_key)
         if cell_key not in unified_cells:
             unified_cells[cell_key] = {
                 "key": cell_key,
-                "province": county["province"],
+                "province": prov,
                 "latitude": glat,
                 "longitude": glon,
             }
+        if is_center or adcode not in county_grid_coord:
+            county_grid_coord[adcode] = (glat, glon)
+        k = (cell_key, adcode)
+        slot = cell_adcode_eff.get(k)
+        if slot is None:
+            cell_adcode_eff[k] = [adcode, prov, reg, eff_kw, glat, glon]
+        else:
+            slot[3] += eff_kw
+
+    for county in dpv_counties:
+        adcode = county["adcode"]
+        prov = county["province"]
+        reg = county["region"]
+        total_kw = float(county["distributed_kw"])
+        if total_kw <= 0.0:
+            continue
+        projs = named_by_adcode.get(adcode) or []
+        sum_proj_kw = sum(float(p.get("capacity_kw") or 0.0) for p in projs)
+        # 若县内有名项目总和超出该县总装机（极少数历史口径差），按比例压平到 total_kw，确保绝不超算
+        proj_scale = min(1.0, total_kw / sum_proj_kw) if sum_proj_kw > 0.0 else 0.0
+        mounted_exact_kw = 0.0
+        for p in projs:
+            p_kw = float(p.get("capacity_kw") or 0.0) * proj_scale
+            if p_kw <= 0.0:
+                continue
+            try:
+                plat, plon = float(p["latitude"]), float(p["longitude"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            _add_dpv_mount(adcode, prov, reg, plat, plon, p_kw * 0.92, is_center=False)
+            mounted_exact_kw += p_kw
+
+        residual_kw = max(0.0, total_kw - mounted_exact_kw)
+        if residual_kw > 0.0:
+            _add_dpv_mount(
+                adcode,
+                prov,
+                reg,
+                float(county["latitude"]),
+                float(county["longitude"]),
+                residual_kw * 0.92,
+                is_center=True,
+            )
+
+    cell_to_counties: dict[str, list[tuple[str, str, str, float, float, float]]] = {}
+    for (cell_key, _adcode), slot in cell_adcode_eff.items():
         cell_to_counties.setdefault(cell_key, []).append(
-            (county["adcode"], county["province"], county["region"], eff_kw, glat, glon)
+            (slot[0], slot[1], slot[2], float(slot[3]), float(slot[4]), float(slot[5]))
         )
 
     # 2. 一次性并发拉取四模型合并格点池天气（共享并发上限避免打满本机 Open-Meteo）
@@ -735,10 +792,9 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
     dist_province_model_series: dict[str, dict[str, dict[str, float]]] = {
         item["province"]: {model: {} for model in weather_by_model} for item in (dpv_overview.get("provinces") or [])
     }
-    # 逐县四模型当前出力与 24h 峰值追踪：adcode -> (grid_lat, grid_lon, current_vals[], peak_vals[])
-    county_model_curr: dict[str, list[float]] = {}
-    county_model_peak: dict[str, list[float]] = {}
-    county_grid_coord: dict[str, tuple[float, float]] = {}
+    # 逐县四模型当前出力与 24h 峰值追踪（按模型累加跨格点精确场站与县中心残差，再对四模型取中位数）
+    county_model_curr: dict[str, dict[str, float]] = {}
+    county_model_peak: dict[str, dict[str, float]] = {}
 
     for model, cell_weather_map in weather_by_model.items():
         reg_m = {r: region_model_series[r][model] for r in REGION_ORDER}
@@ -791,8 +847,10 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
                         dr_dict[ts] = dr_dict.get(ts, 0.0) + dp_kw
                         if dp_dict is not None:
                             dp_dict[ts] = dp_dict.get(ts, 0.0) + dp_kw
-                    county_model_curr.setdefault(adcode, []).append(eff_kw * first_s_cf)
-                    county_model_peak.setdefault(adcode, []).append(eff_kw * max_s_cf)
+                    cm_c = county_model_curr.setdefault(adcode, {})
+                    cm_c[model] = cm_c.get(model, 0.0) + eff_kw * first_s_cf
+                    cm_p = county_model_peak.setdefault(adcode, {})
+                    cm_p[model] = cm_p.get(model, 0.0) + eff_kw * max_s_cf
                     if adcode not in county_grid_coord:
                         county_grid_coord[adcode] = (glat, glon)
 
@@ -800,8 +858,9 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
 
     # 生成逐县预测汇总并写入内存缓存
     county_forecasts: dict[str, dict[str, Any]] = {}
-    for adcode, curr_vals in county_model_curr.items():
-        peak_vals = county_model_peak.get(adcode) or curr_vals
+    for adcode, curr_by_model in county_model_curr.items():
+        curr_vals = list(curr_by_model.values())
+        peak_vals = list((county_model_peak.get(adcode) or curr_by_model).values())
         glat, glon = county_grid_coord.get(adcode, (0.0, 0.0))
         county_forecasts[adcode] = {
             "current_kw": round(_median(curr_vals), 1) if curr_vals else 0.0,
@@ -942,6 +1001,8 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
                 "measured_county_count": dpv_item.get("measured_county_count", 0),
                 "calibrated_county_count": dpv_item.get("calibrated_county_count", 0),
                 "warning_county_count": dpv_item.get("warning_county_count", 0),
+                "named_project_count": dpv_item.get("named_project_count", 0),
+                "named_project_mw": dpv_item.get("named_project_mw", 0.0),
                 "distributed_pv_gw": dpv_item["distributed_pv_gw"],
                 "household_pv_gw": dpv_item["household_pv_gw"],
                 "commercial_pv_gw": dpv_item["commercial_pv_gw"],
@@ -981,13 +1042,18 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
         "source_title": dpv_overview["source_title"],
         "source_url": dpv_overview["source_url"],
         "isolated_from_centralized": True,
-        "spatial_mode": "county_center_native_grid_0.25deg",
+        "spatial_mode": "exact_project_plus_county_residual_0.25deg",
         "province_count": dpv_summary["province_count"],
         "county_count": dpv_summary.get("county_count", len(dpv_counties)),
         "pilot_county_count": dpv_summary.get("pilot_county_count", 0),
         "measured_county_count": dpv_summary.get("measured_county_count", 0),
         "calibrated_county_count": dpv_summary.get("calibrated_county_count", 0),
         "warning_county_count": dpv_summary.get("warning_county_count", 0),
+        "named_project_count": dpv_summary.get("named_project_count", 0),
+        "named_project_mw": dpv_summary.get("named_project_mw", 0.0),
+        "exact_coord_project_count": dpv_summary.get("exact_coord_project_count", 0),
+        "named_covered_counties": dpv_summary.get("named_covered_counties", 0),
+        "rooftop_prior_cities": dpv_summary.get("rooftop_prior_cities", 0),
         "county_grid_cells": len(county_cell_keys),
         "capacity_kw": dpv_summary["distributed_capacity_kw"],
         "total_distributed_gw": dpv_summary["total_distributed_gw"],

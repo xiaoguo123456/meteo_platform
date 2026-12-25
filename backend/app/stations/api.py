@@ -79,6 +79,31 @@ def public_distributed_pv_counties(
     )
 
 
+@public_router.get("/api/distributed-pv/projects")
+def public_distributed_pv_projects(
+    province: str = Query(default="", max_length=32),
+    adcode: str = Query(default="", max_length=12),
+    city: str = Query(default="", max_length=32),
+    q: str = Query(default="", max_length=64),
+    limit: int = Query(default=80, ge=1, le=300),
+) -> JSONResponse:
+    """独立分布式光伏有名有坐标工商业/屋顶项目明细接口（严格与集中式场站隔离，供省/县下钻展示）。"""
+    payload = distributed_pv.get_projects(
+        province=province,
+        adcode=adcode,
+        city=city,
+        search=q,
+        limit=limit,
+    )
+    return JSONResponse(
+        payload,
+        headers={
+            "Cache-Control": "public, max-age=120, s-maxage=600, stale-while-revalidate=300",
+            "CDN-Cache-Control": "max-age=600, stale-while-revalidate=300",
+        },
+    )
+
+
 class CountyCsvImportPayload(BaseModel):
     csv_text: str = Field(..., min_length=5, max_length=500000)
     period: str = Field(default="", max_length=20)
