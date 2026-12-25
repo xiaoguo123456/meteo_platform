@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -221,7 +222,7 @@ def initialize() -> None:
                     province TEXT NOT NULL,
                     city TEXT NOT NULL DEFAULT '',
                     county TEXT NOT NULL,
-                    distributed_mw REAL NOT NULL,
+                    distributed_mw REAL,
                     household_mw REAL,
                     commercial_mw REAL,
                     grid_warning TEXT NOT NULL DEFAULT '',
@@ -257,6 +258,45 @@ def initialize() -> None:
                 c.execute("ALTER TABLE source_documents ADD COLUMN event_sig TEXT DEFAULT ''")
             c.execute("CREATE INDEX IF NOT EXISTS idx_docs_canon ON source_documents(canonical_url_hash)")
             c.execute("CREATE INDEX IF NOT EXISTS idx_docs_content ON source_documents(content_hash)")
+
+            # 兼容既有生产库：将 distributed_pv_county_overrides.distributed_mw 由 NOT NULL 无损放宽为可空，
+            # 以便承接仅公示「红黄绿预警 + 可开放容量」的承载力公告，同时保留既有实测装机记录
+            dpv_cols = c.execute("PRAGMA table_info(distributed_pv_county_overrides)").fetchall()
+            dist_col = next((row for row in dpv_cols if row["name"] == "distributed_mw"), None)
+            if dist_col and int(dist_col["notnull"] or 0) == 1:
+                c.execute(
+                    """
+                    CREATE TABLE distributed_pv_county_overrides_v2 (
+                        adcode TEXT PRIMARY KEY,
+                        province TEXT NOT NULL,
+                        city TEXT NOT NULL DEFAULT '',
+                        county TEXT NOT NULL,
+                        distributed_mw REAL,
+                        household_mw REAL,
+                        commercial_mw REAL,
+                        grid_warning TEXT NOT NULL DEFAULT '',
+                        open_capacity_mw REAL,
+                        period TEXT NOT NULL DEFAULT '',
+                        source_title TEXT NOT NULL DEFAULT '',
+                        source_url TEXT NOT NULL DEFAULT '',
+                        updated_at TEXT NOT NULL
+                    )
+                    """
+                )
+                c.execute(
+                    """
+                    INSERT INTO distributed_pv_county_overrides_v2 (
+                        adcode, province, city, county, distributed_mw, household_mw, commercial_mw,
+                        grid_warning, open_capacity_mw, period, source_title, source_url, updated_at
+                    )
+                    SELECT adcode, province, city, county, distributed_mw, household_mw, commercial_mw,
+                           grid_warning, open_capacity_mw, period, source_title, source_url, updated_at
+                    FROM distributed_pv_county_overrides
+                    """
+                )
+                c.execute("DROP TABLE distributed_pv_county_overrides")
+                c.execute("ALTER TABLE distributed_pv_county_overrides_v2 RENAME TO distributed_pv_county_overrides")
+                c.execute("CREATE INDEX IF NOT EXISTS idx_dist_pv_county_prov ON distributed_pv_county_overrides(province)")
         _initialized_paths.add(target)
 
 
@@ -1378,6 +1418,27 @@ def latest_distributed_pv_provinces() -> dict[str, Any] | None:
     }
 
 
+def _period_sort_key(period: str) -> tuple[int, int]:
+    """将 '2026-Q4' / '2026-09' / '2026年第四季度' 等统计期归一化为可比较的 (year, month_end) 序对。"""
+    s = (period or "").strip().upper()
+    if not s:
+        return (0, 0)
+    m_q = re.search(r"(20\d{2})[\s\-/年]*Q([1-4])", s)
+    if m_q:
+        return (int(m_q.group(1)), int(m_q.group(2)) * 3)
+    m_cn_q = re.search(r"(20\d{2})年?第?([一二三四1234])季度", s)
+    if m_cn_q:
+        q_map = {"一": 1, "二": 2, "三": 3, "四": 4, "1": 1, "2": 2, "3": 3, "4": 4}
+        return (int(m_cn_q.group(1)), q_map.get(m_cn_q.group(2), 0) * 3)
+    m_ym = re.search(r"(20\d{2})[\s\-/年]+(0?[1-9]|1[0-2])", s)
+    if m_ym:
+        return (int(m_ym.group(1)), int(m_ym.group(2)))
+    m_y = re.search(r"(20\d{2})", s)
+    if m_y:
+        return (int(m_y.group(1)), 0)
+    return (0, 0)
+
+
 def upsert_distributed_pv_county_overrides(
     rows: list[dict[str, Any]],
     *,
@@ -1385,7 +1446,13 @@ def upsert_distributed_pv_county_overrides(
     source_title: str = "",
     source_url: str = "",
 ) -> int:
-    """写入或更新县级实测分布式光伏容量 / 承载力预警覆盖记录（严格独立于 stations_master）。"""
+    """写入或无损合并县级实测分布式光伏容量 / 承载力红黄绿预警与可开放容量（严格独立于 stations_master）。
+
+    防倒退与无损合并规则：
+    - 支持仅含 `grid_warning` / `open_capacity_mw` 的 B 类承载力公告（`distributed_mw` 可为 None）；
+    - 新公告不覆盖既有实测 `distributed_mw`（除非新公告本身带有更新的实测装机容量）；
+    - 严格按统计期（如 2026-Q4 > 2026-Q3 > 2025-Q4）比较，旧期历史公告绝不倒退覆盖新期预警与可开放容量。
+    """
     initialize()
     ts = now_iso()
     written = 0
@@ -1396,20 +1463,107 @@ def upsert_distributed_pv_county_overrides(
             county = str(row.get("county") or "").strip()
             if not adcode or not prov or not county:
                 continue
-            dist_mw = max(0.0, float(row.get("distributed_mw") or 0.0))
+
+            dist_raw = row.get("distributed_mw")
+            dist_mw: float | None = None
+            if dist_raw is not None and str(dist_raw).strip() != "":
+                val = float(dist_raw)
+                if val > 0:
+                    dist_mw = round(val, 3)
+
             house_raw = row.get("household_mw")
             comm_raw = row.get("commercial_mw")
-            house_mw = max(0.0, min(dist_mw, float(house_raw))) if house_raw is not None and str(house_raw) != "" else None
-            comm_mw = max(0.0, min(dist_mw, float(comm_raw))) if comm_raw is not None and str(comm_raw) != "" else None
-            if house_mw is not None and comm_mw is None:
-                comm_mw = round(max(0.0, dist_mw - house_mw), 3)
-            elif comm_mw is not None and house_mw is None:
-                house_mw = round(max(0.0, dist_mw - comm_mw), 3)
+            house_mw: float | None = None
+            comm_mw: float | None = None
+            if dist_mw is not None:
+                if house_raw is not None and str(house_raw).strip() != "":
+                    house_mw = round(max(0.0, min(dist_mw, float(house_raw))), 3)
+                if comm_raw is not None and str(comm_raw).strip() != "":
+                    comm_mw = round(max(0.0, min(dist_mw, float(comm_raw))), 3)
+                if house_mw is not None and comm_mw is None:
+                    comm_mw = round(max(0.0, dist_mw - house_mw), 3)
+                elif comm_mw is not None and house_mw is None:
+                    house_mw = round(max(0.0, dist_mw - comm_mw), 3)
+
             open_raw = row.get("open_capacity_mw")
-            open_mw = max(0.0, float(open_raw)) if open_raw is not None and str(open_raw) != "" else None
+            open_mw: float | None = None
+            if open_raw is not None and str(open_raw).strip() != "":
+                open_mw = round(max(0.0, float(open_raw)), 3)
+
             warning = str(row.get("grid_warning") or "").strip().lower()
             if warning not in {"red", "yellow", "green"}:
                 warning = ""
+
+            # 既无实测容量、又无预警等级、又无可开放容量的空记录直接忽略
+            if dist_mw is None and not warning and open_mw is None:
+                continue
+
+            inc_period = (str(row.get("period") or period or "")).strip()[:20]
+            inc_title = (str(row.get("source_title") or source_title or "")).strip()[:200]
+            inc_url = (str(row.get("source_url") or source_url or "")).strip()[:500]
+            inc_city = str(row.get("city") or "").strip()
+
+            existing = c.execute(
+                "SELECT * FROM distributed_pv_county_overrides WHERE adcode = ?",
+                (adcode,),
+            ).fetchone()
+
+            if existing:
+                old_period = str(existing["period"] or "")
+                old_dist = existing["distributed_mw"]
+                old_house = existing["household_mw"]
+                old_comm = existing["commercial_mw"]
+                old_warn = str(existing["grid_warning"] or "")
+                old_open = existing["open_capacity_mw"]
+                old_title = str(existing["source_title"] or "")
+                old_url = str(existing["source_url"] or "")
+                old_city = str(existing["city"] or "")
+
+                inc_key = _period_sort_key(inc_period)
+                old_key = _period_sort_key(old_period)
+
+                if old_key > inc_key:
+                    # 旧期公告绝不倒退覆盖新期预警/可开放容量；仅当库内尚缺实测装机容量且旧期带实测值时补充
+                    if old_dist is None and dist_mw is not None:
+                        final_dist = dist_mw
+                        final_house = house_mw
+                        final_comm = comm_mw
+                        final_warn = old_warn or warning
+                        final_open = old_open if old_open is not None else open_mw
+                        final_period = old_period or inc_period
+                        final_title = old_title or inc_title
+                        final_url = old_url or inc_url
+                    else:
+                        continue
+                else:
+                    # 新期或同期公告：实测装机容量仅在 incoming 有值时更新，否则无损保留既有实测值
+                    if dist_mw is not None:
+                        final_dist = dist_mw
+                        final_house = house_mw
+                        final_comm = comm_mw
+                    else:
+                        final_dist = old_dist
+                        final_house = old_house
+                        final_comm = old_comm
+
+                    same_year = inc_key[0] > 0 and inc_key[0] == old_key[0]
+                    final_warn = warning or (old_warn if (inc_key == old_key or same_year) else "")
+                    final_open = open_mw if open_mw is not None else (old_open if (inc_key == old_key or same_year) else None)
+                    final_period = inc_period or old_period
+                    final_title = inc_title or old_title
+                    final_url = inc_url or old_url
+                final_city = inc_city or old_city
+            else:
+                final_dist = dist_mw
+                final_house = house_mw
+                final_comm = comm_mw
+                final_warn = warning
+                final_open = open_mw
+                final_period = inc_period
+                final_title = inc_title
+                final_url = inc_url
+                final_city = inc_city
+
             c.execute(
                 """
                 INSERT OR REPLACE INTO distributed_pv_county_overrides (
@@ -1420,16 +1574,16 @@ def upsert_distributed_pv_county_overrides(
                 (
                     adcode,
                     prov,
-                    str(row.get("city") or "").strip(),
+                    final_city,
                     county,
-                    round(dist_mw, 3),
-                    round(house_mw, 3) if house_mw is not None else None,
-                    round(comm_mw, 3) if comm_mw is not None else None,
-                    warning,
-                    round(open_mw, 3) if open_mw is not None else None,
-                    (str(row.get("period") or period or "")).strip()[:20],
-                    (str(row.get("source_title") or source_title or "")).strip()[:200],
-                    (str(row.get("source_url") or source_url or "")).strip()[:500],
+                    final_dist,
+                    final_house,
+                    final_comm,
+                    final_warn,
+                    final_open,
+                    final_period,
+                    final_title,
+                    final_url,
                     ts,
                 ),
             )
@@ -1438,17 +1592,17 @@ def upsert_distributed_pv_county_overrides(
 
 
 def list_distributed_pv_county_overrides(province: str | None = None) -> list[dict[str, Any]]:
-    """查询县级实测分布式光伏覆盖记录。"""
+    """查询县级实测分布式光伏与承载力预警覆盖记录。"""
     initialize()
     with db() as c:
         if province:
             rows = c.execute(
-                "SELECT * FROM distributed_pv_county_overrides WHERE province = ? ORDER BY distributed_mw DESC",
+                "SELECT * FROM distributed_pv_county_overrides WHERE province = ? ORDER BY COALESCE(distributed_mw, -1) DESC, adcode ASC",
                 (province,),
             ).fetchall()
         else:
             rows = c.execute(
-                "SELECT * FROM distributed_pv_county_overrides ORDER BY distributed_mw DESC"
+                "SELECT * FROM distributed_pv_county_overrides ORDER BY COALESCE(distributed_mw, -1) DESC, adcode ASC"
             ).fetchall()
     return [dict(r) for r in rows]
 

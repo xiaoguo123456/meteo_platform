@@ -1251,6 +1251,246 @@ async def sync_nea_stats(trigger_mode: str = "scheduled") -> dict[str, Any]:
         return {"ok": False, "source": "nea_stats", "message": str(exc)}
 
 
+_WARNING_SEVERITY = {"": 0, "green": 1, "yellow": 2, "red": 3}
+
+
+async def sync_distributed_counties(
+    trigger_mode: str = "scheduled",
+    max_docs: int = 35,
+) -> dict[str, Any]:
+    """全自动采集全国省/市/县级分布式光伏承载力预警（红/黄/绿）、可开放容量及已并网容量，多模态 AI 抽表并精确落位到 6 位行政区划码。"""
+    run_id = store.start_sync_run("distributed_county", trigger_mode)
+    docs_scanned = llm_calls = counties_updated = unmatched_total = dedup_saved = l1_skipped = 0
+    try:
+        distributed_pv.ensure_seeded()
+        if not llm_client.get_llm_config()["configured"]:
+            msg = "未配置大模型环境变量，跳过县级分布式光伏承载力自动解析"
+            store.finish_sync_run(run_id, "skipped", 0, 0, 0, 0, 0, msg)
+            store.append_sync_log(run_id, "distributed_county", msg, "warn")
+            return {"ok": False, "source": "distributed_county", "message": msg}
+
+        store.append_sync_log(
+            run_id,
+            "distributed_county",
+            f"启动县级分布式光伏承载力全自动采集（单次上限 {max_docs} 篇，含正文表格图多模态 AI 识图与 6 位区划码自动对齐）…",
+            "info",
+        )
+        store.update_sync_run_progress(
+            run_id,
+            message="正在全自动检索全国省/市/县分布式光伏承载力与可开放容量公示…",
+        )
+        links = await sources.discover_distributed_county_links(max_links=80)
+        store.append_sync_log(
+            run_id,
+            "distributed_county",
+            f"发现 {len(links)} 篇 2025–2026 县级分布式承载力公示，开始 L1–L2 去重与 AI 抽表落位",
+            "info",
+        )
+        store.update_sync_run_progress(
+            run_id,
+            message=f"发现 {len(links)} 篇县级承载力公示，开始逐篇去重与 AI 解析…",
+        )
+
+        for link_idx, link in enumerate(links, 1):
+            if docs_scanned >= max_docs:
+                break
+            url = link["url"]
+            if store.is_document_processed(url):
+                l1_skipped += 1
+                continue
+            try:
+                doc = await sources.fetch_article_body_and_images(url, max_images=8)
+                title = sources.clean_article_title(link.get("title") or str(doc.get("title") or ""))
+                body_text = str(doc.get("text") or "")
+                imgs = list(doc.get("image_data_urls") or [])
+                published_at = str(doc.get("published_at") or "")
+                ch = str(doc.get("content_hash") or "")
+
+                if len(body_text) < 40 and not imgs:
+                    store.record_document("distributed_county", url, title, status="ok", error="正文与表格图均为空，跳过")
+                    continue
+
+                if ch:
+                    dup = store.find_duplicate_document(content_hash=ch)
+                    if dup:
+                        dedup_saved += 1
+                        store.record_document(
+                            "distributed_county",
+                            url,
+                            title,
+                            extracted_count=0,
+                            status="ok",
+                            error=f"{dup['layer']} 重复承载力公示（跳过不耗配额）",
+                            content_hash=ch,
+                        )
+                        store.append_sync_log(
+                            run_id,
+                            "distributed_county",
+                            f"防重省流（{dup['layer']}）· {_short_text(title)}",
+                            "skip",
+                        )
+                        continue
+
+                docs_scanned += 1
+                img_hint = f" · 识图 {len(imgs)} 张" if imgs else " · 纯文本/表格"
+                store.update_sync_run_progress(
+                    run_id,
+                    docs_scanned=docs_scanned,
+                    llm_calls=llm_calls,
+                    auto_merged=counties_updated,
+                    skipped=unmatched_total,
+                    message=f"AI 抽表 ({docs_scanned}/{max_docs}) · {_short_text(title, 26)}{img_hint}",
+                )
+                store.append_sync_log(
+                    run_id,
+                    "distributed_county",
+                    f"AI 抽表 ({docs_scanned}/{max_docs}) · {_short_text(title)}{img_hint}",
+                    "info",
+                )
+
+                parsed, calls_used = await llm_client.extract_county_distributed_pv(
+                    title=title,
+                    text=body_text,
+                    image_data_urls=imgs,
+                    published_at=published_at,
+                )
+                llm_calls += calls_used
+                period = str(parsed.get("period") or "").strip()
+                doc_prov = site_forecast._normalize_province(parsed.get("province"))
+                raw_counties = parsed.get("counties") or []
+
+                # 按 6 位行政区划码确定性对齐，同篇多图重叠或分站重复命中同一区县时安全合并
+                by_adcode: dict[str, dict[str, Any]] = {}
+                doc_unmatched = 0
+                for item in raw_counties:
+                    p_hint = site_forecast._normalize_province(item.get("province")) or doc_prov
+                    c_hint = str(item.get("city") or "").strip()
+                    county_raw = str(item.get("county") or "").strip()
+                    target = distributed_pv.resolve_county_adcode(p_hint, c_hint, county_raw)
+                    if not target:
+                        doc_unmatched += 1
+                        continue
+                    code = target["adcode"]
+                    inst_mw = item.get("installed_mw")
+                    h_mw = item.get("household_mw")
+                    cm_mw = item.get("commercial_mw")
+                    open_mw = item.get("open_capacity_mw")
+                    warn = str(item.get("grid_warning") or "")
+                    prev = by_adcode.get(code)
+                    if prev is None:
+                        by_adcode[code] = {
+                            "adcode": code,
+                            "province": target["province"],
+                            "city": target["city"],
+                            "county": target["county"],
+                            "distributed_mw": inst_mw,
+                            "household_mw": h_mw,
+                            "commercial_mw": cm_mw,
+                            "grid_warning": warn,
+                            "open_capacity_mw": open_mw,
+                        }
+                    else:
+                        if prev["distributed_mw"] is None and inst_mw is not None:
+                            prev["distributed_mw"] = inst_mw
+                            prev["household_mw"] = h_mw
+                            prev["commercial_mw"] = cm_mw
+                        if open_mw is not None and (prev["open_capacity_mw"] is None or open_mw > prev["open_capacity_mw"]):
+                            prev["open_capacity_mw"] = open_mw
+                        if _WARNING_SEVERITY.get(warn, 0) > _WARNING_SEVERITY.get(prev["grid_warning"], 0):
+                            prev["grid_warning"] = warn
+
+                to_write = list(by_adcode.values())
+                unmatched_total += doc_unmatched
+                written = 0
+                if to_write:
+                    written = store.upsert_distributed_pv_county_overrides(
+                        to_write,
+                        period=period or distributed_pv.OFFICIAL_SEED_PERIOD,
+                        source_title=title,
+                        source_url=url,
+                    )
+                    counties_updated += written
+                    if written > 0:
+                        site_forecast.reload_station_catalog()
+                    r_cnt = sum(1 for x in to_write if x["grid_warning"] == "red")
+                    y_cnt = sum(1 for x in to_write if x["grid_warning"] == "yellow")
+                    g_cnt = sum(1 for x in to_write if x["grid_warning"] == "green")
+                    meas_cnt = sum(1 for x in to_write if x["distributed_mw"] is not None)
+                    prov_lbl = doc_prov or (to_write[0]["province"] if to_write else "全国")
+                    store.append_sync_log(
+                        run_id,
+                        "distributed_county",
+                        f"✓ 落位 {written}/{len(to_write)} 县 · [{prov_lbl} {period or '最新'}] 红{r_cnt}/黄{y_cnt}/绿{g_cnt}"
+                        + (f" · 实测装机 {meas_cnt} 县" if meas_cnt else "")
+                        + (f"（未匹配 {doc_unmatched} 项）" if doc_unmatched else ""),
+                        "ok",
+                    )
+                else:
+                    store.append_sync_log(
+                        run_id,
+                        "distributed_county",
+                        f"未提取到可落位区县明细 · {_short_text(title)}",
+                        "skip",
+                    )
+
+                store.record_document(
+                    "distributed_county",
+                    url,
+                    title,
+                    published_at=published_at,
+                    extracted_count=len(to_write),
+                    status="ok",
+                    content_hash=ch,
+                )
+                store.update_sync_run_progress(
+                    run_id,
+                    docs_scanned=docs_scanned,
+                    llm_calls=llm_calls,
+                    auto_merged=counties_updated,
+                    skipped=unmatched_total,
+                    message=(
+                        f"进度 {link_idx}/{len(links)} · 已解析 {docs_scanned}/{max_docs} 篇"
+                        f"（已落位 {counties_updated} 县 · 防重省流 {dedup_saved + l1_skipped} 篇）"
+                    ),
+                )
+            except llm_client.LlmQuotaExceededError as qerr:
+                store.finish_sync_run(run_id, "partial", docs_scanned, llm_calls, counties_updated, 0, unmatched_total, str(qerr))
+                store.append_sync_log(run_id, "distributed_county", f"触发每日配额熔断：{qerr}", "warn")
+                if counties_updated > 0:
+                    site_forecast.reload_station_catalog()
+                return {"ok": True, "source": "distributed_county", "message": str(qerr), "updated": counties_updated}
+            except Exception as err:
+                store.record_document("distributed_county", url, link.get("title", ""), status="error", error=str(err))
+                store.append_sync_log(
+                    run_id,
+                    "distributed_county",
+                    f"解析异常 · {_short_text(link.get('title', ''))}：{str(err)[:110]}",
+                    "error",
+                )
+
+        if counties_updated > 0:
+            site_forecast.reload_station_catalog()
+        msg = (
+            f"扫描发现 {len(links)} 篇县级分布式承载力公示，新解析 {docs_scanned} 篇"
+            f"（防重省流 {dedup_saved} 篇 · 跳过已读 {l1_skipped} 篇）：更新区县记录 {counties_updated} 条"
+        )
+        store.finish_sync_run(run_id, "ok", docs_scanned, llm_calls, counties_updated, 0, unmatched_total, msg)
+        store.append_sync_log(run_id, "distributed_county", f"任务完成：{msg}", "ok")
+        return {
+            "ok": True,
+            "source": "distributed_county",
+            "docs_scanned": docs_scanned,
+            "llm_calls": llm_calls,
+            "updated": counties_updated,
+            "unmatched": unmatched_total,
+            "message": msg,
+        }
+    except Exception as exc:
+        store.finish_sync_run(run_id, "error", docs_scanned, llm_calls, counties_updated, 0, unmatched_total, str(exc))
+        store.append_sync_log(run_id, "distributed_county", f"任务异常中止：{exc}", "error")
+        return {"ok": False, "source": "distributed_county", "message": str(exc)}
+
+
 async def ingest_manual_document(
     *,
     title: str = "",
@@ -1467,11 +1707,14 @@ async def run_sync(source: str = "all", trigger_mode: str = "manual") -> dict[st
             return await sync_grid_news(trigger_mode=trigger_mode)
         if source == "nea_stats":
             return await sync_nea_stats(trigger_mode=trigger_mode)
+        if source == "distributed_county":
+            return await sync_distributed_counties(trigger_mode=trigger_mode, max_docs=45)
         results = [
             await sync_nea_licenses(trigger_mode=trigger_mode),
             await sync_grid_news(trigger_mode=trigger_mode),
             await sync_osm(trigger_mode=trigger_mode),
             await sync_nea_stats(trigger_mode=trigger_mode),
+            await sync_distributed_counties(trigger_mode=trigger_mode, max_docs=15),
         ]
         return {"ok": any(r.get("ok") for r in results), "source": "all", "results": results}
 
@@ -1521,6 +1764,7 @@ def sync_overview() -> dict[str, Any]:
         "sources_coverage": {
             "nea_bureaus": len(sources.NEA_LICENSE_FEEDS),
             "news_portals": len(sources.NEWS_GRID_FEEDS),
+            "distributed_county_queries": len(sources.DISTRIBUTED_COUNTY_QUERIES),
             "min_capacity_mw": dedup.MIN_CAPACITY_MW,
         },
         "llm": {
@@ -1541,6 +1785,10 @@ def sync_overview() -> dict[str, Any]:
             "household_gw": dpv_sum["household_gw"],
             "commercial_gw": dpv_sum["commercial_gw"],
             "province_count": dpv_sum["province_count"],
+            "county_count": dpv_sum["county_count"],
+            "measured_county_count": dpv_sum["measured_county_count"],
+            "calibrated_county_count": dpv_sum["calibrated_county_count"],
+            "warning_county_count": dpv_sum["warning_county_count"],
         },
         "recent_runs": store.recent_sync_runs(15),
     }

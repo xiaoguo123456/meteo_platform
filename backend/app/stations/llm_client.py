@@ -592,6 +592,187 @@ async def extract_distributed_pv_table_from_image(title: str, image_data_url: st
     return parsed
 
 
+_DIST_COUNTY_SYSTEM = """你是中国电网分布式光伏承载力与县域装机数据解析专家。请严格从给定的官方公示文本或表格图片中，提取「区县级（县/市/区/旗）」的分布式光伏承载力预警等级、可开放容量及已并网容量，仅返回严格合法的 JSON 对象（不要输出任何额外说明）。
+
+输出 JSON 格式：
+{
+  "period": "YYYY-Q1 | YYYY-Q2 | YYYY-Q3 | YYYY-Q4 | YYYY-MM（例如 2026-Q4、2026-08；若文章未写年份请结合发布日期推断）",
+  "province": "省级行政区标准全称（如：青海省、黑龙江省、浙江省、广东省、天津市；跨省文章填最主要省份或在每条中注明）",
+  "counties": [
+    {
+      "province": "若跨省可填该县所属省，单省可省略或同上",
+      "city": "地级市/州/盟名（如：西宁市、台州市、邢台市；直辖市填北京市/天津市/上海市/重庆市）",
+      "county": "标准区县名（如：城东区、温岭市、临城县、白沙县；严禁填变电站名、乡镇名、街道名或「合计/小计/全省」）",
+      "installed_mw": null,
+      "household_mw": null,
+      "commercial_mw": null,
+      "open_capacity_mw": 12.5,
+      "grid_warning": "red | yellow | green | 空字符串"
+    }
+  ]
+}
+
+绝对铁律：
+1. **严禁混淆「已并网/已接入容量」与「可开放/剩余容量」**：
+   - 仅当原文或表格列明确标明「已并网容量 / 已接入分布式光伏容量 / 累计装机容量」时，才填写 `installed_mw`（及可选 `household_mw`、`commercial_mw`）；
+   - **绝大多数电网承载力公示只公布「可开放容量 / 剩余可接入容量 / 新增承载能力」和「红/黄/绿等级」，此时 `installed_mw` 必须填 `null`，把可开放数值填入 `open_capacity_mw`！绝不允许把可开放容量填入 `installed_mw`！**
+2. **统一换算为 MW**：1 万千瓦 = 10 MW，1 GW = 1000 MW，1000 kW = 1 MW，1 MVA ≈ 1 MW（1 万千伏安 = 10 MW）。保留最多 3 位小数；原文未给出数值填 `null`。
+3. **`grid_warning` 严格映射**：
+   - `"red"`：红、红区、红色、受限、不可接入、暂缓接入、消纳困难、亮红灯；
+   - `"yellow"`：黄、黄区、黄色、一般、谨慎接入、亮黄灯；
+   - `"green"`：绿、绿区、绿色、良好、充裕、正常接入、亮绿灯；
+   - 未明确说明填空字符串 `""`。
+4. **必须落位到县级（区/县/县级市/旗），每县只输出 1 条汇总记录**：
+   - 如果表格细化到变电站（220kV/110kV/35kV）或乡镇/街道，请按所属**区县**聚合输出 1 条（可开放容量累加，或直接读取该县「小计/合计」行）；
+   - 跳过「全省合计」「全市合计」「总计」「小计」等非区县汇总行；
+   - 如果文章是纯政策文件/新闻评论、没有任何具体区县的预警等级、可开放容量或已并网容量数据，返回 `{"period": null, "province": "", "counties": []}`。"""
+
+
+def _norm_dist_period(raw_period: Any, title: str = "", published_at: str = "") -> str:
+    s = str(raw_period or "").strip().upper()
+    m_q = re.search(r"(20\d{2})[\s\-/年]*Q([1-4])", s)
+    if m_q:
+        return f"{m_q.group(1)}-Q{m_q.group(2)}"
+    m_ym = re.search(r"(20\d{2})[\s\-/年]+(0?[1-9]|1[0-2])", s)
+    if m_ym:
+        return f"{m_ym.group(1)}-{int(m_ym.group(2)):02d}"
+    # 回退从标题 + 发布日期推断季度
+    pub_year_m = re.search(r"(20\d{2})", published_at or "") or re.search(r"(20\d{2})", title or "")
+    yr = pub_year_m.group(1) if pub_year_m else ""
+    if yr:
+        t = (title or "").upper()
+        for pat, q in (
+            (r"(?:Q4|第四季度|四季度|4季度)", "Q4"),
+            (r"(?:Q3|第三季度|三季度|3季度)", "Q3"),
+            (r"(?:Q2|第二季度|二季度|2季度)", "Q2"),
+            (r"(?:Q1|第一季度|一季度|1季度)", "Q1"),
+        ):
+            if re.search(pat, t):
+                return f"{yr}-{q}"
+        m_mon = re.search(r"(1[0-2]|[1-9])月份?", title or "")
+        if m_mon:
+            return f"{yr}-{int(m_mon.group(1)):02d}"
+        if published_at and re.match(r"^20\d{2}-\d{2}", published_at):
+            return published_at[:7]
+    return ""
+
+
+def _norm_dist_warning(raw: Any) -> str:
+    s = str(raw or "").strip().lower()
+    if s in {"red", "红", "红区", "红色", "受限", "消纳困难", "不可接入"}:
+        return "red"
+    if s in {"yellow", "黄", "黄区", "黄色", "一般", "谨慎"}:
+        return "yellow"
+    if s in {"green", "绿", "绿区", "绿色", "良好", "充裕"}:
+        return "green"
+    return ""
+
+
+def _parse_opt_mw(raw: Any, *, max_mw: float = 50000.0) -> float | None:
+    if raw is None:
+        return None
+    s = str(raw).strip()
+    if not s or s.lower() in {"null", "none", "nan", "-", "—", "/"}:
+        return None
+    try:
+        val = float(s.replace(",", ""))
+    except ValueError:
+        return None
+    if val < 0 or val > max_mw:
+        return None
+    return round(val, 3)
+
+
+def _merge_county_extraction_chunks(chunks: list[dict[str, Any]], title: str, published_at: str) -> dict[str, Any]:
+    period = ""
+    province = ""
+    merged_counties: list[dict[str, Any]] = []
+    for ch in chunks:
+        if not isinstance(ch, dict):
+            continue
+        if not period:
+            period = _norm_dist_period(ch.get("period"), title=title, published_at=published_at)
+        if not province and ch.get("province"):
+            province = str(ch.get("province") or "").strip()
+        for item in ch.get("counties") or []:
+            if not isinstance(item, dict):
+                continue
+            cname = str(item.get("county") or "").strip()
+            if not cname:
+                continue
+            inst_mw = _parse_opt_mw(item.get("installed_mw"))
+            if inst_mw is not None and inst_mw <= 0:
+                inst_mw = None
+            h_mw = _parse_opt_mw(item.get("household_mw"))
+            c_mw = _parse_opt_mw(item.get("commercial_mw"))
+            open_mw = _parse_opt_mw(item.get("open_capacity_mw"))
+            warn = _norm_dist_warning(item.get("grid_warning"))
+            if inst_mw is None and open_mw is None and not warn:
+                continue
+            merged_counties.append(
+                {
+                    "province": str(item.get("province") or province or "").strip(),
+                    "city": str(item.get("city") or "").strip(),
+                    "county": cname[:40],
+                    "installed_mw": inst_mw,
+                    "household_mw": h_mw,
+                    "commercial_mw": c_mw,
+                    "open_capacity_mw": open_mw,
+                    "grid_warning": warn,
+                }
+            )
+    if not period:
+        period = _norm_dist_period("", title=title, published_at=published_at)
+    return {"period": period, "province": province, "counties": merged_counties}
+
+
+async def extract_county_distributed_pv(
+    title: str,
+    *,
+    text: str = "",
+    image_data_urls: list[str] | None = None,
+    published_at: str = "",
+) -> tuple[dict[str, Any], int]:
+    """全自动提取县级分布式光伏承载力预警（红/黄/绿）、可开放容量及已并网容量，长表格图按每批 4 张分片识图防截断。"""
+    imgs = [u for u in (image_data_urls or []) if isinstance(u, str) and u.startswith("data:image/")][:12]
+    clean_text = (text or "").strip()[:10000]
+    pub_hint = f"\n发布日期：{published_at}" if published_at else ""
+
+    if not imgs:
+        if len(clean_text) < 40:
+            return {"period": _norm_dist_period("", title, published_at), "province": "", "counties": []}, 0
+        prompt = f"标题：{title.strip()}{pub_hint}\n\n正文与表格内容：\n{clean_text}"
+        parsed, _ = await chat_json(_DIST_COUNTY_SYSTEM, prompt, max_tokens=6144, timeout=75.0)
+        return _merge_county_extraction_chunks([parsed if isinstance(parsed, dict) else {}], title, published_at), 1
+
+    # 多图长表格（如青海 45 县 8 张 PNG、江苏多地市 7 张 PNG）每批最多 4 张独立识图后合并，避免输出截断漏县
+    chunk_size = 4
+    chunks: list[dict[str, Any]] = []
+    calls = 0
+    for idx in range(0, len(imgs), chunk_size):
+        batch = imgs[idx : idx + chunk_size]
+        batch_no = idx // chunk_size + 1
+        total_batches = (len(imgs) + chunk_size - 1) // chunk_size
+        intro = (
+            f"标题：{title.strip()}{pub_hint}\n"
+            f"说明：以下为官方分布式光伏承载力/可开放容量公示表格图片（第 {batch_no}/{total_batches} 批，共 {len(batch)} 张）。"
+            "请逐行精确提取图片中的每个区县记录，严格区分「可开放容量」与「已并网容量」（未报已并网容量时 installed_mw 必须填 null），仅返回合法 JSON。"
+        )
+        if clean_text and batch_no == 1:
+            intro += f"\n\n正文摘要：\n{clean_text[:2500]}"
+        elif clean_text:
+            intro += f"\n\n正文背景：\n{clean_text[:600]}"
+        parts: list[dict[str, Any]] = [{"type": "text", "text": intro}]
+        for data_url in batch:
+            parts.append({"type": "image_url", "image_url": {"url": data_url, "detail": "high"}})
+        parsed, _ = await chat_json(_DIST_COUNTY_SYSTEM, parts, max_tokens=6144, timeout=90.0)
+        calls += 1
+        if isinstance(parsed, dict):
+            chunks.append(parsed)
+
+    return _merge_county_extraction_chunks(chunks, title, published_at), calls
+
+
 _DISAMBIG_SYSTEM = """你是新能源场站主数据实体消歧助手。给定一条新采集到的候选场站和若干条已有库中空间距离较近或同区县的场站，判断它们是否指向同一座物理场站。仅返回 JSON：
 {
   "action": "new | update_capacity | duplicate",

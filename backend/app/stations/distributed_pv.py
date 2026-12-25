@@ -174,13 +174,213 @@ def load_county_catalog() -> tuple[dict[str, Any], ...]:
     return tuple(cleaned)
 
 
+_ETHNIC_AUTO_SUFFIX_RE = re.compile(
+    r"(?:(?:各族|联合|汉族|壮族|满族|回族|苗族|维吾尔族|土家族|彝族|蒙古族|藏族|布依族|侗族|瑶族|朝鲜族|白族|哈尼族|哈萨克族|黎族|傣族|畲族|傈僳族|仡佬族|东乡族|高山族|拉祜族|水族|佤族|纳西族|羌族|土族|仫佬族|锡伯族|柯尔克孜族|达斡尔族|景颇族|毛南族|撒拉族|布朗族|塔吉克族|阿昌族|普米族|鄂温克族|怒族|京族|基诺族|德昂族|保安族|俄罗斯族|裕固族|乌孜别克族|门巴族|鄂伦春族|独龙族|塔塔尔族|赫哲族|珞巴族)+自治[县旗]|自治县|自治旗|林区|特区|新区|矿区|市|区|县|旗)$"
+)
+_CITY_SUFFIX_RE = re.compile(
+    r"(?:(?:蒙古族|藏族|回族|维吾尔族|哈萨克族|彝族|苗族|侗族|布依族|土家族|壮族|瑶族|白族|傣族|景颇族|哈尼族|傈僳族|朝鲜族|羌族|柯尔克孜族)+自治州|自治州|地区|盟|市)$"
+)
+_COUNTY_NOISE_PREFIX_RE = re.compile(r"^(?:国网|南方电网|广东电网|广西电网|海南电网|云南电网|贵州电网)")
+_COUNTY_NOISE_SUFFIX_RE = re.compile(
+    r"(?:供电公司|供电局|供电分公司|供电服务中心|电力公司|发改委|发改局|能源局|本级|直属|城区供电中心|县本级|市本级|区本级)$"
+)
+
+# 电网承载力公示中高频出现的国家级新区/经开区/托管区到标准 6 位行政区划码的精确映射（均已对照 china_counties.json.gz 核验）
+_COUNTY_ADCODE_ALIASES: dict[tuple[str, str], str] = {
+    ("山东省", "西海岸新区"): "370211",
+    ("山东省", "青岛西海岸新区"): "370211",
+    ("山东省", "黄岛"): "370211",
+    ("山东省", "莱芜"): "370116",
+    ("江苏省", "苏州工业园区"): "320506",
+    ("江苏省", "工业园区"): "320506",
+    ("江苏省", "苏州高新区"): "320505",
+    ("江苏省", "高新区"): "320505",
+    ("江苏省", "江北新区"): "320111",
+    ("江苏省", "南京江北新区"): "320111",
+    ("江苏省", "新吴"): "320214",
+    ("江苏省", "无锡高新区"): "320214",
+    ("江苏省", "江阴"): "320281",
+    ("江苏省", "昆山"): "320583",
+    ("浙江省", "钱塘新区"): "330114",
+    ("浙江省", "杭州钱塘新区"): "330114",
+    ("浙江省", "义乌"): "330782",
+    ("浙江省", "北仑"): "330206",
+    ("浙江省", "鹿城"): "330302",
+    ("广东省", "顺德"): "440606",
+    ("广东省", "南海"): "440605",
+    ("广东省", "东莞"): "441900",
+    ("广东省", "中山"): "442000",
+    ("湖北省", "东湖新技术开发区"): "420111",
+    ("湖北省", "东湖高新区"): "420111",
+    ("湖北省", "武汉东湖高新区"): "420111",
+    ("陕西省", "西咸新区"): "610402",
+    ("重庆市", "两江新区"): "500112",
+    ("四川省", "天府新区"): "510116",
+    ("四川省", "四川天府新区"): "510116",
+    ("河北省", "雄安新区"): "130629",
+    ("福建省", "平潭综合实验区"): "350128",
+    ("福建省", "平潭"): "350128",
+    ("辽宁省", "金普新区"): "210213",
+    ("海南省", "洋浦经济开发区"): "460400",
+    ("海南省", "洋浦"): "460400",
+    ("天津市", "滨海"): "120116",
+    ("天津市", "滨海新区"): "120116",
+    ("甘肃省", "嘉峪关"): "620200",
+}
+
+
 def _county_short_name(name: str) -> str:
-    s = re.sub(
-        r"(?:自治县|自治旗|林区|特区|新区|矿区|市|区|县|旗)$",
-        "",
-        (name or "").strip(),
-    )
+    s = _ETHNIC_AUTO_SUFFIX_RE.sub("", (name or "").strip())
     return s if len(s) >= 2 else (name or "").strip()
+
+
+def _city_short_name(name: str) -> str:
+    s = _CITY_SUFFIX_RE.sub("", (name or "").strip())
+    return s if len(s) >= 2 else (name or "").strip()
+
+
+@lru_cache(maxsize=1)
+def _county_lookup_index() -> dict[str, Any]:
+    catalog = load_county_catalog()
+    by_adcode: dict[str, dict[str, Any]] = {}
+    by_p_city_c: dict[tuple[str, str, str], dict[str, Any]] = {}
+    by_p_c: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    by_p_city_s: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    by_p_s: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    by_city_c: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    by_exact_c: dict[str, list[dict[str, Any]]] = {}
+    by_short_c: dict[str, list[dict[str, Any]]] = {}
+    for item in catalog:
+        by_adcode[item["adcode"]] = item
+        p = item["province"]
+        cs = _city_short_name(item["city"])
+        cn = item["county"]
+        sh = _county_short_name(cn)
+        by_p_city_c[(p, cs, cn)] = item
+        by_p_c.setdefault((p, cn), []).append(item)
+        by_p_city_s.setdefault((p, cs, sh), []).append(item)
+        by_p_s.setdefault((p, sh), []).append(item)
+        by_city_c.setdefault((cs, cn), []).append(item)
+        by_city_c.setdefault((cs, sh), []).append(item)
+        by_exact_c.setdefault(cn, []).append(item)
+        by_short_c.setdefault(sh, []).append(item)
+    return {
+        "by_adcode": by_adcode,
+        "by_p_city_c": by_p_city_c,
+        "by_p_c": by_p_c,
+        "by_p_city_s": by_p_city_s,
+        "by_p_s": by_p_s,
+        "by_city_c": by_city_c,
+        "by_exact_c": by_exact_c,
+        "by_short_c": by_short_c,
+    }
+
+
+def resolve_county_adcode(
+    province: str = "",
+    city: str = "",
+    county_name: str = "",
+    *,
+    adcode: str = "",
+) -> dict[str, Any] | None:
+    """将 AI 或官方公告提取的「省/市/区县（含民族自治县简写、电网供电公司名、国家级新区）」精确对齐到标准 6 位行政区划码。"""
+    idx = _county_lookup_index()
+    if adcode and adcode.strip() in idx["by_adcode"]:
+        return idx["by_adcode"][adcode.strip()]
+
+    raw_c = (county_name or "").strip()
+    if not raw_c:
+        return None
+    # 剔除括注、供电公司前后缀、省市前缀
+    clean_c = re.sub(r"[（(][^）)]{1,24}[）)]", "", raw_c).strip()
+    clean_c = _COUNTY_NOISE_PREFIX_RE.sub("", clean_c).strip()
+    clean_c = _COUNTY_NOISE_SUFFIX_RE.sub("", clean_c).strip()
+    clean_c = re.sub(r"[\s·•]+", "", clean_c)
+    if not clean_c or clean_c in {"合计", "总计", "小计", "全省", "全市", "全区", "本级", "市本级", "其他", "其它"}:
+        return None
+
+    norm_p = site_forecast._normalize_province(province) if province else ""
+    city_s = _city_short_name(city) if city else ""
+
+    # 若县名自带省前缀或地市前缀（如 "青海省西宁市城东区" / "平凉市崆峒区"），顺带剥离以提升命中率
+    if norm_p:
+        p_short = re.sub(r"(?:省|市|自治区|壮族|回族|维吾尔)$", "", norm_p)
+        for pref in (norm_p, p_short):
+            if pref and clean_c.startswith(pref) and len(clean_c) > len(pref) + 1:
+                clean_c = clean_c[len(pref):]
+                break
+    if city_s and clean_c.startswith(city_s) and len(clean_c) > len(city_s) + 1:
+        rest = clean_c[len(city_s):]
+        if rest.startswith(("市", "州", "盟")):
+            rest = rest[1:]
+        if len(rest) >= 2:
+            clean_c = rest
+    elif not city_s:
+        m_cc = re.match(r"^([\u4e00-\u9fa5]{2,6}?)(?:市|地区|盟|自治州)([\u4e00-\u9fa5]{2,12}(?:区|县|市|旗))$", clean_c)
+        if m_cc:
+            city_s = _city_short_name(m_cc.group(1))
+            clean_c = m_cc.group(2)
+
+    short_c = _county_short_name(clean_c)
+
+    # 1) 国家级新区/高新区精确别名表
+    if norm_p:
+        for alias_key in (clean_c, short_c):
+            hit_code = _COUNTY_ADCODE_ALIASES.get((norm_p, alias_key))
+            if hit_code and hit_code in idx["by_adcode"]:
+                return idx["by_adcode"][hit_code]
+
+    # 2) 省 + 市 + 县全称 / 简称
+    if norm_p and city_s:
+        hit = idx["by_p_city_c"].get((norm_p, city_s, clean_c))
+        if hit:
+            return hit
+        cands = idx["by_p_city_s"].get((norm_p, city_s, short_c)) or []
+        if len(cands) == 1:
+            return cands[0]
+        if len(cands) > 1:
+            # 区分同市同名「市 vs 县」（如 临夏市 vs 临夏县、和田市 vs 和田县）
+            for item in cands:
+                if item["county"] == clean_c or (clean_c[-1:] and item["county"].endswith(clean_c[-1:])):
+                    return item
+
+    # 3) 省 + 县全称 / 简称（仅在无歧义或可按后缀区分时命中）
+    if norm_p:
+        cands_exact = idx["by_p_c"].get((norm_p, clean_c)) or []
+        if len(cands_exact) == 1:
+            return cands_exact[0]
+        cands_short = idx["by_p_s"].get((norm_p, short_c)) or []
+        if len(cands_short) == 1:
+            return cands_short[0]
+        if len(cands_short) > 1:
+            if city_s:
+                narrowed = [it for it in cands_short if _city_short_name(it["city"]) == city_s]
+                if len(narrowed) == 1:
+                    return narrowed[0]
+            # 仅当目标带明确行政后缀（市/县/区/旗）且唯一匹配时消歧
+            if clean_c[-1:] in {"市", "县", "区", "旗"}:
+                narrowed = [it for it in cands_short if it["county"].endswith(clean_c[-1:])]
+                if len(narrowed) == 1:
+                    return narrowed[0]
+
+    # 4) 缺省省份但提供了地市名（如标题仅写“邢台市/台州市”）
+    if not norm_p and city_s:
+        for k in ((city_s, clean_c), (city_s, short_c)):
+            cands = idx["by_city_c"].get(k) or []
+            if len(cands) == 1:
+                return cands[0]
+
+    # 5) 全局唯一县名兜底（仅无省份且全国 2,846 县中绝对唯一时启用，严防同名区误挂）
+    if not norm_p:
+        cands = idx["by_exact_c"].get(clean_c) or []
+        if len(cands) == 1:
+            return cands[0]
+        if len(short_c) >= 2:
+            cands2 = idx["by_short_c"].get(short_c) or []
+            if len(cands2) == 1:
+                return cands2[0]
+
+    return None
 
 
 def _build_county_rows_for_province(
@@ -191,9 +391,11 @@ def _build_county_rows_for_province(
 ) -> list[dict[str, Any]]:
     """在省级国家能源局官方总量硬约束下，将分布式光伏（工商业/户用双通道）精确落位到全县级中心。
 
-    - 若某县已录入官方实测值（distributed_pv_county_overrides），直接锁定为 `official_measured`；
-    - 其余未实测县按「户用（户数 × 农房系数 × 整县试点） / 工商业（人口规模 × 城区/工业系数 × 整县试点）」
-      双通道权重分配省内剩余容量，严格保证全口径与能源局官方分省总量对齐。
+    - A 类覆盖（official_measured）：已获取县级官方实测已并网容量，直接锁定装机容量；
+    - B 类覆盖（grid_warning_calibrated）：已自动采集到县级承载力红/黄/绿预警及可开放容量，
+      结合饱和度系数（红区 1.35×、黄区 1.05×、绿区 0.85×）校准省内降尺度权重，同时展示官方预警与可开放容量；
+    - 其余未覆盖县按「户用（户数 × 农房系数 × 整县试点）/ 工商业（人口规模 × 城区系数 × 整县试点）」
+      双通道分配省内剩余容量，严格保证全省总和与国家能源局官方口径一致。
     """
     prov_dist_mw = float(prov_item.get("distributed_pv_gw") or 0.0) * 1000.0
     prov_house_mw = float(prov_item.get("household_pv_gw") or 0.0) * 1000.0
@@ -210,7 +412,7 @@ def _build_county_rows_for_province(
 
     for base in base_counties:
         ov = overrides_by_adcode.get(base["adcode"])
-        if ov and float(ov.get("distributed_mw") or 0.0) > 0:
+        if ov and ov.get("distributed_mw") is not None and float(ov["distributed_mw"]) > 0:
             dist_mw = float(ov["distributed_mw"])
             if ov.get("household_mw") is not None and ov.get("commercial_mw") is not None:
                 h_mw = float(ov["household_mw"])
@@ -239,13 +441,20 @@ def _build_county_rows_for_province(
     rem_house_mw = max(0.0, prov_house_mw - sum_meas_house)
     rem_comm_mw = max(0.0, prov_comm_mw - sum_meas_comm)
 
-    # 双通道物理/经济降尺度权重
+    # 双通道物理/经济降尺度权重 + 真实电网承载力红/黄/绿饱和度校准
     w_house_list: list[float] = []
     w_comm_list: list[float] = []
     for base in unmeasured:
         ov = overrides_by_adcode.get(base["adcode"])
         warning = str(ov.get("grid_warning") or "") if ov else ""
-        warn_mult = 1.25 if warning == "red" else (1.10 if warning == "yellow" else 1.0)
+        if warning == "red":
+            warn_mult = 1.35
+        elif warning == "yellow":
+            warn_mult = 1.05
+        elif warning == "green":
+            warn_mult = 0.85
+        else:
+            warn_mult = 1.0
         households = max(1000.0, float(base["pop"]) / max(1.2, float(base["hh_size"])))
         rural_mult = 0.55 if base["urban"] else 1.25
         pilot_h_mult = 1.45 if base["is_pilot"] else 1.0
@@ -287,10 +496,17 @@ def _build_county_rows_for_province(
             ov = overrides_by_adcode.get(adcode)
             warning = str(ov.get("grid_warning") or "") if ov else ""
             open_mw = ov.get("open_capacity_mw") if ov else None
-            data_source = "nea_provincial_downscaled"
-            src_title = "国家能源局分省口径 + 七普/676整县试点降尺度"
-            src_url = OFFICIAL_SEED_URL
-            rec_period = period
+            has_carrying_signal = bool(ov and (warning or open_mw is not None))
+            if has_carrying_signal:
+                data_source = "grid_warning_calibrated"
+                src_title = str(ov.get("source_title") or "电网县级承载力与可开放容量公示")
+                src_url = str(ov.get("source_url") or OFFICIAL_SEED_URL)
+                rec_period = str(ov.get("period") or period)
+            else:
+                data_source = "nea_provincial_downscaled"
+                src_title = "国家能源局分省口径 + 七普/676整县试点降尺度"
+                src_url = OFFICIAL_SEED_URL
+                rec_period = period
 
         results.append(
             {
@@ -412,6 +628,7 @@ def get_counties(
                 "county_count": 0,
                 "pilot_count": 0,
                 "measured_count": 0,
+                "calibrated_count": 0,
                 "distributed_mw": 0.0,
                 "household_mw": 0.0,
                 "commercial_mw": 0.0,
@@ -425,6 +642,8 @@ def get_counties(
             agg["pilot_count"] += 1
         if r["data_source"] == "official_measured":
             agg["measured_count"] += 1
+        elif r["data_source"] == "grid_warning_calibrated":
+            agg["calibrated_count"] += 1
         agg["distributed_mw"] += r["distributed_mw"]
         agg["household_mw"] += r["household_mw"]
         agg["commercial_mw"] += r["commercial_mw"]
@@ -441,6 +660,7 @@ def get_counties(
                 "county_count": v["county_count"],
                 "pilot_count": v["pilot_count"],
                 "measured_count": v["measured_count"],
+                "calibrated_count": v["calibrated_count"],
                 "distributed_mw": round(v["distributed_mw"], 2),
                 "household_mw": round(v["household_mw"], 2),
                 "commercial_mw": round(v["commercial_mw"], 2),
@@ -455,6 +675,8 @@ def get_counties(
 
     total_counties = len(rows)
     measured_count = sum(1 for r in rows if r["data_source"] == "official_measured")
+    calibrated_count = sum(1 for r in rows if r["data_source"] == "grid_warning_calibrated")
+    warning_count = sum(1 for r in rows if r.get("grid_warning") or r.get("open_capacity_mw") is not None)
     pilot_count = sum(1 for r in rows if r["is_pilot"])
     total_mw = sum(r["distributed_mw"] for r in rows)
     sliced = rows[:limit] if limit and limit > 0 else rows
@@ -467,7 +689,9 @@ def get_counties(
             "county_count": total_counties,
             "city_count": len(cities),
             "measured_county_count": measured_count,
-            "downscaled_county_count": total_counties - measured_count,
+            "calibrated_county_count": calibrated_count,
+            "warning_county_count": warning_count,
+            "downscaled_county_count": total_counties - measured_count - calibrated_count,
             "pilot_county_count": pilot_count,
             "distributed_mw": round(total_mw, 2),
             "distributed_gw": round(total_mw / 1000.0, 3),
@@ -484,21 +708,7 @@ def import_county_overrides_csv(
     source_title: str = "",
     source_url: str = "",
 ) -> dict[str, Any]:
-    """解析管理员导入的县级分布式光伏实测 CSV（支持按 6 位行政区划码或 省+县名 匹配）并写入独立覆盖表。
-
-    支持表头示例：
-      adcode,distributed_mw[,household_mw,commercial_mw,grid_warning,open_capacity_mw]
-      或：省份,区县,已并网MW[,户用MW,工商业MW,预警等级,可开放MW]
-    """
-    catalog = load_county_catalog()
-    by_adcode = {c["adcode"]: c for c in catalog}
-    by_prov_county: dict[tuple[str, str], dict[str, Any]] = {}
-    by_prov_short: dict[tuple[str, str], dict[str, Any]] = {}
-    for c in catalog:
-        by_prov_county[(c["province"], c["county"])] = c
-        short = _county_short_name(c["county"])
-        by_prov_short.setdefault((c["province"], short), c)
-
+    """解析县级分布式光伏实测/承载力 CSV（按 6 位行政区划码或 省+市+县名 智能对齐）并写入独立覆盖表。"""
     cleaned_text = (csv_text or "").lstrip("\ufeff").strip()
     if not cleaned_text:
         return {"ok": False, "written": 0, "unmatched": [], "message": "CSV 内容为空"}
@@ -539,41 +749,39 @@ def import_county_overrides_csv(
     for idx, row in enumerate(reader, start=2):
         adcode = _pick_col(row, ("adcode", "行政区划", "区划码", "编码"))
         prov_raw = _pick_col(row, ("province", "省份", "省"))
+        city_raw = _pick_col(row, ("city", "地市", "城市", "市"))
         county_raw = _pick_col(row, ("county", "district", "区县", "县区", "县", "区"))
-        dist_raw = _pick_col(row, ("distributed_mw", "已并网", "已接入", "分布式", "装机", "容量"))
+        dist_raw = _pick_col(row, ("distributed_mw", "已并网", "已接入", "分布式", "装机"))
         house_raw = _pick_col(row, ("household_mw", "户用"))
         comm_raw = _pick_col(row, ("commercial_mw", "工商业"))
         warn_raw = _pick_col(row, ("grid_warning", "预警", "红黄绿", "承载力等级"))
         open_raw = _pick_col(row, ("open_capacity_mw", "可开放", "剩余容量"))
 
-        target = by_adcode.get(adcode)
-        if not target and county_raw:
-            norm_p = site_forecast._normalize_province(prov_raw) if prov_raw else ""
-            if norm_p:
-                target = by_prov_county.get((norm_p, county_raw)) or by_prov_short.get((norm_p, _county_short_name(county_raw)))
+        target = resolve_county_adcode(prov_raw, city_raw, county_raw, adcode=adcode)
         dist_mw = _parse_float(dist_raw)
+        warn_norm = _norm_warning(warn_raw)
+        o_mw = _parse_float(open_raw)
         if not target:
             unmatched.append(f"第{idx}行：{prov_raw}{county_raw or adcode}（未匹配到标准区县）")
             continue
-        if dist_mw is None or dist_mw < 0:
-            unmatched.append(f"第{idx}行：{target['province']}{target['county']}（缺少有效容量数值）")
+        if (dist_mw is None or dist_mw < 0) and not warn_norm and o_mw is None:
+            unmatched.append(f"第{idx}行：{target['province']}{target['county']}（缺少有效容量或预警信息）")
             continue
 
         # 自动换算万千瓦 -> MW（若表头含 万千瓦 / 万kw）
         unit_scale = 10.0 if any("万千瓦" in (k or "") or "万kw" in (k or "").lower() for k in row.keys()) else 1.0
         h_mw = _parse_float(house_raw)
         c_mw = _parse_float(comm_raw)
-        o_mw = _parse_float(open_raw)
         to_write.append(
             {
                 "adcode": target["adcode"],
                 "province": target["province"],
                 "city": target["city"],
                 "county": target["county"],
-                "distributed_mw": round(dist_mw * unit_scale, 3),
+                "distributed_mw": round(dist_mw * unit_scale, 3) if dist_mw is not None and dist_mw > 0 else None,
                 "household_mw": round(h_mw * unit_scale, 3) if h_mw is not None else None,
                 "commercial_mw": round(c_mw * unit_scale, 3) if c_mw is not None else None,
-                "grid_warning": _norm_warning(warn_raw),
+                "grid_warning": warn_norm,
                 "open_capacity_mw": round(o_mw * unit_scale, 3) if o_mw is not None else None,
             }
         )
@@ -581,7 +789,7 @@ def import_county_overrides_csv(
     written = store.upsert_distributed_pv_county_overrides(
         to_write,
         period=period or OFFICIAL_SEED_PERIOD,
-        source_title=source_title or "管理员导入县级实测台账",
+        source_title=source_title or "县级分布式光伏实测/承载力台账",
         source_url=source_url,
     )
     if written > 0:
@@ -591,7 +799,7 @@ def import_county_overrides_csv(
         "written": written,
         "unmatched_count": len(unmatched),
         "unmatched": unmatched[:20],
-        "message": f"成功导入 {written} 个县级实测台账" + (f"（另有 {len(unmatched)} 行未匹配）" if unmatched else ""),
+        "message": f"成功写入 {written} 个县级台账" + (f"（另有 {len(unmatched)} 行未匹配）" if unmatched else ""),
     }
 
 
@@ -612,10 +820,18 @@ def get_overview() -> dict[str, Any]:
 
     overrides = store.list_distributed_pv_county_overrides()
     prov_measured_counts: dict[str, int] = {}
+    prov_calibrated_counts: dict[str, int] = {}
+    prov_warning_counts: dict[str, int] = {}
     for ov in overrides:
-        if float(ov.get("distributed_mw") or 0.0) > 0:
-            p = ov["province"]
+        p = ov["province"]
+        has_meas = ov.get("distributed_mw") is not None and float(ov["distributed_mw"]) > 0
+        has_warn = bool(ov.get("grid_warning")) or ov.get("open_capacity_mw") is not None
+        if has_meas:
             prov_measured_counts[p] = prov_measured_counts.get(p, 0) + 1
+        elif has_warn:
+            prov_calibrated_counts[p] = prov_calibrated_counts.get(p, 0) + 1
+        if has_warn:
+            prov_warning_counts[p] = prov_warning_counts.get(p, 0) + 1
 
     tot_pv = tot_cent = tot_dist = tot_house = tot_comm = tot_new_dist = tot_new_house = tot_new_comm = 0.0
     for item in provinces_raw:
@@ -653,6 +869,8 @@ def get_overview() -> dict[str, Any]:
                 "county_count": prov_county_counts.get(prov, 0),
                 "pilot_county_count": prov_pilot_counts.get(prov, 0),
                 "measured_county_count": prov_measured_counts.get(prov, 0),
+                "calibrated_county_count": prov_calibrated_counts.get(prov, 0),
+                "warning_county_count": prov_warning_counts.get(prov, 0),
                 "total_pv_gw": round(t_pv, 3),
                 "centralized_pv_gw": round(c_pv, 3),
                 "distributed_pv_gw": round(d_pv, 3),
@@ -710,6 +928,8 @@ def get_overview() -> dict[str, Any]:
             "county_count": len(catalog),
             "pilot_county_count": sum(prov_pilot_counts.values()),
             "measured_county_count": sum(prov_measured_counts.values()),
+            "calibrated_county_count": sum(prov_calibrated_counts.values()),
+            "warning_county_count": sum(prov_warning_counts.values()),
             "total_pv_gw": round(tot_pv, 2),
             "centralized_pv_gw": round(tot_cent, 2),
             "total_distributed_gw": round(tot_dist, 2),

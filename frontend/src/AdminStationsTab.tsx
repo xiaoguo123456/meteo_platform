@@ -75,6 +75,10 @@ type StationSyncOverview = {
     household_gw: number;
     commercial_gw: number;
     province_count: number;
+    county_count?: number;
+    measured_county_count?: number;
+    calibrated_county_count?: number;
+    warning_county_count?: number;
   };
   recent_runs: SyncRunRow[];
 };
@@ -125,6 +129,7 @@ const SOURCE_LABELS: Record<string, string> = {
   nea_backfill: '历史许可回溯',
   news_grid: '行业并网快讯',
   nea_stats: '能源局月报',
+  distributed_county: '县级分布式承载力',
   manual_llm: 'AI 公告解析',
   custom: '人工录入',
   system: '系统',
@@ -271,7 +276,14 @@ export default function AdminStationsTab({
   }, [logs, logsOpen, logFilter]);
 
   const triggerSync = async (
-    source: 'all' | 'osm' | 'nea_license' | 'nea_backfill' | 'news_grid' | 'nea_stats',
+    source:
+      | 'all'
+      | 'osm'
+      | 'nea_license'
+      | 'nea_backfill'
+      | 'news_grid'
+      | 'nea_stats'
+      | 'distributed_county',
   ) => {
     setSyncBusy(source);
     setError('');
@@ -480,7 +492,13 @@ export default function AdminStationsTab({
           </span>
           <span className="admin-kpi-sub">
             {distPv
-              ? `独立分布式光伏 ${distPv.total_distributed_gw.toFixed(1)} GW（${distPv.period} · ${distPv.province_count} 省）`
+              ? (() => {
+                  const aligned =
+                    (distPv.measured_county_count ?? 0) + (distPv.calibrated_county_count ?? 0);
+                  return aligned > 0
+                    ? `独立分布式 ${distPv.total_distributed_gw.toFixed(1)} GW · AI 已对齐 ${aligned} 县承载力`
+                    : `独立分布式光伏 ${distPv.total_distributed_gw.toFixed(1)} GW（${distPv.period} · ${distPv.province_count} 省）`;
+                })()
               : natCal
                 ? `能源局 ${natCal.period}：风 ${natCal.wind_gw ?? '—'} / 光 ${natCal.solar_gw ?? '—'} GW`
                 : '每日北京时间 03:30 自动增量同步'}
@@ -653,6 +671,14 @@ export default function AdminStationsTab({
             title="同步国家能源局月度装机统计及 31 省独立分布式光伏装机台账"
           >
             {syncBusy === 'nea_stats' ? '启动中…' : '能源局月报/分布式'}
+          </button>
+          <button
+            className="admin-btn"
+            disabled={Boolean(syncBusy) || Boolean(overview?.sync_running)}
+            onClick={() => void triggerSync('distributed_county')}
+            title="全自动检索全国省/市/县分布式光伏红黄绿承载力与可开放容量公示，多模态 AI 抽表并落位至 6 位区划码（每日 03:30 自动同步）"
+          >
+            {syncBusy === 'distributed_county' ? '启动中…' : '县级分布式承载力'}
           </button>
         </div>
 

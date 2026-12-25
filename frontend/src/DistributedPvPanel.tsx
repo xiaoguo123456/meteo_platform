@@ -16,6 +16,8 @@ export type DistributedPvProvince = {
   county_count?: number;
   pilot_county_count?: number;
   measured_county_count?: number;
+  calibrated_county_count?: number;
+  warning_county_count?: number;
   distributed_pv_gw: number;
   household_pv_gw: number;
   commercial_pv_gw: number;
@@ -50,6 +52,8 @@ export type DistributedPvPayload = {
   county_count?: number;
   pilot_county_count?: number;
   measured_county_count?: number;
+  calibrated_county_count?: number;
+  warning_county_count?: number;
   county_grid_cells?: number;
   capacity_kw: number;
   total_distributed_gw: number;
@@ -86,6 +90,9 @@ type CountyRow = {
   grid_warning: string;
   open_capacity_mw: number | null;
   data_source: string;
+  source_title?: string;
+  source_url?: string;
+  period?: string;
   current_mw: number | null;
   peak_mw: number | null;
 };
@@ -96,6 +103,7 @@ type CitySummary = {
   county_count: number;
   pilot_count: number;
   measured_count: number;
+  calibrated_count?: number;
   distributed_mw: number;
   household_mw: number;
   commercial_mw: number;
@@ -110,6 +118,8 @@ type CountyResponse = {
     county_count: number;
     city_count: number;
     measured_county_count: number;
+    calibrated_county_count?: number;
+    warning_county_count?: number;
     downscaled_county_count: number;
     pilot_county_count: number;
     distributed_mw: number;
@@ -198,6 +208,8 @@ export default function DistributedPvPanel({
   const visibleCounties = showAllCounties ? filteredCounties : filteredCounties.slice(0, 20);
   const totalCounties = distributed.county_count ?? 2846;
   const countyGridCells = distributed.county_grid_cells ?? 2331;
+  const totalCalibratedCounties =
+    (distributed.measured_county_count ?? 0) + (distributed.calibrated_county_count ?? 0);
 
   const openProvinceDrill = (provName: string) => {
     if (drillProvince === provName) {
@@ -223,6 +235,7 @@ export default function DistributedPvPanel({
         <div className="dpv-meta">
           <span className="dpv-period-badge">
             能源局 {distributed.period} 口径 · {distributed.province_count} 省 / {totalCounties.toLocaleString('zh-CN')} 县
+            {totalCalibratedCounties > 0 && ` · AI 自动对齐 ${totalCalibratedCounties} 县承载力`}
           </span>
           {distributed.source_url && (
             <a
@@ -239,7 +252,7 @@ export default function DistributedPvPanel({
       </div>
 
       <p className="dpv-desc">
-        6 MW 以下户用及工商业屋顶光伏免办发电业务许可，独立于集中式单站目录管理；系统在国家能源局 31 省权威总量硬约束下，结合七普户数、676 整县试点及县级实测台账下沉至全国 {totalCounties.toLocaleString('zh-CN')} 个县级中心，按县中心 0.25° 气象格点（{countyGridCells.toLocaleString('zh-CN')} 个独立格点）逐县算出力后向上汇总。点击任意省份可下钻查看市/县明细。
+        户用及工商业分布式光伏免办发电业务许可，独立于集中式单站目录管理；系统在国家能源局 31 省权威总量硬约束下，结合七普户数、676 整县试点及 AI 每日自动采集的地方电网红/黄/绿承载力与可开放容量公示下沉至全国 {totalCounties.toLocaleString('zh-CN')} 个县级中心，按县中心 0.25° 气象格点（{countyGridCells.toLocaleString('zh-CN')} 个独立格点）逐县算出力后向上汇总。点击任意省份可下钻查看市/县明细。
       </p>
 
       <div className="dpv-kpi-grid">
@@ -333,6 +346,7 @@ export default function DistributedPvPanel({
               const barPct = Math.max(2, (p.distributed_pv_gw / maxDistGw) * 100);
               const commRatio = p.distributed_pv_gw > 0 ? (p.commercial_pv_gw / p.distributed_pv_gw) * 100 : 50;
               const isSelected = drillProvince === p.province;
+              const provAligned = (p.measured_county_count ?? 0) + (p.calibrated_county_count ?? 0);
               return (
                 <tr
                   key={p.province}
@@ -343,6 +357,14 @@ export default function DistributedPvPanel({
                   <td>
                     <strong className="dpv-prov-name">{shortProv(p.province)}</strong>
                     <span className="dpv-reg-tag">{p.region}</span>
+                    {provAligned > 0 && (
+                      <span
+                        className="dpv-prov-cal-tag"
+                        title={`已通过官方公示 AI 自动对齐 ${provAligned} 个区县承载力/实测数据`}
+                      >
+                        承载力 {provAligned}县
+                      </span>
+                    )}
                   </td>
                   <td>
                     <b className="outlook-table-number">{fmtGw(p.distributed_pv_gw)} GW</b>
@@ -402,6 +424,8 @@ export default function DistributedPvPanel({
                     {activeCountyData.summary.pilot_county_count} 个
                     {activeCountyData.summary.measured_county_count > 0 &&
                       ` · 官方实测 ${activeCountyData.summary.measured_county_count} 县`}
+                    {(activeCountyData.summary.calibrated_county_count ?? 0) > 0 &&
+                      ` · 承载力校准 ${activeCountyData.summary.calibrated_county_count} 县`}
                   </>
                 )}
               </span>
@@ -473,12 +497,16 @@ export default function DistributedPvPanel({
                       <th>工商业 / 户用</th>
                       <th>实时预测出力</th>
                       <th>24h 峰值</th>
-                      <th>口径与预警</th>
+                      <th>口径、预警与可开放容量</th>
                     </tr>
                   </thead>
                   <tbody>
                     {visibleCounties.map((c, cIdx) => {
                       const warnTxt = warningLabel(c.grid_warning);
+                      const isMeasured = c.data_source === 'official_measured';
+                      const isCalibrated = c.data_source === 'grid_warning_calibrated';
+                      const srcClass = isMeasured ? 'measured' : isCalibrated ? 'calibrated' : 'downscaled';
+                      const srcLabel = isMeasured ? '官方实测' : isCalibrated ? '承载力校准' : '省级口径降尺度';
                       return (
                         <tr key={c.adcode}>
                           <td className="dpv-rank">{String(cIdx + 1).padStart(2, '0')}</td>
@@ -508,15 +536,25 @@ export default function DistributedPvPanel({
                           </td>
                           <td>
                             <div className="dpv-badge-stack">
-                              <span
-                                className={`dpv-source-tag ${
-                                  c.data_source === 'official_measured' ? 'measured' : 'downscaled'
-                                }`}
-                              >
-                                {c.data_source === 'official_measured' ? '官方实测' : '省级口径降尺度'}
-                              </span>
+                              <span className={`dpv-source-tag ${srcClass}`}>{srcLabel}</span>
                               {warnTxt && (
                                 <span className={`dpv-warn-tag ${c.grid_warning}`}>{warnTxt}</span>
+                              )}
+                              {c.open_capacity_mw != null && (
+                                <span className="dpv-open-cap-tag">
+                                  可开放 {c.open_capacity_mw >= 100 ? c.open_capacity_mw.toFixed(0) : c.open_capacity_mw.toFixed(1)} MW
+                                </span>
+                              )}
+                              {(isMeasured || isCalibrated) && c.source_url && (
+                                <a
+                                  className="dpv-county-src-link"
+                                  href={c.source_url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title={c.source_title || '查看官方承载力公示原文'}
+                                >
+                                  {c.period || '公示'} ↗
+                                </a>
                               )}
                             </div>
                           </td>

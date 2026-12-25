@@ -1873,6 +1873,281 @@ class StationSyncTestCase(unittest.TestCase):
         res2 = store.cleanup_master_duplicates_once()
         self.assertEqual(res2, {"parent_removed": 0, "dup_removed": 0, "cap_adjusted": 0})
 
+    def test_county_adcode_resolver_ethnic_aliases_and_disambiguation(self) -> None:
+        from app.stations import distributed_pv
+
+        # 1) 民族自治县简称与电网供电公司名自动对齐
+        self.assertEqual(distributed_pv.resolve_county_adcode("青海省", "海东市", "互助县")["county"], "互助土族自治县")
+        self.assertEqual(distributed_pv.resolve_county_adcode("青海省", "海北藏族自治州", "门源县")["county"], "门源回族自治县")
+        self.assertEqual(distributed_pv.resolve_county_adcode("海南省", "", "白沙县")["county"], "白沙黎族自治县")
+        self.assertEqual(distributed_pv.resolve_county_adcode("黑龙江省", "大庆市", "杜尔伯特县")["county"], "杜尔伯特蒙古族自治县")
+        self.assertEqual(distributed_pv.resolve_county_adcode("甘肃省", "", "国网卓尼县供电公司")["county"], "卓尼县")
+        self.assertEqual(distributed_pv.resolve_county_adcode("甘肃省", "", "平凉市崆峒区")["county"], "崆峒区")
+        # 含民族单字的普通县绝不被误剥离
+        self.assertEqual(distributed_pv.resolve_county_adcode("甘肃省", "天水市", "清水县")["county"], "清水县")
+        self.assertEqual(distributed_pv.resolve_county_adcode("陕西省", "渭南市", "白水县")["county"], "白水县")
+
+        # 2) 国家级新区/高新区别名映射
+        self.assertEqual(distributed_pv.resolve_county_adcode("山东省", "青岛市", "西海岸新区")["adcode"], "370211")
+        self.assertEqual(distributed_pv.resolve_county_adcode("江苏省", "苏州市", "苏州工业园区")["adcode"], "320506")
+        self.assertEqual(distributed_pv.resolve_county_adcode("河北省", "", "雄安新区")["adcode"], "130629")
+
+        # 3) 同省同名区必须按地市严格消歧，缺地市歧义时返回 None 绝不乱挂
+        self.assertEqual(distributed_pv.resolve_county_adcode("河北省", "石家庄市", "桥西区")["adcode"], "130104")
+        self.assertEqual(distributed_pv.resolve_county_adcode("河北省", "张家口市", "桥西区")["adcode"], "130703")
+        self.assertIsNone(distributed_pv.resolve_county_adcode("河北省", "", "桥西区"))
+        self.assertIsNone(distributed_pv.resolve_county_adcode("青海省", "", "全省合计"))
+
+    def test_distributed_county_nullable_migration_freshness_and_calibration(self) -> None:
+        import sqlite3
+        from app.stations import distributed_pv, store
+
+        # 1) 模拟旧生产库 distributed_mw NOT NULL 结构并预置 1 条实测记录，验证 initialize() 无损放宽为可空
+        store._initialized_paths.clear()
+        with sqlite3.connect(store.db_path()) as raw_conn:
+            raw_conn.execute("DROP TABLE IF EXISTS distributed_pv_county_overrides")
+            raw_conn.execute(
+                """
+                CREATE TABLE distributed_pv_county_overrides (
+                    adcode TEXT PRIMARY KEY,
+                    province TEXT NOT NULL,
+                    city TEXT NOT NULL DEFAULT '',
+                    county TEXT NOT NULL,
+                    distributed_mw REAL NOT NULL,
+                    household_mw REAL,
+                    commercial_mw REAL,
+                    grid_warning TEXT NOT NULL DEFAULT '',
+                    open_capacity_mw REAL,
+                    period TEXT NOT NULL DEFAULT '',
+                    source_title TEXT NOT NULL DEFAULT '',
+                    source_url TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            raw_conn.execute(
+                """
+                INSERT INTO distributed_pv_county_overrides
+                VALUES ('630102', '青海省', '西宁市', '城东区', 120.5, NULL, NULL, 'yellow', 25.0, '2026-Q3', '旧实测', 'https://example.com/q3', '2026-10-01T00:00:00Z')
+                """
+            )
+            raw_conn.commit()
+        store.initialize()
+        with store.db() as c:
+            cols = {r["name"]: r for r in c.execute("PRAGMA table_info(distributed_pv_county_overrides)").fetchall()}
+            self.assertEqual(int(cols["distributed_mw"]["notnull"]), 0)
+
+        # 2) 新期 2026-Q4 B 类（无已并网容量、仅有预警+可开放容量）写入：保留既有实测 120.5 MW，同时更新预警与可开放容量
+        w1 = store.upsert_distributed_pv_county_overrides(
+            [
+                {
+                    "adcode": "630102",
+                    "province": "青海省",
+                    "city": "西宁市",
+                    "county": "城东区",
+                    "distributed_mw": None,
+                    "grid_warning": "red",
+                    "open_capacity_mw": 0.0,
+                },
+                {
+                    "adcode": "630103",
+                    "province": "青海省",
+                    "city": "西宁市",
+                    "county": "城中区",
+                    "distributed_mw": None,
+                    "grid_warning": "red",
+                    "open_capacity_mw": 1.5,
+                },
+                {
+                    "adcode": "630104",
+                    "province": "青海省",
+                    "city": "西宁市",
+                    "county": "城西区",
+                    "distributed_mw": None,
+                    "grid_warning": "green",
+                    "open_capacity_mw": 80.0,
+                },
+            ],
+            period="2026-Q4",
+            source_title="青海2026年Q4分布式光伏可开放容量",
+            source_url="https://www.ne21.com/news/show-235111.html",
+        )
+        self.assertEqual(w1, 3)
+
+        # 3) 防倒退：旧期 2025-Q3 公告绝不覆盖新期 2026-Q4
+        w_old = store.upsert_distributed_pv_county_overrides(
+            [
+                {
+                    "adcode": "630103",
+                    "province": "青海省",
+                    "city": "西宁市",
+                    "county": "城中区",
+                    "distributed_mw": None,
+                    "grid_warning": "green",
+                    "open_capacity_mw": 999.0,
+                }
+            ],
+            period="2025-Q3",
+            source_title="过时历史公告",
+            source_url="https://www.ne21.com/news/show-205001.html",
+        )
+        self.assertEqual(w_old, 0)
+
+        # 4) 验证校准输出、省总量严格守恒与红区/绿区校准权重差异
+        qh = distributed_pv.get_counties(province="青海省")
+        by_code = {c["adcode"]: c for c in qh["counties"]}
+        self.assertEqual(by_code["630102"]["data_source"], "official_measured")
+        self.assertAlmostEqual(by_code["630102"]["distributed_mw"], 120.5, places=1)
+        self.assertEqual(by_code["630102"]["grid_warning"], "red")
+        self.assertEqual(by_code["630102"]["open_capacity_mw"], 0.0)
+
+        self.assertEqual(by_code["630103"]["data_source"], "grid_warning_calibrated")
+        self.assertEqual(by_code["630103"]["grid_warning"], "red")
+        self.assertEqual(by_code["630103"]["open_capacity_mw"], 1.5)
+        self.assertEqual(by_code["630103"]["period"], "2026-Q4")
+        self.assertEqual(by_code["630103"]["source_url"], "https://www.ne21.com/news/show-235111.html")
+
+        self.assertEqual(qh["summary"]["measured_county_count"], 1)
+        self.assertEqual(qh["summary"]["calibrated_county_count"], 2)
+        self.assertEqual(qh["summary"]["warning_county_count"], 3)
+        # 青海省总分布式装机严格守恒在 507 MW（50.7 万千瓦）
+        self.assertAlmostEqual(qh["summary"]["distributed_mw"], 507.0, delta=2.0)
+
+    def test_automated_distributed_county_discovery_images_and_pipeline(self) -> None:
+        from app.stations import llm_client, pipeline, sources, store
+
+        # 1) 验证 ne21 正文容器裁剪与懒加载 original= 属性提取，绝不混入侧边栏广告图
+        sample_html = """
+        <html><head><title>青海公布2026年四季度分布式光伏可开放容量</title></head>
+        <body>
+          <div class="sidebar"><img src="https://aimg.ne21.com/202611/03/sidebar_ad.jpg" /></div>
+          <div id="article">
+            <p>青海省2026年第四季度分布式光伏电网承载能力评估等级及可开放容量明细表</p>
+            <img src="https://www.ne21.com/static/image/lazy.gif" original="https://aimg.ne21.com/202612/01/table1.png" />
+            <img data-original="https://www.ne21.com/file/upload/202612/01/table2.jpg" src="lazy.gif" />
+            <img src="https://www.ne21.com/images/qrcode.png" />
+          </div>
+          <p>标签：分布式光伏</p>
+          <div class="related"><img original="https://aimg.ne21.com/202612/01/footer_ad.png" /></div>
+        </body></html>
+        """
+        body_html = sources._extract_article_body_html(sample_html)
+        self.assertNotIn("sidebar_ad.jpg", body_html)
+        self.assertNotIn("footer_ad.png", body_html)
+        self.assertFalse(body_html.lstrip().startswith('id="article"'))
+        img_urls = sources._extract_article_image_urls(body_html, "https://www.ne21.com/news/show-235111.html")
+        self.assertEqual(
+            img_urls,
+            [
+                "https://aimg.ne21.com/202612/01/table1.png",
+                "https://www.ne21.com/file/upload/202612/01/table2.jpg",
+            ],
+        )
+
+        # 2) 验证长表多图（6 张）按每批 4 张自动分片调用大模型并合并
+        fake_imgs = [f"data:image/jpeg;base64,img{i}" for i in range(6)]
+        batch_sizes: list[int] = []
+
+        async def fake_chat_json(sys_p, user_p, **kwargs):
+            n_imgs = sum(1 for part in user_p if isinstance(part, dict) and part.get("type") == "image_url")
+            batch_sizes.append(n_imgs)
+            if len(batch_sizes) == 1:
+                return (
+                    {
+                        "period": "2026-Q4",
+                        "province": "青海省",
+                        "counties": [{"city": "海东市", "county": "互助县", "installed_mw": None, "open_capacity_mw": 15.2, "grid_warning": "yellow"}],
+                    },
+                    {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150},
+                )
+            return (
+                {
+                    "period": "2026-Q4",
+                    "province": "青海省",
+                    "counties": [{"city": "海北州", "county": "门源县", "installed_mw": None, "open_capacity_mw": 8.6, "grid_warning": "yellow"}],
+                },
+                {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150},
+            )
+
+        with patch.object(llm_client, "chat_json", side_effect=fake_chat_json):
+            merged, calls = asyncio.run(
+                llm_client.extract_county_distributed_pv(
+                    "45个县市全部黄区！青海公布2026年四季度分布式光伏可开放容量",
+                    text="青海省发改委公示",
+                    image_data_urls=fake_imgs,
+                    published_at="2026-12-01",
+                )
+            )
+        self.assertEqual(batch_sizes, [4, 2])
+        self.assertEqual(calls, 2)
+        self.assertEqual(merged["period"], "2026-Q4")
+        self.assertEqual(len(merged["counties"]), 2)
+
+        # 3) 验证全自动流水线 sync_distributed_counties 端到端落库 + 二次运行 L1 零消耗跳过
+        fake_links = [
+            {
+                "media": "世纪新能源网",
+                "url": "https://www.ne21.com/news/show-235111.html",
+                "title": "45个县市全部黄区！青海公布2026年四季度分布式光伏可开放容量",
+            }
+        ]
+        fake_doc = {
+            "title": "青海公布2026年四季度分布式光伏可开放容量",
+            "text": "青海省2026年第四季度分布式光伏电网承载能力评估等级及可开放容量公示",
+            "published_at": "2026-12-01",
+            "image_data_urls": ["data:image/jpeg;base64,fake"],
+            "image_urls": ["https://aimg.ne21.com/202612/01/table1.png"],
+            "used_attachments": [],
+            "content_hash": "abc1234567890abcdef1234567890abc",
+        }
+        fake_extracted = (
+            {
+                "period": "2026-Q4",
+                "province": "青海省",
+                "counties": [
+                    {"province": "青海省", "city": "海东市", "county": "互助县", "installed_mw": None, "household_mw": None, "commercial_mw": None, "open_capacity_mw": 15.2, "grid_warning": "yellow"},
+                    {"province": "青海省", "city": "西宁市", "county": "城东区", "installed_mw": None, "household_mw": None, "commercial_mw": None, "open_capacity_mw": 0.0, "grid_warning": "red"},
+                ],
+            },
+            1,
+        )
+        with (
+            patch.object(llm_client, "get_llm_config", return_value={"configured": True, "model": "deepseek-flash", "daily_calls_limit": 1000, "daily_tokens_limit": 1000000}),
+            patch.object(sources, "discover_distributed_county_links", new=AsyncMock(return_value=fake_links)),
+            patch.object(sources, "fetch_article_body_and_images", new=AsyncMock(return_value=fake_doc)),
+            patch.object(llm_client, "extract_county_distributed_pv", new=AsyncMock(return_value=fake_extracted)) as mock_extract,
+        ):
+            r1 = asyncio.run(pipeline.sync_distributed_counties(trigger_mode="manual", max_docs=10))
+            self.assertTrue(r1["ok"])
+            self.assertEqual(r1["updated"], 2)
+            self.assertEqual(mock_extract.await_count, 1)
+
+            # 第二次全自动运行：L1 跳过已读公示，0 次大模型消耗
+            r2 = asyncio.run(pipeline.sync_distributed_counties(trigger_mode="scheduled", max_docs=10))
+            self.assertTrue(r2["ok"])
+            self.assertEqual(r2["docs_scanned"], 0)
+            self.assertEqual(mock_extract.await_count, 1)
+
+        # 验证 /api/distributed-pv/counties 与 sync-overview 实时反映全自动落位结果
+        client = TestClient(app)
+        qh_resp = client.get("/api/distributed-pv/counties?province=青海省")
+        self.assertEqual(qh_resp.status_code, 200)
+        qh_body = qh_resp.json()
+        self.assertEqual(qh_body["summary"]["calibrated_county_count"], 2)
+        huzhu = next(c for c in qh_body["counties"] if c["county"] == "互助土族自治县")
+        self.assertEqual(huzhu["data_source"], "grid_warning_calibrated")
+        self.assertEqual(huzhu["grid_warning"], "yellow")
+        self.assertAlmostEqual(huzhu["open_capacity_mw"], 15.2, places=1)
+        self.assertEqual(huzhu["source_url"], "https://www.ne21.com/news/show-235111.html")
+
+        app.dependency_overrides[vpp_auth.require_admin] = lambda: {"id": 1, "role": "admin"}
+        try:
+            ov_resp = client.get("/api/admin/stations/sync-overview")
+            self.assertEqual(ov_resp.status_code, 200)
+            self.assertEqual(ov_resp.json()["distributed_pv"]["calibrated_county_count"], 2)
+        finally:
+            app.dependency_overrides.pop(vpp_auth.require_admin, None)
+
 
 if __name__ == "__main__":
     unittest.main()

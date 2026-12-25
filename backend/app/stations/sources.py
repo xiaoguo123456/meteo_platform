@@ -11,7 +11,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 import httpx
 
@@ -1161,3 +1161,283 @@ async def discover_nea_stats_links(max_links: int = 5) -> list[dict[str, str]]:
                 if len(discovered) >= max_links:
                     return discovered
     return discovered
+
+
+# 实测无 WAF 的全国县级分布式光伏承载力/可开放容量自动检索源（世纪新能源网多关键词翻页，覆盖 2025–2026 全国省/市/县公示）
+DISTRIBUTED_COUNTY_QUERIES: tuple[tuple[str, int], ...] = (
+    ("可开放容量", 3),
+    ("承载力评估", 2),
+    ("承载能力", 2),
+    ("分布式光伏接入", 2),
+    ("分布式光伏红区", 1),
+    ("接网预警", 1),
+    ("消纳受限", 1),
+)
+_DIST_COUNTY_TITLE_KEYWORDS = (
+    "可开放容量",
+    "承载力",
+    "承载能力",
+    "红区",
+    "黄区",
+    "绿区",
+    "接网预警",
+    "消纳困难",
+    "消纳受限",
+)
+_DIST_COUNTY_TITLE_EXCLUDE = (
+    "十五五",
+    "征求意见",
+    "管理办法",
+    "配储",
+    "免除",
+    "修订",
+    "鼓励",
+    "论坛",
+    "储能配置",
+    "独立储能",
+    "定期开展",
+    "重点围绕",
+    "动态发布",
+    "导则",
+    "充电设施",
+    "绿电直连",
+    "行业标准",
+    "暂停备案",
+    "2021",
+    "2022",
+    "2023",
+    "2024",
+)
+_IMG_SKIP_PATTERNS = (
+    "lazy.gif",
+    "logo",
+    "icon",
+    "qrcode",
+    "ewm",
+    "banner",
+    "header",
+    "footer",
+    "share",
+    "avatar",
+    "201902",
+)
+_BODY_STOP_MARKERS = (
+    "标签：",
+    "标签:",
+    'class="bshare',
+    "点赞",
+    "上一篇",
+    "下一篇",
+    "相关新闻",
+    "相关阅读",
+    'class="related',
+    'class="comment',
+    'id="comment',
+    "免责声明",
+    "版权声明",
+)
+
+
+def _extract_article_body_html(html: str) -> str:
+    """精确裁剪文章正文容器（优先 `id="article"`，兼容主流政务/资讯站点），剔除侧边栏广告与推荐缩略图。"""
+    if not html:
+        return ""
+    start_idx = -1
+    for marker in ('id="article"', "id='article'", 'class="article-content"', 'id="content"', 'class="content"'):
+        pos = html.find(marker)
+        if pos >= 0:
+            gt = html.find(">", pos)
+            start_idx = gt + 1 if gt >= 0 else pos
+            break
+    chunk = html[start_idx : start_idx + 120_000] if start_idx >= 0 else html[:120_000]
+    for stopper in _BODY_STOP_MARKERS:
+        pos = chunk.find(stopper)
+        if pos > 80:
+            chunk = chunk[:pos]
+    return chunk
+
+
+def _extract_article_image_urls(body_html: str, base_url: str = "") -> list[str]:
+    """从正文 HTML 提取所有表格/公告图片链接，兼容 `original` / `data-original` / `data-src` 懒加载属性。"""
+    urls: list[str] = []
+    seen: set[str] = set()
+    for tag in re.findall(r"<img\b[^>]*>", body_html or "", re.IGNORECASE):
+        picked = ""
+        for attr in ("original", "data-original", "data-src", "src"):
+            m = re.search(rf'\b{attr}\s*=\s*["\']([^"\']+)["\']', tag, re.IGNORECASE)
+            if not m:
+                continue
+            cand = m.group(1).strip()
+            low = cand.lower()
+            if not cand or cand.startswith("data:") or any(sk in low for sk in _IMG_SKIP_PATTERNS):
+                continue
+            path_low = urlparse(cand).path.lower()
+            if not path_low.endswith((".png", ".jpg", ".jpeg", ".webp")):
+                continue
+            picked = cand
+            break
+        if not picked:
+            continue
+        full = urljoin(base_url, picked) if base_url else picked
+        if full not in seen:
+            seen.add(full)
+            urls.append(full)
+    return urls
+
+
+async def fetch_article_body_and_images(
+    url: str,
+    *,
+    timeout: float = 18.0,
+    max_images: int = 8,
+) -> dict[str, Any]:
+    """抓取县级分布式光伏承载力公示网页：提取正文、HTML 表格、内嵌高清表格图片（兼容懒加载）与附件文本。"""
+    import hashlib
+
+    _assert_public_http_url(url)
+    parsed_u = urlparse(url)
+    origin_referer = f"{parsed_u.scheme}://{parsed_u.netloc}/"
+    async with httpx.AsyncClient(headers=DEFAULT_HEADERS, follow_redirects=True, timeout=timeout) as client:
+        resp = await client.get(url)
+        _assert_public_http_url(str(resp.url))
+        resp.raise_for_status()
+        if len(resp.content) > 4 * 1024 * 1024:
+            raise ValueError("目标页面体积超过 4 MB")
+        final_url = str(resp.url)
+        html = _decode_response(resp)
+
+        full_title, _, _ = html_to_clean_text(html, final_url)
+        body_html = _extract_article_body_html(html)
+        _, body_text, body_links = html_to_clean_text(body_html or html, final_url)
+        body_text = extract_news_main_body(body_text, title=full_title) if not body_html else body_text
+
+        # 提取页面发布日期（用于辅助年份补全）
+        dt_m = re.search(r"(202[5-9]-\d{2}-\d{2})", html[:30000])
+        published_at = dt_m.group(1) if dt_m else ""
+
+        # 解析正文内可能附带的 Excel/PDF/DOCX 附件
+        att_chunks: list[str] = []
+        used_atts: list[str] = []
+        for href, label in body_links:
+            low = urlparse(href).path.lower()
+            if not low.endswith(_BINARY_DOC_EXTS):
+                continue
+            try:
+                _assert_public_http_url(href)
+                ar = await client.get(href, headers={**DEFAULT_HEADERS, "Referer": origin_referer})
+                _assert_public_http_url(str(ar.url))
+                ar.raise_for_status()
+                if len(ar.content) > 6 * 1024 * 1024:
+                    continue
+                eff_low = urlparse(str(ar.url)).path.lower()
+                extracted = _extract_binary_doc_text(eff_low if eff_low.endswith(_BINARY_DOC_EXTS) else low, ar.content)
+                if extracted and len(extracted.strip()) >= 30:
+                    att_chunks.append(f"【附件：{label or Path_name(href)}】\n{extracted[:18000]}")
+                    used_atts.append(href)
+                if len(used_atts) >= 3:
+                    break
+            except Exception:
+                continue
+        if att_chunks:
+            body_text = f"{body_text}\n\n" + "\n\n".join(att_chunks)
+
+        # 下载正文表格图片并校验尺寸（过滤小图标/二维码），缩放至 <= 1600px JPEG 保证小字清晰可读
+        img_urls = _extract_article_image_urls(body_html, final_url)
+        image_data_urls: list[str] = []
+        kept_img_urls: list[str] = []
+        for img_url in img_urls[: max(max_images + 4, 12)]:
+            if len(image_data_urls) >= max_images:
+                break
+            try:
+                _assert_public_http_url(img_url)
+                ir = await client.get(img_url, headers={**DEFAULT_HEADERS, "Referer": origin_referer})
+                ir.raise_for_status()
+                if len(ir.content) < 6_000 or len(ir.content) > 6 * 1024 * 1024:
+                    continue
+                try:
+                    from PIL import Image
+
+                    pil = Image.open(io.BytesIO(ir.content)).convert("RGB")
+                    w, h = pil.size
+                    # 跳过过小图标和典型方形二维码
+                    if w < 260 or h < 120:
+                        continue
+                    if w <= 340 and h <= 340 and abs(w - h) <= 28:
+                        continue
+                    longest = max(w, h)
+                    if longest > 1600:
+                        ratio = 1600.0 / float(longest)
+                        pil = pil.resize((max(1, int(w * ratio)), max(1, int(h * ratio))), Image.LANCZOS)
+                    buf = io.BytesIO()
+                    pil.save(buf, format="JPEG", quality=84, optimize=True)
+                    image_data_urls.append("data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii"))
+                    kept_img_urls.append(img_url)
+                except Exception:
+                    continue
+            except Exception:
+                continue
+
+    hash_src = (body_text[:4000] + "|" + "|".join(kept_img_urls)).encode("utf-8", errors="ignore")
+    content_hash = hashlib.sha256(hash_src).hexdigest()[:32]
+    return {
+        "title": full_title,
+        "text": body_text,
+        "published_at": published_at,
+        "image_data_urls": image_data_urls,
+        "image_urls": kept_img_urls,
+        "used_attachments": used_atts,
+        "content_hash": content_hash,
+    }
+
+
+async def discover_distributed_county_links(max_links: int = 80) -> list[dict[str, str]]:
+    """全自动并发发现 2025–2026 全国省/市/县级分布式光伏承载力预警与可开放容量公示文章（按最新优先排序）。"""
+    sem = asyncio.Semaphore(4)
+    seen: dict[str, tuple[int, str]] = {}
+
+    async def _scan_query(kw: str, pages: int) -> list[tuple[int, str, str]]:
+        hits: list[tuple[int, str, str]] = []
+        async with sem:
+            for p in range(1, max(1, pages) + 1):
+                url = f"https://www.ne21.com/news/search.php?kw={quote(kw)}" + (f"&page={p}" if p > 1 else "")
+                try:
+                    _, _, links = await fetch_webpage_text(url, timeout=14.0)
+                except Exception:
+                    break
+                page_found = 0
+                for href, label in links:
+                    m_id = re.search(r"show-(\d+)\.html$", urlparse(href).path, re.IGNORECASE)
+                    if not m_id:
+                        continue
+                    article_id = int(m_id.group(1))
+                    # 仅保留 2025 年以来最新公示，避免在 2021–2024 过时历史文上耗费配额
+                    if article_id < 205000:
+                        continue
+                    clean_lbl = clean_article_title(label)
+                    if len(clean_lbl) < 10:
+                        continue
+                    if not any(k in clean_lbl for k in _DIST_COUNTY_TITLE_KEYWORDS):
+                        continue
+                    if any(ex in clean_lbl for ex in _DIST_COUNTY_TITLE_EXCLUDE):
+                        continue
+                    hits.append((article_id, href, clean_lbl))
+                    page_found += 1
+                if page_found == 0 and p > 1:
+                    break
+        return hits
+
+    batches = await asyncio.gather(*(_scan_query(kw, pgs) for kw, pgs in DISTRIBUTED_COUNTY_QUERIES))
+    for batch in batches:
+        for aid, href, lbl in batch:
+            if href not in seen or len(lbl) > len(seen[href][1]):
+                seen[href] = (aid, lbl)
+
+    ordered = sorted(
+        ((aid, href, lbl) for href, (aid, lbl) in seen.items()),
+        key=lambda x: x[0],
+        reverse=True,
+    )
+    return [
+        {"media": "世纪新能源网", "url": href, "title": lbl}
+        for _aid, href, lbl in ordered[: max(1, max_links)]
+    ]

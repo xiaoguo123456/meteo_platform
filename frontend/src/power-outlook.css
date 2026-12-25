@@ -498,6 +498,7 @@
   white-space: nowrap;
 }
 .dpv-source-tag.measured { background: #e8ffea; color: #009a29; font-weight: 600; }
+.dpv-source-tag.calibrated { background: #e8f3ff; color: #165dff; font-weight: 600; }
 .dpv-source-tag.downscaled { background: #f2f3f5; color: var(--text-2); }
 .dpv-warn-tag {
   font-size: 10px;
@@ -509,6 +510,34 @@
 .dpv-warn-tag.red { background: #ffece8; color: #cb2634; }
 .dpv-warn-tag.yellow { background: #fff7e8; color: #d25f00; }
 .dpv-warn-tag.green { background: #e8ffea; color: #009a29; }
+.dpv-open-cap-tag {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #f5f7fa;
+  border: 1px solid var(--border-light);
+  color: var(--text-1);
+  white-space: nowrap;
+}
+.dpv-county-src-link {
+  font-size: 10px;
+  color: var(--brand);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.dpv-county-src-link:hover { text-decoration: underline; }
+.dpv-prov-cal-tag {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #e8f3ff;
+  color: #165dff;
+  font-size: 10px;
+  font-weight: 500;
+  white-space: nowrap;
+}
 
 /* 模块化工作台 Tab 切换 + 全局时间轴 + 区域合并视图 */
 .outlook-kpis > div.is-clickable {
