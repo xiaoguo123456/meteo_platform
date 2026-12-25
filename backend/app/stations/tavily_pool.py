@@ -15,7 +15,7 @@ from . import store
 
 TAVILY_SEARCH_URL = "https://api.tavily.com/search"
 _COOLDOWN_SETTING_KEY = "tavily_key_cooldowns_v1"
-_DEFAULT_DAILY_CALL_LIMIT = 400
+_DEFAULT_DAILY_CALL_LIMIT = 1200
 
 _pool_lock = threading.Lock()
 _rr_cursor = 0

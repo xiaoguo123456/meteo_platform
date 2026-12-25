@@ -3909,15 +3909,15 @@ async def bootstrap_nea_backfill_v5_once(
 
 
 async def bootstrap_wind_tavily_once(
-    migration_key: str = "wind_tavily_bootstrapped_v5",
+    migration_key: str = "wind_tavily_bootstrapped_v6",
 ) -> dict[str, Any]:
-    """一次性幂等风电缺口全网补扫（v5）：在 v9 严格反虚增与对称场址词防重生效后，优先直击低覆盖省份与 2025-2026 海上/陆上风电缺口，确保干净无水分的风电单口径稳稳超过 95%+。"""
+    """一次性幂等风电缺口全网补扫（v6）：在 v9 严格反虚增与对称场址词防重及 Tavily 1200/日池限生效后，直击低覆盖省份与 2025-2026 海上/陆上风电缺口，确保干净无水分的风电单口径稳稳超过 95%+。"""
     if store.get_setting(migration_key, "") == "1":
         return {"ran": False, "reason": "already_bootstrapped"}
     if not llm_client.get_llm_config()["configured"]:
         return {"ran": False, "reason": "llm_not_configured"}
     res = await run_sync("wind_tavily", trigger_mode="manual")
-    if res.get("ok"):
+    if res.get("ok") and (int(res.get("tavily_queries") or 0) > 0 or int(res.get("docs_scanned") or 0) > 0):
         store.set_setting(migration_key, "1")
     return {"ran": True, "result": res}
 
