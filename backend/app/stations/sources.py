@@ -1364,13 +1364,29 @@ async def fetch_article_body_and_images(
                         continue
                     if w <= 340 and h <= 340 and abs(w - h) <= 28:
                         continue
-                    longest = max(w, h)
-                    if longest > 1600:
-                        ratio = 1600.0 / float(longest)
-                        pil = pil.resize((max(1, int(w * ratio)), max(1, int(h * ratio))), Image.LANCZOS)
-                    buf = io.BytesIO()
-                    pil.save(buf, format="JPEG", quality=84, optimize=True)
-                    image_data_urls.append("data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii"))
+                    # 对超长竖版表格截图（如微信长图 h > 2200 且高宽比 > 2.2）自动纵向切片并留 120px 重叠，避免等比缩放压糊小字
+                    tiles = []
+                    if h > 2200 and h > w * 2.2:
+                        step = 1680
+                        y = 0
+                        while y < h and len(tiles) < 4:
+                            tiles.append(pil.crop((0, y, w, min(h, y + 1800))))
+                            if y + 1800 >= h:
+                                break
+                            y += step
+                    else:
+                        tiles.append(pil)
+                    for tile in tiles:
+                        if len(image_data_urls) >= max_images:
+                            break
+                        tw, th = tile.size
+                        longest = max(tw, th)
+                        if longest > 2000:
+                            ratio = 2000.0 / float(longest)
+                            tile = tile.resize((max(1, int(tw * ratio)), max(1, int(th * ratio))), Image.LANCZOS)
+                        buf = io.BytesIO()
+                        tile.save(buf, format="JPEG", quality=85, optimize=True)
+                        image_data_urls.append("data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii"))
                     kept_img_urls.append(img_url)
                 except Exception:
                     continue

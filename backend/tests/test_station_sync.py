@@ -2148,6 +2148,26 @@ class StationSyncTestCase(unittest.TestCase):
         finally:
             app.dependency_overrides.pop(vpp_auth.require_admin, None)
 
+        # 4) 验证首次冷启动幂等引导：库内已有区县数据时自动跳过并落盘标记；空库时仅触发一次
+        skip_res = asyncio.run(pipeline.bootstrap_distributed_counties_once("test_boot_key_populated"))
+        self.assertFalse(skip_res["ran"])
+        self.assertEqual(skip_res["reason"], "already_populated")
+        self.assertEqual(store.get_setting("test_boot_key_populated", ""), "1")
+
+        with store.db() as c:
+            c.execute("DELETE FROM distributed_pv_county_overrides")
+        with (
+            patch.object(llm_client, "get_llm_config", return_value={"configured": True, "model": "deepseek-flash", "daily_calls_limit": 1000, "daily_tokens_limit": 1000000}),
+            patch.object(pipeline, "run_sync", new=AsyncMock(return_value={"ok": True, "updated": 5})) as mock_run,
+        ):
+            boot1 = asyncio.run(pipeline.bootstrap_distributed_counties_once("test_boot_key_empty"))
+            self.assertTrue(boot1["ran"])
+            self.assertEqual(mock_run.await_count, 1)
+            boot2 = asyncio.run(pipeline.bootstrap_distributed_counties_once("test_boot_key_empty"))
+            self.assertFalse(boot2["ran"])
+            self.assertEqual(boot2["reason"], "already_bootstrapped")
+            self.assertEqual(mock_run.await_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1939,6 +1939,23 @@ async def rescue_failed_geocodes(limit: int = 250) -> dict[str, int]:
     return {"checked": len(failed), "rescued": rescued}
 
 
+async def bootstrap_distributed_counties_once(
+    migration_key: str = "distributed_county_bootstrapped_v1",
+) -> dict[str, Any]:
+    """首次部署一次性幂等自启：若县级分布式承载力表尚为空且大模型已配置，启动后自动跑满首轮 45 篇公示，无需人工点击；后续重启严格幂等跳过。"""
+    if store.get_setting(migration_key, "") == "1":
+        return {"ran": False, "reason": "already_bootstrapped"}
+    if store.list_distributed_pv_county_overrides():
+        store.set_setting(migration_key, "1")
+        return {"ran": False, "reason": "already_populated"}
+    if not llm_client.get_llm_config()["configured"]:
+        return {"ran": False, "reason": "llm_not_configured"}
+    res = await run_sync("distributed_county", trigger_mode="scheduled")
+    if res.get("ok"):
+        store.set_setting(migration_key, "1")
+    return {"ran": True, "result": res}
+
+
 async def station_sync_loop() -> None:
     """每日北京时间 03:30 自动执行多源场站增量采集、LLM 抽取与装机口径校准。"""
     if os.getenv("STATION_SYNC_ENABLED", "1").strip().lower() in {"0", "false", "no"}:
@@ -1956,6 +1973,14 @@ async def station_sync_loop() -> None:
     reconcile_legacy_pending()
     try:
         await rescue_failed_geocodes()
+    except Exception:
+        pass
+    try:
+        # 等待服务就绪后执行首次县级分布式承载力全自动冷启动采集（幂等，仅首次空库触发一次）
+        await asyncio.sleep(6.0)
+        await bootstrap_distributed_counties_once()
+    except asyncio.CancelledError:
+        raise
     except Exception:
         pass
     while True:
