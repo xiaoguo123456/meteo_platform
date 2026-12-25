@@ -589,10 +589,75 @@ class BatchABCOptimizationsTests(unittest.TestCase):
                 self.assertEqual(r_list.status_code, 200)
                 self.assertEqual(r_list.json()["items"][0]["rpm_limit"], -1)
                 self.assertEqual(r_list.json()["items"][0]["effective_daily_limit"], 0)
+
+                # 恢复系统默认 -> 生效日限额为 200,000
+                r_def = client.post(f"/api/admin/users/{uid}/quota", json={"rpm_limit": 0, "daily_limit": 0})
+                self.assertEqual(r_def.status_code, 200)
+                self.assertEqual(r_def.json()["effective_daily_limit"], open_api_store.SOFT_DAILY_LIMIT)
+                self.assertEqual(r_def.json()["effective_daily_limit"], 200000)
         finally:
             vpp_store.ROOT = orig_root
             open_api_store._initialized.clear()
             admin_api._initialized.clear()
+
+    def test_default_daily_quota_200k_and_legacy_migration(self) -> None:
+        self.assertEqual(open_api_store.DEFAULT_DAILY_LIMIT, 200000)
+        self.assertEqual(open_api_store.SOFT_DAILY_LIMIT, 200000)
+        orig_root = vpp_store.ROOT
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                vpp_store.ROOT = Path(tmp)
+                open_api_store._initialized.clear()
+                vpp_store.initialize()
+                open_api_store.initialize()
+
+                # 模拟历史遗留 Token：10000 旧默认、2000 早期默认、50000 管理员自定义、-1 白名单
+                with vpp_store.db() as c:
+                    c.execute("DELETE FROM meta WHERE key='open_api_daily_limit_migration'")
+                    users = []
+                    for email in ("u10k@example.com", "u2k@example.com", "ucustom@example.com", "uunlim@example.com"):
+                        uid = c.execute(
+                            "INSERT INTO users(email,password_hash,model,created_at) VALUES(?,?,?,?)",
+                            (email, vpp_auth.hash_password("pass1234"), vpp_store.DEFAULT_MODEL, "2026-12-22T00:00:00+00:00"),
+                        ).lastrowid
+                        users.append(uid)
+                    cases = [
+                        (users[0], "h10k", 120, 10000),
+                        (users[1], "h2k", 60, 2000),
+                        (users[2], "hcust", 300, 50000),
+                        (users[3], "hunlim", -1, -1),
+                    ]
+                    for uid, h, rpm, daily in cases:
+                        c.execute(
+                            """
+                            INSERT INTO api_keys(user_id, name, key_prefix, key_suffix, key_hash, key_plain, status, rpm_limit, daily_limit, created_at)
+                            VALUES (?, '专属 Token', 'qc_live_test', '1234', ?, ?, 'active', ?, ?, '2026-12-22T00:00:00+00:00')
+                            """,
+                            (uid, open_api_store.hash_token(h), h, rpm, daily),
+                        )
+
+                # 重新触发 initialize 执行一次性迁移
+                open_api_store._initialized.clear()
+                open_api_store.initialize()
+
+                with vpp_store.db() as c:
+                    rows = {
+                        r["user_id"]: (r["rpm_limit"], r["daily_limit"])
+                        for r in c.execute("SELECT user_id, rpm_limit, daily_limit FROM api_keys").fetchall()
+                    }
+                self.assertEqual(rows[users[0]], (0, 0))
+                self.assertEqual(rows[users[1]], (0, 0))
+                self.assertEqual(rows[users[2]], (300, 50000))
+                self.assertEqual(rows[users[3]], (-1, -1))
+
+                # 校验生效配额：旧默认用户已升级到 200,000/日
+                self.assertEqual(open_api_store.user_dashboard(users[0])["summary"]["daily_limit"], 200000)
+                self.assertEqual(open_api_store.user_dashboard(users[1])["summary"]["daily_limit"], 200000)
+                self.assertEqual(open_api_store.user_dashboard(users[2])["summary"]["daily_limit"], 50000)
+                self.assertEqual(open_api_store.user_dashboard(users[3])["summary"]["daily_limit"], 0)
+        finally:
+            vpp_store.ROOT = orig_root
+            open_api_store._initialized.clear()
 
 
 if __name__ == "__main__":

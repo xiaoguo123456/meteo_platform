@@ -384,15 +384,15 @@ export default function AdminPage({
     const curDaily = u.daily_limit ?? 0;
     const input = window.prompt(
       `调整 ${u.email} 的 API 配额，请输入「每分钟上限,每日上限」（英文逗号分隔）：\n` +
-        `• 填 0 表示恢复默认（120/分, 10000/日）\n` +
+        `• 填 0 表示恢复默认（120/分, 200000/日）\n` +
         `• 填 -1 表示不限流（白名单扩容）\n` +
-        `• 例如扩容至 300 次/分、50000 次/日：300,50000`,
+        `• 例如扩容至 300 次/分、500000 次/日：300,500000`,
       `${curRpm},${curDaily}`,
     );
     if (input === null) return;
     const parts = input.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
     if (parts.length !== 2) {
-      setError('请输入两个整数，例如 300,50000 或 -1,-1');
+      setError('请输入两个整数，例如 300,500000 或 -1,-1');
       return;
     }
     const rpm = Number(parts[0]);

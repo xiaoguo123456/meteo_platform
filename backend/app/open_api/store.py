@@ -17,7 +17,7 @@ from ..vpp import store as vpp_store
 TOKEN_PREFIX = "qc_live_"
 MAX_ACTIVE_KEYS_PER_USER = 5
 DEFAULT_RPM_LIMIT = max(0, int(os.getenv("OPEN_API_SOFT_RPM_LIMIT", "120")))
-DEFAULT_DAILY_LIMIT = max(0, int(os.getenv("OPEN_API_SOFT_DAILY_LIMIT", "10000")))
+DEFAULT_DAILY_LIMIT = max(0, int(os.getenv("OPEN_API_SOFT_DAILY_LIMIT", "200000")))
 SOFT_RPM_LIMIT = DEFAULT_RPM_LIMIT
 SOFT_DAILY_LIMIT = DEFAULT_DAILY_LIMIT
 MAX_LOGS_PER_USER = 100
@@ -97,8 +97,8 @@ def initialize() -> None:
                 key_suffix TEXT NOT NULL,
                 key_hash TEXT NOT NULL UNIQUE,
                 status TEXT NOT NULL DEFAULT 'active',
-                rpm_limit INTEGER NOT NULL DEFAULT 60,
-                daily_limit INTEGER NOT NULL DEFAULT 2000,
+                rpm_limit INTEGER NOT NULL DEFAULT 0,
+                daily_limit INTEGER NOT NULL DEFAULT 0,
                 expires_at TEXT,
                 last_used_at TEXT,
                 created_at TEXT NOT NULL
@@ -135,6 +135,24 @@ def initialize() -> None:
         cols = {r[1] for r in c.execute("PRAGMA table_info(api_keys)")}
         if "key_plain" not in cols:
             c.execute("ALTER TABLE api_keys ADD COLUMN key_plain TEXT NOT NULL DEFAULT ''")
+        mig = c.execute(
+            "SELECT value FROM meta WHERE key='open_api_daily_limit_migration'"
+        ).fetchone()
+        if not mig or mig[0] != "2026-12-200k":
+            # 历史按旧默认配额（2000 或 10000）写入的 Token 迁移为 0（跟随系统默认 200,000/日），
+            # 保留管理员自定义限额与 -1（不限流）配置。
+            c.execute(
+                """
+                UPDATE api_keys
+                SET rpm_limit = CASE WHEN rpm_limit IN (60, 120) THEN 0 ELSE rpm_limit END,
+                    daily_limit = 0
+                WHERE daily_limit IN (2000, 10000)
+                """
+            )
+            c.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES('open_api_daily_limit_migration', ?)",
+                ("2026-12-200k",),
+            )
     _initialized.add(target)
 
 
@@ -165,9 +183,9 @@ def get_or_create_user_token(user_id: int) -> dict[str, Any]:
         c.execute(
             """
             INSERT INTO api_keys(user_id, name, key_prefix, key_suffix, key_hash, key_plain, status, rpm_limit, daily_limit, expires_at, created_at)
-            VALUES (?, '专属 Token', ?, ?, ?, ?, 'active', ?, ?, NULL, ?)
+            VALUES (?, '专属 Token', ?, ?, ?, ?, 'active', 0, 0, NULL, ?)
             """,
-            (user_id, plain[:12], plain[-4:], hash_token(plain), plain, SOFT_RPM_LIMIT, SOFT_DAILY_LIMIT, now_iso),
+            (user_id, plain[:12], plain[-4:], hash_token(plain), plain, now_iso),
         )
     return {"token": plain, "created_at": now_iso, "last_used_at": None}
 
@@ -199,7 +217,7 @@ def create_key(user_id: int, name: str, expires_days: int | None = None) -> dict
         cursor = c.execute(
             """
             INSERT INTO api_keys(user_id, name, key_prefix, key_suffix, key_hash, status, rpm_limit, daily_limit, expires_at, created_at)
-            VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, 'active', 0, 0, ?, ?)
             """,
             (
                 user_id,
@@ -207,8 +225,6 @@ def create_key(user_id: int, name: str, expires_days: int | None = None) -> dict
                 key_prefix,
                 key_suffix,
                 hash_token(plain),
-                DEFAULT_RPM_LIMIT,
-                DEFAULT_DAILY_LIMIT,
                 expires_at,
                 now.isoformat(),
             ),
@@ -220,8 +236,8 @@ def create_key(user_id: int, name: str, expires_days: int | None = None) -> dict
         "token": plain,
         "masked_key": mask_token(key_prefix, key_suffix),
         "status": "active",
-        "rpm_limit": DEFAULT_RPM_LIMIT,
-        "daily_limit": DEFAULT_DAILY_LIMIT,
+        "rpm_limit": SOFT_RPM_LIMIT,
+        "daily_limit": SOFT_DAILY_LIMIT,
         "expires_at": expires_at,
         "created_at": now.isoformat(),
     }
@@ -370,7 +386,7 @@ def user_dashboard(user_id: int) -> dict[str, Any]:
 
 
 def verify_and_consume_token(token: str) -> tuple[dict[str, Any] | None, str | None, int, dict[str, str]]:
-    """校验 API Token 并执行个人免费软性防刷限流（默认 120 RPM / 10,000 次/日，管理员免限流）。"""
+    """校验 API Token 并执行个人免费软性防刷限流（默认 120 RPM / 200,000 次/日，管理员免限流）。"""
     initialize()
     clean = (token or "").strip()
     if not clean:
