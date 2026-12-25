@@ -347,8 +347,12 @@
 .dpv-dot-house { background: #f7ba1e; }
 
 .dpv-table-wrap { margin-top: 0; }
-.dpv-table td { vertical-align: middle; }
-.dpv-rank { font-family: var(--font-mono); color: var(--text-3); font-size: 11px; width: 42px; }
+.outlook-station-table.dpv-table { table-layout: auto; }
+.outlook-station-table.dpv-table th, .outlook-station-table.dpv-table td { vertical-align: middle; }
+.outlook-station-table.dpv-table th:first-child, .outlook-station-table.dpv-table td:first-child { width: 54px; white-space: nowrap; }
+.outlook-station-table.dpv-county-table th:nth-child(2), .outlook-station-table.dpv-county-table td:nth-child(2) { text-align: left; }
+.outlook-station-table.dpv-county-table th:last-child, .outlook-station-table.dpv-county-table td:last-child { text-align: left; min-width: 220px; }
+.dpv-rank { font-family: var(--font-mono); color: var(--text-3); font-size: 11px; width: 54px; }
 .dpv-prov-name { font-size: 13px; color: var(--text-1); margin-right: 6px; }
 .dpv-reg-tag {
   font-size: 10px;
