@@ -383,7 +383,7 @@ def record_document(
 
 
 def purge_unqualified_master_stations(min_capacity_kw: float = 5000.0) -> list[str]:
-    """清理历史误入主库的低于 5 MW、无真实站名、屋顶分布式光伏或非风光电源（煤电/热电/水电/核电/抽蓄等）自动同步记录，并同步更新审计状态。"""
+    """清理历史误入主库的低于 5 MW、无真实站名、屋顶/工商业分布式光伏(≤50 MW)或非风光电源（煤电/热电/水电/核电/抽蓄等）自动同步记录，并同步更新审计状态。"""
     from . import dedup
 
     initialize()
@@ -391,18 +391,20 @@ def purge_unqualified_master_stations(min_capacity_kw: float = 5000.0) -> list[s
     ts = now_iso()
     with db() as c:
         rows = c.execute(
-            "SELECT id, name, type, capacity_kw, source, raw_excerpt FROM stations_master WHERE source != 'custom'"
+            "SELECT id, name, type, capacity_kw, source, source_title, raw_excerpt FROM stations_master WHERE source != 'custom'"
         ).fetchall()
         for r in rows:
             sid = str(r["id"])
             name = str(r["name"] or "")
             stype = str(r["type"] or "")
             cap_kw = float(r["capacity_kw"] or 0.0)
+            src = str(r["source"] or "")
+            src_title = str(r["source_title"] or "")
             excerpt = str(r["raw_excerpt"] or "")
             bad_cap = cap_kw < min_capacity_kw
             bad_name = dedup.is_synthetic_or_unnamed(name)
             bad_non_ren, non_ren_reason = dedup.is_non_renewable_station(name, excerpt)
-            bad_dist, dist_reason = dedup.is_distributed_rooftop_pv(name, stype, cap_kw)
+            bad_dist, dist_reason = dedup.is_distributed_rooftop_pv(name, stype, cap_kw, title=src_title, source=src)
             if not bad_cap and not bad_name and not bad_non_ren and not bad_dist:
                 continue
             reasons = []
@@ -454,6 +456,137 @@ def unlock_upgraded_bureaus_once(migration_key: str = "migration_unlock_bureaus_
             (migration_key, now_iso()),
         )
     return unlocked
+
+
+def cleanup_master_duplicates_once(migration_key: str = "migration_dedup_master_v5") -> dict[str, int]:
+    """一次性幂等自愈：清理主库中同源新闻父子容量重复（如 1200MW 总工程与 500+700MW 子风场并存）、跨媒体引号代号/同容量重复站，以及新闻标题明确标注首批小容量并网却误录为总规划容量的记录。"""
+    from . import dedup, geocode, pipeline, sources
+
+    initialize()
+    if get_setting(migration_key, "") == "1":
+        return {"parent_removed": 0, "dup_removed": 0, "cap_adjusted": 0}
+
+    ts = now_iso()
+    parent_removed = 0
+    dup_removed = 0
+    cap_adjusted = 0
+
+    with db() as c:
+        rows = [
+            dict(r)
+            for r in c.execute(
+                """
+                SELECT id, name, type, capacity_kw, latitude, longitude, province, source, source_url, source_title
+                FROM stations_master
+                WHERE status = 'operating' AND source != 'custom'
+                ORDER BY created_at ASC, id ASC
+                """
+            ).fetchall()
+        ]
+        removed_ids: set[str] = set()
+
+        # 1) 同源 news_grid URL 内父子容量加和防重（如乌兰察布 1200MW 父工程 vs 500MW+700MW 子风场）
+        by_news_url: dict[str, list[dict[str, Any]]] = {}
+        for r in rows:
+            if r["source"] == "news_grid" and (r.get("source_url") or "").strip():
+                by_news_url.setdefault(r["source_url"].strip(), []).append(r)
+        for _u, grp in by_news_url.items():
+            if len(grp) < 3:
+                continue
+            _, dropped = dedup.filter_parent_child_duplicates(grp, cap_key="capacity_kw")
+            for rec in dropped:
+                sid = str(rec["id"])
+                if sid in removed_ids:
+                    continue
+                removed_ids.add(sid)
+                parent_removed += 1
+                reason_msg = "同篇报道已录入细粒度子场站且容量之和与父级工程一致，自动清理父级汇总记录防重复计容"
+                c.execute("DELETE FROM stations_master WHERE id = ?", (sid,))
+                c.execute(
+                    """
+                    UPDATE station_candidates
+                    SET review_status = 'excluded', llm_reason = ?, reviewed_at = ?
+                    WHERE name = ? AND review_status IN ('auto_merged', 'approved')
+                    """,
+                    (reason_msg, ts, rec["name"]),
+                )
+
+        # 2) 跨源同省同类型同容量(±5%)且共享专有引号代号（如「阿电入乌」）或名称高度重合(>=0.78)的重复站去重
+        live_rows = [r for r in rows if str(r["id"]) not in removed_ids]
+        # 优先保留基座/高优先级来源（gem/nea > news_grid），同源按先入库保留
+        live_rows.sort(
+            key=lambda r: (
+                0 if str(r["id"]).startswith(("gem:", "wri:")) else 1,
+                -pipeline.SOURCE_PRIORITY.get(str(r["source"] or ""), 50),
+                str(r["id"]),
+            )
+        )
+        kept: list[dict[str, Any]] = []
+        for rec in live_rows:
+            sid = str(rec["id"])
+            prov = str(rec.get("province") or "")
+            stype = str(rec.get("type") or "")
+            cap = float(rec.get("capacity_kw") or 0.0)
+            tags = dedup.extract_quoted_project_tags(str(rec.get("name") or ""))
+            dup_of: dict[str, Any] | None = None
+            for prev in kept:
+                if prev["province"] != prov or prev["type"] != stype:
+                    continue
+                p_cap = float(prev.get("capacity_kw") or 0.0)
+                if p_cap <= 0 or abs(p_cap - cap) / max(p_cap, cap) > 0.05:
+                    continue
+                prev_tags = dedup.extract_quoted_project_tags(str(prev.get("name") or ""))
+                shared_tag = bool(tags and (tags & prev_tags))
+                sim = pipeline._name_similarity(str(rec["name"]), str(prev["name"]))
+                dist = geocode.haversine_km(
+                    float(rec["longitude"]), float(rec["latitude"]),
+                    float(prev["longitude"]), float(prev["latitude"]),
+                )
+                if (shared_tag and dist <= 120.0) or (sim >= 0.78 and dist <= 80.0):
+                    dup_of = prev
+                    break
+            if dup_of is not None:
+                removed_ids.add(sid)
+                dup_removed += 1
+                reason_msg = f"与主库既有同项目「{dup_of['name']}」同省同容量重合，自动清理重复入库记录"
+                c.execute("DELETE FROM stations_master WHERE id = ?", (sid,))
+                c.execute(
+                    """
+                    UPDATE station_candidates
+                    SET review_status = 'excluded', llm_reason = ?, reviewed_at = ?
+                    WHERE name = ? AND review_status IN ('auto_merged', 'approved')
+                    """,
+                    (reason_msg, ts, rec["name"]),
+                )
+            else:
+                kept.append(rec)
+
+        # 3) 修正新闻标题明确写「某容量并网/带电」却把规划总容量录为在运容量的快讯（如标题写 16MW 并网带电、误录 200MW）
+        for rec in kept:
+            if rec["source"] != "news_grid":
+                continue
+            title = str(rec.get("source_title") or "")
+            if not title or not any(k in title for k in ("并网", "带电", "投产", "送电")):
+                continue
+            if any(k in title for k in ("全容量", "全容并网")):
+                continue
+            title_caps = [sources.parse_capacity_kw(m.group(0)) for m in sources._CAPACITY_RE.finditer(title)]
+            valid_caps = [float(x) for x in title_caps if x is not None and float(x) >= 5000.0]
+            if len(valid_caps) == 1:
+                t_kw = valid_caps[0]
+                cur_kw = float(rec.get("capacity_kw") or 0.0)
+                if cur_kw >= t_kw * 3.0:
+                    c.execute(
+                        "UPDATE stations_master SET capacity_kw = ?, updated_at = ? WHERE id = ?",
+                        (t_kw, ts, rec["id"]),
+                    )
+                    cap_adjusted += 1
+
+        c.execute(
+            "INSERT OR REPLACE INTO station_settings (key, value, updated_at) VALUES (?, '1', ?)",
+            (migration_key, ts),
+        )
+    return {"parent_removed": parent_removed, "dup_removed": dup_removed, "cap_adjusted": cap_adjusted}
 
 
 def restore_shrunken_base_stations(base_cap_map: dict[str, float]) -> list[dict[str, Any]]:

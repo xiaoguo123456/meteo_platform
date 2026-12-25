@@ -1702,8 +1702,180 @@ class StationSyncTestCase(unittest.TestCase):
         self.assertIn("朔州新能源", lic_items[0]["title"])
         self.assertGreaterEqual(len(fetched_nea_urls), 6)
 
+    def test_50mw_distributed_gate_parent_child_and_self_healing_cleanup(self) -> None:
+        from app.stations import dedup, pipeline, store
+
+        # 1) 50 MW 大型工商业分布式拦截（对齐国能发新能规〔2025〕7 号），同时放行渔光互补/能源局发证项目/风电
+        bad_45, _ = dedup.is_distributed_rooftop_pv(
+            "中天钢铁常州智造科技产业园45.12MW分布式光伏项目",
+            "solar",
+            45120.0,
+            title="常州市最大单体分布式光伏并网发电",
+            source="news_grid",
+        )
+        self.assertTrue(bad_45)
+        ok_fish, _ = dedup.is_distributed_rooftop_pv(
+            "盐城30MW渔光互补光伏项目",
+            "solar",
+            30000.0,
+            title="盐城分布式能源示范区30MW渔光互补并网",
+            source="news_grid",
+        )
+        self.assertFalse(ok_fish)
+        ok_nea, _ = dedup.is_distributed_rooftop_pv(
+            "某公司30MW光伏发电项目",
+            "solar",
+            30000.0,
+            title="某园区分布式配套30MW发电许可",
+            source="nea_backfill",
+        )
+        self.assertFalse(ok_nea)
+
+        # 2) 同文父子容量加和防重：1200 MW 汇总工程 == 500 MW + 700 MW 子风场，自动剔除父项目
+        extracted = [
+            {"name": "红格尔第二风电场", "type": "wind", "capacity_mw": 500.0, "province": "内蒙古自治区"},
+            {"name": "大板梁第二风电场", "type": "wind", "capacity_mw": 700.0, "province": "内蒙古自治区"},
+            {
+                "name": "国家电投乌兰察布风电基地一期600万千瓦示范项目第二批120万千瓦本地消纳工程",
+                "type": "wind",
+                "capacity_mw": 1200.0,
+                "province": "内蒙古自治区",
+            },
+        ]
+        kept, dropped = dedup.filter_parent_child_duplicates(extracted)
+        self.assertEqual([x["name"] for x in kept], ["红格尔第二风电场", "大板梁第二风电场"])
+        self.assertEqual(len(dropped), 1)
+        self.assertAlmostEqual(dropped[0]["capacity_mw"], 1200.0)
+
+        # 3) 跨媒体引号代号防重：两座「阿电入乌」300 MW 风电相距 ~68 km 仍零 LLM 判重
+        existing = [
+            {
+                "id": "gem:L100000922812",
+                "name": "内蒙古200万千瓦“阿电入乌”区域互济新能源项目风电部分",
+                "type": "wind",
+                "capacity_kw": 300000.0,
+                "latitude": 39.417001,
+                "longitude": 106.646122,
+                "province": "内蒙古自治区",
+                "source": "news_grid",
+            }
+        ]
+        idx = pipeline._SpatialIndex(existing)
+        outcome, info = asyncio.run(
+            pipeline._process_candidate_record(
+                {
+                    "name": "“阿电入乌”区域互济新能源项目（30万千瓦风电）",
+                    "type": "wind",
+                    "capacity_kw": 300000.0,
+                    "latitude": 39.545733,
+                    "longitude": 105.86113,
+                    "province": "内蒙古自治区",
+                    "coord_precision": "baidu_county",
+                    "project_status": "operating",
+                    "source": "news_grid",
+                },
+                idx,
+                allow_auto_merge=True,
+                use_llm_disambig=False,
+            )
+        )
+        self.assertEqual(outcome, "excluded")
+        self.assertEqual(info["matched_id"], "gem:L100000922812")
+        self.assertEqual(info["llm_calls"], 0)
+
+        # 4) 生产库自愈清理：同时覆盖 45.12MW 分布式、乌兰察布父子重复、阿电入乌重复风电、唐县首批 16MW 校准
+        store.upsert_master_station(
+            {
+                "id": "news_grid:roof45",
+                "name": "中天钢铁常州智造科技产业园45.12MW分布式光伏项目",
+                "type": "solar",
+                "capacity_kw": 45120.0,
+                "latitude": 31.706,
+                "longitude": 120.075,
+                "province": "江苏省",
+                "source": "news_grid",
+                "source_title": "常州市最大单体分布式光伏并网发电",
+            }
+        )
+        for sid, nm, cap_kw, lat, lon in [
+            ("news_grid:wlcb_c1", "红格尔第二风电场", 500000.0, 41.738, 111.985),
+            ("news_grid:wlcb_c2", "大板梁第二风电场", 700000.0, 41.743, 112.869),
+            ("news_grid:wlcb_p", "国家电投乌兰察布风电基地一期600万千瓦示范项目第二批120万千瓦本地消纳工程", 1200000.0, 41.531, 111.699),
+        ]:
+            store.upsert_master_station(
+                {
+                    "id": sid,
+                    "name": nm,
+                    "type": "wind",
+                    "capacity_kw": cap_kw,
+                    "latitude": lat,
+                    "longitude": lon,
+                    "province": "内蒙古自治区",
+                    "source": "news_grid",
+                    "source_url": "https://www.ne21.com/news/show-wlcb.html",
+                    "source_title": "乌兰察布风电基地第二批首台风机并网",
+                }
+            )
+        store.upsert_master_station(
+            {
+                "id": "gem:L100000922812",
+                "name": "内蒙古200万千瓦“阿电入乌”区域互济新能源项目风电部分",
+                "type": "wind",
+                "capacity_kw": 300000.0,
+                "latitude": 39.417,
+                "longitude": 106.646,
+                "province": "内蒙古自治区",
+                "source": "news_grid",
+            }
+        )
+        store.upsert_master_station(
+            {
+                "id": "news_grid:adru_dup",
+                "name": "“阿电入乌”区域互济新能源项目（30万千瓦风电）",
+                "type": "wind",
+                "capacity_kw": 300000.0,
+                "latitude": 39.546,
+                "longitude": 105.861,
+                "province": "内蒙古自治区",
+                "source": "news_grid",
+            }
+        )
+        store.upsert_master_station(
+            {
+                "id": "news_grid:tangxian",
+                "name": "中国安能一局唐县200兆瓦光储示范项目",
+                "type": "solar",
+                "capacity_kw": 200000.0,
+                "latitude": 38.932,
+                "longitude": 114.841,
+                "province": "河北省",
+                "source": "news_grid",
+                "source_title": "唐县光伏整片区域16兆瓦顺利并网带电",
+            }
+        )
+
+        res1 = pipeline.repair_master_stations_quality()
+        self.assertEqual(res1["purged"], 1)
+        self.assertEqual(res1["parent_removed"], 1)
+        self.assertEqual(res1["dup_removed"], 1)
+        self.assertEqual(res1["cap_adjusted"], 1)
+
+        live_map = {r["id"]: r for r in store.list_operating_master_stations()}
+        self.assertNotIn("news_grid:roof45", live_map)
+        self.assertNotIn("news_grid:wlcb_p", live_map)
+        self.assertIn("news_grid:wlcb_c1", live_map)
+        self.assertIn("news_grid:wlcb_c2", live_map)
+        self.assertNotIn("news_grid:adru_dup", live_map)
+        self.assertIn("gem:L100000922812", live_map)
+        self.assertAlmostEqual(live_map["news_grid:tangxian"]["capacity_kw"], 16000.0)
+
+        # 二次调用严格幂等
+        res2 = store.cleanup_master_duplicates_once()
+        self.assertEqual(res2, {"parent_removed": 0, "dup_removed": 0, "cap_adjusted": 0})
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
 

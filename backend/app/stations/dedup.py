@@ -164,21 +164,122 @@ def is_non_renewable_station(name: str, evidence: str = "") -> tuple[bool, str]:
     return False, ""
 
 
-_DISTRIBUTED_ROOFTOP_RE = re.compile(r"(?:屋顶|屋面|分布式|户用|rooftop|distributed)", re.IGNORECASE)
-_DISTRIBUTED_ROOFTOP_ZH_RE = re.compile(r"(?:屋顶|屋面|分布式|户用)")
+_DISTRIBUTED_ROOFTOP_RE = re.compile(r"(?:屋顶|屋面|分布式|户用|车棚|rooftop|distributed)", re.IGNORECASE)
+_DISTRIBUTED_ROOFTOP_ZH_RE = re.compile(r"(?:屋顶|屋面|分布式|户用|车棚|厂房[^\n]{0,8}光伏|产业园[^\n]{0,12}分布式)")
+_UTILITY_GROUND_PROTECT_RE = re.compile(r"(?:渔光|农光|牧光|林光|水面|地面|荒漠|戈壁|沙戈荒|集中式)")
+_EXPLICIT_BUILDING_ROOF_RE = re.compile(r"(?:屋顶|屋面|车棚|厂房|园区|户用)")
+_QUOTED_PROJECT_TAG_RE = re.compile(r"[“\"「《]([\u4e00-\u9fa5A-Za-z0-9]{3,14})[”\"」》]")
+_PARENT_AGGREGATE_HINT_RE = re.compile(r"(?:基地|示范项目|工程|总容量|合计|总计|第一批|第二批|第三批|一期|二期|三期|新能源项目|风电项目|光伏项目)")
 
 
-def is_distributed_rooftop_pv(name: str, stype: str, capacity_kw: float | None) -> tuple[bool, str]:
-    """严防工商业屋顶/户用分布式光伏混入集中式单站主库（分布式光伏已在独立县级台账中全量核算，避免双重计容）。"""
+def is_distributed_rooftop_pv(
+    name: str,
+    stype: str,
+    capacity_kw: float | None,
+    *,
+    title: str = "",
+    source: str = "",
+) -> tuple[bool, str]:
+    """严防屋顶/园区/户用分布式光伏混入集中式单站主库（严格对齐国能发新能规〔2025〕7 号：一般工商业 ≤6 MW、大型工商业 ≤50 MW）。"""
     if stype != "solar":
         return False, ""
     n = (name or "").strip()
+    t = (title or "").strip()
+    combined = f"{n} {t}".strip()
     cap = float(capacity_kw or 0.0)
-    if cap <= 6000.0 and _DISTRIBUTED_ROOFTOP_RE.search(n):
+    # 能源局发电类电力业务许可公告按法规已豁免分布式光伏，仅在 ≤6MW 且显式写屋顶/户用/分布式时拦截
+    if source in {"nea_license", "nea_backfill"}:
+        if cap <= 6000.0 and _DISTRIBUTED_ROOFTOP_RE.search(n):
+            return True, "≤6 MW 屋顶/分布式光伏（已在独立分布式台账核算，不混入集中式主库）"
+        return False, ""
+    # 保护大型地面/农光/渔光互补集中式电站（避免标题误含“分布式”误杀，但明确写屋顶/车棚/厂房的除外）
+    if _UTILITY_GROUND_PROTECT_RE.search(n) and not _EXPLICIT_BUILDING_ROOF_RE.search(n):
+        return False, ""
+    if cap <= 6000.0 and _DISTRIBUTED_ROOFTOP_RE.search(combined):
         return True, "≤6 MW 屋顶/分布式光伏（已在独立分布式台账核算，不混入集中式主库）"
-    if cap <= 25000.0 and _DISTRIBUTED_ROOFTOP_ZH_RE.search(n):
-        return True, "≤25 MW 屋顶/分布式光伏（已在独立分布式台账核算，不混入集中式主库）"
+    if cap <= 50000.0 and _DISTRIBUTED_ROOFTOP_ZH_RE.search(combined):
+        return True, "≤50 MW 工商业/屋顶分布式光伏（按国能发新能规〔2025〕7号已在独立分布式台账核算，不混入集中式主库）"
     return False, ""
+
+
+def extract_quoted_project_tags(text: str) -> set[str]:
+    """提取标题/站名中带引号的专有工程代号（如「阿电入乌」「疆电入渝」），辅助跨媒体同项目防重。"""
+    tags: set[str] = set()
+    generic = {"渔光互补", "农光互补", "牧光互补", "风光互补", "光储一体", "源网荷储", "多能互补", "沙戈荒", "十四五", "十五五"}
+    for m in _QUOTED_PROJECT_TAG_RE.finditer(text or ""):
+        tok = m.group(1).strip()
+        if tok and tok not in generic and len(tok) >= 3:
+            tags.add(tok)
+    return tags
+
+
+def filter_parent_child_duplicates(
+    items: list[dict[str, Any]],
+    *,
+    cap_key: str = "capacity_mw",
+    tol: float = 0.025,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """同篇报道/同源 URL 内父子容量加和防重：若某大项目容量精确等于同类型 2~4 个子场站之和（±2.5%），保留细粒度子场站并剔除汇总父项目。"""
+    if len(items) < 3:
+        return list(items), []
+
+    from itertools import combinations
+
+    def _cap(rec: dict[str, Any]) -> float:
+        val = rec.get(cap_key)
+        if val is None and cap_key == "capacity_mw" and rec.get("capacity_kw") is not None:
+            val = float(rec["capacity_kw"]) / 1000.0
+        try:
+            return float(val) if val is not None else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+
+    drop_indices: set[int] = set()
+    by_type: dict[str, list[int]] = {}
+    for idx, rec in enumerate(items):
+        st = str(rec.get("type") or "")
+        if st in {"wind", "solar"} and _cap(rec) > 0:
+            by_type.setdefault(st, []).append(idx)
+
+    for _st, idxs in by_type.items():
+        if len(idxs) < 3:
+            continue
+        ordered = sorted(idxs, key=lambda i: _cap(items[i]), reverse=True)
+        for p_idx in ordered:
+            if p_idx in drop_indices:
+                continue
+            p_rec = items[p_idx]
+            p_cap = _cap(p_rec)
+            p_name = str(p_rec.get("name") or "")
+            p_prov = str(p_rec.get("province") or "")
+            children = [
+                c_idx
+                for c_idx in ordered
+                if c_idx != p_idx
+                and c_idx not in drop_indices
+                and _cap(items[c_idx]) < p_cap * 0.92
+                and (not p_prov or not items[c_idx].get("province") or items[c_idx].get("province") == p_prov)
+            ]
+            if len(children) < 2:
+                continue
+            max_k = min(4, len(children))
+            matched_subset = False
+            for k in range(2, max_k + 1):
+                for comb in combinations(children[:10], k):
+                    s = sum(_cap(items[ci]) for ci in comb)
+                    if s > 0 and abs(s - p_cap) / p_cap <= tol:
+                        # 确认大项具有总项目/分批/基地汇总命名特征，或名称显著长于子场站，避免误删恰好凑整的独立场站
+                        child_max_len = max(len(str(items[ci].get("name") or "")) for ci in comb)
+                        if _PARENT_AGGREGATE_HINT_RE.search(p_name) or len(p_name) >= child_max_len + 4:
+                            drop_indices.add(p_idx)
+                            matched_subset = True
+                            break
+                if matched_subset:
+                    break
+
+    kept = [rec for idx, rec in enumerate(items) if idx not in drop_indices]
+    dropped = [rec for idx, rec in enumerate(items) if idx in drop_indices]
+    return kept, dropped
 
 
 # ---------------- L1: Canonical URL Normalization ---------------- #

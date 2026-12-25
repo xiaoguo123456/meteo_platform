@@ -107,20 +107,30 @@ class _SpatialIndex:
 
         norm_prov = site_forecast._normalize_province(province)
         if norm_prov and name:
+            name_tags = dedup.extract_quoted_project_tags(name)
             for st in self.by_province_type.get((norm_prov, stype), ()):
                 sim = _name_similarity(name, st["name"])
-                if sim >= 0.68:
+                shared_tag = bool(name_tags and (name_tags & dedup.extract_quoted_project_tags(str(st.get("name") or ""))))
+                if sim >= 0.68 or shared_tag:
                     dist = (
                         round(geocode.haversine_km(lon, lat, float(st["longitude"]), float(st["latitude"])), 2)
                         if lat is not None and lon is not None
                         else None
                     )
+                    eff_sim = round(max(sim, 0.85) if shared_tag else sim, 2)
                     if st["id"] not in matches:
-                        matches[st["id"]] = {**st, "distance_km": dist, "name_sim": round(sim, 2)}
+                        matches[st["id"]] = {**st, "distance_km": dist, "name_sim": eff_sim, "shared_tag": shared_tag}
+                    elif shared_tag:
+                        matches[st["id"]]["shared_tag"] = True
+                        matches[st["id"]]["name_sim"] = max(matches[st["id"]]["name_sim"], eff_sim)
 
         ordered = sorted(
             matches.values(),
-            key=lambda m: (m["distance_km"] if m["distance_km"] is not None else 999.0, -m["name_sim"]),
+            key=lambda m: (
+                0 if m.get("shared_tag") else 1,
+                m["distance_km"] if m["distance_km"] is not None else 999.0,
+                -m["name_sim"],
+            ),
         )
         return ordered[:5]
 
@@ -165,6 +175,8 @@ def _evaluate_qualification(
     *,
     name: str = "",
     evidence: str = "",
+    source_title: str = "",
+    source: str = "",
     dedup_action: str,
     dedup_reason: str,
     project_status: str,
@@ -175,7 +187,7 @@ def _evaluate_qualification(
     province: str,
     precision: str,
 ) -> tuple[bool, str]:
-    """全自动入库质检门禁：真实站名 + 非传统火/水/核/储能 + 在运 + 明确装机容量(>=5MW) + 中国境内区县级以上坐标 + 非重复才入库。"""
+    """全自动入库质检门禁：真实站名 + 非传统火/水/核/储能 + 在运 + 明确装机容量(>=5MW) + 非分布式屋顶光伏(<=50MW) + 中国境内区县级以上坐标 + 非重复才入库。"""
     if dedup_action == "duplicate":
         return False, dedup_reason or "与库内既有场站重合，自动排除"
     if dedup.is_synthetic_or_unnamed(name):
@@ -191,7 +203,13 @@ def _evaluate_qualification(
         return False, "缺少有效装机容量（需 ≥ 5 MW），自动排除"
     if float(cap_kw) < dedup.MIN_CAPACITY_KW:
         return False, f"装机容量仅 {float(cap_kw) / 1000.0:.2f} MW（低于 5 MW 集中式入库门槛），自动排除"
-    is_dist_roof, dist_reason = dedup.is_distributed_rooftop_pv(name, stype, cap_kw)
+    is_dist_roof, dist_reason = dedup.is_distributed_rooftop_pv(
+        name,
+        stype,
+        cap_kw,
+        title=source_title,
+        source=source,
+    )
     if is_dist_roof:
         return False, f"{dist_reason}，自动排除"
     if lat is None or lon is None or not geocode.is_in_china_bbox(float(lon), float(lat)):
@@ -263,11 +281,29 @@ async def _process_candidate_record(
         top = nearby[0]
         top_dist = top.get("distance_km")
         top_sim = top.get("name_sim", 0.0)
-        # 极近（<=1.2km）或高置信同名且不远（<=8km）直接按规则判定，避免同县不同场站误并
-        if (top_dist is not None and top_dist <= 1.2) or (top_sim >= 0.88 and (top_dist is None or top_dist <= 8.0)):
+        top_cap = float(top.get("capacity_kw") or 0)
+        same_cap = (
+            cap_kw is not None
+            and top_cap > 0
+            and abs(float(cap_kw) - top_cap) / max(float(cap_kw), top_cap) <= 0.05
+        )
+        same_project_across_county = (
+            same_cap
+            and (top_dist is None or top_dist <= 120.0)
+            and (
+                bool(top.get("shared_tag"))
+                or (top_sim >= 0.72 and len(_name_core(name)) >= 4)
+            )
+        )
+        # 极近（<=1.2km）、高置信同名且不远（<=8km）、或同省同容量且共享专有工程代号/高相似名称（<=120km，防跨媒体不同地标重复）直接按规则判定
+        if (
+            (top_dist is not None and top_dist <= 1.2)
+            or (top_sim >= 0.88 and (top_dist is None or top_dist <= 8.0))
+            or same_project_across_county
+        ):
             matched_id = top["id"]
             matched_name = top["name"]
-            matched_old_cap = float(top.get("capacity_kw") or 0)
+            matched_old_cap = top_cap
             match_dist = top_dist
             src_prio = SOURCE_PRIORITY.get(source, 60)
             old_prio = SOURCE_PRIORITY.get(str(top.get("source") or "gem"), 60)
@@ -323,6 +359,8 @@ async def _process_candidate_record(
     qualified, exclude_reason = _evaluate_qualification(
         name=name,
         evidence=raw_evidence,
+        source_title=str(raw.get("source_title") or ""),
+        source=source,
         dedup_action=dedup_action,
         dedup_reason=llm_reason,
         project_status=project_status,
@@ -1003,6 +1041,14 @@ async def sync_grid_news(trigger_mode: str = "scheduled", max_docs: int = 320, m
                     source_hint=f"{media}风电/光伏并网投产报道（仅提取中国境内 ≥ 5 MW 已并网/送电/投产场站，忽略规划/在建/招标/海外项目）",
                 )
                 llm_calls += 1
+                extracted, dropped_parents = dedup.filter_parent_child_duplicates(extracted)
+                for dp in dropped_parents:
+                    store.append_sync_log(
+                        run_id,
+                        "news_grid",
+                        f"防父子重复 · 折叠汇总项目「{_short_text(str(dp.get('name') or ''), 32)}」（{dp.get('capacity_mw')} MW），保留同文子场站",
+                        "skip",
+                    )
                 if not extracted:
                     store.append_sync_log(
                         run_id,
@@ -1240,6 +1286,7 @@ async def ingest_manual_document(
             text=doc_text,
             source_hint="新能源并网/发电业务许可公告",
         )
+    extracted, _ = dedup.filter_parent_child_duplicates(extracted)
     index = _SpatialIndex(site_forecast._all_stations())
     auto_merged = excluded = 0
     results = []
@@ -1295,28 +1342,43 @@ async def ingest_manual_document(
 
 
 def repair_master_stations_quality() -> dict[str, int]:
-    """零 LLM 自动质检修复：清理非风光/屋顶分布式误入记录、恢复被分期小容量覆盖改小的基座存量站，并一次性解锁已升级局办的旧 0-提取文档。"""
+    """零 LLM 自动质检修复：清理非风光/屋顶分布式误入记录、去重同源父子与跨媒体同项目、恢复被分期改小的存量站，并一次性解锁已升级局办的旧 0-提取文档。"""
     unlocked_docs = store.unlock_upgraded_bureaus_once()
     purged_ids = store.purge_unqualified_master_stations(dedup.MIN_CAPACITY_KW)
+    dedup_stats = store.cleanup_master_duplicates_once()
     base_cap_map = {
         str(r["id"]): float(r.get("capacity_kw") or 0.0)
         for r in site_forecast._catalog_rows()
         if r.get("id") and float(r.get("capacity_kw") or 0.0) > 0
     }
     restored = store.restore_shrunken_base_stations(base_cap_map)
-    if purged_ids or restored or unlocked_docs:
-        if purged_ids or restored:
+    dedup_changed = (
+        dedup_stats["parent_removed"] + dedup_stats["dup_removed"] + dedup_stats["cap_adjusted"]
+    )
+    if purged_ids or restored or unlocked_docs or dedup_changed:
+        if purged_ids or restored or dedup_changed:
             site_forecast.reload_station_catalog()
         parts = []
         if restored:
             recovered_mw = sum(max(0.0, float(x["base_mw"]) - float(x["old_mw"])) for x in restored)
             parts.append(f"恢复被分期改小的存量站 {len(restored)} 座（回补 +{recovered_mw / 1000.0:.2f} GW）")
         if purged_ids:
-            parts.append(f"清理非风光/屋顶/不合规误入站 {len(purged_ids)} 座")
+            parts.append(f"清理非风光/分布式(≤50MW)/不合规误入站 {len(purged_ids)} 座")
+        if dedup_stats["parent_removed"]:
+            parts.append(f"折叠同篇报道父子重复工程 {dedup_stats['parent_removed']} 座")
+        if dedup_stats["dup_removed"]:
+            parts.append(f"清理跨源同项目重复站 {dedup_stats['dup_removed']} 座")
+        if dedup_stats["cap_adjusted"]:
+            parts.append(f"校准首批并网误录总容量 {dedup_stats['cap_adjusted']} 座")
         if unlocked_docs:
             parts.append(f"解锁华北/湖南/福建/浙江局办历史空提取公告 {unlocked_docs} 篇待下次自动重扫")
         store.append_sync_log(0, "system", "质检自愈完成：" + "，".join(parts), "ok")
-    return {"purged": len(purged_ids), "restored": len(restored), "unlocked_docs": unlocked_docs}
+    return {
+        "purged": len(purged_ids),
+        "restored": len(restored),
+        "unlocked_docs": unlocked_docs,
+        **dedup_stats,
+    }
 
 
 def reconcile_legacy_pending() -> dict[str, int]:
