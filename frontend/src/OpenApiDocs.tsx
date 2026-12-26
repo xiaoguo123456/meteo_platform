@@ -272,6 +272,30 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
                   <td>传 <code>station_id</code> 返回单站 14 天多模型功率与发电量预测；留空返回全国新能源场站七大区域出力与 6 小时爬坡预警</td>
                 </tr>
                 <tr>
+                  <td><code>GET /api/v1/grid/dispatch</code></td>
+                  <td><span className="oa-tag oa-tag-blue">Token</span></td>
+                  <td><code>hours</code> (24-72), <code>model</code> (ensemble/ifs/aifs/gfs/grapes), <code>region</code></td>
+                  <td>全国 8 大同步电网区 / 38 节点 / 70 通道动态消纳、弃风弃光与特高压跨区潮流预报（默认四模式动态最优融合）</td>
+                </tr>
+                <tr>
+                  <td><code>GET /api/v1/grid/watersheds</code></td>
+                  <td><span className="oa-tag oa-tag-blue">Token</span></td>
+                  <td><code>basin</code> (如 长江三峡/雅砻江), <code>model</code>, <code>compact</code></td>
+                  <td>90m-DEM 18 大水电流域（258 子流域 + HBV 融雪 + 新安江河网演进）72h 径流/洪峰预警与 20 座沿海核电基地可用容量</td>
+                </tr>
+                <tr>
+                  <td><code>GET /api/v1/energy/spot-forecast</code></td>
+                  <td><span className="oa-tag oa-tag-blue">Token</span></td>
+                  <td><code>province</code> / <code>area_code</code>, <code>date</code>, <code>model</code>, <code>power_mw</code>, <code>capacity_mwh</code></td>
+                  <td>29 省次日定量日前现货电价预测（元/MWh · <code>P10/P50/P90</code> 置信带）、四模式分歧度与明日储能 1/2 充放实战计划</td>
+                </tr>
+                <tr>
+                  <td><code>GET /api/v1/energy/trading-briefing</code></td>
+                  <td><span className="oa-tag oa-tag-blue">Token</span></td>
+                  <td><code>date</code>, <code>model</code>, <code>include_markdown</code></td>
+                  <td>每日 08:00 盘前电力现货交易晨报（Top 5 套利省份、深谷/高价预警、四模式分歧、通道拥堵与流域水核电 Markdown）</td>
+                </tr>
+                <tr>
                   <td><code>GET /api/v1/meteo/models</code></td>
                   <td><span className="oa-tag oa-tag-green">公开</span></td>
                   <td>无</td>

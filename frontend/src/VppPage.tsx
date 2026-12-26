@@ -5,6 +5,7 @@ import './vpp.css';
 import {fetchJson,mutateJson,RequestError} from './net';
 import StorageRankPanel from './StorageRankPanel';
 import CustomSelect from './CustomSelect';
+import LiveVppGridPlanCard from './LiveVppGridPlanCard';
 
 type ModelId='naive'|'ridge'|'boost'|'blend';
 type Params={name:string;power_mw:number;capacity_mwh:number;charge_efficiency:number;discharge_efficiency:number;soc_min:number;soc_max:number;max_cycles:number;degradation_cost:number;capex_per_kwh:number;om_rate:number;capacity_price:number;ancillary_income:number;discharge_subsidy:number;charge_fee:number;transmission_fee:number;aux_price:number};
@@ -776,6 +777,9 @@ function VppApp({email,onLogout,tabBar}:{email:string;onLogout:()=>void;tabBar?:
         </section>}
       </>}
 
+      {/* 4.5 Phase G/H 明日物理电网联动申报预案 */}
+      {plant&&<LiveVppGridPlanCard apiUrl={`/api/vpp/live-grid-plan?plant_id=${plant.id}`} plantLabel={plant.params.name}/>}
+
       {/* 5. 底层预测模型详情：次日预测 + 当天实时滚动预测 */}
       <ForecastPanel data={data} tick={tick} onChanged={()=>setTick(t=>t+1)}/>
       <RollingPanel data={data} tick={tick}/>
@@ -989,6 +993,8 @@ function VppDemoApp({onRequireLogin,onRequireRegister,tabBar}:{onRequireLogin:()
           <p className="price-note">事后回放：只使用当时应该已知的数据，严格屏蔽未来价格。采用{modelName(day.model)}的预测。{day.train_days>0&&`模型训练样本 ${day.train_days} 天。`}
             {day.strategy==='rolling'&&` 双市场滚动：日前锁定合约收益 ${money(item.da_revenue)} 元，日内实时偏差调整收益 ${money(item.rt_revenue)} 元。`}</p></>:<div className="price-chart-empty">读取中…</div>}
       </section>}
+
+      {plant&&<LiveVppGridPlanCard apiUrl={`/api/vpp/demo/live-grid-plan?preset=${preset}&policy=${policy}`} plantLabel={plant.params.name}/>}
 
       <ForecastPanel data={data} tick={0} onChanged={()=>{}} apiBase="/api/vpp/demo" onSelectModel={setModel}/>
       <RollingPanel data={data} tick={0} apiBase="/api/vpp/demo"/>

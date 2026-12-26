@@ -14,6 +14,9 @@ type VerSummary = {
   arb_capture_median: number | null;
   peak_hour_mae: number | null;
   beats_re_pct: number | null;
+  price_mae_median?: number | null;
+  p10_p90_cov_median?: number | null;
+  pred_arb_capture_median?: number | null;
   drift_count: number;
 };
 
@@ -28,6 +31,9 @@ type ModelRankRow = {
   arb_capture_median: number | null;
   peak_hour_mae: number | null;
   beats_re_pct: number | null;
+  price_mae_median?: number | null;
+  p10_p90_cov_median?: number | null;
+  pred_arb_capture_median?: number | null;
 };
 
 type DailyTrendRow = {
@@ -40,6 +46,8 @@ type DailyTrendRow = {
   peak_auc_median: number | null;
   arb_capture_median: number | null;
   beats_re_pct: number | null;
+  price_mae_median?: number | null;
+  p10_p90_cov_median?: number | null;
 };
 
 type ProvScoreRow = {
@@ -55,6 +63,9 @@ type ProvScoreRow = {
   peak_hour_mae: number | null;
   oracle_spread: number | null;
   beats_re_pct: number | null;
+  price_mae?: number | null;
+  p10_p90_cov_pct?: number | null;
+  pred_arb_capture_pct?: number | null;
   status: 'healthy' | 'watch' | 'drift';
 };
 
@@ -78,6 +89,11 @@ type UpcomingSnap = {
 export type GridVerificationPayload = {
   generated_at: string;
   summary: VerSummary;
+  ensemble_weights?: {
+    weights: Record<string, number>;
+    source: string;
+    evaluated_days: number;
+  };
   model_leaderboard: ModelRankRow[];
   daily_trend: DailyTrendRow[];
   provinces: ProvScoreRow[];
@@ -86,6 +102,7 @@ export type GridVerificationPayload = {
 };
 
 const MODEL_NAMES: Record<string, string> = {
+  ensemble: '四模式最优融合',
   ifs: 'ECMWF IFS',
   gfs: 'NOAA GFS',
   aifs: 'ECMWF AIFS',
@@ -196,9 +213,9 @@ export default function GridVerificationCard({
             ))}
           </div>
           <div className="gd-seg-group" role="group" aria-label="复盘模型筛选">
-            {(['all', 'ifs', 'gfs', 'aifs', 'grapes'] as const).map((m) => (
+            {(['all', 'ensemble', 'ifs', 'gfs', 'aifs', 'grapes'] as const).map((m) => (
               <button key={m} type="button" className={model === m ? 'active' : ''} onClick={() => setModel(m)}>
-                {m === 'all' ? '主推' : m.toUpperCase()}
+                {m === 'all' ? '主推' : m === 'ensemble' ? '融合' : m.toUpperCase()}
               </button>
             ))}
           </div>
@@ -232,7 +249,11 @@ export default function GridVerificationCard({
         <div className="gd-ver-kpi accent">
           <span>储能套利实盘捕获率</span>
           <strong>{fmtPct(summary.arb_capture_median)}</strong>
-          <em>按预测净负荷 2h 充放 / 完美先知最大价差</em>
+          <em>
+            {summary.price_mae_median != null
+              ? `定量电价 MAE ${summary.price_mae_median.toFixed(1)} 元 · 覆盖 ${fmtPct(summary.p10_p90_cov_median, 0)}`
+              : '按预测净负荷 2h 充放 / 完美先知最大价差'}
+          </em>
         </div>
         <div className="gd-ver-kpi">
           <span>晚峰相位误差 / 漂移监控</span>
@@ -243,7 +264,7 @@ export default function GridVerificationCard({
         </div>
       </div>
 
-      {/* 四套 NWP 气象模式实时实盘打榜 */}
+      {/* 多模式实时实盘打榜（含四模式动态最优融合） */}
       <div className="gd-ver-models">
         {model_leaderboard.map((row, idx) => {
           const hasData = row.samples > 0;
@@ -268,7 +289,11 @@ export default function GridVerificationCard({
                   r <b>{fmtNum(row.r_net_load_median, 3, true)}</b>
                 </span>
                 <span>
-                  深谷 AUC <b>{fmtNum(row.valley_auc_median, 3)}</b>
+                  {row.price_mae_median != null ? (
+                    <>电价 MAE <b>{row.price_mae_median.toFixed(1)}元</b></>
+                  ) : (
+                    <>深谷 AUC <b>{fmtNum(row.valley_auc_median, 3)}</b></>
+                  )}
                 </span>
                 <span>
                   晚峰误差 <b>{row.peak_hour_mae != null ? `±${row.peak_hour_mae.toFixed(1)}h` : '—'}</b>
@@ -279,13 +304,27 @@ export default function GridVerificationCard({
         })}
       </div>
 
+      {/* 因果动态四模式融合权重展示 */}
+      {data.ensemble_weights && (
+        <div className="gd-ver-upcoming" style={{ marginTop: 8 }}>
+          <span className="gd-ver-upcoming-label">
+            当前四模式融合权重（{data.ensemble_weights.source === 'd1_rolling_14d' ? `近14日实盘自适应` : '物理先验融合'}）：
+          </span>
+          {Object.entries(data.ensemble_weights.weights).map(([m, w]) => (
+            <span key={m} className="gd-ver-up-pill">
+              <b>{m.toUpperCase()}</b> {(w * 100).toFixed(0)}%
+            </span>
+          ))}
+        </div>
+      )}
+
       {/* 已锁定的未来 D+1 归档快照状态条 */}
       {upcomingList.length > 0 && (
         <div className="gd-ver-upcoming">
           <span className="gd-ver-upcoming-label">已锁仓待次日实盘结算：</span>
           {upcomingList.map((u) => (
             <span key={u.date} className="gd-ver-up-pill">
-              <b>{u.date}</b> · {u.models.map((m) => m.toUpperCase()).join('/')}
+              <b>{u.date}</b> · {u.models.map((m) => (m === 'ensemble' ? '融合' : m.toUpperCase())).join('/')}
               {u.lead > 0 ? ` (提前 ${u.lead}h 前瞻)` : ' (同日快照)'}
             </span>
           ))}
@@ -336,6 +375,7 @@ export default function GridVerificationCard({
                   <th>样本</th>
                   <th>净负荷 r (vs 纯风光)</th>
                   <th>深谷 / 晚峰 AUC</th>
+                  <th>电价 MAE / 覆盖率</th>
                   <th>储能套利捕获率</th>
                   <th>晚峰相位误差</th>
                   <th>状态</th>
@@ -359,6 +399,16 @@ export default function GridVerificationCard({
                       <td className="mono">
                         {fmtNum(p.valley_auc, 3)} / {fmtNum(p.peak_auc, 3)}
                       </td>
+                      <td className="mono">
+                        {p.price_mae != null ? (
+                          <>
+                            <b>{p.price_mae.toFixed(1)}元</b>
+                            <small> ({fmtPct(p.p10_p90_cov_pct, 0)})</small>
+                          </>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
                       <td>
                         <div className="gd-bar-cell">
                           <span className="gd-bar-track">
@@ -380,7 +430,7 @@ export default function GridVerificationCard({
         </div>
       ) : (
         <div className="gd-ver-empty">
-          后台已自动开启四模式（IFS / GFS / AIFS / GRAPES）D+1 事前快照锁仓，待对应交易日日前现货电价出清入库后将自动逐日结算打榜。
+          后台已自动开启四模式（IFS / GFS / AIFS / GRAPES）与最优融合（Ensemble）D+1 事前快照锁仓，待对应交易日日前现货电价出清入库后将自动逐日结算打榜。
         </div>
       )}
     </section>

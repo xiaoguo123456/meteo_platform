@@ -12,13 +12,20 @@ from ..site_forecast import list_stations
 from . import store
 from .catalog import catalog_payload
 from .cities import resolve_location, search_cities
-from .energy import query_power_forecast, query_spot_price
+from .energy import (
+    query_grid_dispatch,
+    query_power_forecast,
+    query_spot_price,
+    query_spot_price_forecast,
+    query_trading_briefing,
+    query_watershed_hydrology,
+)
 from .service import OpenApiError, build_llm_forecast_digest, compare_models, fetch_open_meteo_forecast
 from .warnings import query_warnings
 from .weather import fetch_city_weather
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
-SERVER_INFO = {"name": "qingchuan-meteo-mcp", "version": "1.3.0"}
+SERVER_INFO = {"name": "qingchuan-meteo-mcp", "version": "1.4.0"}
 
 
 def _read_only_annotations(title: str, *, open_world: bool) -> dict[str, Any]:
@@ -178,6 +185,67 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "region": {"type": "string", "description": "区域态势筛选：西北、华北、东北、华东、华中、华南、西南"},
                 "hours": {"type": "integer", "minimum": 6, "maximum": 48, "default": 24, "description": "区域态势预测窗口小时数"},
+            },
+        },
+    },
+    {
+        "name": "get_grid_dispatch",
+        "title": "Get China National Grid Dispatch",
+        "description": "查询中国 8 大同步电网区、38 个调度节点与 70 条特高压/省内通道未来 24–72h 动态消纳、弃风弃光与拥堵预报（默认使用近 14 日实盘最优的四模式融合 Ensemble）。",
+        "annotations": _read_only_annotations("Get China National Grid Dispatch", open_world=True),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "hours": {"type": "integer", "minimum": 24, "maximum": 72, "default": 48, "description": "预报窗口小时数 (24-72)"},
+                "model": {
+                    "type": "string",
+                    "enum": ["ensemble", "ifs", "aifs", "gfs", "grapes"],
+                    "default": "ensemble",
+                    "description": "调度模型，默认 ensemble 四模式动态最优融合",
+                },
+                "region": {"type": "string", "description": "可选，按电网区域筛选：华北、东北、蒙西、西北、华东、华中、西南、南方"},
+            },
+        },
+    },
+    {
+        "name": "get_watershed_hydrology",
+        "title": "Get 90m-DEM Watershed Hydrology & Nuclear",
+        "description": "查询中国 18 大主力水电流域（90m-DEM 258 子流域 + 4 高程带 HBV-Snow + 新安江-河网演进）的实时来水丰枯、72h 降雨/融雪洪峰预警及沿海 20 座核电基地可用容量。",
+        "annotations": _read_only_annotations("Get 90m-DEM Watershed Hydrology & Nuclear", open_world=True),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "basin": {"type": "string", "description": "可选，按流域名称筛选，如 长江三峡、雅砻江、大渡河、澜沧江、金沙江、红水河"},
+                "model": {"type": "string", "enum": ["ifs", "aifs", "gfs", "grapes"], "default": "ifs"},
+            },
+        },
+    },
+    {
+        "name": "get_spot_price_forecast",
+        "title": "Get 29-Province Quantitative Spot Price Forecast",
+        "description": "获取中国 29 省次日定量日前现货电价预测（元/MWh · P10/P50/P90 保形置信带）、深谷/高价概率、四模式天气分歧度（DART 风险）及明日储能 1 充 1 放 / 2 充 2 放最优充放电计划与预期净收益。",
+        "annotations": _read_only_annotations("Get 29-Province Quantitative Spot Price Forecast", open_world=True),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "province": {"type": "string", "description": "可选，省份名称或代码（如 山东、江苏、山西、广东、甘肃、SD、JS）；留空返回全国 29 省套利排行摘要"},
+                "date": {"type": "string", "description": "可选，目标预测日期 YYYY-MM-DD，默认明日 (D+1)"},
+                "model": {"type": "string", "enum": ["ensemble", "ifs", "aifs", "gfs", "grapes"], "default": "ensemble"},
+                "power_mw": {"type": "number", "default": 10.0, "description": "储能测算功率 (MW)"},
+                "capacity_mwh": {"type": "number", "default": 20.0, "description": "储能测算容量 (MWh)"},
+            },
+        },
+    },
+    {
+        "name": "get_trading_briefing",
+        "title": "Get Daily Electricity Trading Morning Briefing",
+        "description": "获取晴川观象每日盘前电力现货交易晨报（Top 5 储能套利高地、深谷/负电价与晚峰冲高预警、四模式天气分歧度、跨区通道拥堵、90m-DEM 流域来水与近 14 日实盘复盘），含结构化数据与完整 Markdown。",
+        "annotations": _read_only_annotations("Get Daily Electricity Trading Morning Briefing", open_world=True),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "date": {"type": "string", "description": "可选，目标交易日 YYYY-MM-DD，默认明日"},
+                "model": {"type": "string", "enum": ["ensemble", "ifs", "aifs", "gfs", "grapes"], "default": "ensemble"},
             },
         },
     },
@@ -375,6 +443,34 @@ async def handle_mcp_post(request: Request) -> Response:
                 hours=int(args.get("hours") or 24),
                 region=_opt_str(args.get("region")),
                 compact=True,
+            )
+        elif tool_name == "get_grid_dispatch":
+            result_data, cache_hit, summary = await query_grid_dispatch(
+                hours=int(args.get("hours") or 48),
+                model=_opt_str(args.get("model")) or "ensemble",
+                region=_opt_str(args.get("region")),
+                compact=True,
+            )
+        elif tool_name == "get_watershed_hydrology":
+            result_data, cache_hit, summary = await query_watershed_hydrology(
+                basin=_opt_str(args.get("basin")),
+                model=_opt_str(args.get("model")) or "ifs",
+                compact=True,
+            )
+        elif tool_name == "get_spot_price_forecast":
+            result_data, cache_hit, summary = await query_spot_price_forecast(
+                province=_opt_str(args.get("province") or args.get("area_code")),
+                date=_opt_str(args.get("date")),
+                model=_opt_str(args.get("model")) or "ensemble",
+                power_mw=float(args.get("power_mw") or 10.0),
+                capacity_mwh=float(args.get("capacity_mwh") or 20.0),
+                compact=True,
+            )
+        elif tool_name == "get_trading_briefing":
+            result_data, cache_hit, summary = await query_trading_briefing(
+                model=_opt_str(args.get("model")) or "ensemble",
+                date=_opt_str(args.get("date")),
+                include_markdown=True,
             )
         else:
             http_code = 400

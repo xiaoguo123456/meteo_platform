@@ -964,3 +964,83 @@ def admin_system(
         "spot_price": price_info,
         "admin_emails": sorted(vpp_auth.admin_emails()),
     }
+
+
+class BriefingWebhookPayload(BaseModel):
+    id: Optional[int] = None
+    name: str = Field(min_length=1, max_length=60)
+    channel_type: str = Field(pattern=r"^(feishu|dingtalk|wecom|generic_json)$")
+    url: str = Field(default="", max_length=1024)
+    enabled: bool = True
+    push_hour: int = Field(default=8, ge=0, le=23)
+    push_minute: int = Field(default=0, ge=0, le=59)
+
+
+@router.get("/api/admin/briefing/webhooks")
+def admin_list_briefing_webhooks(
+    response: Response,
+    _admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    """管理员查看盘前晨报 Webhook 配置（URL 已脱敏）及近 30 条推送日志。"""
+    from .grid import briefing as grid_briefing
+
+    vpp_auth.private(response)
+    return grid_briefing.list_webhooks()
+
+
+@router.post("/api/admin/briefing/webhooks")
+def admin_save_briefing_webhook(
+    payload: BriefingWebhookPayload,
+    response: Response,
+    _admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    """管理员新增或更新飞书/钉钉/企业微信/通用 JSON 盘前晨报 Webhook。"""
+    from .grid import briefing as grid_briefing
+
+    vpp_auth.private(response)
+    try:
+        item = grid_briefing.upsert_webhook(
+            name=payload.name,
+            channel_type=payload.channel_type,
+            url=payload.url,
+            enabled=payload.enabled,
+            push_hour=payload.push_hour,
+            push_minute=payload.push_minute,
+            webhook_id=payload.id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return {"ok": True, "webhook": item}
+
+
+@router.delete("/api/admin/briefing/webhooks/{webhook_id}")
+def admin_delete_briefing_webhook(
+    webhook_id: int,
+    response: Response,
+    _admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    """管理员删除指定盘前晨报 Webhook。"""
+    from .grid import briefing as grid_briefing
+
+    vpp_auth.private(response)
+    deleted = grid_briefing.delete_webhook(webhook_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Webhook 不存在")
+    return {"ok": True}
+
+
+@router.post("/api/admin/briefing/webhooks/{webhook_id}/test")
+async def admin_test_briefing_webhook(
+    webhook_id: int,
+    response: Response,
+    _admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    """管理员手动触发一次盘前交易晨报测试推送。"""
+    from .grid import briefing as grid_briefing
+
+    vpp_auth.private(response)
+    try:
+        return await grid_briefing.send_webhook_briefing(webhook_id, trigger_type="manual_test")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+

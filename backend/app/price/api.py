@@ -244,3 +244,36 @@ async def risk_radar_endpoint(response: Response):
         raise HTTPException(503, f'明日风险雷达暂不可用：{err}') from err
     response.headers['Cache-Control'] = 'public, max-age=300'
     return data
+
+
+@router.get('/forecast')
+async def price_forecast_endpoint(
+    response: Response,
+    area_code: str = Query('', max_length=20),
+    date: str = Query('', pattern=r'^$|' + DATE),
+    model: str = Query('ensemble', pattern='^(ensemble|ifs|aifs|gfs|grapes)$'),
+    power_mw: float = Query(10.0, gt=0.0, le=1000.0),
+    capacity_mwh: float = Query(20.0, gt=0.0, le=4000.0),
+    round_trip_eff: float = Query(0.85, ge=0.5, le=0.98),
+    degradation_cost: float = Query(50.0, ge=0.0, le=1000.0),
+):
+    """29 省明日及未来 72h 定量日前电价预测（元/MWh · P10/P50/P90 置信带）、四模式分歧度与明日储能充放电实战计划。"""
+    from ..grid.price_forecast import get_spot_price_forecast
+
+    try:
+        data = await get_spot_price_forecast(
+            area_code=area_code.strip() or None,
+            model=model,
+            target_date=date.strip() or None,
+            power_mw=power_mw,
+            capacity_mwh=capacity_mwh,
+            round_trip_eff=round_trip_eff,
+            degradation_cost=degradation_cost,
+        )
+    except ValueError as err:
+        raise HTTPException(400, str(err)) from err
+    except Exception as err:
+        raise HTTPException(503, f'定量日前电价预测暂不可用：{err}') from err
+    response.headers['Cache-Control'] = 'public, max-age=120'
+    return data
+

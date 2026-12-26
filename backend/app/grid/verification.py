@@ -31,7 +31,14 @@ from .dispatch import compute_price_stress_index
 CST = timezone(timedelta(hours=8))
 log = logging.getLogger(__name__)
 
-_MODELS_ORDER: tuple[str, ...] = ("ifs", "gfs", "aifs", "grapes")
+_BASE_MODELS: tuple[str, ...] = ("ifs", "gfs", "aifs", "grapes")
+_MODELS_ORDER: tuple[str, ...] = ("ifs", "gfs", "aifs", "grapes", "ensemble")
+_PRIOR_MODEL_WEIGHTS: dict[str, float] = {
+    "ifs": 0.34,
+    "aifs": 0.28,
+    "gfs": 0.22,
+    "grapes": 0.16,
+}
 _INITIALIZED_PATHS: set[Path] = set()
 
 
@@ -96,6 +103,10 @@ def initialize(data_dir: Path | None = None) -> None:
               oracle_spread REAL,
               mean_da_price REAL,
               curtail_gwh REAL,
+              price_mae REAL,
+              price_rmse REAL,
+              p10_p90_cov_pct REAL,
+              pred_arb_capture_pct REAL,
               scored_at TEXT NOT NULL,
               PRIMARY KEY (target_date, model, area_code)
             );
@@ -103,6 +114,16 @@ def initialize(data_dir: Path | None = None) -> None:
             CREATE INDEX IF NOT EXISTS idx_d1_score_model ON d1_daily_scores(model, target_date);
             """
         )
+        # 兼容老库无损平滑迁移 Phase G 定量电价评分列
+        existing_cols = {str(r[1]) for r in c.execute("PRAGMA table_info(d1_daily_scores)").fetchall()}
+        for col_name, col_type in (
+            ("price_mae", "REAL"),
+            ("price_rmse", "REAL"),
+            ("p10_p90_cov_pct", "REAL"),
+            ("pred_arb_capture_pct", "REAL"),
+        ):
+            if col_name not in existing_cols:
+                c.execute(f"ALTER TABLE d1_daily_scores ADD COLUMN {col_name} {col_type}")
     _INITIALIZED_PATHS.add(target)
 
 
@@ -200,6 +221,21 @@ def archive_dispatch_payload(payload: dict[str, Any], *, data_dir: Path | None =
                         **(
                             {"price_stress": round(float(r["price_stress"]), 4)}
                             if r.get("price_stress") is not None
+                            else {}
+                        ),
+                        **(
+                            {"price_p10": round(float(r["price_p10"]), 2)}
+                            if r.get("price_p10") is not None
+                            else {}
+                        ),
+                        **(
+                            {"price_p50": round(float(r["price_p50"]), 2)}
+                            if r.get("price_p50") is not None
+                            else {}
+                        ),
+                        **(
+                            {"price_p90": round(float(r["price_p90"]), 2)}
+                            if r.get("price_p90") is not None
                             else {}
                         ),
                     }
@@ -343,13 +379,30 @@ def evaluate_pending_dates(max_days: int = 45, *, data_dir: Path | None = None) 
 
                 arb_cap, oracle_sp = _arb_capture_ratio(ps_arr, p_arr, k=2)
 
+                # Phase G 定量日前电价预测误差（元/MWh）与 P10–P90 置信带实盘覆盖率
+                price_mae = price_rmse = p10_p90_cov = pred_arb_cap = None
+                if all(pred_by_hr[h].get("price_p50") is not None for h in common_hrs):
+                    p50_arr = np.array([float(pred_by_hr[h]["price_p50"]) for h in common_hrs], dtype=float)
+                    diff_arr = p50_arr - p_arr
+                    price_mae = round(float(np.mean(np.abs(diff_arr))), 2)
+                    price_rmse = round(float(np.sqrt(np.mean(diff_arr * diff_arr))), 2)
+                    pred_arb_cap, _ = _arb_capture_ratio(p50_arr, p_arr, k=2)
+                    if all(
+                        pred_by_hr[h].get("price_p10") is not None and pred_by_hr[h].get("price_p90") is not None
+                        for h in common_hrs
+                    ):
+                        p10_arr = np.array([float(pred_by_hr[h]["price_p10"]) for h in common_hrs], dtype=float)
+                        p90_arr = np.array([float(pred_by_hr[h]["price_p90"]) for h in common_hrs], dtype=float)
+                        p10_p90_cov = round(float(np.mean((p_arr >= p10_arr) & (p_arr <= p90_arr)) * 100.0), 1)
+
                 c.execute(
                     """INSERT INTO d1_daily_scores (
                          target_date, model, area_code, area_name, region, lead_hours, valid_hours,
                          r_net_load, r_re, net_load_beats_re, valley_auc, peak_auc,
                          peak_hour_pred, peak_hour_actual, peak_hour_err,
-                         arb_capture_pct, oracle_spread, mean_da_price, curtail_gwh, scored_at
-                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         arb_capture_pct, oracle_spread, mean_da_price, curtail_gwh,
+                         price_mae, price_rmse, p10_p90_cov_pct, pred_arb_capture_pct, scored_at
+                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                        ON CONFLICT(target_date, model, area_code) DO UPDATE SET
                          lead_hours=excluded.lead_hours,
                          valid_hours=excluded.valid_hours,
@@ -365,6 +418,10 @@ def evaluate_pending_dates(max_days: int = 45, *, data_dir: Path | None = None) 
                          oracle_spread=excluded.oracle_spread,
                          mean_da_price=excluded.mean_da_price,
                          curtail_gwh=excluded.curtail_gwh,
+                         price_mae=excluded.price_mae,
+                         price_rmse=excluded.price_rmse,
+                         p10_p90_cov_pct=excluded.p10_p90_cov_pct,
+                         pred_arb_capture_pct=excluded.pred_arb_capture_pct,
                          scored_at=excluded.scored_at""",
                     (
                         trade_date,
@@ -386,6 +443,10 @@ def evaluate_pending_dates(max_days: int = 45, *, data_dir: Path | None = None) 
                         oracle_sp,
                         round(float(np.mean(p_arr)), 2),
                         round(float(np.sum(cu_arr)), 2),
+                        price_mae,
+                        price_rmse,
+                        p10_p90_cov,
+                        pred_arb_cap,
                         scored_now,
                     ),
                 )
@@ -407,8 +468,160 @@ def _mean_or_none(vals: list[float], ndigits: int = 3) -> float | None:
     return round(float(np.mean(clean)), ndigits)
 
 
+def compute_ensemble_weights(
+    lookback_days: int = 14,
+    *,
+    before_date: str | None = None,
+    data_dir: Path | None = None,
+) -> dict[str, Any]:
+    """严格因果计算近 14 日四模式（IFS/GFS/AIFS/GRAPES）动态最优融合权重。
+
+    仅使用 target_date < before_date（默认 < 当日北京时间）的已出清 D+1 评分，
+    冷启动阶段按样本天数向物理先验权重平滑收缩，防止小样本权重塌缩。
+    """
+    initialize(data_dir)
+    ref_day = before_date or datetime.now(CST).date().isoformat()
+    try:
+        ref_dt = datetime.fromisoformat(f"{ref_day}T00:00:00+08:00").date()
+    except ValueError:
+        ref_dt = datetime.now(CST).date()
+        ref_day = ref_dt.isoformat()
+    cutoff = (ref_dt - timedelta(days=max(7, int(lookback_days)))).isoformat()
+
+    with _db(data_dir) as c:
+        rows = [
+            dict(r)
+            for r in c.execute(
+                """SELECT target_date, model, r_net_load, arb_capture_pct, price_mae
+                   FROM d1_daily_scores
+                   WHERE target_date >= ? AND target_date < ? AND model IN ('ifs','gfs','aifs','grapes')""",
+                (cutoff, ref_day),
+            ).fetchall()
+        ]
+
+    if not rows:
+        return {
+            "weights": dict(_PRIOR_MODEL_WEIGHTS),
+            "source": "prior",
+            "evaluated_days": 0,
+            "lookback_days": lookback_days,
+            "model_scores": {},
+        }
+
+    model_scores: dict[str, dict[str, Any]] = {}
+    raw_skills: dict[str, float] = {}
+    day_counts: list[int] = []
+    for m in _BASE_MODELS:
+        m_rows = [r for r in rows if r["model"] == m]
+        n_dates = len({r["target_date"] for r in m_rows})
+        if n_dates < 2:
+            continue
+        r_med = _median_or_none([r["r_net_load"] for r in m_rows], 4)
+        arb_med = _median_or_none([r["arb_capture_pct"] for r in m_rows], 2)
+        mae_med = _median_or_none([r["price_mae"] for r in m_rows], 2)
+        # 综合技巧得分：50% 净负荷相关性 + 50% 储能套利捕获率（如有定量电价 MAE 则附加轻微惩罚）
+        skill = 0.50 * float(r_med or 0.55) + 0.50 * (float(arb_med or 65.0) / 100.0)
+        if mae_med is not None:
+            skill -= min(0.12, float(mae_med) * 0.0008)
+        raw_skills[m] = skill
+        day_counts.append(n_dates)
+        model_scores[m] = {
+            "dates": n_dates,
+            "samples": len(m_rows),
+            "r_net_load_median": round(float(r_med), 3) if r_med is not None else None,
+            "arb_capture_median": round(float(arb_med), 1) if arb_med is not None else None,
+            "price_mae_median": mae_med,
+            "skill_score": round(skill, 4),
+        }
+
+    if len(raw_skills) < 2:
+        return {
+            "weights": dict(_PRIOR_MODEL_WEIGHTS),
+            "source": "prior",
+            "evaluated_days": max(day_counts, default=0),
+            "lookback_days": lookback_days,
+            "model_scores": model_scores,
+        }
+
+    # Softmax 温度 tau = 0.08 将技巧差距转化为稳健权重，再按评估天数向物理先验收缩
+    mean_skill = sum(raw_skills.values()) / len(raw_skills)
+    tau = 0.08
+    exp_w: dict[str, float] = {}
+    for m in _BASE_MODELS:
+        s_val = raw_skills.get(m, mean_skill - 0.03)
+        exp_w[m] = math.exp(max(-4.0, min(4.0, (s_val - mean_skill) / tau)))
+    tot_exp = sum(exp_w.values()) or 1.0
+    data_w = {m: exp_w[m] / tot_exp for m in _BASE_MODELS}
+
+    eff_days = min(day_counts) if day_counts else 0
+    shrink = min(0.80, eff_days / 12.0)  # 始终保留 >=20% 先验稳定性，防止单周天气型导致过拟合
+    blended = {
+        m: (1.0 - shrink) * _PRIOR_MODEL_WEIGHTS[m] + shrink * data_w[m]
+        for m in _BASE_MODELS
+    }
+    norm = sum(blended.values()) or 1.0
+    final_w = {m: round(blended[m] / norm, 4) for m in _BASE_MODELS}
+    # 修正舍入残差确保和为 1.0
+    diff = round(1.0 - sum(final_w.values()), 4)
+    final_w["ifs"] = round(final_w["ifs"] + diff, 4)
+
+    return {
+        "weights": final_w,
+        "source": "d1_rolling_14d" if eff_days >= 7 else "prior_blended",
+        "evaluated_days": eff_days,
+        "lookback_days": lookback_days,
+        "model_scores": model_scores,
+    }
+
+
+def load_historical_snapshots(
+    *,
+    before_date: str,
+    lookback_days: int = 60,
+    area_codes: list[str] | None = None,
+    data_dir: Path | None = None,
+) -> dict[str, dict[str, list[dict[str, Any]]]]:
+    """严格因果加载历史物理调度快照（target_date < before_date），优先 ensemble → ifs → 其余模式。"""
+    initialize(data_dir)
+    try:
+        ref_dt = datetime.fromisoformat(f"{before_date}T00:00:00+08:00").date()
+    except ValueError:
+        ref_dt = datetime.now(CST).date()
+    cutoff = (ref_dt - timedelta(days=max(7, int(lookback_days)))).isoformat()
+
+    priority = {"ensemble": 0, "ifs": 1, "aifs": 2, "gfs": 3, "grapes": 4}
+    query = (
+        "SELECT target_date, model, area_code, hours_json FROM d1_snapshots "
+        "WHERE target_date >= ? AND target_date < ?"
+    )
+    params: list[Any] = [cutoff, before_date]
+    if area_codes:
+        ph = ",".join("?" for _ in area_codes)
+        query += f" AND area_code IN ({ph})"
+        params.extend(area_codes)
+
+    best_rank: dict[tuple[str, str], int] = {}
+    out: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    with _db(data_dir) as c:
+        for r in c.execute(query, params).fetchall():
+            code = str(r["area_code"])
+            d_str = str(r["target_date"])
+            rk = priority.get(str(r["model"]).lower(), 9)
+            key = (code, d_str)
+            if key in best_rank and rk >= best_rank[key]:
+                continue
+            try:
+                rows = json.loads(r["hours_json"])
+            except ValueError:
+                continue
+            if isinstance(rows, list) and len(rows) >= 20:
+                best_rank[key] = rk
+                out.setdefault(code, {})[d_str] = rows
+    return out
+
+
 def get_verification_dashboard(days: int = 30, model: str = "all", *, data_dir: Path | None = None) -> dict[str, Any]:
-    """返回 D+1 自动复盘全景看板数据：总体评分卡、四模式打榜、逐日趋势、29 省稳定性表与漂移预警。"""
+    """返回 D+1 自动复盘全景看板数据：总体评分卡、五模式（含最优融合）打榜、逐日趋势、29 省稳定性表与漂移预警。"""
     initialize(data_dir)
     # 每次查询前尝试毫秒级补齐最新已出清日期的评分
     evaluate_pending_dates(max_days=max(days, 30), data_dir=data_dir)
@@ -440,9 +653,11 @@ def get_verification_dashboard(days: int = 30, model: str = "all", *, data_dir: 
             ).fetchall()
         ]
 
-    # 1. 四模式横向打榜（始终基于全量 4 模式计算，方便直接对比）
+    # 1. 多模式横向打榜（始终展示四基模；一旦存在 ensemble 实盘记录则并列加入第 5 行打榜）
+    has_ensemble = any(r["model"] == "ensemble" for r in all_rows)
+    leaderboard_models = ("ensemble", *_BASE_MODELS) if has_ensemble else _BASE_MODELS
     model_leaderboard: list[dict[str, Any]] = []
-    for m in _MODELS_ORDER:
+    for m in leaderboard_models:
         m_rows = [r for r in all_rows if r["model"] == m]
         if not m_rows:
             model_leaderboard.append(
@@ -457,6 +672,9 @@ def get_verification_dashboard(days: int = 30, model: str = "all", *, data_dir: 
                     "arb_capture_median": None,
                     "peak_hour_mae": None,
                     "beats_re_pct": None,
+                    "price_mae_median": None,
+                    "p10_p90_cov_median": None,
+                    "pred_arb_capture_median": None,
                 }
             )
             continue
@@ -473,6 +691,9 @@ def get_verification_dashboard(days: int = 30, model: str = "all", *, data_dir: 
                 "arb_capture_median": _median_or_none([r["arb_capture_pct"] for r in m_rows], 1),
                 "peak_hour_mae": _mean_or_none([r["peak_hour_err"] for r in m_rows], 2),
                 "beats_re_pct": round(sum(beats_vals) / len(beats_vals) * 100.0, 1) if beats_vals else None,
+                "price_mae_median": _median_or_none([r.get("price_mae") for r in m_rows], 1),
+                "p10_p90_cov_median": _median_or_none([r.get("p10_p90_cov_pct") for r in m_rows], 1),
+                "pred_arb_capture_median": _median_or_none([r.get("pred_arb_capture_pct") for r in m_rows], 1),
             }
         )
     model_leaderboard.sort(
@@ -483,12 +704,22 @@ def get_verification_dashboard(days: int = 30, model: str = "all", *, data_dir: 
         )
     )
 
-    # 2. 筛选当前聚焦模型（all 默认优先展示 ifs 汇总，若无 ifs 则合并全部）
+    # 2. 筛选当前聚焦模型（all 默认优先展示 ensemble，若无则 ifs，再退回全量）
     if model_norm != "all":
         focus_rows = [r for r in all_rows if r["model"] == model_norm]
+        focus_model_label = model_norm
     else:
+        ens_rows = [r for r in all_rows if r["model"] == "ensemble"]
         ifs_rows = [r for r in all_rows if r["model"] == "ifs"]
-        focus_rows = ifs_rows if ifs_rows else all_rows
+        if ens_rows:
+            focus_rows = ens_rows
+            focus_model_label = "ensemble"
+        elif ifs_rows:
+            focus_rows = ifs_rows
+            focus_model_label = "ifs"
+        else:
+            focus_rows = all_rows
+            focus_model_label = "all"
 
     # 3. 逐日精度趋势
     by_date: dict[str, list[dict[str, Any]]] = {}
@@ -510,6 +741,8 @@ def get_verification_dashboard(days: int = 30, model: str = "all", *, data_dir: 
                 "peak_auc_median": _median_or_none([r["peak_auc"] for r in d_rows], 3),
                 "arb_capture_median": _median_or_none([r["arb_capture_pct"] for r in d_rows], 1),
                 "beats_re_pct": round(sum(beats) / len(beats) * 100.0, 1) if beats else None,
+                "price_mae_median": _median_or_none([r.get("price_mae") for r in d_rows], 1),
+                "p10_p90_cov_median": _median_or_none([r.get("p10_p90_cov_pct") for r in d_rows], 1),
             }
         )
 
@@ -528,6 +761,9 @@ def get_verification_dashboard(days: int = 30, model: str = "all", *, data_dir: 
         arb_med = _median_or_none([r["arb_capture_pct"] for r in a_rows], 1)
         pk_mae = _mean_or_none([r["peak_hour_err"] for r in a_rows], 2)
         sp_med = _median_or_none([r["oracle_spread"] for r in a_rows], 1)
+        p_mae_med = _median_or_none([r.get("price_mae") for r in a_rows], 1)
+        p_cov_med = _median_or_none([r.get("p10_p90_cov_pct") for r in a_rows], 1)
+        pred_arb_med = _median_or_none([r.get("pred_arb_capture_pct") for r in a_rows], 1)
         beats = [r["net_load_beats_re"] for r in a_rows if r["net_load_beats_re"] is not None]
         # 仅在市场价差充裕 (>= 50 元/MWh) 的省份做漂移预警，避免重庆等窄幅限价省误报
         status = "healthy"
@@ -549,6 +785,9 @@ def get_verification_dashboard(days: int = 30, model: str = "all", *, data_dir: 
             "peak_hour_mae": pk_mae,
             "oracle_spread": sp_med,
             "beats_re_pct": round(sum(beats) / len(beats) * 100.0, 1) if beats else None,
+            "price_mae": p_mae_med,
+            "p10_p90_cov_pct": p_cov_med,
+            "pred_arb_capture_pct": pred_arb_med,
             "status": status,
         }
         provinces_out.append(entry)
@@ -566,9 +805,10 @@ def get_verification_dashboard(days: int = 30, model: str = "all", *, data_dir: 
     provinces_out.sort(key=lambda x: (-(x["arb_capture_pct"] or -999.0), -(x["r_net_load"] or -999.0)))
 
     beats_all = [r["net_load_beats_re"] for r in focus_rows if r["net_load_beats_re"] is not None]
+    ens_weights = compute_ensemble_weights(lookback_days=14, data_dir=data_dir)
     summary = {
         "window_days": days,
-        "focus_model": "ifs" if (model_norm == "all" and any(r["model"] == "ifs" for r in all_rows)) else model_norm,
+        "focus_model": focus_model_label,
         "evaluated_dates": len(by_date),
         "prospective_dates": len({r["target_date"] for r in focus_rows if int(r["lead_hours"]) > 0}),
         "evaluated_samples": len(focus_rows),
@@ -579,12 +819,16 @@ def get_verification_dashboard(days: int = 30, model: str = "all", *, data_dir: 
         "arb_capture_median": _median_or_none([r["arb_capture_pct"] for r in focus_rows], 1),
         "peak_hour_mae": _mean_or_none([r["peak_hour_err"] for r in focus_rows], 2),
         "beats_re_pct": round(sum(beats_all) / len(beats_all) * 100.0, 1) if beats_all else None,
+        "price_mae_median": _median_or_none([r.get("price_mae") for r in focus_rows], 1),
+        "p10_p90_cov_median": _median_or_none([r.get("p10_p90_cov_pct") for r in focus_rows], 1),
+        "pred_arb_capture_median": _median_or_none([r.get("pred_arb_capture_pct") for r in focus_rows], 1),
         "drift_count": len(drift_alerts),
     }
 
     return {
         "generated_at": datetime.now(CST).isoformat(timespec="seconds"),
         "summary": summary,
+        "ensemble_weights": ens_weights,
         "model_leaderboard": model_leaderboard,
         "daily_trend": daily_trend,
         "provinces": provinces_out,

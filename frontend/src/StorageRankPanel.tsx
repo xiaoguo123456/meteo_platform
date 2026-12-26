@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent } from 'react';
 import ChinaGridMap, { type GridMapDatum } from './ChinaGridMap';
 import CustomSelect from './CustomSelect';
+import PriceForecastPanel from './PriceForecastPanel';
 import { fetchJson } from './net';
 
 type StorageRankItem = {
@@ -425,6 +426,7 @@ export default function StorageRankPanel() {
 
   const [selectedCode, setSelectedCode] = useState<string>('');
   const [selectedDate, setSelectedDate] = useState<string>('');
+  const [panelMode, setPanelMode] = useState<'history' | 'tomorrow'>('history');
   const [detail, setDetail] = useState<StorageDetailResponse | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const detailCardRef = useRef<HTMLElement>(null);
@@ -574,11 +576,16 @@ export default function StorageRankPanel() {
         <div className="vpp-demo-bar-head">
           <div className="vpp-demo-title">
             <span className="vpp-demo-badge">全国 29 省现货实测</span>
-            <strong>独立储能现货套利测算器 & 月度收益排行（免登录实时求解）</strong>
+            <strong>独立储能现货套利测算器 &amp; 明日实战充放电计划</strong>
           </div>
-          <span className="vpp-demo-note">
-            基于平台留存的 29 省真实分时出清电价，统一重采样 96 点并用 HiGHS 线性规划求解，纯现货口径（不含容量电价与补贴）
-          </span>
+          <div className="vpp-switch" role="tablist" aria-label="储能测算模式">
+            <button type="button" role="tab" aria-selected={panelMode === 'history'} className={panelMode === 'history' ? 'active' : ''} onClick={() => setPanelMode('history')}>
+              历史实盘套利榜
+            </button>
+            <button type="button" role="tab" aria-selected={panelMode === 'tomorrow'} className={panelMode === 'tomorrow' ? 'active' : ''} onClick={() => setPanelMode('tomorrow')}>
+              明日预测实战计划（P10/P50/P90）
+            </button>
+          </div>
         </div>
 
         <div className="vpp-demo-controls">
@@ -653,19 +660,29 @@ export default function StorageRankPanel() {
         </div>
       </section>
 
-      {error && (
-        <div className="price-error">
-          <span>{error}</span>
-          <button type="button" onClick={() => setRetryTick((t) => t + 1)}>
-            重试
-          </button>
-        </div>
-      )}
-
-      {!data && loading ? (
-        <div className="price-empty">正在求解全国 29 省储能现货套利最优策略…</div>
+      {panelMode === 'tomorrow' ? (
+        <PriceForecastPanel
+          defaultAreaCode={selectedCode || '320000000000'}
+          powerMw={queryParams.powerMw}
+          capacityMwh={queryParams.capacityMwh}
+          roundTripEff={queryParams.effPct / 100}
+          degradationCost={queryParams.degradation}
+        />
       ) : (
-        data && (
+        <>
+          {error && (
+            <div className="price-error">
+              <span>{error}</span>
+              <button type="button" onClick={() => setRetryTick((t) => t + 1)}>
+                重试
+              </button>
+            </div>
+          )}
+
+          {!data && loading ? (
+            <div className="price-empty">正在求解全国 29 省储能现货套利最优策略…</div>
+          ) : (
+            data && (
           <div style={{ opacity: loading ? 0.65 : 1, transition: 'opacity .15s ease' }}>
             <dl className="price-stats vpp-stats vpp-hero-stats">
               <div>
@@ -914,6 +931,8 @@ export default function StorageRankPanel() {
             </p>
           </div>
         )
+      )}
+        </>
       )}
     </div>
   );

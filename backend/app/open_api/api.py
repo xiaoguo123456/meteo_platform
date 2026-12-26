@@ -13,7 +13,16 @@ from . import store
 from .catalog import catalog_payload
 from .cities import popular_cities, resolve_location, search_cities
 from .cli_assets import render_cli_script, render_install_sh, render_skill_md
-from .energy import list_spot_price_dates, query_power_forecast, query_spot_price, search_energy_stations
+from .energy import (
+    list_spot_price_dates,
+    query_grid_dispatch,
+    query_power_forecast,
+    query_spot_price,
+    query_spot_price_forecast,
+    query_trading_briefing,
+    query_watershed_hydrology,
+    search_energy_stations,
+)
 from .mcp_server import SERVER_INFO, TOOLS, handle_mcp_post
 from .service import OpenApiError, compare_models, fetch_archive, fetch_elevation, fetch_ensemble, fetch_open_meteo_forecast
 from .warnings import query_warnings
@@ -984,6 +993,176 @@ async def v1_meteo_power_forecast(
             user_id=key_info["user_id"],
             key_name=key_info["name"],
             endpoint="/api/v1/meteo/power-forecast",
+            params_summary=summary,
+            status_code=http_code,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            cache_hit=cache_hit,
+            client_type=_detect_client_type(request),
+        )
+
+
+@router.get("/api/v1/grid/dispatch")
+async def v1_grid_dispatch(
+    request: Request,
+    hours: int = Query(default=48, ge=24, le=72, description="预报窗口小时数 (24–72)"),
+    model: str = Query(default="ensemble", description="调度模型：ensemble（四模式动态最优融合）/ ifs / aifs / gfs / grapes"),
+    region: Optional[str] = Query(default=None, max_length=24, description="按电网区域筛选：华北/东北/蒙西/西北/华东/华中/西南/南方"),
+    apikey: Optional[str] = Query(default=None),
+):
+    """全国 8 大同步电网区 / 38 节点 / 70 通道 24–72h 动态消纳、弃风弃光与跨区拥堵开放接口。"""
+    token = _extract_api_token(request, apikey)
+    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    if not key_info:
+        return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
+
+    t0 = time.monotonic()
+    cache_hit = False
+    summary = f"grid-dispatch {model} {hours}h"
+    http_code = 500
+    try:
+        data, cache_hit, summary = await query_grid_dispatch(hours=hours, model=model, region=region)
+        http_code = 200
+        return JSONResponse(data, headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT" if cache_hit else "MISS"})
+    except OpenApiError as err:
+        http_code = err.status_code
+        return JSONResponse({"error": True, "reason": err.message, "detail": err.message}, status_code=err.status_code, headers=rate_headers)
+    finally:
+        store.record_usage(
+            api_key_id=key_info["id"],
+            user_id=key_info["user_id"],
+            key_name=key_info["name"],
+            endpoint="/api/v1/grid/dispatch",
+            params_summary=summary,
+            status_code=http_code,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            cache_hit=cache_hit,
+            client_type=_detect_client_type(request),
+        )
+
+
+@router.get("/api/v1/grid/watersheds")
+async def v1_grid_watersheds(
+    request: Request,
+    basin: Optional[str] = Query(default=None, max_length=40, description="按流域名称或 ID 筛选，如 长江三峡、雅砻江、澜沧江"),
+    model: str = Query(default="ifs", description="驱动气象模型：ifs / aifs / gfs / grapes"),
+    compact: bool = Query(default=True, description="是否省略流域多边形边界以压缩体积"),
+    apikey: Optional[str] = Query(default=None),
+):
+    """90m-DEM 18 大水电流域水文径流、72h 降雨+融雪洪峰预警与 20 座沿海核电基地可用容量接口。"""
+    token = _extract_api_token(request, apikey)
+    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    if not key_info:
+        return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
+
+    t0 = time.monotonic()
+    cache_hit = False
+    summary = f"watersheds {basin or 'all18'}"
+    http_code = 500
+    try:
+        data, cache_hit, summary = await query_watershed_hydrology(basin=basin, model=model, compact=compact)
+        http_code = 200
+        return JSONResponse(data, headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT" if cache_hit else "MISS"})
+    except OpenApiError as err:
+        http_code = err.status_code
+        return JSONResponse({"error": True, "reason": err.message, "detail": err.message}, status_code=err.status_code, headers=rate_headers)
+    finally:
+        store.record_usage(
+            api_key_id=key_info["id"],
+            user_id=key_info["user_id"],
+            key_name=key_info["name"],
+            endpoint="/api/v1/grid/watersheds",
+            params_summary=summary,
+            status_code=http_code,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            cache_hit=cache_hit,
+            client_type=_detect_client_type(request),
+        )
+
+
+@router.get("/api/v1/energy/spot-forecast")
+async def v1_energy_spot_forecast(
+    request: Request,
+    province: Optional[str] = Query(default=None, max_length=32, description="按省份名或代码筛选（如 山东、江苏、SD、JS）；留空返回全国 29 省"),
+    area_code: Optional[str] = Query(default=None, max_length=20, description="province 别名（12 位区域代码）"),
+    date: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$", description="目标预测日期 YYYY-MM-DD，默认次日 (D+1)"),
+    model: str = Query(default="ensemble", description="驱动模型：ensemble（推荐四模式融合）/ ifs / aifs / gfs / grapes"),
+    power_mw: float = Query(default=10.0, gt=0.0, le=1000.0, description="储能测算装机功率 (MW)"),
+    capacity_mwh: float = Query(default=20.0, gt=0.0, le=4000.0, description="储能测算额定容量 (MWh)"),
+    round_trip_eff: float = Query(default=0.85, ge=0.5, le=0.98, description="储能往返效率"),
+    degradation_cost: float = Query(default=50.0, ge=0.0, le=1000.0, description="循环度电折旧成本 (元/MWh)"),
+    apikey: Optional[str] = Query(default=None),
+):
+    """29 省定量日前现货电价预测（元/MWh · P10/P50/P90 置信带）、四模式分歧度与明日储能实战充放电计划接口。"""
+    token = _extract_api_token(request, apikey)
+    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    if not key_info:
+        return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
+
+    t0 = time.monotonic()
+    cache_hit = False
+    prov_filter = _pick_str(province, area_code)
+    summary = f"spot-forecast {model}" + (f" · {prov_filter}" if prov_filter else "")
+    http_code = 500
+    try:
+        data, cache_hit, summary = await query_spot_price_forecast(
+            province=prov_filter,
+            date=date,
+            model=model,
+            power_mw=power_mw,
+            capacity_mwh=capacity_mwh,
+            round_trip_eff=round_trip_eff,
+            degradation_cost=degradation_cost,
+        )
+        http_code = 200
+        return JSONResponse(data, headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT" if cache_hit else "MISS"})
+    except OpenApiError as err:
+        http_code = err.status_code
+        return JSONResponse({"error": True, "reason": err.message, "detail": err.message}, status_code=err.status_code, headers=rate_headers)
+    finally:
+        store.record_usage(
+            api_key_id=key_info["id"],
+            user_id=key_info["user_id"],
+            key_name=key_info["name"],
+            endpoint="/api/v1/energy/spot-forecast",
+            params_summary=summary,
+            status_code=http_code,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            cache_hit=cache_hit,
+            client_type=_detect_client_type(request),
+        )
+
+
+@router.get("/api/v1/energy/trading-briefing")
+async def v1_energy_trading_briefing(
+    request: Request,
+    date: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$", description="目标交易日 YYYY-MM-DD，默认明日"),
+    model: str = Query(default="ensemble", description="驱动模型：ensemble / ifs / aifs / gfs / grapes"),
+    include_markdown: bool = Query(default=True, description="是否附带可直接推送/复制的 Markdown 正文"),
+    apikey: Optional[str] = Query(default=None),
+):
+    """每日 08:00 电力现货盘前交易晨报开放接口（Top 5 套利省份、深谷/高价预警、四模式分歧与通道水核电动态）。"""
+    token = _extract_api_token(request, apikey)
+    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    if not key_info:
+        return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
+
+    t0 = time.monotonic()
+    cache_hit = False
+    summary = f"trading-briefing {date or 'tomorrow'} · {model}"
+    http_code = 500
+    try:
+        data, cache_hit, summary = await query_trading_briefing(model=model, date=date, include_markdown=include_markdown)
+        http_code = 200
+        return JSONResponse(data, headers={**rate_headers, "Cache-Control": "no-store", "X-Cache": "HIT" if cache_hit else "MISS"})
+    except OpenApiError as err:
+        http_code = err.status_code
+        return JSONResponse({"error": True, "reason": err.message, "detail": err.message}, status_code=err.status_code, headers=rate_headers)
+    finally:
+        store.record_usage(
+            api_key_id=key_info["id"],
+            user_id=key_info["user_id"],
+            key_name=key_info["name"],
+            endpoint="/api/v1/energy/trading-briefing",
             params_summary=summary,
             status_code=http_code,
             latency_ms=int((time.monotonic() - t0) * 1000),

@@ -33,21 +33,25 @@ interface DashboardData {
 }
 
 const SAMPLE_PROMPTS = [
-  '查一下北京未来 7 天天气、体感温度和当前有没有生效气象预警。',
+  '生成明天中国 29 省电力现货盘前交易晨报，列出储能套利收益前 5 省份、充放电时段和四模式分歧预警。',
+  '查询山东和江苏明天的定量日前电价预测（P10/P50/P90 元/MWh），并按 10MW/20MWh 储能给出明日最优充放电计划。',
+  '查看全国 38 节点未来 48 小时弃风弃光与特高压通道拥堵，以及长江三峡和雅砻江 90m-DEM 流域 72 小时来水走势。',
   '对比张北风电（41.16, 114.70）未来 72 小时 ECMWF IFS、AIFS、GFS 和 GRAPES 的 100 米风速，看看哪天模型分歧最大。',
-  '查询江苏和山东最新一天的电力现货日前与实时出清电价，帮我算一下两省的峰谷价差。',
-  '把甘肃酒泉（39.74, 98.52）2024–2025 两年的 ERA5 逐时风速和辐射导出成 CSV。',
 ];
 
 const MCP_TOOLS_SUMMARY: [string, string][] = [
+  ['get_spot_price_forecast', '29 省定量日前电价预测（P10/P50/P90 元/MWh）与明日储能实战计划'],
+  ['get_trading_briefing', '每日 08:00 盘前电力现货交易晨报（Top5 套利/深谷/分歧/水核电）'],
+  ['get_grid_dispatch', '全国 8 电网区 / 38 节点 / 70 通道四模式融合消纳与弃电拥堵预报'],
+  ['get_watershed_hydrology', '90m-DEM 18 大水电流域 72h 径流/融雪/洪峰与 20 座核电可用基荷'],
+  ['get_spot_price', '29 省历史与当日日前/实时电力现货出清电价与峰谷价差'],
+  ['get_power_forecast', '单站 14 天风光功率预测 & 全国 17,842 场站爬坡态势'],
+  ['search_station', '检索全国 17,842 个风电/光伏新能源场站目录'],
   ['search_china_cities', '3,577 城模糊搜索（含民族自治县、拼音与 adcode）'],
   ['get_city_weather', '商业级城市天气 + 生活指数 + 自动附带预警'],
   ['get_weather_warnings', '全国省/市/县三级实时气象灾害预警'],
   ['get_weather_forecast', '全球任意坐标/城市 4 大 NWP 模型预报摘要'],
   ['compare_nwp_models', 'ECMWF IFS / AIFS / GFS / GRAPES 四模型分歧对比'],
-  ['get_spot_price', '29 省日前/实时电力现货出清电价与峰谷价差'],
-  ['get_power_forecast', '单站 14 天风光功率预测 & 全国 17,842 场站爬坡态势'],
-  ['search_station', '检索全国 17,842 个风电/光伏新能源场站目录'],
   ['list_meteo_catalog', '查看全部支持的模型、要素与场景预设'],
 ];
 

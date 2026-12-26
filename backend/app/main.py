@@ -26,6 +26,7 @@ from .open_api.service import close_http_client, open_api_warmup_loop
 from .open_api.warnings import warnings_sync_loop
 from .stations.pipeline import station_sync_loop
 from .grid.forecast import grid_dispatch_forecast, grid_dispatch_loop
+from .grid.briefing import briefing_loop
 from .vpp import auth as vpp_auth
 
 
@@ -43,6 +44,7 @@ async def lifespan(app):
     stations_task = asyncio.create_task(station_sync_loop())
     outlook_task = asyncio.create_task(power_outlook_loop())
     grid_dispatch_task = asyncio.create_task(grid_dispatch_loop())
+    briefing_task = asyncio.create_task(briefing_loop())
     yield
     STOP.set()
     task.cancel()
@@ -56,6 +58,7 @@ async def lifespan(app):
     stations_task.cancel()
     outlook_task.cancel()
     grid_dispatch_task.cancel()
+    briefing_task.cancel()
     with suppress(asyncio.CancelledError):
         await satellite_task
     with suppress(asyncio.CancelledError):
@@ -78,6 +81,8 @@ async def lifespan(app):
         await outlook_task
     with suppress(asyncio.CancelledError):
         await grid_dispatch_task
+    with suppress(asyncio.CancelledError):
+        await briefing_task
     await close_http_client()
 
 app = FastAPI(
@@ -288,9 +293,9 @@ async def power_outlook_data(
 @app.get("/api/grid/dispatch")
 async def grid_dispatch_data(
     hours: int = Query(default=72, ge=24, le=72),
-    model: str = Query(default="ifs", pattern="^(ifs|gfs|aifs|grapes)$"),
+    model: str = Query(default="ifs", pattern="^(ensemble|ifs|gfs|aifs|grapes)$"),
 ) -> dict[str, object]:
-    """全国 8 大真实同步电网区 / 38 节点 / 70 通道 24–72h 动态消纳、弃风弃光与跨区潮流联合调度预报。"""
+    """全国 8 大真实同步电网区 / 38 节点 / 70 通道 24–72h 动态消纳、弃风弃光与跨区潮流联合调度预报（支持四模式动态最优融合 ensemble）。"""
     from fastapi.responses import JSONResponse
 
     try:
@@ -309,9 +314,9 @@ async def grid_dispatch_data(
 @app.get("/api/grid/verification")
 async def grid_verification_data(
     days: int = Query(default=30, ge=7, le=180),
-    model: str = Query(default="all", pattern="^(all|ifs|gfs|aifs|grapes)$"),
+    model: str = Query(default="all", pattern="^(all|ensemble|ifs|gfs|aifs|grapes)$"),
 ) -> dict[str, object]:
-    """D+1 实时调度预测自动归档与 29 省现货电价每日实盘复盘、四模式打榜与漂移预警。"""
+    """D+1 实时调度预测自动归档与 29 省现货电价每日实盘复盘、五模式打榜与漂移预警。"""
     from fastapi.responses import JSONResponse
     from .grid.verification import get_verification_dashboard
 
@@ -323,6 +328,28 @@ async def grid_verification_data(
             "CDN-Cache-Control": "max-age=120, stale-while-revalidate=120",
         },
     )
+
+
+@app.get("/api/grid/briefing")
+async def grid_trading_briefing(
+    model: str = Query(default="ensemble", pattern="^(ensemble|ifs|gfs|aifs|grapes)$"),
+    date: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+) -> dict[str, object]:
+    """每日 08:00 电力现货盘前交易晨报（含结构化指标与一键复制 Markdown）。"""
+    from fastapi.responses import JSONResponse
+    from .grid.briefing import build_daily_briefing
+
+    try:
+        payload = await build_daily_briefing(model=model, target_date=date)
+        return JSONResponse(
+            payload,
+            headers={
+                "Cache-Control": "public, max-age=60, s-maxage=180, stale-while-revalidate=180",
+                "CDN-Cache-Control": "max-age=180, stale-while-revalidate=180",
+            },
+        )
+    except (ValueError, RuntimeError, httpx.HTTPError) as error:
+        raise HTTPException(status_code=503, detail=f"盘前交易晨报暂不可用：{error}") from error
 
 
 @app.get("/api/models/{model_id}/runs")

@@ -396,3 +396,238 @@ async def query_power_forecast(
     }
     summary = f"power-outlook {clamped_hours}h" + (f" · {clean_region}" if clean_region else " · nationwide")
     return payload, True, summary
+
+
+def _resolve_spot_area_code(province: str | None) -> str | None:
+    clean = (province or "").strip()
+    if not clean:
+        return None
+    from ..grid.forecast import SPOT_AREA_TO_NODES
+
+    for code, (name, _) in SPOT_AREA_TO_NODES.items():
+        if _match_province_filter(clean, code, name):
+            return code
+    # 兼容省简称代码（如 JS/SD/GD）
+    abbr_map = {
+        "hb": "130000000001", "sx": "140000000000", "mx": "150000000000", "md": "150000000001",
+        "ln": "210000000000", "jl": "220000000000", "hl": "230000000000", "sh": "310000000000",
+        "js": "320000000000", "zj": "330000000000", "ah": "340000000000", "fj": "350000000000",
+        "jx": "360000000000", "sd": "370000000000", "ha": "410000000000", "hb_c": "420000000000",
+        "hn": "430000000000", "gd": "440000000000", "gx": "450000000000", "hi": "460000000000",
+        "cq": "500000000000", "sc": "510000000000", "gz": "520000000000", "yn": "530000000000",
+        "sn": "610000000000", "gs": "620000000000", "qh": "630000000000", "nx": "640000000000",
+        "xj": "650000000000",
+    }
+    if clean.lower() in abbr_map:
+        return abbr_map[clean.lower()]
+    raise OpenApiError(404, f"未匹配到现货市场省份「{clean}」，示例：江苏、山东、山西、广东、甘肃、蒙西、四川")
+
+
+async def query_grid_dispatch(
+    *,
+    hours: int = 48,
+    model: str = "ensemble",
+    region: str | None = None,
+    compact: bool = False,
+) -> tuple[dict[str, Any], bool, str]:
+    """全国 8 大同步电网区 / 38 节点 / 70 通道 24–72h 动态消纳、弃风弃光与通道拥堵开放接口。"""
+    from ..grid.forecast import grid_dispatch_forecast
+
+    clamped_h = max(24, min(int(hours or 48), 72))
+    m_raw = (model or "ensemble").strip().lower()
+    m_key = "ensemble" if m_raw in ("ensemble", "best", "optimal") else POWER_MODEL_ALIAS.get(m_raw, "")
+    if not m_key or m_key == "all":
+        raise OpenApiError(400, f"不支持的调度模型：{model}，可选 ensemble / ifs / aifs / gfs / grapes")
+
+    try:
+        raw = await grid_dispatch_forecast(hours=clamped_h, model=m_key)
+    except (ValueError, RuntimeError, httpx.HTTPError) as err:
+        raise OpenApiError(502, f"全国电网调度预报暂不可用：{err}") from None
+
+    clean_reg = (region or "").strip()
+    regions = raw.get("regions") or []
+    nodes = raw.get("nodes") or []
+    corridors = raw.get("corridors") or []
+    alerts = raw.get("alerts") or []
+    if clean_reg:
+        regions = [r for r in regions if clean_reg in (r.get("region") or "")]
+        nodes = [n for n in nodes if clean_reg in (n.get("region") or "") or clean_reg in (n.get("province") or "")]
+        corridors = [
+            c for c in corridors
+            if clean_reg in (c.get("from_region") or "") or clean_reg in (c.get("to_region") or "")
+        ]
+        alerts = [a for a in alerts if clean_reg in (a.get("region") or "")]
+        if not regions and not nodes:
+            raise OpenApiError(404, f"未匹配到电网区域「{clean_reg}」，可选：华北、东北、蒙西、西北、华东、华中、西南、南方")
+
+    nat = raw.get("national") or {}
+    nat_series = nat.get("series") or []
+    payload = {
+        "generated_at": raw.get("generated_at"),
+        "engine_version": raw.get("engine_version"),
+        "model": raw.get("model"),
+        "ensemble_meta": raw.get("ensemble_meta"),
+        "hours": raw.get("hours", clamped_h),
+        "national_summary": nat.get("summary"),
+        "national_series": nat_series[::3] if compact else nat_series,
+        "regions": [
+            {k: v for k, v in r.items() if k != "series"}
+            if compact
+            else r
+            for r in regions
+        ],
+        "top_nodes": [
+            {k: v for k, v in n.items() if k != "hourly"}
+            for n in sorted(nodes, key=lambda x: -float(x.get("re_curtail_gwh") or 0.0))[: (12 if compact else len(nodes))]
+        ],
+        "top_corridors": [
+            {k: v for k, v in c.items() if k != "hourly_gw"}
+            for c in corridors[: (12 if compact else len(corridors))]
+        ],
+        "intra_bottlenecks": raw.get("intra_bottlenecks") or [],
+        "alerts": alerts[:10],
+    }
+    summary = f"grid-dispatch {m_key} {clamped_h}h" + (f" · {clean_reg}" if clean_reg else " · nationwide")
+    return payload, True, summary
+
+
+async def query_watershed_hydrology(
+    *,
+    basin: str | None = None,
+    model: str = "ifs",
+    compact: bool = False,
+) -> tuple[dict[str, Any], bool, str]:
+    """90m-DEM 18 大水电流域水文径流、积雪融雪、72h 洪峰演进与 20 座沿海核电基地可用容量开放接口。"""
+    from ..grid.forecast import grid_dispatch_forecast
+
+    m_key = POWER_MODEL_ALIAS.get((model or "ifs").strip().lower(), "ifs")
+    if m_key == "all":
+        m_key = "ifs"
+    try:
+        raw = await grid_dispatch_forecast(hours=72, model=m_key)
+    except (ValueError, RuntimeError, httpx.HTTPError) as err:
+        raise OpenApiError(502, f"流域水文与核电数据暂不可用：{err}") from None
+
+    hn = raw.get("hydro_nuclear") or {}
+    basins = hn.get("basins") or []
+    clean_b = (basin or "").strip().lower()
+    if clean_b:
+        basins = [
+            b for b in basins
+            if clean_b in str(b.get("basin_id") or "").lower()
+            or clean_b in str(b.get("name") or "").lower()
+            or clean_b in str(b.get("river_system") or "").lower()
+        ]
+        if not basins:
+            raise OpenApiError(404, f"未匹配到水电流域「{basin}」，示例：长江三峡、雅砻江、大渡河、澜沧江、金沙江、红水河")
+
+    cleaned_basins = []
+    for b in basins:
+        if compact:
+            item = {k: v for k, v in b.items() if k not in ("outline", "hypsometry_bins")}
+            if isinstance(item.get("hourly_q_m3s"), list) and len(item["hourly_q_m3s"]) > 24:
+                item["hourly_q_m3s"] = item["hourly_q_m3s"][::3]
+            cleaned_basins.append(item)
+        else:
+            cleaned_basins.append(b)
+
+    payload = {
+        "generated_at": raw.get("generated_at"),
+        "model": raw.get("model"),
+        "source": hn.get("source"),
+        "basin_count": len(cleaned_basins),
+        "watershed_l6_count": hn.get("watershed_l6_count"),
+        "watershed_zone_count": hn.get("watershed_zone_count"),
+        "national_hydro_gw": hn.get("national_hydro_gw"),
+        "national_nuclear_gw": hn.get("national_nuclear_gw"),
+        "basins": cleaned_basins,
+        "nuclear_bases": hn.get("nuclear_bases") or [],
+    }
+    summary = f"watersheds {basin or 'all18'}"
+    return payload, True, summary
+
+
+async def query_spot_price_forecast(
+    *,
+    province: str | None = None,
+    date: str | None = None,
+    model: str = "ensemble",
+    power_mw: float = 10.0,
+    capacity_mwh: float = 20.0,
+    round_trip_eff: float = 0.85,
+    degradation_cost: float = 50.0,
+    compact: bool = False,
+) -> tuple[dict[str, Any], bool, str]:
+    """29 省定量日前现货电价预测（元/MWh · P10/P50/P90 置信带）、四模式分歧与明日储能实战充放电计划开放接口。"""
+    from ..grid.price_forecast import get_spot_price_forecast
+
+    area_code = _resolve_spot_area_code(province)
+    m_raw = (model or "ensemble").strip().lower()
+    m_key = "ensemble" if m_raw in ("ensemble", "best", "optimal") else POWER_MODEL_ALIAS.get(m_raw, "")
+    if not m_key or m_key == "all":
+        raise OpenApiError(400, f"不支持的模型：{model}，可选 ensemble / ifs / aifs / gfs / grapes")
+
+    try:
+        data = await get_spot_price_forecast(
+            area_code=area_code,
+            model=m_key,
+            target_date=(date or "").strip() or None,
+            power_mw=float(power_mw),
+            capacity_mwh=float(capacity_mwh),
+            round_trip_eff=float(round_trip_eff),
+            degradation_cost=float(degradation_cost),
+        )
+    except ValueError as err:
+        raise OpenApiError(400, str(err)) from None
+    except (RuntimeError, httpx.HTTPError) as err:
+        raise OpenApiError(502, f"定量日前电价预测暂不可用：{err}") from None
+
+    if compact and not area_code:
+        # 全国 29 省 MCP 模式下精简逐小时数组节省 LLM Token，保留完整汇总、概率、分歧度与明日充放电窗口
+        slim_provs = []
+        for p in data.get("provinces") or []:
+            sp = p["storage_plan"]
+            slim_provs.append(
+                {
+                    "area_code": p["area_code"],
+                    "name": p["name"],
+                    "region": p["region"],
+                    "target_date": p["target_date"],
+                    "calibration_mode": p["calibration_mode"],
+                    "summary": p["summary"],
+                    "divergence": p["divergence"],
+                    "curtail_gwh": p.get("curtail_gwh"),
+                    "recommendation": sp["recommendation"],
+                    "confidence": sp["confidence"],
+                    "one_cycle": {k: v for k, v in sp["one_cycle"].items() if k != "hourly_action"},
+                    "two_cycle": {k: v for k, v in sp["two_cycle"].items() if k != "hourly_action"},
+                }
+            )
+        data = {**data, "provinces": slim_provs}
+
+    summary = f"spot-forecast {m_key}" + (f" · {province}" if province else f" · {data.get('province_count', 0)}省")
+    return data, True, summary
+
+
+async def query_trading_briefing(
+    *,
+    model: str = "ensemble",
+    date: str | None = None,
+    include_markdown: bool = True,
+) -> tuple[dict[str, Any], bool, str]:
+    """每日 08:00 电力现货盘前交易晨报开放接口（Top 5 套利省份、深谷/冲高预警、四模式分歧、通道拥堵与水核电动态）。"""
+    from ..grid.briefing import build_daily_briefing
+
+    m_raw = (model or "ensemble").strip().lower()
+    m_key = "ensemble" if m_raw in ("ensemble", "best", "optimal") else POWER_MODEL_ALIAS.get(m_raw, "ensemble")
+    if m_key == "all":
+        m_key = "ensemble"
+    try:
+        data = await build_daily_briefing(model=m_key, target_date=(date or "").strip() or None)
+    except (ValueError, RuntimeError, httpx.HTTPError) as err:
+        raise OpenApiError(502, f"盘前交易晨报暂不可用：{err}") from None
+
+    if not include_markdown:
+        data = {k: v for k, v in data.items() if k != "markdown"}
+    return data, True, f"trading-briefing {data.get('target_date')} · {m_key}"
+

@@ -1276,5 +1276,443 @@
   .nexus-dispatch-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+/* ── Phase G & H: 定量电价预测 (P10/P50/P90)、四模式分歧、08:00 交易晨报弹窗与 VPP 实时联动 ── */
+.price-mode-tabs-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.price-mode-tabs-row .price-mode-tabs {
+  margin-bottom: 0;
+}
+.pf-briefing-btn {
+  border: 1px solid #165dff;
+  background: linear-gradient(135deg, #165dff 0%, #3470ff 100%);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 7px 14px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(22, 93, 255, 0.18);
+  transition: transform .12s, box-shadow .12s;
+}
+.pf-briefing-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 10px rgba(22, 93, 255, 0.28);
+}
+
+.pf-root {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.pf-kicker {
+  display: inline-block;
+  font: 600 10.5px/1.2 var(--font-mono);
+  letter-spacing: 0.04em;
+  color: #165dff;
+  margin-bottom: 4px;
+}
+.pf-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.pf-head h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text-1);
+}
+.pf-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.pf-ens-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 8px 12px;
+  margin-bottom: 14px;
+  border-radius: 8px;
+  background: #f5f8ff;
+  border: 1px solid #dbe6ff;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.pf-ens-badge {
+  font-weight: 600;
+  color: #165dff;
+}
+.pf-ens-weights {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-family: var(--font-mono);
+}
+.pf-ens-weights b {
+  color: var(--text-1);
+}
+.pf-ens-note {
+  margin-left: auto;
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.pf-detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.pf-detail-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.pf-detail-title h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-1);
+}
+.pf-detail-title h3 small {
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-3);
+}
+.pf-cycle-switch {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--bg-page);
+  border: 1px solid var(--border-default);
+}
+.pf-cycle-switch button {
+  border: 0;
+  background: transparent;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--text-2);
+  border-radius: 5px;
+  cursor: pointer;
+}
+.pf-cycle-switch button.active {
+  background: var(--bg-surface);
+  color: #165dff;
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+.pf-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.pf-tag-high { background: #e8ffea; color: #009a29; }
+.pf-tag-medium { background: #e8f3ff; color: #165dff; }
+.pf-tag-low { background: #f2f3f5; color: #4e5969; }
+.pf-div-high { background: #ffece8; color: #cb2634; }
+.pf-div-medium { background: #fff7e8; color: #d25f00; }
+.pf-div-low { background: #f2f3f5; color: #4e5969; }
+.pf-hi-val { color: #009a29; font-weight: 700; }
+.pf-hi-pk { color: #cb2634; font-weight: 700; }
+
+.pf-kpi-grid {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.pf-win-dd b {
+  display: block;
+  font-size: 15px;
+  color: #009a29;
+}
+
+.pf-chart-box {
+  margin-top: 10px;
+  padding: 12px 14px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border-light);
+  background: #fcfdff;
+}
+.pf-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-bottom: 10px;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.pf-chart-legend i {
+  display: inline-block;
+  vertical-align: middle;
+  margin-right: 5px;
+}
+.pf-lg-band { width: 12px; height: 9px; border-radius: 2px; background: rgba(22, 93, 255, 0.22); border: 1px dashed rgba(22, 93, 255, 0.55); }
+.pf-lg-p50 { width: 14px; height: 3px; border-radius: 2px; background: #165dff; }
+.pf-lg-chg { width: 10px; height: 9px; border-radius: 2px; background: rgba(20, 201, 201, 0.28); border: 1px solid #14c9c9; }
+.pf-lg-dis { width: 10px; height: 9px; border-radius: 2px; background: rgba(245, 63, 63, 0.22); border: 1px solid #f53f3f; }
+.pf-hover-readout {
+  margin-left: auto;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: #eef4ff;
+  color: var(--text-1);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+.pf-act-pill {
+  font-style: normal;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+.pf-act-pill.charge { background: #e8fffb; color: #009a89; }
+.pf-act-pill.discharge { background: #ffece8; color: #cb2634; }
+
+.pf-chart-grid {
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr);
+  height: 240px;
+  align-items: stretch;
+}
+.pf-y-axis {
+  position: relative;
+  font: 500 10.5px/1 var(--font-mono);
+  color: var(--text-3);
+}
+.pf-y-axis span {
+  position: absolute;
+  right: 8px;
+  transform: translateY(-50%);
+}
+.pf-svg-wrap {
+  position: relative;
+  border: 1px solid var(--border-light);
+  border-radius: 7px;
+  background: #fff;
+  cursor: crosshair;
+  overflow: hidden;
+}
+.pf-svg-wrap svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.pf-x-axis {
+  display: flex;
+  justify-content: space-between;
+  padding-left: 42px;
+  margin-top: 6px;
+  font: 500 10.5px/1 var(--font-mono);
+  color: var(--text-3);
+}
+.pf-meta-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 16px;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+/* 08:00 交易晨报模态弹窗 */
+.pf-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.pf-modal-panel {
+  width: min(920px, 100%);
+  max-height: 86vh;
+  background: #fff;
+  border-radius: 14px;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.25);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.pf-modal-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border-light);
+  background: #f8fafd;
+}
+.pf-modal-head h3 {
+  margin: 0;
+  font-size: 17px;
+  color: var(--text-1);
+}
+.pf-modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pf-modal-btn {
+  border: 1px solid var(--border-default);
+  background: #fff;
+  color: var(--text-1);
+  border-radius: 6px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pf-modal-btn.primary {
+  border-color: #165dff;
+  background: #165dff;
+  color: #fff;
+}
+.pf-modal-close {
+  border: 0;
+  background: transparent;
+  font-size: 22px;
+  line-height: 1;
+  color: var(--text-3);
+  cursor: pointer;
+  padding: 2px 6px;
+}
+.pf-modal-body {
+  padding: 16px 20px 20px;
+  overflow-y: auto;
+}
+.pf-brief-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pf-brief-headline {
+  padding: 12px 14px;
+  border-radius: 9px;
+  background: linear-gradient(90deg, #eff5ff 0%, #f8faff 100%);
+  border-left: 4px solid #165dff;
+}
+.pf-brief-headline strong {
+  font-size: 12px;
+  color: #165dff;
+}
+.pf-brief-headline p {
+  margin: 4px 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.pf-brief-headline small {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.pf-brief-cols {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.pf-brief-sec {
+  border: 1px solid var(--border-light);
+  border-radius: 9px;
+  padding: 12px 14px;
+  background: #fcfdff;
+}
+.pf-brief-sec h4 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-1);
+}
+.pf-brief-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.pf-brief-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 5px;
+  border-bottom: 1px dashed #eef1f5;
+}
+.pf-brief-list li:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.pf-brief-muted {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.pf-md-pre {
+  margin: 0;
+  padding: 14px;
+  border-radius: 8px;
+  background: #111827;
+  color: #e5e7eb;
+  font: 12px/1.6 var(--font-mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* VPP 明日物理电网联动卡 */
+.pf-vpp-live-card {
+  border-left: 4px solid #165dff;
+}
+.pf-vpp-signals {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-light);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.pf-vpp-signals b {
+  color: var(--text-1);
+}
+
+@media (max-width: 960px) {
+  .pf-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pf-brief-cols { grid-template-columns: 1fr; }
+}
+
+
 
 

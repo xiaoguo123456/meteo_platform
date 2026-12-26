@@ -477,3 +477,132 @@ def demo_rolling_forecast(response: Response, date: str = Query('', pattern=r'^$
     response.headers['Cache-Control'] = 'public, max-age=60'
     store.initialize()
     return service.rolling_day(date)
+
+
+async def _build_live_grid_vpp_plan(
+    params: dict,
+    *,
+    area_code: str = '320000000000',
+    model: str = 'ensemble',
+) -> dict:
+    """结合 Phase G 四模式最优融合定量电价（P10/P50/P90）与 38 节点实时物理调度信号，求解明日储能 VPP 实战申报方案。"""
+    import numpy as np
+    from ..grid.forecast import grid_dispatch_forecast
+    from ..grid.price_forecast import _slots_to_windows, get_spot_price_forecast
+
+    pf_resp, disp_resp = await asyncio.gather(
+        get_spot_price_forecast(area_code=area_code, model=model),
+        grid_dispatch_forecast(hours=72, model=model),
+    )
+    sel = pf_resp.get('selected') or (pf_resp.get('provinces') or [None])[0]
+    if not sel:
+        raise HTTPException(404, f'暂无区域 {area_code} 的明日电价预测')
+
+    hourly = sel['hourly']
+    p10_96 = [float(r['p10']) for r in hourly for _ in range(4)]
+    p50_96 = [float(r['p50']) for r in hourly for _ in range(4)]
+    p90_96 = [float(r['p90']) for r in hourly for _ in range(4)]
+
+    charge, discharge = optimize.solve(p50_96, params)
+    soc = optimize.soc_curve(charge, discharge, params)
+    val_p50 = optimize.value(p50_96, charge, discharge, params) or {'profit': 0.0, 'gross': 0.0, 'revenue': 0.0, 'cost': 0.0}
+
+    # 风险带：保守（放向 P10 偏移 35% / 充向 P90 偏移 35%）与乐观收益评估
+    c_arr = np.asarray(charge, dtype=float)
+    d_arr = np.asarray(discharge, dtype=float)
+    p50_a = np.asarray(p50_96, dtype=float)
+    p10_a = np.asarray(p10_96, dtype=float)
+    p90_a = np.asarray(p90_96, dtype=float)
+    base_non_energy = float(val_p50['profit']) - float(np.dot(p50_a, d_arr - c_arr))
+    p_down_d = p50_a - 0.35 * (p50_a - p10_a)
+    p_down_c = p50_a + 0.35 * (p90_a - p50_a)
+    p_up_d = p50_a + 0.35 * (p90_a - p50_a)
+    p_up_c = p50_a - 0.35 * (p50_a - p10_a)
+    conservative_profit = round(float(np.dot(p_down_d, d_arr) - np.dot(p_down_c, c_arr)) + base_non_energy, 1)
+    upside_profit = round(float(np.dot(p_up_d, d_arr) - np.dot(p_up_c, c_arr)) + base_non_energy, 1)
+
+    # 提取关联断面拥堵与流域来水提示
+    sig = (disp_resp.get('spot_signals') or {}).get(area_code) or {}
+    node_ids = set(sig.get('node_ids') or [])
+    related_corridors = [
+        {
+            'corridor_id': c['corridor_id'],
+            'name': c['name'],
+            'peak_loading_pct': c['peak_loading_pct'],
+            'congested_hours': c['congested_hours'],
+        }
+        for c in (disp_resp.get('corridors') or [])
+        if c.get('from_node') in node_ids or c.get('to_node') in node_ids
+    ][:3]
+
+    return {
+        'generated_at': pf_resp.get('generated_at'),
+        'target_date': sel['target_date'],
+        'area_code': sel['area_code'],
+        'area_name': sel['name'],
+        'region': sel['region'],
+        'model': pf_resp.get('model'),
+        'ensemble_meta': pf_resp.get('ensemble_meta'),
+        'calibration_mode': sel.get('calibration_mode'),
+        'params': params,
+        'price_summary': sel['summary'],
+        'divergence': sel.get('divergence'),
+        'grid_signal': {
+            'curtail_gwh': sig.get('curtail_gwh', 0.0),
+            'curtail_hours': sig.get('curtail_hours', 0),
+            're_util_pct': sig.get('re_util_pct', 100.0),
+            'evening_net_load_ramp_gw': sig.get('evening_net_load_ramp_gw', 0.0),
+            'curtail_risk': sig.get('curtail_risk', 'low'),
+            'bottleneck_note': sig.get('bottleneck_note', ''),
+            'related_corridors': related_corridors,
+        },
+        'schedule': {
+            'charge_windows': _slots_to_windows(charge),
+            'discharge_windows': _slots_to_windows(discharge),
+            'charge_mwh': round(float(np.sum(c_arr)), 2),
+            'discharge_mwh': round(float(np.sum(d_arr)), 2),
+            'expected_profit_yuan': round(float(val_p50['profit']), 1),
+            'conservative_profit_yuan': conservative_profit,
+            'upside_profit_yuan': upside_profit,
+            'p10_96': p10_96,
+            'p50_96': p50_96,
+            'p90_96': p90_96,
+            'charge': charge,
+            'discharge': discharge,
+            'soc': soc,
+        },
+        'hourly': hourly,
+    }
+
+
+@router.get('/live-grid-plan')
+async def live_grid_plan(
+    plant_id: int | None = Query(default=None),
+    area_code: str = Query(default='320000000000', min_length=6, max_length=20),
+    model: Literal['ensemble', 'ifs', 'aifs', 'gfs', 'grapes'] = Query(default='ensemble'),
+    user=Depends(current_user),
+):
+    """结合 Phase G 物理电网与定量电价预测，为登录用户的储能电厂生成明日实战申报计划。"""
+    store.initialize()
+    if plant_id is not None:
+        plant = found(plant_id, user)
+        params = plant['params']
+    else:
+        user_plants = store.plants(user['id'])
+        params = user_plants[0]['params'] if user_plants else _demo_params('1mw2h', False)
+    return await _build_live_grid_vpp_plan(params, area_code=area_code, model=model)
+
+
+@demo_router.get('/live-grid-plan')
+async def demo_live_grid_plan(
+    response: Response,
+    preset: Literal['1mw2h', '10mw20h', '10mw40h'] = Query('1mw2h'),
+    policy: bool = Query(False),
+    area_code: str = Query(default='320000000000', min_length=6, max_length=20),
+    model: Literal['ensemble', 'ifs', 'aifs', 'gfs', 'grapes'] = Query(default='ensemble'),
+):
+    """免登录沙盒：使用 Phase G 实时物理电网与 P10/P50/P90 定量预测生成明日 VPP 充放电申报计划。"""
+    response.headers['Cache-Control'] = 'public, max-age=120'
+    params = _demo_params(preset, policy)
+    return await _build_live_grid_vpp_plan(params, area_code=area_code, model=model)
+

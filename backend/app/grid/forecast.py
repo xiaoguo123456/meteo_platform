@@ -926,8 +926,13 @@ async def _compute_grid_dispatch(hours: int, model: str) -> dict[str, Any]:
     _DISPATCH_CACHE[key] = (time.monotonic(), payload)
     _save_disk_cache(hours, model, payload)
     try:
-        from . import verification
+        from . import price_forecast, verification
 
+        await asyncio.to_thread(
+            price_forecast.attach_price_forecasts_to_dispatch,
+            payload,
+            data_dir=get_settings().data_dir,
+        )
         await asyncio.to_thread(verification.archive_dispatch_payload, payload, data_dir=get_settings().data_dir)
     except Exception as exc:
         log.debug("grid D+1 archive skipped: %s", exc)
@@ -952,6 +957,18 @@ def _start_refresh(hours: int, model: str) -> asyncio.Task[dict[str, Any]]:
 
 def cached_grid_dispatch(hours: int = 72, model: str = "ifs") -> dict[str, Any] | None:
     """毫秒级读取内存/磁盘已缓存的 72h 联合调度结果（不触发上游请求），供价格雷达等模块快速关联。"""
+    if model == "ensemble":
+        from . import price_forecast, verification
+
+        base_payloads = {
+            m: p
+            for m in ("ifs", "gfs", "aifs", "grapes")
+            if (p := cached_grid_dispatch(hours, m)) is not None
+        }
+        if not base_payloads:
+            return None
+        w_info = verification.compute_ensemble_weights(lookback_days=14, data_dir=get_settings().data_dir)
+        return price_forecast.blend_dispatch_payloads(base_payloads, w_info)
     key = (hours, model)
     entry = _DISPATCH_CACHE.get(key)
     if entry and (time.monotonic() - entry[0]) < _DISPATCH_HARD_TTL:
@@ -963,10 +980,46 @@ def cached_grid_dispatch(hours: int = 72, model: str = "ifs") -> dict[str, Any] 
     return None
 
 
-async def grid_dispatch_forecast(hours: int = 72, model: str = "ifs") -> dict[str, Any]:
-    """获取未来 24–72 小时全国 8 大电网区 / 38 节点 / 72 通道动态消纳预报（SWR + Singleflight）。"""
+async def grid_dispatch_ensemble(hours: int = 72, *, trigger_missing: bool = True) -> dict[str, Any]:
+    """融合已就绪的 IFS / GFS / AIFS / GRAPES 四模式联合调度，按近 14 日因果权重输出最优集成预报与分歧度。"""
+    from . import price_forecast, verification
+
     hours = max(24, min(int(hours), 72))
-    model = model if model in site_forecast.MODEL_PARAMS else "ifs"
+    base_models = ("ifs", "gfs", "aifs", "grapes")
+    payloads: dict[str, dict[str, Any]] = {}
+    for m in base_models:
+        p = cached_grid_dispatch(hours, m)
+        if p is not None:
+            payloads[m] = p
+
+    if not payloads:
+        payloads["ifs"] = await grid_dispatch_forecast(hours=hours, model="ifs")
+
+    if trigger_missing:
+        for m in base_models:
+            if m not in payloads:
+                try:
+                    bg = _start_refresh(hours, m)
+                    bg.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+                except RuntimeError:
+                    pass
+
+    w_info = await asyncio.to_thread(
+        verification.compute_ensemble_weights,
+        14,
+        data_dir=get_settings().data_dir,
+    )
+    blended = await asyncio.to_thread(price_forecast.blend_dispatch_payloads, payloads, w_info)
+    return blended
+
+
+async def grid_dispatch_forecast(hours: int = 72, model: str = "ifs") -> dict[str, Any]:
+    """获取未来 24–72 小时全国 8 大电网区 / 38 节点 / 72 通道动态消纳预报（支持四模式动态最优融合 ensemble）。"""
+    hours = max(24, min(int(hours), 72))
+    model_norm = str(model or "ifs").lower().strip()
+    if model_norm == "ensemble":
+        return await grid_dispatch_ensemble(hours=hours)
+    model = model_norm if model_norm in site_forecast.MODEL_PARAMS else "ifs"
     key = (hours, model)
 
     cached = _DISPATCH_CACHE.get(key)
@@ -991,8 +1044,8 @@ async def grid_dispatch_forecast(hours: int = 72, model: str = "ifs") -> dict[st
 
 
 async def grid_dispatch_loop() -> None:
-    """服务启动后静默预热默认 72h IFS 全国动态消纳调度，每 15 分钟刷新 IFS，并每 2 小时同步归档 GFS/AIFS/GRAPES 四模式 D+1 复盘打榜。"""
-    from . import verification
+    """服务启动后静默预热默认 72h IFS 全国动态消纳调度，每 15 分钟刷新 IFS，并每 2 小时同步归档四模式 + 最优融合 D+1 复盘打榜。"""
+    from . import price_forecast, verification
 
     await asyncio.sleep(6.0)
     tick = 0
@@ -1008,6 +1061,23 @@ async def grid_dispatch_loop() -> None:
                         raise
                     except Exception as exc:
                         log.warning("grid_dispatch_loop %s archive skipped: %s", extra_model, exc)
+            # 融合最新四模式缓存并归档 ensemble D+1 定量电价快照
+            try:
+                ens_payload = await grid_dispatch_ensemble(hours=72, trigger_missing=False)
+                await asyncio.to_thread(
+                    price_forecast.attach_price_forecasts_to_dispatch,
+                    ens_payload,
+                    data_dir=get_settings().data_dir,
+                )
+                await asyncio.to_thread(
+                    verification.archive_dispatch_payload,
+                    ens_payload,
+                    data_dir=get_settings().data_dir,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("grid_dispatch_loop ensemble archive skipped: %s", exc)
             await asyncio.to_thread(verification.evaluate_pending_dates)
         except asyncio.CancelledError:
             raise

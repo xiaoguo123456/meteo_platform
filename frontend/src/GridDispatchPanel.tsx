@@ -3,6 +3,7 @@ import type { PointerEvent as ReactPointerEvent } from 'react';
 import { fetchJson } from './net';
 import GridVerificationCard from './GridVerificationCard';
 import WatershedDemMap, { type HydroBasinDemItem } from './WatershedDemMap';
+import TradingBriefingModal from './TradingBriefingModal';
 import './grid-dispatch.css';
 
 export type DispatchSeriesPoint = {
@@ -251,10 +252,11 @@ export type GridDispatchPayload = {
   hydro_nuclear?: HydroNuclearStatus;
 };
 
-type ModelId = 'ifs' | 'gfs' | 'aifs' | 'grapes';
+type ModelId = 'ensemble' | 'ifs' | 'gfs' | 'aifs' | 'grapes';
 type CorridorFilter = 'all' | 'congested' | 'uhvdc' | 'ac_tie' | 'intra_section';
 
 const MODELS: readonly [ModelId, string][] = [
+  ['ensemble', '四模式最优融合 (Ensemble)'],
   ['ifs', 'ECMWF IFS'],
   ['gfs', 'NOAA GFS'],
   ['aifs', 'ECMWF AIFS'],
@@ -398,6 +400,7 @@ export default function GridDispatchPanel({
   const [alertsExpanded, setAlertsExpanded] = useState<boolean>(false);
   const [basinsExpanded, setBasinsExpanded] = useState<boolean>(false);
   const [selectedBasinId, setSelectedBasinId] = useState<string>('jinsha_lower');
+  const [briefingOpen, setBriefingOpen] = useState<boolean>(false);
   const chartCardRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -695,10 +698,18 @@ export default function GridDispatchPanel({
                   className={model === id ? 'active' : ''}
                   onClick={() => setModel(id)}
                 >
-                  {id.toUpperCase()}
+                  {id === 'ensemble' ? '融合' : id.toUpperCase()}
                 </button>
               ))}
             </div>
+            <button
+              type="button"
+              className="gd-refresh-btn"
+              onClick={() => setBriefingOpen(true)}
+              title="查看今日 08:00 盘前交易晨报"
+            >
+              08:00 晨报
+            </button>
             <button
               type="button"
               className="gd-refresh-btn"
@@ -1416,8 +1427,9 @@ export default function GridDispatchPanel({
       />
 
       <div className="gd-footnote">
-        模型口径（Phase F）：100m 轮毂风速 + 空气密度修正、Hay-Davies 倾角 POA 光伏、90m-SRTM HydroBASINS Level-6（258 子集水区 / Copernicus GLO-90 四高程带）新安江蓄满产流 + HBV-Snow 高寒融雪 + 河网 DAG 演进与 Copernicus GloFAS 实时同化、91 组梯级水电 P=9.81ηQH 变水头兴利库容质量守恒模型 + 16 大核电基地（65 机组）春秋检修日历、以及湿热/风寒体感温度 × 经度与天文日落错峰 38 节点负荷引擎，在 8 大真实同步电网 × {data.node_count} 节点 × {data.corridor_count} 条走廊 × 储能约束下逐小时联合出清，零硬编码弃电率；预报模式 {data.model.toUpperCase()}，生成于 {fmtTime(data.generated_at)}。
+        模型口径（Phase F/G）：100m 轮毂风速 + 空气密度修正、Hay-Davies 倾角 POA 光伏、90m-SRTM HydroBASINS Level-6（258 子集水区 / Copernicus GLO-90 四高程带）新安江蓄满产流 + HBV-Snow 高寒融雪 + 河网 DAG 演进与 Copernicus GloFAS 实时同化、91 组梯级水电 P=9.81ηQH 变水头兴利库容质量守恒模型 + 16 大核电基地（65 机组）春秋检修日历、以及湿热/风寒体感温度 × 经度与天文日落错峰 38 节点负荷引擎，支持近 14 日实盘因果加权四模式融合（Ensemble）与 29 省定量电价预测；当前模式 {data.model.toUpperCase()}，生成于 {fmtTime(data.generated_at)}。
       </div>
+      <TradingBriefingModal open={briefingOpen} onClose={() => setBriefingOpen(false)} />
     </div>
   );
 }

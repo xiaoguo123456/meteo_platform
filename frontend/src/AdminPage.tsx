@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AdminStationsTab from './AdminStationsTab';
+import AdminBriefingWebhooksCard from './AdminBriefingWebhooksCard';
 import { fetchJson, mutateJson } from './net';
 import './admin.css';
 
@@ -1306,6 +1307,8 @@ export default function AdminPage({
                 </div>
               </div>
             </div>
+
+            <AdminBriefingWebhooksCard />
           </>
         )}
 

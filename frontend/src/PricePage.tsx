@@ -3,6 +3,8 @@ import type {KeyboardEvent} from 'react';
 import './price.css';
 import {fetchJson} from './net';
 import {CompareAndMapView,NEXUS_MODELS,RiskRadarCard,UnifiedNexusBoard,type NexusModelId} from './PriceNexusSection';
+import PriceForecastPanel from './PriceForecastPanel';
+import TradingBriefingModal from './TradingBriefingModal';
 
 type Slot={start:number;end:number;label:string;day_ahead:number|null;real_time:number|null};
 type Province={area_code:string;name:string;basis:'end'|'start';points:number;resolution:number[];fetched_at:string;slots:Slot[]};
@@ -173,7 +175,8 @@ export default function PricePage(){
   const [day,setDay]=useState<Day|null>(()=>priceDayCache.get('')??null);
   const [area,setArea]=useState(()=>{const cached=priceDayCache.get('');if(!cached)return '';return cached.provinces.some(p=>p.area_code===DEFAULT_AREA)?DEFAULT_AREA:cached.provinces[0]?.area_code??'';});
   const [error,setError]=useState(''),[loading,setLoading]=useState(()=>!priceDayCache.has('')),[tick,setTick]=useState(0);
-  const [viewTab,setViewTab]=useState<'single'|'compare'>('single');
+  const [viewTab,setViewTab]=useState<'single'|'forecast'|'compare'>('single');
+  const [briefingOpen,setBriefingOpen]=useState(false);
   const [showNexus,setShowNexus]=useState(true);
   const [nexusModel,setNexusModel]=useState<NexusModelId>('ifs');
   const chartCardRef=useRef<HTMLElement>(null);
@@ -223,74 +226,85 @@ export default function PricePage(){
       </div>
     </header>
 
-    <div className="price-mode-tabs" role="tablist" aria-label="现货电价分析视图">
-      <button type="button" role="tab" aria-selected={viewTab==='single'} className={viewTab==='single'?'active':''} onClick={()=>setViewTab('single')}>单省三轨联动（电价 × 出力 × 气象）</button>
-      <button type="button" role="tab" aria-selected={viewTab==='compare'} className={viewTab==='compare'?'active':''} onClick={()=>setViewTab('compare')}>跨省电价对比 & 全国地图</button>
+    <div className="price-mode-tabs-row">
+      <div className="price-mode-tabs" role="tablist" aria-label="现货电价分析视图">
+        <button type="button" role="tab" aria-selected={viewTab==='single'} className={viewTab==='single'?'active':''} onClick={()=>setViewTab('single')}>单省三轨联动（电价 × 出力 × 气象）</button>
+        <button type="button" role="tab" aria-selected={viewTab==='forecast'} className={viewTab==='forecast'?'active':''} onClick={()=>setViewTab('forecast')}>明日定量电价预测（P10/P50/P90 · 储能计划）</button>
+        <button type="button" role="tab" aria-selected={viewTab==='compare'} className={viewTab==='compare'?'active':''} onClick={()=>setViewTab('compare')}>跨省电价对比 &amp; 全国地图</button>
+      </div>
+      <button type="button" className="pf-briefing-btn" onClick={()=>setBriefingOpen(true)}>
+        08:00 交易晨报
+      </button>
     </div>
 
-    {error&&<div className="price-error"><span>{error}</span><button type="button" onClick={()=>setTick(t=>t+1)}>重试</button></div>}
-    {!day&&loading?<div className="price-empty">读取中…</div>:day&&<>
-      {viewTab==='compare'?(
-        day.provinces.length
-          ?<CompareAndMapView provinces={day.provinces} date={day.date} onSelectProvinceForDetail={selectProvinceFromTable}/>
-          :<div className="price-empty">{dayName(day.date)}暂无分时曲线可供跨省对比，请切换有分时曲线的交易日。</div>
-      ):<>
-        {day.provinces.length?<section className="price-card" ref={chartCardRef}>
-          <div className="price-card-toolbar">
-            <div className="price-card-title">
-              <h2>{province?.name??'分时出清曲线'}</h2>
-              <span>元/MWh</span>
-              {province&&<em className="price-toolbar-meta">{province.points} 点 · {province.resolution.join('/')} 分钟间隔 · 拉取于 {clock(province.fetched_at)}</em>}
+    {viewTab==='forecast'?(
+      <PriceForecastPanel defaultAreaCode={area||DEFAULT_AREA} onOpenBriefing={()=>setBriefingOpen(true)}/>
+    ):<>
+      {error&&<div className="price-error"><span>{error}</span><button type="button" onClick={()=>setTick(t=>t+1)}>重试</button></div>}
+      {!day&&loading?<div className="price-empty">读取中…</div>:day&&<>
+        {viewTab==='compare'?(
+          day.provinces.length
+            ?<CompareAndMapView provinces={day.provinces} date={day.date} onSelectProvinceForDetail={selectProvinceFromTable}/>
+            :<div className="price-empty">{dayName(day.date)}暂无分时曲线可供跨省对比，请切换有分时曲线的交易日。</div>
+        ):<>
+          {day.provinces.length?<section className="price-card" ref={chartCardRef}>
+            <div className="price-card-toolbar">
+              <div className="price-card-title">
+                <h2>{province?.name??'分时出清曲线'}</h2>
+                <span>元/MWh</span>
+                {province&&<em className="price-toolbar-meta">{province.points} 点 · {province.resolution.join('/')} 分钟间隔 · 拉取于 {clock(province.fetched_at)}</em>}
+              </div>
+              <div className="price-toolbar-actions">
+                {showNexus&&<div className="nexus-model-tabs" role="group" aria-label="数值天气预报模式">
+                  {NEXUS_MODELS.map(([id,shortLabel,fullLabel])=><button key={id} type="button" title={fullLabel} className={nexusModel===id?'active':''} onClick={()=>setNexusModel(id)}>{shortLabel}</button>)}
+                </div>}
+                <button type="button" className={`price-nexus-toggle ${showNexus?'active':''}`} aria-pressed={showNexus} onClick={()=>setShowNexus(v=>!v)}>
+                  {showNexus?'三轨联动：开':'三轨联动：关'}
+                </button>
+                <ProvinceSelect provinces={day.provinces} value={area} onChange={setArea}/>
+              </div>
             </div>
-            <div className="price-toolbar-actions">
-              {showNexus&&<div className="nexus-model-tabs" role="group" aria-label="数值天气预报模式">
-                {NEXUS_MODELS.map(([id,shortLabel,fullLabel])=><button key={id} type="button" title={fullLabel} className={nexusModel===id?'active':''} onClick={()=>setNexusModel(id)}>{shortLabel}</button>)}
+            {province&&<>
+              <Stats province={province}/>
+              <UnifiedNexusBoard province={province} date={day.date} showNexus={showNexus} model={nexusModel}/>
+              {day.is_today&&<div className="price-note">
+                <span>{lacksRealtime?'当天实时价尚未出清，目前仅展示日前出清曲线。':'当天实时价可能含预出清值，以晚间最后一次拉取为准。'}</span>
+                {latestCompletedDate&&<button type="button" className="price-note-action" onClick={()=>setDate(latestCompletedDate)}>查看最新完整日（{latestCompletedDate}，含实时价）</button>}
               </div>}
-              <button type="button" className={`price-nexus-toggle ${showNexus?'active':''}`} aria-pressed={showNexus} onClick={()=>setShowNexus(v=>!v)}>
-                {showNexus?'三轨联动：开':'三轨联动：关'}
-              </button>
-              <ProvinceSelect provinces={day.provinces} value={area} onChange={setArea}/>
-            </div>
-          </div>
-          {province&&<>
-            <Stats province={province}/>
-            <UnifiedNexusBoard province={province} date={day.date} showNexus={showNexus} model={nexusModel}/>
-            {day.is_today&&<div className="price-note">
-              <span>{lacksRealtime?'当天实时价尚未出清，目前仅展示日前出清曲线。':'当天实时价可能含预出清值，以晚间最后一次拉取为准。'}</span>
-              {latestCompletedDate&&<button type="button" className="price-note-action" onClick={()=>setDate(latestCompletedDate)}>查看最新完整日（{latestCompletedDate}，含实时价）</button>}
-            </div>}
-          </>}
-        </section>:<div className="price-empty">{day.is_today
-          ?<>{dayName(day.date)}还没有分时曲线。{status?.state!=='valid'?'token 失效或未配置，暂时无法拉取。':'等待下一次拉取。'}</>
-          :<>{dayName(day.date)}没有分时曲线：明细接口只能查当天，这一天没有在当天拉到。{day.averages.length>0&&'下面是各省日均价。'}</>}</div>}
+            </>}
+          </section>:<div className="price-empty">{day.is_today
+            ?<>{dayName(day.date)}还没有分时曲线。{status?.state!=='valid'?'token 失效或未配置，暂时无法拉取。':'等待下一次拉取。'}</>
+            :<>{dayName(day.date)}没有分时曲线：明细接口只能查当天，这一天没有在当天拉到。{day.averages.length>0&&'下面是各省日均价。'}</>}</div>}
 
-        <RiskRadarCard curveCodes={curveCodes} onSelectArea={selectProvinceFromTable}/>
+          <RiskRadarCard curveCodes={curveCodes} onSelectArea={selectProvinceFromTable}/>
 
-        {day.averages.length>0&&<section className="price-card">
-          <div className="price-section-head"><h2>各省日均价</h2><span>{dayName(day.date)} · 按日前均价排序（元/MWh）{curveCodes.size>0?' · 点击有曲线省份切换上方分时图':''}</span></div>
-          <div className="price-table-wrap"><table className="price-table">
-            <thead><tr><th>地区</th><th className="bar-col">日前均价</th><th>实时均价</th><th>光伏机制价</th><th>风电机制价</th></tr></thead>
-            <tbody>{day.averages.map(a=>{
-              const clickable=curveCodes.has(a.area_code);
-              const active=clickable&&a.area_code===area;
-              return <tr
-                key={a.area_code}
-                className={`${clickable?'has-curve':''}${active?' active':''}`}
-                tabIndex={clickable?0:undefined}
-                aria-selected={clickable?active:undefined}
-                title={clickable?'点击切换上方分时出清曲线':undefined}
-                onClick={clickable?()=>selectProvinceFromTable(a.area_code):undefined}
-                onKeyDown={clickable?e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();selectProvinceFromTable(a.area_code);}}:undefined}
-              >
-                <td>{a.area_name}</td>
-                <td className="bar-col"><div><span className="price-bar"><i className={(a.day_ahead??0)<0?'negative':''} style={{width:`${Math.abs(a.day_ahead??0)/top*100}%`}}/></span><b>{price(a.day_ahead)}</b></div></td>
-                <td>{price(a.real_time)}</td><td>{price(a.solar_mechanism_price)}</td><td>{price(a.wind_mechanism_price)}</td>
-              </tr>;
-            })}</tbody>
-          </table></div>
-        </section>}
+          {day.averages.length>0&&<section className="price-card">
+            <div className="price-section-head"><h2>各省日均价</h2><span>{dayName(day.date)} · 按日前均价排序（元/MWh）{curveCodes.size>0?' · 点击有曲线省份切换上方分时图':''}</span></div>
+            <div className="price-table-wrap"><table className="price-table">
+              <thead><tr><th>地区</th><th className="bar-col">日前均价</th><th>实时均价</th><th>光伏机制价</th><th>风电机制价</th></tr></thead>
+              <tbody>{day.averages.map(a=>{
+                const clickable=curveCodes.has(a.area_code);
+                const active=clickable&&a.area_code===area;
+                return <tr
+                  key={a.area_code}
+                  className={`${clickable?'has-curve':''}${active?' active':''}`}
+                  tabIndex={clickable?0:undefined}
+                  aria-selected={clickable?active:undefined}
+                  title={clickable?'点击切换上方分时出清曲线':undefined}
+                  onClick={clickable?()=>selectProvinceFromTable(a.area_code):undefined}
+                  onKeyDown={clickable?e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();selectProvinceFromTable(a.area_code);}}:undefined}
+                >
+                  <td>{a.area_name}</td>
+                  <td className="bar-col"><div><span className="price-bar"><i className={(a.day_ahead??0)<0?'negative':''} style={{width:`${Math.abs(a.day_ahead??0)/top*100}%`}}/></span><b>{price(a.day_ahead)}</b></div></td>
+                  <td>{price(a.real_time)}</td><td>{price(a.solar_mechanism_price)}</td><td>{price(a.wind_mechanism_price)}</td>
+                </tr>;
+              })}</tbody>
+            </table></div>
+          </section>}
+        </>}
       </>}
     </>}
+    <TradingBriefingModal open={briefingOpen} onClose={()=>setBriefingOpen(false)}/>
     <p className="price-source">数据来自第三方小程序的非公开接口，未经官方核验，仅供参考。</p>
   </main>;
 }
