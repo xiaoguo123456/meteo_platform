@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { fetchJson } from './net';
 import GridVerificationCard from './GridVerificationCard';
+import WatershedDemMap, { type HydroBasinDemItem } from './WatershedDemMap';
 import './grid-dispatch.css';
 
 export type DispatchSeriesPoint = {
@@ -187,21 +188,7 @@ export type SpotDispatchSignal = {
   by_date: Record<string, SpotDispatchHour[]>;
 };
 
-export type HydroBasinSummary = {
-  basin_id: string;
-  name: string;
-  region_label: string;
-  gauge_lat: number;
-  gauge_lon: number;
-  major_station_count: number;
-  major_installed_gw: number;
-  discharge_m3s: number;
-  clim_m3s: number;
-  anomaly_pct: number;
-  wetness_pct: number;
-  wetness_30d_pct: number;
-  status: '偏丰' | '平水' | '偏枯' | '特枯' | string;
-};
+export type HydroBasinSummary = HydroBasinDemItem;
 
 export type NuclearBaseSummary = {
   base_id: string;
@@ -216,6 +203,11 @@ export type NuclearBaseSummary = {
 
 export type HydroNuclearStatus = {
   hydrology_source: string;
+  watershed_dem_source?: string;
+  watershed_meteo_source?: string | null;
+  watershed_zone_count?: number;
+  watershed_l6_count?: number;
+  storm_alert_basin_count?: number;
   target_date: string;
   basin_count: number;
   major_hydro_station_count: number;
@@ -405,6 +397,7 @@ export default function GridDispatchPanel({
   const [nodeSearch, setNodeSearch] = useState<string>('');
   const [alertsExpanded, setAlertsExpanded] = useState<boolean>(false);
   const [basinsExpanded, setBasinsExpanded] = useState<boolean>(false);
+  const [selectedBasinId, setSelectedBasinId] = useState<string>('jinsha_lower');
   const chartCardRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -1120,11 +1113,18 @@ export default function GridDispatchPanel({
         </section>
       )}
 
-      {/* 全国 18 大流域实时水情（Copernicus GloFAS）& 20 座核电基地基荷 */}
+      {/* 全国 18 大流域 90m-DEM 产汇流 + GloFAS 实时水情 & 16 座核电基地基荷 */}
       {data.hydro_nuclear && data.hydro_nuclear.basins.length > 0 && (() => {
         const hn = data.hydro_nuclear;
         const visibleBasins = basinsExpanded ? hn.basins : hn.basins.slice(0, 9);
         const natTone = hn.national_hydro_anomaly_pct >= 12 ? 'wet' : hn.national_hydro_anomaly_pct <= -12 ? 'dry' : 'normal';
+        const isDemFused = hn.hydrology_source?.includes('xinanjiang');
+        const drillBasinNode = (basinId: string) => {
+          const targetNid = BASIN_TO_NODE[basinId];
+          if (!targetNid) return;
+          const nd = data.nodes.find((n) => n.node_id === targetNid);
+          if (nd) selectNodeDrill(nd.node_id, nd.region);
+        };
         const nucByProv = new Map<string, { label: string; gw: number; units: number; nodeId: string }>();
         for (const nb of hn.nuclear_bases) {
           const shortProv = nb.province.replace(/省|市|壮族自治区|自治区/g, '');
@@ -1142,10 +1142,10 @@ export default function GridDispatchPanel({
             <div className="gd-section-head">
               <div>
                 <span className="outlook-card-kicker">
-                  HYDROLOGY &amp; NUCLEAR BASELOAD · {hn.hydrology_source === 'copernicus_glofas_v4' ? 'Copernicus GloFAS 实时径流' : '十年水文气候基线'} · {hn.target_date}
+                  90m-DEM WATERSHED &amp; NUCLEAR · {isDemFused ? '90m-DEM 新安江-融雪-河网 × GloFAS 实时同化' : hn.hydrology_source === 'copernicus_glofas_v4' ? 'Copernicus GloFAS 实时径流' : '十年水文气候基线'} · {hn.target_date}
                 </span>
                 <h3>
-                  {hn.basin_count} 大流域实时水情（{hn.major_hydro_station_count} 座梯级水电）&amp; {hn.nuclear_base_count} 座核电基地基荷
+                  {hn.basin_count} 大流域 90m-DEM 产汇流水情（{hn.major_hydro_station_count} 组梯级 · P=9.81ηQH）&amp; {hn.nuclear_base_count} 座核电基荷
                 </h3>
               </div>
               <div className="gd-hn-pills">
@@ -1156,6 +1156,11 @@ export default function GridDispatchPanel({
                     {hn.national_hydro_anomaly_pct.toFixed(1)}%
                   </b>
                 </span>
+                {(hn.storm_alert_basin_count ?? 0) > 0 && (
+                  <span className="gd-hn-pill wet">
+                    72h 强降水/洪峰预警 <b>{hn.storm_alert_basin_count} 流域</b>
+                  </span>
+                )}
                 <span className="gd-hn-pill">
                   核电基荷 <b>{hn.national_nuclear_gw.toFixed(1)} GW</b>（{hn.nuclear_unit_count} 机组 · 可用率 {hn.nuclear_seasonal_avail_pct.toFixed(0)}%）
                 </span>
@@ -1167,21 +1172,29 @@ export default function GridDispatchPanel({
               </div>
             </div>
 
+            <WatershedDemMap
+              basins={hn.basins}
+              selectedBasinId={selectedBasinId}
+              onSelectBasin={(bid) => setSelectedBasinId(bid)}
+              onDrillBasin={drillBasinNode}
+              hydroSource={hn.hydrology_source}
+              l6Count={hn.watershed_l6_count ?? 258}
+              zoneCount={hn.watershed_zone_count ?? 35}
+            />
+
             <div className="gd-basin-grid">
               {visibleBasins.map((b) => {
                 const tone = b.status === '偏丰' ? 'wet' : b.status === '偏枯' || b.status === '特枯' ? 'dry' : 'normal';
-                const targetNid = BASIN_TO_NODE[b.basin_id];
+                const isSelected = selectedBasinId === b.basin_id;
+                const rain72 = (b.rain_72h_mm ?? 0) + (b.snowmelt_72h_mm ?? 0);
                 return (
                   <button
                     key={b.basin_id}
                     type="button"
-                    className="gd-basin-item"
-                    title={`点击下钻 ${b.region_label} 节点调度 · 实测 ${b.discharge_m3s} m³/s vs 十年月均 ${b.clim_m3s} m³/s`}
-                    onClick={() => {
-                      if (!targetNid) return;
-                      const nd = data.nodes.find((n) => n.node_id === targetNid);
-                      if (nd) selectNodeDrill(nd.node_id, nd.region);
-                    }}
+                    className={`gd-basin-item${isSelected ? ' selected' : ''}`}
+                    title={`点击选中并在地图查看 ${b.name} 详情（双击下钻 ${b.region_label} 电网节点）`}
+                    onClick={() => setSelectedBasinId(b.basin_id)}
+                    onDoubleClick={() => drillBasinNode(b.basin_id)}
                   >
                     <div className="gd-basin-top">
                       <div className="gd-basin-title">
@@ -1194,7 +1207,7 @@ export default function GridDispatchPanel({
                     </div>
                     <div className="gd-basin-metrics">
                       <span>
-                        实测径流 <b>{b.discharge_m3s >= 1000 ? `${(b.discharge_m3s / 1000).toFixed(2)}k` : b.discharge_m3s.toFixed(0)}</b> m³/s
+                        融合径流 <b>{b.discharge_m3s >= 1000 ? `${(b.discharge_m3s / 1000).toFixed(2)}k` : b.discharge_m3s.toFixed(0)}</b> m³/s
                         <small> (常年 {b.clim_m3s >= 1000 ? `${(b.clim_m3s / 1000).toFixed(2)}k` : b.clim_m3s.toFixed(0)})</small>
                       </span>
                       <span>
@@ -1202,11 +1215,11 @@ export default function GridDispatchPanel({
                       </span>
                     </div>
                     <div className="gd-basin-bar-row">
-                      <span>来水度 {b.wetness_pct.toFixed(0)}%</span>
+                      <span>来水 {b.wetness_pct.toFixed(0)}%</span>
                       <span className="gd-basin-bar-track">
                         <i className={tone} style={{ width: `${Math.max(4, Math.min(100, b.wetness_pct))}%` }} />
                       </span>
-                      <span>30日 {b.wetness_30d_pct.toFixed(0)}%</span>
+                      <span>{rain72 >= 0.5 ? `72h雨雪 ${rain72.toFixed(0)}mm` : `均海拔 ${Math.round(b.elev_mean_m ?? 0)}m`}</span>
                     </div>
                   </button>
                 );
@@ -1403,7 +1416,7 @@ export default function GridDispatchPanel({
       />
 
       <div className="gd-footnote">
-        模型口径：基于 100m 轮毂风速 + 空气密度修正、Hay-Davies 倾角 POA 光伏、Copernicus GloFAS 18 大流域实时径流（91 组梯级水电 + 特枯死水位非线性折减）+ 16 大核电基地（65 台机组）春秋检修日历、以及湿热/风寒体感温度 × 经度与天文日落错峰 38 节点负荷引擎，在 8 大真实同步电网 × {data.node_count} 节点 × {data.corridor_count} 条走廊 × 储能约束下逐小时联合出清，零硬编码弃电率；预报模式 {data.model.toUpperCase()}，生成于 {fmtTime(data.generated_at)}。
+        模型口径（Phase F）：100m 轮毂风速 + 空气密度修正、Hay-Davies 倾角 POA 光伏、90m-SRTM HydroBASINS Level-6（258 子集水区 / Copernicus GLO-90 四高程带）新安江蓄满产流 + HBV-Snow 高寒融雪 + 河网 DAG 演进与 Copernicus GloFAS 实时同化、91 组梯级水电 P=9.81ηQH 变水头兴利库容质量守恒模型 + 16 大核电基地（65 机组）春秋检修日历、以及湿热/风寒体感温度 × 经度与天文日落错峰 38 节点负荷引擎，在 8 大真实同步电网 × {data.node_count} 节点 × {data.corridor_count} 条走廊 × 储能约束下逐小时联合出清，零硬编码弃电率；预报模式 {data.model.toUpperCase()}，生成于 {fmtTime(data.generated_at)}。
       </div>
     </div>
   );

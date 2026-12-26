@@ -1199,6 +1199,367 @@
   background: linear-gradient(90deg, #f59e0b, #d97706);
 }
 
+.gd-basin-item.selected {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  box-shadow: 0 0 0 1px rgba(22, 93, 255, 0.14);
+}
+
+/* Phase F: 90m-DEM 18 大水电流域产汇流地图与 72h 洪水波诊断面板 */
+.gd-dem-wrap {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-light);
+  background: #fafcff;
+}
+
+.gd-dem-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.gd-dem-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.gd-dem-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #e8f3ff;
+  color: #165dff;
+  font: 600 10.5px var(--font-mono);
+}
+
+.gd-dem-sub {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.gd-dem-tabs {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 7px;
+  background: #eef2f7;
+  gap: 2px;
+}
+
+.gd-dem-tabs button {
+  padding: 3px 9px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.14s, color 0.14s;
+}
+
+.gd-dem-tabs button.active {
+  background: #ffffff;
+  color: var(--brand);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.gd-dem-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.32fr) minmax(0, 0.95fr);
+  gap: 14px;
+  align-items: stretch;
+}
+
+.gd-dem-canvas {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  border-radius: 8px;
+  border: 1px solid #e6ecf5;
+  background: #ffffff;
+  padding: 6px 8px 8px;
+}
+
+.gd-dem-canvas svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.gd-dem-poly {
+  cursor: pointer;
+  transition: fill-opacity 0.14s, stroke-width 0.14s;
+}
+
+.gd-dem-label {
+  font-size: 8.6px;
+  font-weight: 600;
+  fill: #1e293b;
+  paint-order: stroke;
+  stroke: rgba(255, 255, 255, 0.92);
+  stroke-width: 2.6px;
+  stroke-linejoin: round;
+}
+
+.gd-dem-label.active {
+  font-size: 9.8px;
+  fill: #0f172a;
+}
+
+.gd-dem-loading {
+  min-height: 280px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.gd-dem-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding-top: 6px;
+  margin-top: 4px;
+  border-top: 1px solid #f0f3f8;
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+.gd-dem-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.gd-dem-legend i {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+}
+
+.gd-dem-legend-dag {
+  margin-left: auto;
+  color: #1e40af;
+  font-weight: 500;
+}
+
+.gd-dem-inspector {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-radius: 8px;
+  border: 1px solid #e6ecf5;
+  background: #ffffff;
+  padding: 12px 13px;
+}
+
+.gd-dem-ins-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gd-dem-ins-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.gd-dem-ins-title-row h4 {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-1);
+}
+
+.gd-dem-ins-sub {
+  margin: 3px 0 0;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.gd-dem-drill-btn {
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--brand-border);
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.gd-dem-drill-btn:hover {
+  background: var(--brand);
+  color: #ffffff;
+}
+
+.gd-dem-kpis {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.gd-dem-kpi {
+  padding: 8px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-page);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.gd-dem-kpi span {
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+.gd-dem-kpi strong {
+  font: 700 14px var(--font-mono);
+  color: var(--text-1);
+}
+
+.gd-dem-kpi small {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-3);
+}
+
+.gd-dem-kpi em {
+  font-style: normal;
+  font: 10px var(--font-mono);
+  color: var(--text-3);
+}
+
+.gd-dem-hypso,
+.gd-dem-spark-box {
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-page);
+}
+
+.gd-dem-hypso-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--text-2);
+  margin-bottom: 6px;
+}
+
+.gd-dem-hypso-head b {
+  font-family: var(--font-mono);
+  color: var(--text-1);
+}
+
+.gd-dem-surge {
+  font-style: normal;
+  color: #dc2626;
+  font-weight: 600;
+}
+
+.gd-dem-hypso-bar {
+  display: flex;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #e5e9f2;
+  margin-bottom: 6px;
+}
+
+.gd-dem-hypso-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+.gd-dem-hypso-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.gd-dem-hypso-legend i {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+}
+
+.gd-dem-hypso-legend b {
+  font-family: var(--font-mono);
+  color: var(--text-2);
+}
+
+.gd-dem-spark-svg {
+  width: 100%;
+  height: 54px;
+  display: block;
+}
+
+.gd-dem-spark-foot {
+  display: flex;
+  justify-content: space-between;
+  font: 10px var(--font-mono);
+  color: var(--text-3);
+  margin-top: 3px;
+}
+
+.gd-dem-dag-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+.gd-dem-dag-chips span {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.gd-dem-dag-chips button {
+  padding: 1px 7px;
+  border-radius: 4px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #1e40af;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.gd-dem-dag-chips button:hover {
+  background: #e8f3ff;
+  border-color: #165dff;
+}
+
+@media (max-width: 980px) {
+  .gd-dem-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .gd-nuc-strip {
   display: flex;
   flex-wrap: wrap;

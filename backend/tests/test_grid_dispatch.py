@@ -231,7 +231,7 @@ class GridDispatchTestCase(unittest.TestCase):
                 self.assertEqual(r1.status_code, 200, r1.text)
                 body = r1.json()
                 self.assertEqual(body["hours"], 48)
-                self.assertEqual(body["engine_version"], "phase_e_v4")
+                self.assertEqual(body["engine_version"], "phase_f_v5")
                 self.assertEqual(body["load_model"], "apparent_temp_sunset_lon_sector_v4")
                 self.assertEqual(body["region_count"], 8)
                 self.assertEqual(body["node_count"], 38)
@@ -242,7 +242,10 @@ class GridDispatchTestCase(unittest.TestCase):
                 self.assertEqual(len(body["national"]["series"]), 48)
                 hn = body.get("hydro_nuclear") or {}
                 self.assertEqual(hn.get("basin_count"), 18)
+                self.assertEqual(hn.get("watershed_l6_count"), 258)
+                self.assertEqual(hn.get("watershed_zone_count"), 35)
                 self.assertEqual(len(hn.get("basins") or []), 18)
+                self.assertTrue(all(len(b.get("outline") or []) >= 10 for b in hn["basins"]))
                 self.assertGreater(hn.get("national_nuclear_gw", 0.0), 65.0)
 
                 # 验证全国逐小时功率严格守恒：actual + curtail == avail，net_load == max(0, load - actual)
@@ -555,6 +558,104 @@ class GridDispatchTestCase(unittest.TestCase):
         ps = dispatch.compute_price_stress_index(ld, nl, curt)
         self.assertIn(int(np.argmax(ps[15:23])) + 15, (16, 17))
         self.assertEqual(int(np.argmin(ps)), 12)
+
+    def test_phase_f_dem_watershed_snowmelt_dag_and_cascade_head_flow(self) -> None:
+        from app.grid import hydro_nuclear, watershed_model
+
+        # 1) 静态 90m-DEM 拓扑库完整性与严格无重叠流域面积守恒
+        cat = watershed_model.load_watershed_dem_catalog()
+        self.assertEqual(cat["basin_count"], 18)
+        self.assertEqual(cat["zone_count"], 35)
+        self.assertEqual(cat["total_l6_subbasins"], 258)
+        bs = cat["basins"]
+        tg_parts = ("jinsha_upper", "yalong", "jinsha_lower", "dadu", "min_jialing", "wujiang", "yangtze_tg")
+        self.assertAlmostEqual(
+            sum(bs[k]["excl_area_km2"] for k in tg_parts),
+            bs["yangtze_tg"]["total_up_area_km2"],
+            delta=2.0,
+        )
+        self.assertAlmostEqual(
+            bs["hongshui"]["excl_area_km2"] + bs["pearl_gd"]["excl_area_km2"],
+            bs["pearl_gd"]["total_up_area_km2"],
+            delta=2.0,
+        )
+        # 拓扑序中每个父流域严格先于下游干流
+        order = watershed_model.topological_basin_order()
+        pos = {bid: i for i, bid in enumerate(order)}
+        for bid, bmeta in bs.items():
+            for up in bmeta["upstream_basin_ids"]:
+                self.assertLess(pos[up], pos[bid])
+
+        # 2) 高寒 4 高程带 HBV-Snow 积雪/融雪与新安江-河网 DAG 暴雨波向下游演进
+        # 构造 20 天逐日序列：前 10 天低温(-6°C)强降雪，后 10 天升温(+14°C)触发青藏高原融雪与中下游暴雨演进
+        dates_20 = [f"2026-04-{d:02d}" for d in range(1, 21)]
+        zone_meteo = {}
+        for z in cat["zones"]:
+            zid = z["zone_id"]
+            p_arr = [0.0] * 20
+            t_arr = [-6.0 if i < 10 else 14.0 for i in range(20)]
+            if z["basin_id"] == "jinsha_upper":
+                p_arr[2] = 45.0  # 低温降雪 -> 积雪封存，后 10 天升温才融雪产流
+            if z["basin_id"] == "wujiang":
+                p_arr[12] = 85.0  # 下游暴雨 -> 经 DAG 演进推高三峡断面流量
+            zone_meteo[zid] = {
+                "precip_mm": p_arr,
+                "snowfall_cm": None,
+                "temp_c": t_arr,
+                "et0_mm": [2.0] * 20,
+            }
+        sim = watershed_model.simulate_watershed_series(dates_20, zone_meteo, dt_hours=24.0)
+        ju = sim["basins"]["jinsha_upper"]
+        # 低温降雪期 SWE 显著抬升，升温期产生明显融雪径流
+        self.assertGreater(float(ju["swe_mm"][3]), float(ju["swe_mm"][0]) + 15.0)
+        self.assertGreater(float(np.sum(ju["snowmelt_mm"][10:])), 10.0)
+        # 乌江暴雨同时抬升乌江自身与下游长江三峡流量（严格拓扑演进）
+        wj_q = sim["basins"]["wujiang"]["q_total_m3s"]
+        tg_q = sim["basins"]["yangtze_tg"]["q_total_m3s"]
+        self.assertGreater(float(np.max(wj_q[12:])), float(wj_q[11]) * 1.4)
+        self.assertGreater(float(np.max(tg_q[12:])), float(tg_q[11]) * 1.15)
+
+        # 3) 因果同化：在无异常暴雨下，t=0 与 GloFAS 平滑衔接无剧烈跳变；在暴雨窗内实时响应洪峰
+        ts_48 = [f"2026-04-{13 + h // 24:02d}T{h % 24:02d}:00+08:00" for h in range(48)]
+        glo_mock = {
+            "source": "copernicus_glofas_v4",
+            "dates": dates_20,
+            "basins": {b.basin_id: [b.monthly_mean[3]] * 20 for b in hydro_nuclear.HYDRO_BASINS},
+        }
+        fused = watershed_model.fuse_watershed_with_glofas(sim, glo_mock, ts_48)
+        self.assertEqual(fused["source"], "dem90m_xinanjiang_hbv_glofas_fusion")
+        self.assertGreater(fused["basins"]["wujiang"]["rain_72h_mm"], 0.0)
+        self.assertGreater(float(np.max(fused["basins"]["wujiang"]["q_fused_m3s"])), hydro_nuclear.HYDRO_BASIN_BY_ID["wujiang"].monthly_mean[3])
+
+        # 4) 梯级水库兴利库容消落-蓄水严格年质量守恒 & P = 9.81 * eta * Q * H 物理方程校验
+        self.assertAlmostEqual(sum(hydro_nuclear._RESERVOIR_RULE_SHARE.values()), 0.0, places=6)
+        tg_st = next(s for s in hydro_nuclear.MAJOR_HYDRO_STATIONS if s.station_id == "hyd_threegorges")
+        tg_basin = hydro_nuclear.HYDRO_BASIN_BY_ID["yangtze_tg"]
+        # 同流量下：10 月高蓄水位（175m）水头显著高于 7 月汛限水位（145m）
+        q_const = np.full(24, 14000.0)
+        p_jul, _, _ = hydro_nuclear.compute_station_cascade_power_mw(
+            tg_st, q_const, np.full(24, 7, dtype=int), np.ones(24), tg_basin
+        )
+        p_oct, _, _ = hydro_nuclear.compute_station_cascade_power_mw(
+            tg_st, q_const, np.full(24, 10, dtype=int), np.ones(24), tg_basin
+        )
+        self.assertGreater(float(np.mean(p_oct)), float(np.mean(p_jul)) * 1.08)
+        # 枯期有上游大库群（小湾+糯扎渡 212 亿 m³）的景洪电站枯期出力高于无调节同规模径流
+        jh_st = next(s for s in hydro_nuclear.MAJOR_HYDRO_STATIONS if s.station_id == "hyd_jinghong")
+        jh_no_reg = hydro_nuclear.HydroStation(
+            jh_st.station_id, jh_st.name, jh_st.basin_id, jh_st.node_id, jh_st.province,
+            jh_st.lat, jh_st.lon, jh_st.installed_gw, jh_st.regulation,
+            jh_st.operating_head_m, 0.0, jh_st.flow_ratio, 0.0,
+        )
+        lc_basin = hydro_nuclear.HYDRO_BASIN_BY_ID["lancang"]
+        q_dry = np.full(24, lc_basin.monthly_mean[2])  # 3 月最枯
+        p_comp, _, _ = hydro_nuclear.compute_station_cascade_power_mw(
+            jh_st, q_dry, np.full(24, 3, dtype=int), np.ones(24), lc_basin
+        )
+        p_unreg, _, _ = hydro_nuclear.compute_station_cascade_power_mw(
+            jh_no_reg, q_dry, np.full(24, 3, dtype=int), np.ones(24), lc_basin
+        )
+        self.assertGreater(float(np.mean(p_comp)), float(np.mean(p_unreg)) * 1.35)
 
 
 if __name__ == "__main__":

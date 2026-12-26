@@ -46,11 +46,15 @@ from .topology import (
     GRID_REGION_META,
     GRID_REGION_ORDER,
 )
+from .watershed_model import (
+    fetch_live_basin_meteorology,
+    run_watershed_fusion_for_window,
+)
 
 CST = timezone(timedelta(hours=8))
 log = logging.getLogger(__name__)
 
-_ENGINE_VERSION = "phase_e_v4"
+_ENGINE_VERSION = "phase_f_v5"
 _FORECAST_CHUNK_SIZE = 72
 _FORECAST_MAX_CONCURRENCY = 6
 _DISPATCH_SOFT_TTL = 900.0
@@ -311,6 +315,7 @@ def _solve_and_format_dispatch(
     county_count: int,
     fetch_ms: int,
     hydrology: dict[str, Any] | None = None,
+    watershed_meteo: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     t_solve_start = time.perf_counter()
     times: list[str] = list(weather["timestamps"])[:hours]
@@ -329,9 +334,11 @@ def _solve_and_format_dispatch(
         node_rh_pct=avail.get("node_rh_pct"),
         node_wind10_ms=avail.get("node_wind10_ms"),
     )
+    watershed_fusion = run_watershed_fusion_for_window(times, hydrology, watershed_meteo)
     hn_bounds = compute_node_hydro_nuclear_bounds_mw(
         times,
         hydrology,
+        watershed_fusion=watershed_fusion,
         node_wind10_ms=avail.get("node_wind10_ms"),
         nuclear_must_run_cf=params.nuclear_must_run_cf,
     )
@@ -841,7 +848,7 @@ def _solve_and_format_dispatch(
         "intra_bottlenecks": intra_pairs_out,
         "alerts": alerts[:12],
         "spot_signals": spot_signals,
-        "hydro_nuclear": summarize_hydro_nuclear_status(hydrology, today_str),
+        "hydro_nuclear": summarize_hydro_nuclear_status(hydrology, today_str, watershed_fusion=watershed_fusion),
     }
 
 
@@ -885,12 +892,21 @@ def _load_disk_cache(hours: int, model: str) -> dict[str, Any] | None:
     return None
 
 
+async def _safe_fetch_watershed_meteo(model: str) -> dict[str, Any] | None:
+    try:
+        return await fetch_live_basin_meteorology(model)
+    except Exception as exc:
+        log.warning("watershed meteorology skipped: %s", exc)
+        return None
+
+
 async def _compute_grid_dispatch(hours: int, model: str) -> dict[str, Any]:
     clusters, st_cnt, ct_cnt = await asyncio.to_thread(_get_live_clusters)
     t0 = time.perf_counter()
-    (used_model, weather), hydrology = await asyncio.gather(
+    (used_model, weather), hydrology, watershed_meteo = await asyncio.gather(
         _fetch_live_grid_weather(clusters["unique_points"], model, hours),
         fetch_live_basin_hydrology(),
+        _safe_fetch_watershed_meteo(model),
     )
     fetch_ms = int(round((time.perf_counter() - t0) * 1000))
     payload = await asyncio.to_thread(
@@ -904,6 +920,7 @@ async def _compute_grid_dispatch(hours: int, model: str) -> dict[str, Any]:
         county_count=ct_cnt,
         fetch_ms=fetch_ms,
         hydrology=hydrology,
+        watershed_meteo=watershed_meteo,
     )
     key = (hours, model)
     _DISPATCH_CACHE[key] = (time.monotonic(), payload)
