@@ -488,7 +488,7 @@ async def _build_live_grid_vpp_plan(
     """结合 Phase G 四模式最优融合定量电价（P10/P50/P90）与 38 节点实时物理调度信号，求解明日储能 VPP 实战申报方案。"""
     import numpy as np
     from ..grid.forecast import grid_dispatch_forecast
-    from ..grid.price_forecast import _slots_to_windows, get_spot_price_forecast
+    from ..grid.price_forecast import _slots_to_windows, get_spot_price_forecast, pack_hourly_schedule
 
     pf_resp, disp_resp = await asyncio.gather(
         get_spot_price_forecast(area_code=area_code, model=model),
@@ -504,6 +504,7 @@ async def _build_live_grid_vpp_plan(
     p90_96 = [float(r['p90']) for r in hourly for _ in range(4)]
 
     charge, discharge = optimize.solve(p50_96, params)
+    charge, discharge = pack_hourly_schedule(charge, discharge)
     soc = optimize.soc_curve(charge, discharge, params)
     val_p50 = optimize.value(p50_96, charge, discharge, params) or {'profit': 0.0, 'gross': 0.0, 'revenue': 0.0, 'cost': 0.0}
 

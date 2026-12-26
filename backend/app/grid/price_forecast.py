@@ -55,9 +55,10 @@ def _risk_from_util(util_pct: float, peak_curt_gw: float, cap_gw: float) -> str:
 
 
 def _divergence_level(div_pct: float, max_nl_spread_gw: float) -> str:
-    if div_pct >= 12.0 or max_nl_spread_gw >= 4.5:
+    """结合四模式极差相对均值负荷占比与绝对 GW 分歧，避免大省正常 7%–10% 波动被误标为高分歧。"""
+    if div_pct >= 45.0 or (div_pct >= 32.0 and max_nl_spread_gw >= 14.0):
         return "high"
-    if div_pct >= 6.0 or max_nl_spread_gw >= 2.0:
+    if div_pct >= 20.0 or (div_pct >= 15.0 and max_nl_spread_gw >= 10.0):
         return "medium"
     return "low"
 
@@ -1116,6 +1117,40 @@ def _slots_to_windows(power_96: list[float], threshold: float = 0.05) -> list[di
     return windows
 
 
+def pack_hourly_schedule(c_96: list[float], d_96: list[float], threshold: float = 0.05) -> tuple[list[float], list[float]]:
+    """对小时均价平铺 96 点的 LP 解执行小时内无缝紧致重排。
+
+    数学性质：同一小时内 4 个 15 分钟时段电价完全相同；在纯充或纯放小时内重排 4 个时段，
+    小时能量、总收益与每小时端点 SoC 严格不变，且小时内 SoC 单调有界，彻底消除诸如
+    18:00-19:30 / 19:45-20:00 的 LP 简并碎片空洞。
+    """
+    if len(c_96) != 96 or len(d_96) != 96:
+        return list(c_96), list(d_96)
+    c_out = [float(v) for v in c_96]
+    d_out = [float(v) for v in d_96]
+
+    def _pack_one(arr: list[float], other: list[float]) -> None:
+        for h in range(24):
+            lo, hi = h * 4, h * 4 + 4
+            blk = arr[lo:hi]
+            oth = other[lo:hi]
+            if sum(oth) > 1e-6 or sum(blk) <= 1e-6:
+                continue
+            vals = sorted(blk, reverse=True)
+            prev_active = h > 0 and arr[lo - 1] > threshold
+            next_active = h < 23 and sum(arr[hi : hi + 4]) > threshold
+            if prev_active:
+                arr[lo:hi] = vals
+            elif next_active:
+                arr[lo:hi] = list(reversed(vals))
+            else:
+                arr[lo:hi] = vals
+
+    _pack_one(c_out, d_out)
+    _pack_one(d_out, c_out)
+    return c_out, d_out
+
+
 def build_tomorrow_storage_plan(
     hourly_forecast: list[dict[str, Any]],
     *,
@@ -1150,6 +1185,7 @@ def build_tomorrow_storage_plan(
             "discharge_subsidy": 0.0,
         }
         c_96, d_96 = vpp_optimize.solve(p50_96, params, adjust=False)
+        c_96, d_96 = pack_hourly_schedule(c_96, d_96)
         c_arr = np.asarray(c_96, dtype=float)
         d_arr = np.asarray(d_96, dtype=float)
         p50_arr = np.asarray(p50_96, dtype=float)

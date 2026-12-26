@@ -544,6 +544,25 @@ class PhaseGHForecastCommercialTestCase(unittest.TestCase):
             self.assertEqual(len(vpp_body["schedule"]["p50_96"]), 96)
             self.assertIn("grid_signal", vpp_body)
 
+    def test_pack_hourly_schedule_and_divergence_calibration(self):
+        # 1. 18:00-19:30 + 19:45-20:00 应紧致合并为单段连续窗 18:00-19:45，能量与收益严格守恒
+        c_96 = [0.0] * 96
+        d_96 = [0.0] * 96
+        for idx in (72, 73, 74, 75, 76, 77, 79):  # 18:00-19:30 + 19:45-20:00
+            d_96[idx] = 2.5
+        c_pack, d_pack = price_forecast.pack_hourly_schedule(c_96, d_96)
+        self.assertAlmostEqual(sum(d_pack), sum(d_96), places=6)
+        wins = price_forecast._slots_to_windows(d_pack)
+        self.assertEqual(len(wins), 1)
+        self.assertEqual(wins[0]["start"], "18:00")
+        self.assertEqual(wins[0]["end"], "19:45")
+        self.assertAlmostEqual(wins[0]["energy_mwh"], 17.5, places=2)
+
+        # 2. 分歧度阈值校准：大省正常 7.9% / 8.5 GW 为低分歧，新疆 54.5% / 29.9 GW 为高分歧
+        self.assertEqual(price_forecast._divergence_level(7.9, 8.58), "low")
+        self.assertEqual(price_forecast._divergence_level(23.1, 6.98), "medium")
+        self.assertEqual(price_forecast._divergence_level(54.5, 29.91), "high")
+
 
 if __name__ == "__main__":
     unittest.main()
