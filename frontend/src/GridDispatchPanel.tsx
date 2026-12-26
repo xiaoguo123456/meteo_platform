@@ -164,6 +164,7 @@ export type SpotDispatchHour = {
   net_export_gw: number;
   storage_net_gw: number;
   util_pct: number;
+  price_stress?: number;
 };
 
 export type SpotDispatchSignal = {
@@ -176,6 +177,7 @@ export type SpotDispatchSignal = {
   curtail_hours: number;
   peak_curtail_gw: number;
   re_util_pct: number;
+  peak_stress_hour?: number | null;
   net_load_min_gw: number;
   net_load_max_gw: number;
   evening_net_load_ramp_gw: number;
@@ -198,7 +200,7 @@ export type HydroBasinSummary = {
   anomaly_pct: number;
   wetness_pct: number;
   wetness_30d_pct: number;
-  status: '偏丰' | '平水' | '偏枯' | string;
+  status: '偏丰' | '平水' | '偏枯' | '特枯' | string;
 };
 
 export type NuclearBaseSummary = {
@@ -1167,7 +1169,7 @@ export default function GridDispatchPanel({
 
             <div className="gd-basin-grid">
               {visibleBasins.map((b) => {
-                const tone = b.status === '偏丰' ? 'wet' : b.status === '偏枯' ? 'dry' : 'normal';
+                const tone = b.status === '偏丰' ? 'wet' : b.status === '偏枯' || b.status === '特枯' ? 'dry' : 'normal';
                 const targetNid = BASIN_TO_NODE[b.basin_id];
                 return (
                   <button
@@ -1401,7 +1403,7 @@ export default function GridDispatchPanel({
       />
 
       <div className="gd-footnote">
-        模型口径：基于 100m 轮毂风速 + 空气密度修正、Hay-Davies 倾角 POA 光伏、Copernicus GloFAS 18 大流域实时径流（91 组梯级水电）+ 16 大核电基地（65 台机组）春秋检修日历、以及湿热/风寒体感温度与经度错峰 38 节点负荷引擎，在 8 大真实同步电网 × {data.node_count} 节点 × {data.corridor_count} 条走廊 × 储能约束下逐小时联合出清，零硬编码弃电率；预报模式 {data.model.toUpperCase()}，生成于 {fmtTime(data.generated_at)}。
+        模型口径：基于 100m 轮毂风速 + 空气密度修正、Hay-Davies 倾角 POA 光伏、Copernicus GloFAS 18 大流域实时径流（91 组梯级水电 + 特枯死水位非线性折减）+ 16 大核电基地（65 台机组）春秋检修日历、以及湿热/风寒体感温度 × 经度与天文日落错峰 38 节点负荷引擎，在 8 大真实同步电网 × {data.node_count} 节点 × {data.corridor_count} 条走廊 × 储能约束下逐小时联合出清，零硬编码弃电率；预报模式 {data.model.toUpperCase()}，生成于 {fmtTime(data.generated_at)}。
       </div>
     </div>
   );

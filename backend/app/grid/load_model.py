@@ -1,20 +1,23 @@
-"""精细化气象敏感型全国 38 节点负荷合成引擎（Phase D）。
+"""精细化气象敏感型全国 38 节点负荷合成引擎（Phase E）。
 
-物理与结构建模特性（零电价信息泄露，纯气象与电力系统机理驱动）：
+物理与结构建模特性（零电价信息泄露，纯气象、天文与电力系统机理驱动）：
 1. 体感温度驱动（Apparent Temperature）：
    - 高温制冷（T > 24℃）：结合 2m 相对湿度（缺省时按区域气候湿度先验）计算 Steadman/NOAA 湿热体感温度，
-     准确反映南方/华东桑拿天对空调负荷的非线性放大，并按真实空调使用节律（午后 13-17h + 晚间 19-22h 双峰）分配增量；
+     准确反映南方/华东/川渝桑拿天与极端热浪（40℃+）对空调负荷的非线性放大，并按真实空调使用节律分配增量；
    - 低温采暖（T < 10℃）：结合 10m 风速计算风寒等效温度（Wind Chill），按晚间/夜间采暖偏重节律分配增量；
-2. 真实经度时差偏移（Longitudinal Solar-Social Clock Shift）：
-   - 中国统一采用北京时间（120°E），但东西横跨 39° 经度（乌鲁木齐 87.6°E 至哈尔滨 126.5°E）；
-   - 按 0.72 × (120 - lon) / 15 对各节点 24h 日负荷波形做周期连续平移，还原新疆 20:30–22:30 晚峰、西南滞后 ~0.8h、东北提前 ~0.3h 的真实错峰效应，自然消除全国同步峰荷虚高；
-3. 38 节点分产业用电结构合成（工业 / 商业 / 居民三部门基波）：
-   - 依据各省/子节点工业、第三产业、居民生活用电真实结构权重合成日负荷基波，还原沿海制造业午休浅谷与谷电平滑特征；
-4. 2025–2027 中国法定节假日 + 春节前后爬坡 + 调休补班完整日历。
+2. 真实经度时差 + 天文日落季节相位偏移（Longitude × Latitude × Day-of-Year Sunset Shift）：
+   - 中国统一采用北京时间（120°E），东西横跨 39° 经度、南北横跨 26° 纬度；
+   - 在经度社会作息偏移基础上，引入严格的天文日落时刻计算：北方冬季 16:00–17:15 天黑时，照明/采暖/晚间居民负荷
+     与尚未结束的工商业日间负荷叠加，形成真实的冬季早晚峰（16:30–18:00）；盛夏 19:00–20:30 日落则自然呈现午后空调+晚间双峰；
+3. 38 节点分产业用电结构合成（工业 / 商业 / 居民三部门基波）；
+4. 2025–2027 中国法定节假日 + 春节前后爬坡 + 调休补班完整日历；
+5. 窗长无关（Time-Invariant）定标归一化：仅按年化气候常态均值锚定电量，绝不在 72h 预报窗或单月极端热浪窗内
+   反向抵消持续高温/寒潮增负荷或春节/国庆节假日降负荷。
 """
 
 from __future__ import annotations
 
+import math
 from datetime import date, datetime
 from typing import Sequence
 
@@ -22,39 +25,39 @@ import numpy as np
 
 from .topology import GRID_NODES, GridNode
 
-# 三大基础用电部门 24 小时标准日负荷形态（均值归一化为 1.0，北京时间 120°E 基准）
-# 1) 工业部门：24h 连续生产 + 分时谷电移峰，午间 11-13h 轻微午休回落，整体平缓
+# 三大基础用电部门 24 小时标准日负荷形态（均值归一化为 1.0，北京时间 120°E 春秋分基准）
+# 1) 工业部门：24h 连续生产 + 分时谷电移峰，日间 09-17h 稳态高位，11-13h 轻微午休回落，18h 后温和回落
 _SECTOR_INDUSTRIAL = np.array([
     0.96, 0.95, 0.94, 0.94, 0.95, 0.96, 0.98, 1.00,
-    1.02, 1.03, 1.02, 0.98, 0.96, 0.98, 1.01, 1.02,
-    1.04, 1.05, 1.06, 1.06, 1.05, 1.03, 1.00, 0.97,
+    1.03, 1.04, 1.03, 0.99, 0.97, 0.99, 1.02, 1.04,
+    1.05, 1.05, 1.04, 1.03, 1.02, 1.00, 0.98, 0.97,
 ], dtype=float)
-# 2) 商业与第三产业：含夜间制冷/数据中心/市政基荷，11-13h 午休浅谷，晚间商业餐饮延续至 21h
+# 2) 商业与第三产业：日间办公/商业 09-18h + 晚间商圈餐饮延续至 20-21h，11-13h 午休浅谷
 _SECTOR_COMMERCIAL = np.array([
     0.87, 0.85, 0.84, 0.83, 0.84, 0.87, 0.92, 0.97,
-    1.02, 1.04, 1.03, 0.99, 0.96, 0.99, 1.02, 1.06,
-    1.10, 1.13, 1.15, 1.14, 1.11, 1.06, 1.00, 0.94,
+    1.02, 1.04, 1.03, 0.99, 0.96, 0.99, 1.03, 1.07,
+    1.11, 1.14, 1.15, 1.13, 1.09, 1.04, 0.99, 0.93,
 ], dtype=float)
-# 3) 居民生活与慢充负荷：含深夜家充/热水器谷电移峰，午间浅谷，18-21h 晚峰主导
+# 3) 居民生活与慢充负荷：含深夜家充/热水器谷电移峰，午间浅谷，傍晚照明/炊事/居家晚峰主导
 _SECTOR_RESIDENTIAL = np.array([
     0.90, 0.88, 0.87, 0.86, 0.87, 0.90, 0.94, 0.97,
-    0.97, 0.96, 0.95, 0.94, 0.94, 0.94, 0.96, 1.00,
-    1.06, 1.14, 1.19, 1.20, 1.17, 1.11, 1.03, 0.95,
+    0.97, 0.96, 0.95, 0.94, 0.94, 0.94, 0.96, 1.01,
+    1.08, 1.15, 1.19, 1.18, 1.14, 1.08, 1.01, 0.94,
 ], dtype=float)
 
 for _s_arr in (_SECTOR_INDUSTRIAL, _SECTOR_COMMERCIAL, _SECTOR_RESIDENTIAL):
     _s_arr /= float(np.mean(_s_arr))
 
-# 空调制冷与冬季采暖的 24h 时段权重（均值约 1.0；因体感温度本身含湿热/风寒日循环，避免过度叠加放大尖峰）
+# 空调制冷与冬季采暖的 24h 时段权重（均值约 1.0）
 _CDD_DIURNAL_WEIGHT = np.array([
     0.80, 0.76, 0.72, 0.70, 0.70, 0.74, 0.80, 0.90,
     0.98, 1.04, 1.08, 1.10, 1.12, 1.16, 1.19, 1.20,
     1.19, 1.16, 1.15, 1.16, 1.14, 1.08, 0.98, 0.88,
 ], dtype=float)
 _HDD_DIURNAL_WEIGHT = np.array([
-    1.08, 1.10, 1.11, 1.12, 1.11, 1.10, 1.08, 1.04,
-    0.96, 0.90, 0.86, 0.84, 0.82, 0.84, 0.88, 0.94,
-    1.02, 1.08, 1.12, 1.13, 1.12, 1.10, 1.08, 1.08,
+    1.07, 1.09, 1.10, 1.11, 1.10, 1.09, 1.07, 1.03,
+    0.96, 0.90, 0.86, 0.84, 0.82, 0.85, 0.90, 0.98,
+    1.08, 1.13, 1.13, 1.11, 1.09, 1.07, 1.06, 1.06,
 ], dtype=float)
 
 # 38 节点真实产业用电结构权重 (工业占比, 商业/三产占比, 居民占比) — 依据国家统计局/中电联分省用电结构，零电价泄露
@@ -134,6 +137,10 @@ MONTHLY_LOAD_FACTOR: dict[int, float] = {
     11: 0.98,
     12: 1.04,
 }
+_MONTH_DAYS = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+_MONTH_FAC_ANNUAL_MEAN: float = (
+    sum(MONTHLY_LOAD_FACTOR[m + 1] * _MONTH_DAYS[m] for m in range(12)) / 365.0
+)
 
 # 2025–2027 中国法定节假日与春节前后爬坡日历
 _SPRING_FESTIVAL_CORE: set[date] = {
@@ -172,6 +179,19 @@ _TIAOXIU_WORKDAYS: set[date] = {
 }
 
 
+def solar_sunset_hour_cst(lat_deg: float, lon_deg: float, doy: int) -> tuple[float, float]:
+    """计算指定经纬度与年积日(1..366)的精确天文日落北京时间(小时)与半昼长(小时)。"""
+    d = max(1, min(366, int(doy)))
+    decl = math.radians(23.44 * math.sin(2.0 * math.pi * (284.0 + d) / 365.0))
+    lat = math.radians(max(-60.0, min(60.0, float(lat_deg))))
+    cos_w = max(-0.98, min(0.98, -math.tan(lat) * math.tan(decl)))
+    half_day_h = math.degrees(math.acos(cos_w)) / 15.0
+    b = 2.0 * math.pi * (d - 81.0) / 365.0
+    eot_h = (9.87 * math.sin(2.0 * b) - 7.53 * math.cos(b) - 1.5 * math.sin(b)) / 60.0
+    noon_cst = 12.0 + (120.0 - float(lon_deg)) / 15.0 - eot_h
+    return noon_cst + half_day_h, half_day_h
+
+
 def apparent_temperature_c(
     temp_c: np.ndarray,
     rh_pct: np.ndarray | None = None,
@@ -196,9 +216,9 @@ def apparent_temperature_c(
     if np.any(hot_mask):
         th = t[hot_mask]
         rhh = rh[hot_mask]
-        # Steadman 简式水汽压体感增量，对 26-38℃ × 50-90% RH 区间平滑且单调
+        # Steadman 简式水汽压体感增量，对 26-42℃ × 45-90% RH 区间平滑且单调
         e_hpa = (rhh / 100.0) * 6.105 * np.exp(17.27 * th / (237.7 + th))
-        hi_delta = np.clip((e_hpa - 18.0) * 0.18, -1.2, 6.0)
+        hi_delta = np.clip((e_hpa - 18.0) * 0.18, -1.2, 6.5)
         t_app[hot_mask] = th + hi_delta
 
     # 低温风寒修正（T < 10℃ 且风速 > 1.3 m/s）：大风寒潮显著加大建筑热损与电采暖负荷
@@ -224,23 +244,64 @@ def _shift_cyclic_24(profile_24: np.ndarray, shift_hours: float) -> np.ndarray:
     return shifted / float(np.mean(shifted))
 
 
-def node_diurnal_profile_24(node: GridNode) -> np.ndarray:
-    """按节点产业结构权重 + 真实经度时差生成专属 24h 日负荷基波。"""
+def _sector_mix_for_node(node: GridNode) -> tuple[float, float, float]:
     if node.node_id in _NODE_SECTOR_MIX:
-        w_ind, w_com, w_res = _NODE_SECTOR_MIX[node.node_id]
-    elif node.load_profile == "industrial":
-        w_ind, w_com, w_res = (0.78, 0.11, 0.11)
-    elif node.load_profile == "commercial":
-        w_ind, w_com, w_res = (0.34, 0.40, 0.26)
-    elif node.load_profile == "heating_north":
-        w_ind, w_com, w_res = (0.64, 0.16, 0.20)
-    else:
-        w_ind, w_com, w_res = (0.60, 0.20, 0.20)
+        return _NODE_SECTOR_MIX[node.node_id]
+    if node.load_profile == "industrial":
+        return (0.78, 0.11, 0.11)
+    if node.load_profile == "commercial":
+        return (0.34, 0.40, 0.26)
+    if node.load_profile == "heating_north":
+        return (0.64, 0.16, 0.20)
+    return (0.60, 0.20, 0.20)
 
+
+def _node_lon_shift_hours(node: GridNode) -> float:
+    """真实经度社会-太阳时偏移（小时）：120°E 为 0，乌鲁木齐 87.6°E 约 +1.55h，哈尔滨约 -0.31h。"""
+    return max(-0.45, min(1.75, (120.0 - float(node.load_lon)) / 15.0 * 0.72))
+
+
+def node_diurnal_profile_24(node: GridNode, doy: int | None = None) -> np.ndarray:
+    """按节点产业结构权重 + 真实经度时差 + 天文日落季节相位偏移生成专属 24h 日负荷基波。"""
+    w_ind, w_com, w_res = _sector_mix_for_node(node)
     base = w_ind * _SECTOR_INDUSTRIAL + w_com * _SECTOR_COMMERCIAL + w_res * _SECTOR_RESIDENTIAL
-    # 真实经度太阳时-社会作息偏移：120°E 为 0，乌鲁木齐 87.6°E 约 +1.55h，成渝昆兰约 +0.8h，哈尔滨约 -0.3h
-    lon_shift = max(-0.45, min(1.75, (120.0 - float(node.load_lon)) / 15.0 * 0.72))
-    return _shift_cyclic_24(base, lon_shift)
+    lon_shift = _node_lon_shift_hours(node)
+
+    if doy is None:
+        return _shift_cyclic_24(base, lon_shift)
+
+    sunset_h, half_day_h = solar_sunset_hour_cst(node.load_lat, node.load_lon, doy)
+    sunset_delta = half_day_h - 6.0  # 冬季为负 (-0.6..-1.8h)，夏季为正 (+0.6..+1.8h)
+
+    # 商业大都市晚间商圈活动更受社会作息约束，工矿/综合省份傍晚峰更紧贴天文日落
+    is_metro_com = w_com >= 0.27
+    if sunset_delta < 0.0:
+        dusk_shift = (0.35 if is_metro_com else 0.78) * sunset_delta
+    else:
+        dusk_shift = (0.18 if is_metro_com else 0.26) * sunset_delta
+
+    # 构造平滑时变偏移：清晨/上午锚定工作钟点 (lon_shift)，午后至傍晚平滑叠加天文日落季节偏移 (dusk_shift)
+    hrs = np.arange(24, dtype=float)
+    # 傍晚权重窗在 14..21h 达到 1.0，夜间与上午平滑退回 0.0
+    eve_gate = 0.5 * (1.0 + np.tanh((hrs - 13.5) / 1.4)) * 0.5 * (1.0 - np.tanh((hrs - 22.0) / 1.4))
+    eff_shift = lon_shift + dusk_shift * eve_gate
+
+    src = (hrs - eff_shift) % 24.0
+    i0 = np.floor(src).astype(int) % 24
+    i1 = (i0 + 1) % 24
+    frac = src - np.floor(src)
+    shifted = base[i0] * (1.0 - frac) + base[i1] * frac
+
+    # 冬季早日落叠加效应：北方/中部冬日 16:00–17:40 天黑时，日间工商业尚未下班即与晚间照明/采暖重合，形成傍晚叠峰
+    if sunset_delta < -0.15:
+        dusk_center = sunset_h + (0.95 if is_metro_com else 0.40)
+        winter_strength = min(1.0, abs(sunset_delta) / 1.45)
+        amp = (0.025 if is_metro_com else 0.055) * winter_strength
+        d_hr = ((hrs - dusk_center + 12.0) % 24.0) - 12.0
+        dusk_bump = amp * np.exp(-0.5 * (d_hr / 1.45) ** 2)
+        shifted = shifted + dusk_bump
+
+    return shifted / float(np.mean(shifted))
 
 
 def _holiday_multiplier(dt: datetime, industrial_share: float) -> float:
@@ -260,6 +321,35 @@ def _holiday_multiplier(dt: datetime, industrial_share: float) -> float:
     return 1.0
 
 
+def _holiday_annual_clim_mean(industrial_share: float) -> float:
+    """法定节假日与周末乘数的全年气候态期望值（用于窗长无关定标，不抵消短窗假日降负荷）。"""
+    ib = max(0.0, min(1.0, (industrial_share - 0.30) / 0.55))
+    return (
+        237.0 * 1.0
+        + 98.0 * (0.945 + 0.035 * ib)
+        + 18.0 * (0.89 + 0.06 * ib)
+        + 4.0 * (0.90 + 0.05 * ib)
+        + 8.0 * (0.79 + 0.11 * ib)
+    ) / 365.0
+
+
+def _temp_annual_clim_mean(node: GridNode) -> float:
+    """气象温度弹性乘数的全年气候态期望值（窗长无关，保证极端热浪/寒潮在 72h 或单月窗中不被均值归一化吃掉）。"""
+    return 1.0 + 0.55 * float(node.cdd_sens) + 0.48 * float(node.hdd_sens)
+
+
+_DIURNAL_DOY_CACHE: dict[tuple[str, float, float, str, int], np.ndarray] = {}
+
+
+def _cached_diurnal_profile_24(node: GridNode, doy: int) -> np.ndarray:
+    key = (node.node_id, round(float(node.load_lat), 2), round(float(node.load_lon), 2), node.load_profile, doy)
+    prof = _DIURNAL_DOY_CACHE.get(key)
+    if prof is None:
+        prof = node_diurnal_profile_24(node, doy)
+        _DIURNAL_DOY_CACHE[key] = prof
+    return prof
+
+
 def synthesize_node_loads_mw(
     timestamps: Sequence[str],
     node_temps_c: dict[str, np.ndarray],
@@ -270,7 +360,8 @@ def synthesize_node_loads_mw(
     load_scale: float = 1.0,
 ) -> dict[str, np.ndarray]:
     """合成 38 节点逐小时精细化气象负荷 (MW)：
-    月度季节性 × 产业结构+经度错峰日负荷 × 法定假日/调休 × 体感温度(湿热+风寒)时段弹性，并按时间窗准确守恒电量。
+    月度季节性 × 产业结构/经度/天文日落日负荷 × 法定假日/调休 × 体感温度(湿热+风寒)时段弹性，
+    采用窗长无关（Time-Invariant）年化气候定标，严保极端高温热浪与长假真实电量响应。
     """
     dts = [datetime.fromisoformat(str(ts).replace(" ", "T")[:16]) for ts in timestamps]
     n_t = len(dts)
@@ -279,18 +370,24 @@ def synthesize_node_loads_mw(
 
     months = np.array([dt.month for dt in dts], dtype=int)
     hours = np.array([dt.hour for dt in dts], dtype=int)
-    month_fac = np.array([MONTHLY_LOAD_FACTOR[m] for m in months], dtype=float)
-    expected_window_month_mean = float(np.mean(month_fac))
+    doys = np.array([dt.timetuple().tm_yday for dt in dts], dtype=int)
+    month_fac = np.array([MONTHLY_LOAD_FACTOR[m] / _MONTH_FAC_ANNUAL_MEAN for m in months], dtype=float)
+    uniq_doys = np.unique(doys)
 
     out: dict[str, np.ndarray] = {}
     for node in nodes:
-        prof = node_diurnal_profile_24(node)
-        diurnal = prof[hours]
+        # 严格按逐日年积日 doy 计算天文日落季节相位（带缓存），确保 24h / 72h / 8760h 严格逐小时窗长无关
+        diurnal = np.empty(n_t, dtype=float)
+        for d_val in uniq_doys:
+            prof = _cached_diurnal_profile_24(node, int(d_val))
+            mask_d = doys == d_val
+            diurnal[mask_d] = prof[hours[mask_d]]
 
-        w_ind = _NODE_SECTOR_MIX.get(node.node_id, (0.60, 0.20, 0.20))[0]
-        hol = np.array([_holiday_multiplier(dt, w_ind) for dt in dts], dtype=float)
+        w_ind = _sector_mix_for_node(node)[0]
+        hol_norm = _holiday_annual_clim_mean(w_ind)
+        hol = np.array([_holiday_multiplier(dt, w_ind) / hol_norm for dt in dts], dtype=float)
 
-        lon_shift = max(-0.45, min(1.75, (120.0 - float(node.load_lon)) / 15.0 * 0.72))
+        lon_shift = _node_lon_shift_hours(node)
         cdd_w = _shift_cyclic_24(_CDD_DIURNAL_WEIGHT, lon_shift)[hours]
         hdd_w = _shift_cyclic_24(_HDD_DIURNAL_WEIGHT, lon_shift)[hours]
 
@@ -300,21 +397,16 @@ def synthesize_node_loads_mw(
             w10_arr = (node_wind10_ms or {}).get(node.node_id)
             default_rh = _REGION_RH_PRIOR.get(node.grid_region, 60.0)
             t_app = apparent_temperature_c(temps, rh_arr, w10_arr, default_rh_pct=default_rh)
-            # 空调制冷与冬季电采暖随体感温度 + 时段占空比非线性响应
+            # 空调制冷与冬季电采暖随体感温度非线性响应；采用平滑软饱和（上限 22%），既贴合常态 1557 GW 峰荷，
+            # 又能真实释放 40-43℃ 极端热浪（如 2022 川渝）下的超额空调尖峰负荷
             cdd = np.maximum(0.0, t_app - 26.5)
             hdd = np.maximum(0.0, 3.5 - t_app)
-            temp_mult = 1.0 + np.clip(
-                node.cdd_sens * 0.42 * cdd * cdd_w + node.hdd_sens * 0.46 * hdd * hdd_w,
-                0.0,
-                0.13,
-            )
+            raw_delta = node.cdd_sens * 0.44 * cdd * cdd_w + node.hdd_sens * 0.46 * hdd * hdd_w
+            temp_mult = (1.0 + 0.22 * np.tanh(raw_delta / 0.22)) / _temp_annual_clim_mean(node)
         else:
             temp_mult = np.ones(n_t, dtype=float)
 
-        raw = month_fac * diurnal * hol * temp_mult
-        raw_mean = float(np.mean(raw)) if n_t > 0 else 1.0
         annual_avg_mw = (node.annual_load_twh * 1_000_000.0) / 8760.0 * float(load_scale)
-        target_mean_mw = annual_avg_mw * expected_window_month_mean
-        scale = target_mean_mw / max(raw_mean, 1e-6)
-        out[node.node_id] = np.maximum(10.0, raw * scale)
+        out[node.node_id] = np.maximum(10.0, annual_avg_mw * month_fac * diurnal * hol * temp_mult)
     return out
+

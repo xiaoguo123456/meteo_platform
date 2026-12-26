@@ -100,7 +100,7 @@ GRID_NODES: tuple[GridNode, ...] = (
     # ======================== 2. 西北电网 ========================
     GridNode(
         "xj_base", "新疆哈密/南疆基地", "新疆维吾尔自治区", "西北", "哈密", 42.83, 93.51, 950,
-        155.0, "industrial", 0.005, 0.006, 46.0, 1.0, 0.0, 4.5, 0.35, True, 0.0, 0.0, 12.5, 42.0, "650000000000", True, 3.15,
+        155.0, "industrial", 0.005, 0.006, 46.0, 1.0, 0.0, 4.5, 0.35, False, 0.0, 0.0, 12.5, 42.0, "650000000000", True, 3.15,
     ),
     GridNode(
         "xj_load", "新疆乌昌/北疆中心", "新疆维吾尔自治区", "西北", "乌鲁木齐", 43.83, 87.62, 850,
@@ -168,7 +168,7 @@ GRID_NODES: tuple[GridNode, ...] = (
     ),
     GridNode(
         "hl", "黑龙江", "黑龙江省", "东北", "哈尔滨", 45.80, 126.53, 150,
-        122.0, "heating_north", 0.006, 0.012, 24.5, 0.4, 0.0, 1.2, 0.25, True, 1.2, 7.2, 1.8, 5.0, "230000000000", False, 3.75,
+        122.0, "heating_north", 0.006, 0.012, 21.5, 0.4, 0.0, 1.2, 0.25, True, 1.2, 7.2, 1.8, 5.0, "230000000000", False, 3.75,
     ),
 
     # ======================== 5. 华东电网 ========================
@@ -279,17 +279,17 @@ class GridCorridor:
 # 全国 72 条核心输电走廊：覆盖 25 条在运特高压直流（含 2025-2026 新投产通道与最小换相/中长期送电基荷）+ 同步网省间交流断面 + 5 条省内窝电断面
 GRID_CORRIDORS: tuple[GridCorridor, ...] = (
     # -------------------- A. 省内核心新能源窝电断面（5 条） --------------------
-    GridCorridor("sec_xj", "新疆东/南疆↔乌昌/准东750kV断面", "xj_base", "xj_load", "intra_section", 16000, 10000, 0.025),
+    GridCorridor("sec_xj", "新疆东/南疆↔乌昌/准东750kV断面", "xj_base", "xj_load", "intra_section", 17500, 10500, 0.025),
     GridCorridor("sec_gs", "甘肃河西走廊→兰白750kV断面", "gs_hexi", "gs_east", "intra_section", 15000, 5000, 0.025),
     GridCorridor("sec_mx", "蒙西西部基地→呼包负荷断面", "mx_west", "mx_core", "intra_section", 18000, 8000, 0.020),
     GridCorridor("sec_js", "江苏苏北→苏南过江500kV断面", "js_north", "js_south", "intra_section", 19000, 12000, 0.018),
     GridCorridor("sec_gd", "广东东西两翼海风→珠三角断面", "gd_wing", "gd_prd", "intra_section", 20000, 10000, 0.018),
 
     # -------------------- B. 跨区特高压直流 UHVDC（2026 年在运主干，含最小换相/年度基荷底线） --------------------
-    # 新疆外送（昌吉准东→古泉 + 哈密南→郑州 + 哈密北→重庆 3 条特高压直流）
-    GridCorridor("dc_jiquan", "昌吉—古泉 ±1100kV 特高压直流", "xj_load", "ah", "uhvdc", 10500, 0, 0.055, 0.35, 0.28),
-    GridCorridor("dc_hazheng", "哈密南—郑州 ±800kV 特高压直流", "xj_base", "ha", "uhvdc", 7200, 0, 0.050, 0.35, 0.28),
-    GridCorridor("dc_hayu", "哈密北—重庆 ±800kV 特高压直流（2025投运）", "xj_base", "cq", "uhvdc", 7200, 0, 0.050, 0.35, 0.25),
+    # 新疆外送（昌吉准东→古泉 ±1100kV + 哈密南→郑州 + 哈密北→重庆）
+    GridCorridor("dc_jiquan", "昌吉—古泉 ±1100kV 特高压直流", "xj_load", "ah", "uhvdc", 11200, 0, 0.055, 0.35, 0.28),
+    GridCorridor("dc_hazheng", "哈密南—郑州 ±800kV 特高压直流", "xj_base", "ha", "uhvdc", 7600, 0, 0.050, 0.35, 0.28),
+    GridCorridor("dc_hayu", "哈密北—重庆 ±800kV 特高压直流（2025投运）", "xj_base", "cq", "uhvdc", 7600, 0, 0.050, 0.35, 0.25),
     # 甘肃外送（祁韶 + 2025 投运陇东—山东）
     GridCorridor("dc_qishao", "酒泉—湖南 ±800kV 祁韶特高压直流", "gs_hexi", "hn_c", "uhvdc", 6800, 0, 0.050, 0.35, 0.25),
     GridCorridor("dc_longlu", "陇东—山东 ±800kV 特高压直流（2025投运）", "gs_east", "sd", "uhvdc", 7200, 0, 0.045, 0.35, 0.22),
@@ -305,7 +305,7 @@ GRID_CORRIDORS: tuple[GridCorridor, ...] = (
     # 蒙西外送（上海庙—山东 + 锡盟—江苏 + 蒙西—华北特高压交流/直流通道）
     GridCorridor("dc_zhaoyi", "上海庙—山东 ±800kV 昭沂特高压直流", "mx_west", "sd", "uhvdc", 9000, 0, 0.045, 0.35, 0.25),
     GridCorridor("dc_xitai", "锡盟—泰州 ±800kV 特高压直流", "mx_core", "js_north", "uhvdc", 9000, 0, 0.045, 0.35, 0.25),
-    GridCorridor("ac_mx_hb", "蒙西—冀北/京津唐 1000kV/500kV 东送通道", "mx_core", "hb_north", "ac_tie", 16000, 4000, 0.030),
+    GridCorridor("ac_mx_hb", "蒙西—冀北/京津唐 1000kV/500kV 东送通道", "mx_core", "hb_north", "ac_tie", 13000, 4000, 0.030),
     GridCorridor("ac_mx_sx", "蒙西—山西 1000kV 特高压交流通道", "mx_west", "sx", "ac_tie", 7500, 3500, 0.025),
     # 蒙东/东北外送（扎青直流 + 鲁固直流 + 高岭背靠背）
     GridCorridor("dc_zhaqing", "扎鲁特—青州 ±800kV 特高压直流", "md", "sd", "uhvdc", 8800, 0, 0.045, 0.35, 0.22),
@@ -327,17 +327,17 @@ GRID_CORRIDORS: tuple[GridCorridor, ...] = (
     GridCorridor("dc_hb_sh", "葛洲坝/龙政/林枫—华东(沪苏)直流群", "hb_c", "sh", "uhvdc", 6000, 0, 0.040, 0.42, 0.12),
     GridCorridor("dc_hb_js", "龙泉—政平 ±500kV 直流", "hb_c", "js_south", "uhvdc", 3000, 0, 0.038, 0.42, 0.12),
     GridCorridor("dc_hb_gd", "三峡—广东 ±500kV 江城直流", "hb_c", "gd_prd", "uhvdc", 2800, 0, 0.042, 0.42, 0.12),
-    # 南方电网西电东送直流群（云南/贵州 → 广东/广西）
-    GridCorridor("dc_yn_gd", "云南—广东 特高压直流群（楚穗/普侨/新东/昆柳龙等）", "yn", "gd_prd", "uhvdc", 29500, 0, 0.048, 0.38, 0.18),
-    GridCorridor("dc_yn_gx", "云南—广西 昆柳龙/鲁西交直流通道", "yn", "gx", "ac_tie", 7500, 3000, 0.032),
-    GridCorridor("dc_gz_gd", "贵州—广东 ±500kV 高肇/兴安及交流西电东送通道", "gz", "gd_prd", "uhvdc", 12500, 0, 0.040, 0.40, 0.15),
-    GridCorridor("ac_gz_gx", "贵州—广西 500kV 联络断面", "gz", "gx", "ac_tie", 4500, 3000, 0.025),
+    # 南方电网西电东送直流群（云南/贵州 → 广东/广西，按真实西电东送日阶梯计划爬坡率约束）
+    GridCorridor("dc_yn_gd", "云南—广东 特高压直流群（楚穗/普侨/新东/昆柳龙等）", "yn", "gd_prd", "uhvdc", 29500, 0, 0.048, 0.14, 0.22),
+    GridCorridor("dc_yn_gx", "云南—广西 昆柳龙/鲁西交直流通道", "yn", "gx", "ac_tie", 5500, 2500, 0.032),
+    GridCorridor("dc_gz_gd", "贵州—广东 ±500kV 高肇/兴安及交流西电东送通道", "gz", "gd_prd", "uhvdc", 12500, 0, 0.040, 0.16, 0.18),
+    GridCorridor("ac_gz_gx", "贵州—广西 500kV 联络断面", "gz", "gx", "ac_tie", 3800, 2500, 0.025),
     GridCorridor("ac_gx_gd", "广西—广东 500kV 东送断面", "gx", "gd_wing", "ac_tie", 9500, 4000, 0.025),
     GridCorridor("ac_gd_hi", "广东—海南 500kV 海底电缆联网通道", "gd_wing", "hi", "ac_tie", 1200, 600, 0.030),
 
     # -------------------- C. 同步网内省间交流互济断面（双向） --------------------
     # 西北 750kV 主网环网
-    GridCorridor("ac_xj_gs", "新疆—甘肃 750kV 联网四通道断面", "xj_base", "gs_hexi", "ac_tie", 6200, 4500, 0.030),
+    GridCorridor("ac_xj_gs", "新疆—甘肃 750kV 联网四通道断面", "xj_base", "gs_hexi", "ac_tie", 6800, 4500, 0.030),
     GridCorridor("ac_qh_gs", "青海—甘肃 750kV 省间交流断面", "qh", "gs_east", "ac_tie", 7200, 5500, 0.025),
     GridCorridor("ac_gs_nx", "甘肃—宁夏 750kV 省间交流断面", "gs_east", "nx", "ac_tie", 5500, 5500, 0.022),
     GridCorridor("ac_gs_sn", "甘肃—陕西 750kV 省间交流断面", "gs_east", "sn", "ac_tie", 6500, 5000, 0.025),
@@ -347,16 +347,16 @@ GRID_CORRIDORS: tuple[GridCorridor, ...] = (
     GridCorridor("ac_xz_qh", "西藏—青海 ±400kV 青藏直流（丰水外送/枯水受电）", "xz", "qh", "ac_tie", 550, 1000, 0.045),
     GridCorridor("ac_sc_cq", "四川—重庆 1000kV/500kV 特高压交流环网", "sc", "cq", "ac_tie", 11500, 5000, 0.020),
     GridCorridor("ac_cq_hb", "重庆—湖北 500kV 渝鄂背靠背柔直通道", "cq", "hb_c", "ac_tie", 4500, 4500, 0.025),
-    # 华北 1000kV/500kV 同步网（补全京津/冀南多向进京环网，消除盛夏单通道瓶颈）
-    GridCorridor("ac_hbn_bj", "冀北—北京 500kV/张北柔直进京通道", "hb_north", "bj", "ac_tie", 16500, 4000, 0.018),
+    # 华北 1000kV/500kV 同步网（京津/冀南多向进京环网 + 真实冀北张承送出断面约束）
+    GridCorridor("ac_hbn_bj", "冀北—北京 500kV/张北柔直进京通道", "hb_north", "bj", "ac_tie", 12500, 4000, 0.018),
     GridCorridor("ac_tj_bj", "天津—北京 500kV/1000kV 进京联络断面", "tj", "bj", "ac_tie", 6500, 4500, 0.015),
     GridCorridor("ac_hbs_bj", "河北南网—北京 1000kV/500kV 进京通道", "hb_south", "bj", "ac_tie", 8000, 4000, 0.018),
-    GridCorridor("ac_hbn_tj", "冀北—天津 500kV 通道", "hb_north", "tj", "ac_tie", 10500, 4000, 0.018),
-    GridCorridor("ac_hbn_hbs", "冀北—河北南网 1000kV/500kV 通道", "hb_north", "hb_south", "ac_tie", 9500, 6000, 0.020),
+    GridCorridor("ac_hbn_tj", "冀北—天津 500kV 通道", "hb_north", "tj", "ac_tie", 7500, 4000, 0.018),
+    GridCorridor("ac_hbn_hbs", "冀北—河北南网 1000kV/500kV 通道", "hb_north", "hb_south", "ac_tie", 6500, 5000, 0.020),
     GridCorridor("ac_hbs_sd", "河北南网—山东 1000kV 特高压交流双环网", "hb_south", "sd", "ac_tie", 10500, 9500, 0.020),
     GridCorridor("ac_tj_sd", "天津—山东 1000kV 特高压交流通道", "tj", "sd", "ac_tie", 6500, 6500, 0.020),
     # 东北 500kV 同步网
-    GridCorridor("ac_hl_jl", "黑龙江—吉林 500kV 断面", "hl", "jl", "ac_tie", 5500, 4000, 0.022),
+    GridCorridor("ac_hl_jl", "黑龙江—吉林 500kV 断面", "hl", "jl", "ac_tie", 7500, 4000, 0.022),
     GridCorridor("ac_jl_ln", "吉林—辽宁 500kV 断面", "jl", "ln", "ac_tie", 7000, 4500, 0.022),
     GridCorridor("ac_md_jl", "蒙东—吉林 500kV 联络断面", "md", "jl", "ac_tie", 4000, 3000, 0.022),
     # 华东 1000kV 特高压交流环网

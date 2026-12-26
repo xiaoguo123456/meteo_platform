@@ -30,6 +30,7 @@ from .calibration import (
 from .dispatch import (
     DispatchParams,
     compute_conventional_bounds_mw,
+    compute_price_stress_index,
     solve_dispatch_window,
     synthesize_node_loads_mw,
 )
@@ -49,7 +50,7 @@ from .topology import (
 CST = timezone(timedelta(hours=8))
 log = logging.getLogger(__name__)
 
-_ENGINE_VERSION = "phase_d_v3"
+_ENGINE_VERSION = "phase_e_v4"
 _FORECAST_CHUNK_SIZE = 72
 _FORECAST_MAX_CONCURRENCY = 6
 _DISPATCH_SOFT_TTL = 900.0
@@ -371,6 +372,7 @@ def _solve_and_format_dispatch(
     W_CURT = np.zeros((n_nodes, T), dtype=float)
     S_CURT = np.zeros((n_nodes, T), dtype=float)
     CONV = np.zeros((n_nodes, T), dtype=float)
+    CONV_MAX = np.zeros((n_nodes, T), dtype=float)
     SCHG = np.zeros((n_nodes, T), dtype=float)
     SDIS = np.zeros((n_nodes, T), dtype=float)
     NEXP = np.zeros((n_nodes, T), dtype=float)
@@ -392,6 +394,7 @@ def _solve_and_format_dispatch(
         W_CURT[i] = nr["wind_curtail_mw"]
         S_CURT[i] = nr["solar_cent_curtail_mw"] + nr["solar_dpv_curtail_mw"]
         CONV[i] = nr["conv_mw"]
+        CONV_MAX[i] = conv_max_mw[nid]
         SCHG[i] = nr["storage_chg_mw"]
         SDIS[i] = nr["storage_dis_mw"]
         NEXP[i] = nr["net_export_mw"]
@@ -694,8 +697,17 @@ def _solve_and_format_dispatch(
         if not idxs:
             continue
         area_series = _build_series_rows(idxs, include_net_export=True)
+        area_conv_gw = np.sum(CONV[idxs], axis=0) / 1000.0
+        area_cmax_gw = np.sum(CONV_MAX[idxs], axis=0) / 1000.0
+        area_stress = compute_price_stress_index(
+            [r["load_gw"] for r in area_series],
+            [r["net_load_gw"] for r in area_series],
+            [r["re_curtail_gw"] for r in area_series],
+            conv_gw=area_conv_gw,
+            conv_max_gw=area_cmax_gw,
+        )
         by_date: dict[str, list[dict[str, Any]]] = {}
-        for row in area_series:
+        for ti, row in enumerate(area_series):
             d_str = row["time"][:10]
             hr = int(row["time"][11:13])
             by_date.setdefault(d_str, []).append(
@@ -710,6 +722,7 @@ def _solve_and_format_dispatch(
                     "net_export_gw": row["net_export_gw"],
                     "storage_net_gw": _r2(row["storage_dis_gw"] - row["storage_chg_gw"]),
                     "util_pct": row["util_pct"],
+                    "price_stress": round(float(area_stress[ti]), 4),
                 }
             )
         target_rows = by_date.get(tomorrow_str) or by_date.get(today_str) or area_series[:24]
@@ -721,14 +734,20 @@ def _solve_and_format_dispatch(
         t_nls = [r["net_load_gw"] for r in target_rows]
         t_nl_min = min(t_nls) if t_nls else 0.0
         t_nl_max = max(t_nls) if t_nls else 0.0
-        # 晚峰（16:00-21:00）最大净负荷爬坡（扣除低谷至晚峰总拉升）
+        # 晚峰（15:00-22:00）最大净负荷爬坡（扣除午间低谷至傍晚高点总拉升）与主推晚峰时刻
         mid_nl = min((r["net_load_gw"] for r in target_rows if 10 <= r.get("hour", 0) <= 15), default=t_nl_min)
-        eve_nl = max((r["net_load_gw"] for r in target_rows if 17 <= r.get("hour", 0) <= 21), default=t_nl_max)
+        eve_nl = max((r["net_load_gw"] for r in target_rows if 16 <= r.get("hour", 0) <= 22), default=t_nl_max)
         t_nl_ramp = max(0.0, eve_nl - mid_nl)
+        eve_rows = [r for r in target_rows if 15 <= r.get("hour", 0) <= 23 and r.get("price_stress") is not None]
+        pk_stress_hr = (
+            int(max(eve_rows, key=lambda r: float(r["price_stress"]))["hour"])
+            if eve_rows
+            else None
+        )
         t_net_exp = sum(r["net_export_gw"] for r in target_rows)
         cap_sum = sum(wind_cap_gw[nid] + solar_cap_gw[nid] for nid in nids)
         pk_curt = max((r["re_curtail_gw"] for r in target_rows), default=0.0)
-        # 风光渗透率峰值 (RE_avail / Load) 与 38 节点 LP 拥堵压力指数（23 省实盘深谷 ROC-AUC 中位数 >0.91）
+        # 风光渗透率峰值 (RE_avail / Load) 与 38 节点 LP 拥堵压力指数（27 省实盘深谷 ROC-AUC 中位数 ~0.90）
         pen_vals = [
             (r["re_avail_gw"] / max(r["load_gw"], 0.1)) * 100.0
             for r in target_rows
@@ -759,6 +778,7 @@ def _solve_and_format_dispatch(
             "re_util_pct": _r1(t_util),
             "re_penetration_peak_pct": _r1(re_pen_peak),
             "valley_stress_max": round(valley_stress_max, 3),
+            "peak_stress_hour": pk_stress_hr,
             "net_load_min_gw": _r2(t_nl_min),
             "net_load_max_gw": _r2(t_nl_max),
             "evening_net_load_ramp_gw": _r2(t_nl_ramp),
@@ -798,7 +818,7 @@ def _solve_and_format_dispatch(
     return {
         "generated_at": datetime.now(CST).isoformat(timespec="seconds"),
         "engine_version": _ENGINE_VERSION,
-        "load_model": "apparent_temp_lon_sector_v3",
+        "load_model": "apparent_temp_sunset_lon_sector_v4",
         "hours": T,
         "model": model_used,
         "model_requested": model_requested,

@@ -26,6 +26,7 @@ import numpy as np
 
 from ..config import get_settings
 from ..price import store as price_store
+from .dispatch import compute_price_stress_index
 
 CST = timezone(timedelta(hours=8))
 log = logging.getLogger(__name__)
@@ -196,6 +197,11 @@ def archive_dispatch_payload(payload: dict[str, Any], *, data_dir: Path | None =
                         "re_avail_gw": round(float(r.get("re_avail_gw") or 0.0), 3),
                         "re_actual_gw": round(float(r.get("re_actual_gw") or 0.0), 3),
                         "re_curtail_gw": round(float(r.get("re_curtail_gw") or 0.0), 3),
+                        **(
+                            {"price_stress": round(float(r["price_stress"]), 4)}
+                            if r.get("price_stress") is not None
+                            else {}
+                        ),
                     }
                     for r in rows
                 ]
@@ -302,34 +308,40 @@ def evaluate_pending_dates(max_days: int = 45, *, data_dir: Path | None = None) 
                 re_arr = np.array([float(pred_by_hr[h]["re_avail_gw"]) for h in common_hrs], dtype=float)
                 cu_arr = np.array([float(pred_by_hr[h]["re_curtail_gw"]) for h in common_hrs], dtype=float)
 
-                r_nl = _pearson_safe(nl_arr, p_arr)
+                # Phase E 纯物理出清压力指数（融合净负荷 + 日落爬坡稀缺 + 常规裕度凸性 - 弃电压价；旧快照自动等价推导）
+                if all(pred_by_hr[h].get("price_stress") is not None for h in common_hrs):
+                    ps_arr = np.array([float(pred_by_hr[h]["price_stress"]) for h in common_hrs], dtype=float)
+                else:
+                    ps_arr = compute_price_stress_index(l_arr, nl_arr, cu_arr)
+
+                r_nl = _pearson_safe(ps_arr, p_arr)
                 r_re = _pearson_safe(re_arr, p_arr)
                 beats = None
                 if r_nl is not None and r_re is not None:
                     beats = 1 if r_nl > abs(r_re) else 0
 
                 # 深谷预警 ROC-AUC：优先按 <150 元/MWh 绝对门槛，若当日无 <150 则回退当日底部 20%
-                stress = (cu_arr / np.maximum(l_arr, 0.1)) * 3.0 - (nl_arr / np.maximum(l_arr, 0.1))
+                valley_score = (cu_arr / np.maximum(l_arr, 0.1)) * 3.0 - (nl_arr / np.maximum(l_arr, 0.1))
                 y_val = (p_arr < 150.0).astype(int)
                 if int(np.sum(y_val)) < 2:
                     p20 = float(np.percentile(p_arr, 20))
                     y_val = (p_arr <= p20).astype(int)
-                valley_auc = _roc_auc_safe(y_val, stress)
+                valley_auc = _roc_auc_safe(y_val, valley_score)
 
                 # 晚峰/高价尖峰 ROC-AUC（当日顶部 20%）
                 p80 = float(np.percentile(p_arr, 80))
                 y_pk = (p_arr >= p80).astype(int)
-                peak_auc = _roc_auc_safe(y_pk, nl_arr)
+                peak_auc = _roc_auc_safe(y_pk, ps_arr)
 
                 # 晚峰相位对齐误差 (15:00..23:00)
                 eve_mask = [i for i, h in enumerate(common_hrs) if 15 <= h <= 23]
                 pk_pred = pk_act = pk_err = None
                 if len(eve_mask) >= 5 and float(np.std(p_arr[eve_mask])) > 1.0:
-                    pk_pred = common_hrs[eve_mask[int(np.argmax(nl_arr[eve_mask]))]]
+                    pk_pred = common_hrs[eve_mask[int(np.argmax(ps_arr[eve_mask]))]]
                     pk_act = common_hrs[eve_mask[int(np.argmax(p_arr[eve_mask]))]]
                     pk_err = abs(pk_pred - pk_act)
 
-                arb_cap, oracle_sp = _arb_capture_ratio(nl_arr, p_arr, k=2)
+                arb_cap, oracle_sp = _arb_capture_ratio(ps_arr, p_arr, k=2)
 
                 c.execute(
                     """INSERT INTO d1_daily_scores (

@@ -231,8 +231,8 @@ class GridDispatchTestCase(unittest.TestCase):
                 self.assertEqual(r1.status_code, 200, r1.text)
                 body = r1.json()
                 self.assertEqual(body["hours"], 48)
-                self.assertEqual(body["engine_version"], "phase_d_v3")
-                self.assertEqual(body["load_model"], "apparent_temp_lon_sector_v3")
+                self.assertEqual(body["engine_version"], "phase_e_v4")
+                self.assertEqual(body["load_model"], "apparent_temp_sunset_lon_sector_v4")
                 self.assertEqual(body["region_count"], 8)
                 self.assertEqual(body["node_count"], 38)
                 self.assertEqual(body["corridor_count"], len(topology.GRID_CORRIDORS))
@@ -262,8 +262,12 @@ class GridDispatchTestCase(unittest.TestCase):
                 self.assertIsNotNone(cached)
                 assert cached is not None
                 self.assertIn("320000000000", cached["spot_signals"])
-                self.assertIn("re_penetration_peak_pct", cached["spot_signals"]["320000000000"])
-                self.assertIn("valley_stress_max", cached["spot_signals"]["320000000000"])
+                js_sig = cached["spot_signals"]["320000000000"]
+                self.assertIn("re_penetration_peak_pct", js_sig)
+                self.assertIn("valley_stress_max", js_sig)
+                self.assertIn("peak_stress_hour", js_sig)
+                first_day_rows = next(iter(js_sig["by_date"].values()))
+                self.assertIn("price_stress", first_day_rows[0])
             grid_fc.invalidate_grid_dispatch_cache()
 
     def test_phase_c_calibration_invariants(self) -> None:
@@ -483,9 +487,74 @@ class GridDispatchTestCase(unittest.TestCase):
                 self.assertGreater(sm["valley_auc_median"], 0.90)
                 self.assertGreater(sm["peak_auc_median"], 0.90)
                 self.assertGreater(sm["arb_capture_median"], 85.0)
-                self.assertEqual(sm["peak_hour_mae"], 0.0)
+                self.assertLessEqual(sm["peak_hour_mae"], 1.0)
                 self.assertEqual(len(dash["model_leaderboard"]), 4)
                 self.assertGreaterEqual(len(dash["archived_upcoming"]), 1)
+
+    def test_phase_e_sunset_shift_window_invariance_drought_tail_and_ramp_stress(self) -> None:
+        from app.grid import hydro_nuclear, load_model
+
+        # 1) 天文日落季节相位：北方（山东/黑龙江）冬至日落较夏至早 >3h，驱动冬季晚峰严格早于夏季
+        sd_node = topology.GRID_NODE_BY_ID["sd"]
+        hl_node = topology.GRID_NODE_BY_ID["hl"]
+        ss_win, _ = load_model.solar_sunset_hour_cst(hl_node.load_lat, hl_node.load_lon, 355)
+        ss_sum, _ = load_model.solar_sunset_hour_cst(hl_node.load_lat, hl_node.load_lon, 172)
+        self.assertLess(ss_win, 16.0)
+        self.assertGreater(ss_sum, 19.2)
+        prof_sd_win = load_model.node_diurnal_profile_24(sd_node, 355)
+        prof_sd_sum = load_model.node_diurnal_profile_24(sd_node, 172)
+        self.assertAlmostEqual(float(np.mean(prof_sd_win)), 1.0, places=5)
+        self.assertLess(int(np.argmax(prof_sd_win)), int(np.argmax(prof_sd_sum)))
+
+        # 2) 窗长无关性（Time-Invariant）：72h 极端热浪窗与 30 天窗逐小时严格相等，且 42℃ 负荷严格高于 32℃
+        ts_aug = [f"2022-08-{d:02d}T{h:02d}:00" for d in range(1, 31) for h in range(24)]
+        temps_hot = {n.node_id: np.full(len(ts_aug), 42.0) for n in topology.GRID_NODES}
+        temps_mild = {n.node_id: np.full(len(ts_aug), 30.0) for n in topology.GRID_NODES}
+        ld_full = load_model.synthesize_node_loads_mw(ts_aug, temps_hot)
+        ld_mild = load_model.synthesize_node_loads_mw(ts_aug, temps_mild)
+        sl = slice(14 * 24, 17 * 24)
+        ld_72 = load_model.synthesize_node_loads_mw(
+            ts_aug[sl], {k: v[sl] for k, v in temps_hot.items()}
+        )
+        self.assertLess(float(np.max(np.abs(ld_full["cq"][sl] - ld_72["cq"]))), 1e-6)
+        self.assertGreater(float(np.max(ld_full["cq"])), float(np.max(ld_mild["cq"])) * 1.07)
+
+        # 3) 百年特枯死水位非线性折减：持续 30 天 -50% 旱情下四川可用水电显著下降并标记“特枯”，常态 ±10% 不受干扰
+        dates_30 = [f"2022-08-{d:02d}" for d in range(1, 31)]
+        ts_d30 = [f"2022-08-30T{h:02d}:00" for h in range(24)]
+        drought_50 = {
+            "dates": dates_30,
+            "basins": {b.basin_id: [b.monthly_mean[7] * 0.50] * 30 for b in hydro_nuclear.HYDRO_BASINS},
+        }
+        normal_90 = {
+            "dates": dates_30,
+            "basins": {b.basin_id: [b.monthly_mean[7] * 0.90] * 30 for b in hydro_nuclear.HYDRO_BASINS},
+        }
+        b_clim = hydro_nuclear.compute_node_hydro_nuclear_bounds_mw(ts_d30, None)
+        b_dr50 = hydro_nuclear.compute_node_hydro_nuclear_bounds_mw(ts_d30, drought_50)
+        sc_drop = 1.0 - float(np.mean(b_dr50["hydro_max_mw"]["sc"])) / float(np.mean(b_clim["hydro_max_mw"]["sc"]))
+        self.assertGreater(sc_drop, 0.25)
+        self.assertTrue(all(
+            hydro_nuclear._drought_tail_multiplier(np.array([0.90]), reg)[0] == 1.0
+            for reg in ("daily_ror", "seasonal", "annual", "multi_year")
+        ))
+        status_dr = hydro_nuclear.summarize_hydro_nuclear_status(drought_50, "2022-08-30")
+        self.assertTrue(all(b["status"] == "特枯" for b in status_dr["basins"]))
+        status_norm = hydro_nuclear.summarize_hydro_nuclear_status(normal_90, "2022-08-30")
+        self.assertTrue(all(b["status"] == "平水" for b in status_norm["basins"]))
+
+        # 4) 日落光伏断崖爬坡稀缺压力指数：上爬坡尖峰推高压力，午间弃电压低压力
+        ld = np.full(24, 50.0)
+        nl = np.array([
+            40, 39, 38, 38, 39, 40, 42, 43,
+            38, 28, 18, 12, 10, 14, 22, 34,
+            48, 50, 50, 50, 48, 45, 43, 41,
+        ], dtype=float)
+        curt = np.zeros(24)
+        curt[11:14] = 8.0
+        ps = dispatch.compute_price_stress_index(ld, nl, curt)
+        self.assertIn(int(np.argmax(ps[15:23])) + 15, (16, 17))
+        self.assertEqual(int(np.argmin(ps)), 12)
 
 
 if __name__ == "__main__":

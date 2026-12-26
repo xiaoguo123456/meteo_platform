@@ -39,7 +39,7 @@ from .topology import (
 class DispatchParams:
     # 煤电最小技术出力系数（占当前在线开机煤电容量；反映 2025-2026 “三改联动”灵活性改造与电蓄热供暖后的真实深调能力）
     coal_min_cf_non_heating: float = 0.35
-    coal_min_cf_heating: float = 0.45
+    coal_min_cf_heating: float = 0.43
     # 煤电季节在线开机比例（春秋季集中检修低、冬夏大负荷高）
     coal_online_mild: float = 0.67
     coal_online_peak: float = 0.85
@@ -834,3 +834,55 @@ def aggregate_region_summary(
         "nodes": node_rows,
         "corridors": corridor_rows,
     }
+
+
+def compute_price_stress_index(
+    load_gw: Sequence[float] | np.ndarray,
+    net_load_gw: Sequence[float] | np.ndarray,
+    re_curtail_gw: Sequence[float] | np.ndarray | None = None,
+    *,
+    conv_gw: Sequence[float] | np.ndarray | None = None,
+    conv_max_gw: Sequence[float] | np.ndarray | None = None,
+) -> np.ndarray:
+    """计算纯物理机理驱动的逐小时现货出清压力指数（零电价信息泄露）。
+
+    物理构成：
+    1. 归一化净负荷水平 NetLoad / mean(Load)；
+    2. 日落光伏断崖上爬坡稀缺项：max(0, ΔNetLoad_1h) 与 2 小时累计上爬坡（刻画火电爬坡顶满时的边际稀缺溢价）；
+    3. 常规电源充裕度凸性项：当 Conv / ConvMax > 0.68 时触发二次方尖峰溢价（对应气电/老旧次临界机组顶峰）；
+    4. 新能源弃电压价项：弃电率抬升直接触发深谷/零电价压力。
+    """
+    l_arr = np.asarray(load_gw, dtype=float)
+    nl_arr = np.asarray(net_load_gw, dtype=float)
+    n_t = len(nl_arr)
+    if n_t == 0:
+        return np.zeros(0, dtype=float)
+    l_ref = max(float(np.mean(l_arr)) if len(l_arr) == n_t else 1.0, 0.1)
+
+    level = nl_arr / l_ref
+    if n_t >= 2:
+        d1 = np.maximum(0.0, np.diff(nl_arr, prepend=nl_arr[0]))
+    else:
+        d1 = np.zeros(n_t, dtype=float)
+    if n_t >= 3:
+        d2 = np.empty(n_t, dtype=float)
+        d2[0] = d1[0]
+        d2[1] = d1[1]
+        d2[2:] = np.maximum(0.0, nl_arr[2:] - nl_arr[:-2])
+    else:
+        d2 = d1.copy()
+    ramp_scarcity = (0.55 * d1 + 0.25 * d2) / l_ref
+
+    if re_curtail_gw is not None and len(re_curtail_gw) == n_t:
+        curt_dep = 1.40 * (np.maximum(0.0, np.asarray(re_curtail_gw, dtype=float)) / l_ref)
+    else:
+        curt_dep = np.zeros(n_t, dtype=float)
+
+    if conv_gw is not None and conv_max_gw is not None and len(conv_gw) == n_t and len(conv_max_gw) == n_t:
+        util = np.asarray(conv_gw, dtype=float) / np.maximum(np.asarray(conv_max_gw, dtype=float), 0.1)
+        tight = 2.50 * (np.maximum(0.0, util - 0.68) ** 2)
+    else:
+        tight = np.zeros(n_t, dtype=float)
+
+    return level + ramp_scarcity + tight - curt_dep
+

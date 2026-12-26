@@ -453,6 +453,7 @@ async def province_nexus(area_code: str, trade_date: str = '', model: str = 'ifs
                     'curtail_hours': raw_sig.get('curtail_hours'),
                     'peak_curtail_gw': raw_sig.get('peak_curtail_gw'),
                     're_util_pct': raw_sig.get('re_util_pct'),
+                    'peak_stress_hour': raw_sig.get('peak_stress_hour'),
                     'net_load_min_gw': raw_sig.get('net_load_min_gw'),
                     'net_load_max_gw': raw_sig.get('net_load_max_gw'),
                     'evening_net_load_ramp_gw': raw_sig.get('evening_net_load_ramp_gw'),

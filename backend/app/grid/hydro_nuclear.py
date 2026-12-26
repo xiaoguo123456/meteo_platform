@@ -221,7 +221,7 @@ MAJOR_HYDRO_STATIONS: tuple[HydroStation, ...] = (
 
 # 各节点未列明中小型径流水电默认归属的流域控制断面
 _NODE_PRIMARY_BASIN: dict[str, str] = {
-    "sc": "jinsha_lower",
+    "sc": "dadu",
     "yn": "lancang",
     "hb_c": "yangtze_tg",
     "gz": "wujiang",
@@ -466,6 +466,56 @@ def _basin_daily_wetness_series(
     return w_daily_map, w_30d_map, anom_map
 
 
+# 极端特枯水文“死水位”非线性衰减参数：(触发阈值 r_eff < r_th, 衰减斜率 k_d, 死水位最小留存系数)
+# 当 30 日加权径流相对十年同期距平跌破 -18%~-28%（如 2022 年川渝世纪旱情）或实时径流跌破 P05 极低位时激活；常态丰枯期严格保持 1.0
+_DROUGHT_TAIL_SPECS: dict[str, tuple[float, float, float]] = {
+    "daily_ror": (0.82, 1.45, 0.36),
+    "seasonal": (0.80, 1.25, 0.46),
+    "annual": (0.76, 0.95, 0.56),
+    "multi_year": (0.72, 0.75, 0.66),
+}
+
+
+def _drought_tail_multiplier(r_eff: np.ndarray, regulation: str) -> np.ndarray:
+    r_th, slope, floor_m = _DROUGHT_TAIL_SPECS.get(regulation, _DROUGHT_TAIL_SPECS["seasonal"])
+    deficit = np.maximum(0.0, r_th - r_eff)
+    return np.clip(1.0 - slope * deficit, floor_m, 1.0)
+
+
+def _basin_daily_drought_ratio_series(
+    basin: HydroBasin,
+    dates: Sequence[str],
+    q_daily: Sequence[float | None],
+) -> dict[str, float]:
+    """计算流域逐日综合来水距平比 r_eff = 0.35*(Q_d/Clim_d) + 0.65*(Q_30d/Clim_30d)，并在跌破 P05 时叠加极端约束。"""
+    n_d = len(dates)
+    arr = np.zeros(n_d, dtype=float)
+    clim_arr = np.zeros(n_d, dtype=float)
+    for i, d_str in enumerate(dates):
+        cm = max(1.0, float(basin.monthly_mean[int(d_str[5:7]) - 1]))
+        clim_arr[i] = cm
+        v = q_daily[i] if i < len(q_daily) else None
+        if v is None or not math.isfinite(float(v)):
+            arr[i] = cm
+        else:
+            arr[i] = max(0.0, float(v))
+
+    ratio_map: dict[str, float] = {}
+    p05 = max(1.0, float(basin.q_p05))
+    for i, d_str in enumerate(dates):
+        q_now = float(arr[i])
+        c_now = float(clim_arr[i])
+        q_30 = float(np.mean(arr[max(0, i - 29) : i + 1]))
+        c_30 = float(np.mean(clim_arr[max(0, i - 29) : i + 1]))
+        r_now = q_now / c_now
+        r_30 = q_30 / max(c_30, 1.0)
+        r_eff = 0.35 * r_now + 0.65 * r_30
+        if q_now < p05:
+            r_eff = min(r_eff, 0.72 * (q_now / p05))
+        ratio_map[d_str] = max(0.10, min(2.50, r_eff))
+    return ratio_map
+
+
 def compute_node_hydro_nuclear_bounds_mw(
     timestamps: Sequence[str],
     hydrology: dict[str, Any] | None = None,
@@ -474,7 +524,7 @@ def compute_node_hydro_nuclear_bounds_mw(
     node_wind10_ms: dict[str, np.ndarray] | None = None,
     nuclear_must_run_cf: float = 0.90,
 ) -> dict[str, dict[str, np.ndarray]]:
-    """基于 18 流域真实 GloFAS 逐日径流 + 92 座大型水库调节特性 + 20 座核电基地检修日历，
+    """基于 18 流域真实 GloFAS 逐日径流 + 91 组大型水库调节特性（含百年特枯死水位非线性衰减）+ 16 座核电基地检修日历，
     逐节点、逐小时输出水电/核电的必发底线、最大可用出力与动态流域来水度。
     """
     dts = [datetime.fromisoformat(str(ts).replace(" ", "T")[:16]) for ts in timestamps]
@@ -482,7 +532,7 @@ def compute_node_hydro_nuclear_bounds_mw(
     date_strs = [dt.strftime("%Y-%m-%d") for dt in dts]
     months = np.array([dt.month for dt in dts], dtype=int)
 
-    # 1) 预处理 18 流域逐日来水度（若未传入 hydrology，则回退 10 年 GloFAS 月均气候态）
+    # 1) 预处理 18 流域逐日来水度与持续干旱距平比（若未传入 hydrology，则回退 10 年 GloFAS 月均气候态）
     if hydrology and hydrology.get("dates") and hydrology.get("basins"):
         h_dates = hydrology["dates"]
         h_basins = hydrology["basins"]
@@ -494,25 +544,32 @@ def compute_node_hydro_nuclear_bounds_mw(
 
     basin_wd: dict[str, np.ndarray] = {}
     basin_w30: dict[str, np.ndarray] = {}
+    basin_reff: dict[str, np.ndarray] = {}
     for b in HYDRO_BASINS:
-        wd_map, w30_map, _ = _basin_daily_wetness_series(b, h_dates, h_basins.get(b.basin_id) or [])
+        q_list = h_basins.get(b.basin_id) or []
+        wd_map, w30_map, _ = _basin_daily_wetness_series(b, h_dates, q_list)
+        reff_map = _basin_daily_drought_ratio_series(b, h_dates, q_list)
         log_lo = math.log1p(max(1.0, b.q_p05))
         log_hi = math.log1p(max(b.q_p05 + 10.0, b.q_p95))
         denom = max(log_hi - log_lo, 0.25)
 
         wd_arr = np.zeros(n_t, dtype=float)
         w30_arr = np.zeros(n_t, dtype=float)
+        reff_arr = np.ones(n_t, dtype=float)
         for i, d_str in enumerate(date_strs):
             if d_str in wd_map:
                 wd_arr[i] = wd_map[d_str]
                 w30_arr[i] = w30_map[d_str]
+                reff_arr[i] = reff_map.get(d_str, 1.0)
             else:
                 clim_q = b.monthly_mean[int(d_str[5:7]) - 1]
                 w_fb = max(0.0, min(1.0, (math.log1p(clim_q) - log_lo) / denom))
                 wd_arr[i] = w_fb
                 w30_arr[i] = w_fb
+                reff_arr[i] = 1.0
         basin_wd[b.basin_id] = wd_arr
         basin_w30[b.basin_id] = w30_arr
+        basin_reff[b.basin_id] = reff_arr
 
     # 2) 按节点归集主力梯级水电站与在运核电基地
     stations_by_node: dict[str, list[HydroStation]] = {n.node_id: [] for n in nodes}
@@ -558,27 +615,29 @@ def compute_node_hydro_nuclear_bounds_mw(
                     st.regulation, _REGULATION_SPECS["seasonal"]
                 )
                 w_eff = w_d_wt * basin_wd[st.basin_id] + w_30_wt * basin_w30[st.basin_id]
-                cf_max = cf_lo + (cf_hi - cf_lo) * w_eff
-                # 刚性必发随实时来水上升（汛期防洪弃水压力增大、枯水期留给调峰）
-                cf_min = cf_max * ror_sh * (0.42 + 0.58 * w_eff)
+                drought_m = _drought_tail_multiplier(basin_reff[st.basin_id], st.regulation)
+                cf_max = (cf_lo + (cf_hi - cf_lo) * w_eff) * drought_m
+                # 刚性必发随实时来水上升（汛期防洪弃水压力增大、枯水期与特枯旱情下大幅释放调峰空间）
+                cf_min = cf_max * ror_sh * (0.42 + 0.58 * w_eff) * drought_m
                 fl_acc += mw_eff * cf_min
                 mx_acc += mw_eff * cf_max
-                wet_acc += gw_eff * w_eff
+                wet_acc += gw_eff * (w_eff * drought_m)
 
             if res_gw > 1e-4:
                 bid = _NODE_PRIMARY_BASIN.get(nid, "yangtze_tg")
                 w_eff = 0.80 * basin_wd[bid] + 0.20 * basin_w30[bid]
-                cf_max = 0.30 + 0.54 * w_eff
-                cf_min = cf_max * max(0.35, node.hydro_ror_share) * (0.45 + 0.55 * w_eff)
+                drought_m = _drought_tail_multiplier(basin_reff[bid], "daily_ror")
+                cf_max = (0.30 + 0.54 * w_eff) * drought_m
+                cf_min = cf_max * max(0.35, node.hydro_ror_share) * (0.45 + 0.55 * w_eff) * drought_m
                 fl_acc += (res_gw * 1000.0) * cf_min
                 mx_acc += (res_gw * 1000.0) * cf_max
-                wet_acc += res_gw * w_eff
+                wet_acc += res_gw * (w_eff * drought_m)
 
             hydro_floor_mw[nid] = fl_acc
             hydro_max_mw[nid] = np.maximum(fl_acc + 10.0, mx_acc)
             hydro_wetness[nid] = wet_acc / max(tot_hyd_gw, 1e-6)
 
-        # 3) 核电基地必发与上限（采用 20 座真实核电基地装机台账，自定义节点回退 node.nuclear_gw；计入春秋换料大修 + 沿海台风降载）
+        # 3) 核电基地必发与上限（采用 16 座在运核电基地装机台账，自定义节点回退 node.nuclear_gw；计入春秋换料大修 + 沿海台风降载）
         if float(node.nuclear_gw) <= 1e-4:
             nuc_gw = 0.0
         else:
@@ -612,7 +671,7 @@ def summarize_hydro_nuclear_status(
     hydrology: dict[str, Any] | None,
     target_date: str | None = None,
 ) -> dict[str, Any]:
-    """生成面向前端看板与 API 的全国 18 流域水情偏丰/偏枯与 20 座核电基地全景摘要。"""
+    """生成面向前端看板与 API 的全国 18 流域水情偏丰/偏枯/特枯与 16 座核电基地全景摘要。"""
     t_date = target_date or datetime.now(CST).date().isoformat()
     if not (hydrology and hydrology.get("dates") and hydrology.get("basins")):
         hydrology = _climatology_hydrology_bundle([t_date])
@@ -638,7 +697,7 @@ def summarize_hydro_nuclear_status(
         anom = float(anom_map.get(use_d, 0.0))
         wet_pct = round(float(wd_map.get(use_d, 0.35)) * 100.0, 1)
         wet30_pct = round(float(w30_map.get(use_d, 0.35)) * 100.0, 1)
-        status = "偏丰" if anom >= 12.0 else ("偏枯" if anom <= -12.0 else "平水")
+        status = "偏丰" if anom >= 12.0 else ("特枯" if anom <= -35.0 else ("偏枯" if anom <= -12.0 else "平水"))
         b_cap = round(cap_by_basin.get(b.basin_id, 0.0), 2)
         weighted_anom_num += anom * max(b_cap, 1.0)
         weighted_anom_den += max(b_cap, 1.0)

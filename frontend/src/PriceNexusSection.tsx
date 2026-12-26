@@ -44,6 +44,7 @@ type NexusDispatchSignal = {
   curtail_hours: number;
   peak_curtail_gw: number;
   re_util_pct: number;
+  peak_stress_hour?: number | null;
   net_load_min_gw: number;
   net_load_max_gw: number;
   evening_net_load_ramp_gw: number;
@@ -422,6 +423,7 @@ export function UnifiedNexusBoard({
       curtail_hours: raw.curtail_hours,
       peak_curtail_gw: raw.peak_curtail_gw,
       re_util_pct: raw.re_util_pct,
+      peak_stress_hour: raw.peak_stress_hour ?? null,
       net_load_min_gw: raw.net_load_min_gw,
       net_load_max_gw: raw.net_load_max_gw,
       evening_net_load_ramp_gw: raw.evening_net_load_ramp_gw,
@@ -1064,7 +1066,12 @@ export function UnifiedNexusBoard({
             <div className="nexus-dispatch-metric">
               <span>午谷 → 晚峰净负荷爬坡</span>
               <strong>+{dispatchSignal.evening_net_load_ramp_gw.toFixed(1)} GW</strong>
-              <small>峰值净负荷 {dispatchSignal.net_load_max_gw.toFixed(1)} GW</small>
+              <small>
+                峰值净负荷 {dispatchSignal.net_load_max_gw.toFixed(1)} GW
+                {dispatchSignal.peak_stress_hour != null
+                  ? ` · 晚峰预警 ${String(dispatchSignal.peak_stress_hour).padStart(2, '0')}:00`
+                  : ''}
+              </small>
             </div>
             <div className="nexus-dispatch-metric">
               <span>省间通道净外送 / 受入</span>
