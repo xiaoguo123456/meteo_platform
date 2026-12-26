@@ -275,7 +275,7 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onGoAi
                   <td><code>GET /api/v1/grid/dispatch</code></td>
                   <td><span className="oa-tag oa-tag-blue">Token</span></td>
                   <td><code>hours</code> (24-72), <code>model</code> (ensemble/ifs/aifs/gfs/grapes), <code>region</code></td>
-                  <td>全国 8 大同步电网区 / 38 节点 / 70 通道动态消纳、弃风弃光与特高压跨区潮流预报（默认四模式动态最优融合）</td>
+                  <td>全国 8 大同步电网区 / 38 节点 / 72 通道动态消纳、弃风弃光与特高压跨区潮流预报（默认四模式动态最优融合）</td>
                 </tr>
                 <tr>
                   <td><code>GET /api/v1/grid/watersheds</code></td>

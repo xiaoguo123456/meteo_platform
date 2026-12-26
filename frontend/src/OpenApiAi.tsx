@@ -42,7 +42,7 @@ const SAMPLE_PROMPTS = [
 const MCP_TOOLS_SUMMARY: [string, string][] = [
   ['get_spot_price_forecast', '29 省定量日前电价预测（P10/P50/P90 元/MWh）与明日储能实战计划'],
   ['get_trading_briefing', '每日 08:00 盘前电力现货交易晨报（Top5 套利/深谷/分歧/水核电）'],
-  ['get_grid_dispatch', '全国 8 电网区 / 38 节点 / 70 通道四模式融合消纳与弃电拥堵预报'],
+  ['get_grid_dispatch', '全国 8 电网区 / 38 节点 / 72 通道四模式融合消纳与弃电拥堵预报'],
   ['get_watershed_hydrology', '90m-DEM 18 大水电流域 72h 径流/融雪/洪峰与 20 座核电可用基荷'],
   ['get_spot_price', '29 省历史与当日日前/实时电力现货出清电价与峰谷价差'],
   ['get_power_forecast', '单站 14 天风光功率预测 & 全国 17,842 场站爬坡态势'],
@@ -275,7 +275,7 @@ print(data["location"]["display_name"], data["now"]["text"], f"{data['now']['tem
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 13, color: '#4E5969' }}>
-                协议：Streamable HTTP / JSON-RPC 2.0 · 端点：<code>{origin}/api/mcp</code>（已内置 9 个只读工具）
+                协议：Streamable HTTP / JSON-RPC 2.0 · 端点：<code>{origin}/api/mcp</code>（已内置 13 个只读工具）
               </span>
               <button className="oa-btn oa-btn-primary oa-btn-sm" onClick={() => void copy('mcp', mcpConfigJson)}>
                 {copied === 'mcp' ? '已复制 MCP 配置' : '复制 MCP JSON'}
