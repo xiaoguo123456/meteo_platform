@@ -1056,7 +1056,7 @@ export default function EnergyPanoramaPage({
               <path d="M11 11l3 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
             </svg>
             <input
-              type="search"
+              type="text"
               value={searchQuery}
               onFocus={() => setSearchOpen(true)}
               onChange={(e) => {
@@ -1226,8 +1226,8 @@ export default function EnergyPanoramaPage({
         )}
       </aside>
 
-      {/* 右下角视角控制按钮 */}
-      <div className="ep-map-controls" aria-label="地图缩放控制">
+      {/* 右下角视角控制按钮（抽屉展开时自动左移避让） */}
+      <div className={`ep-map-controls ${liveSelected ? 'shifted' : ''}`} aria-label="地图缩放控制">
         <button type="button" title="放大" onClick={() => mapRef.current?.zoomIn({ duration: 300 })}>+</button>
         <button type="button" title="缩小" onClick={() => mapRef.current?.zoomOut({ duration: 300 })}>−</button>
         <button

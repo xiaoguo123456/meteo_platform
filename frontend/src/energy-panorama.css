@@ -519,6 +519,10 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  transition: right 0.2s ease;
+}
+.ep-map-controls.shifted {
+  right: 400px;
 }
 .ep-map-controls button {
   width: 34px;
@@ -745,13 +749,20 @@
   justify-content: space-between;
   gap: 10px;
 }
+.ep-drawer-head > div {
+  min-width: 0;
+  flex: 1;
+}
 .ep-drawer-kicker {
   display: block;
   font-family: var(--font-mono, monospace);
   font-size: 10px;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.04em;
   color: #64748b;
   margin-bottom: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ep-drawer-head h3 {
   margin: 0;

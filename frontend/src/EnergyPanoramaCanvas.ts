@@ -271,43 +271,54 @@ export class EnergyPanoramaCanvasOverlay {
       sCtx.restore();
     }
 
-    // 2. 动态天文晨昏线（夜间微暗冷靛罩层 + 晨昏金橙晕带）
+    // 2. 动态天文晨昏线（低分辨 ImageData + 双线性平滑放大，丝滑无网格块）
     if (layers.terminator && currentTimeIso) {
       const { subsolarLon, subsolarLat } = computeSubsolarPoint(currentTimeIso);
-      const cell = 24;
-      const cols = Math.ceil(this.width / cell);
-      const rows = Math.ceil(this.height / cell);
-      sCtx.save();
-      for (let r = 0; r < rows; r++) {
-        const y = r * cell + cell * 0.5;
-        for (let c = 0; c < cols; c++) {
-          const x = c * cell + cell * 0.5;
-          let ll: maplibregl.LngLat;
-          try {
-            ll = this.map.unproject([x, y]);
-          } catch {
-            continue;
-          }
-          if (!Number.isFinite(ll.lng) || !Number.isFinite(ll.lat) || Math.abs(ll.lat) > 85) continue;
-          const elev = solarElevationDeg(ll.lng, ll.lat, subsolarLon, subsolarLat);
-          if (elev < -6) {
-            sCtx.fillStyle = 'rgba(2, 6, 18, 0.34)';
-            sCtx.fillRect(c * cell, r * cell, cell + 0.5, cell + 0.5);
-          } else if (elev < 2) {
-            const t = (2 - elev) / 8; // 0(日) -> 1(夜)
-            const nightAlpha = t * 0.32;
-            sCtx.fillStyle = `rgba(3, 8, 24, ${nightAlpha.toFixed(3)})`;
-            sCtx.fillRect(c * cell, r * cell, cell + 0.5, cell + 0.5);
-            // 晨昏蒙影细微琥珀色光晕
-            const band = 1 - Math.abs(elev + 2) / 4;
-            if (band > 0) {
-              sCtx.fillStyle = `rgba(251, 146, 60, ${(band * 0.085).toFixed(3)})`;
-              sCtx.fillRect(c * cell, r * cell, cell + 0.5, cell + 0.5);
+      const scale = 12;
+      const gw = Math.max(2, Math.ceil(this.width / scale));
+      const gh = Math.max(2, Math.ceil(this.height / scale));
+      const off = document.createElement('canvas');
+      off.width = gw;
+      off.height = gh;
+      const oCtx = off.getContext('2d');
+      if (oCtx) {
+        const img = oCtx.createImageData(gw, gh);
+        const data = img.data;
+        for (let r = 0; r < gh; r++) {
+          const y = (r + 0.5) * scale;
+          for (let c = 0; c < gw; c++) {
+            const x = (c + 0.5) * scale;
+            let ll: maplibregl.LngLat;
+            try {
+              ll = this.map.unproject([x, y]);
+            } catch {
+              continue;
+            }
+            if (!Number.isFinite(ll.lng) || !Number.isFinite(ll.lat) || Math.abs(ll.lat) > 85) continue;
+            const elev = solarElevationDeg(ll.lng, ll.lat, subsolarLon, subsolarLat);
+            const idx = (r * gw + c) * 4;
+            if (elev < -6) {
+              data[idx] = 2;
+              data[idx + 1] = 7;
+              data[idx + 2] = 22;
+              data[idx + 3] = 84;
+            } else if (elev < 3) {
+              const t = (3 - elev) / 9;
+              const twilight = Math.max(0, 1 - Math.abs(elev + 1.5) / 4.2);
+              data[idx] = Math.round(2 + twilight * 195);
+              data[idx + 1] = Math.round(7 + twilight * 98);
+              data[idx + 2] = Math.round(22 + twilight * 24);
+              data[idx + 3] = Math.round(t * 78 + twilight * 24);
             }
           }
         }
+        oCtx.putImageData(img, 0, 0);
+        sCtx.save();
+        sCtx.imageSmoothingEnabled = true;
+        sCtx.imageSmoothingQuality = 'high';
+        sCtx.drawImage(off, 0, 0, this.width, this.height);
+        sCtx.restore();
       }
-      sCtx.restore();
     }
 
     this.scalarDirty = false;
@@ -562,7 +573,7 @@ export class EnergyPanoramaCanvasOverlay {
   private drawLabels() {
     const ctx = this.ctx;
     const zoom = this.map.getZoom();
-    const { layers, nodes, selectedNodeId, hoveredCorridorId, selectedCorridorId } = this.state;
+    const { layers, nodes, selectedNodeId, selectedCorridorId } = this.state;
 
     ctx.save();
     ctx.textAlign = 'center';
@@ -606,11 +617,9 @@ export class EnergyPanoramaCanvasOverlay {
       }
     }
 
-    // 3. 悬停 / 选中通道实时潮流标签
-    if (layers.corridors && (hoveredCorridorId || selectedCorridorId)) {
-      const target = this.projectedArcs.find(
-        (a) => a.corridor.corridor_id === hoveredCorridorId || a.corridor.corridor_id === selectedCorridorId,
-      );
+    // 3. 选中通道常驻潮流标签（悬停态统一由跟随鼠标的 DOM 浮窗展示，避免双标签重叠）
+    if (layers.corridors && selectedCorridorId) {
+      const target = this.projectedArcs.find((a) => a.corridor.corridor_id === selectedCorridorId);
       if (target) {
         const [mx, my] = quadPoint(target.x0, target.y0, target.cx, target.cy, target.x1, target.y1, 0.5);
         const label = `${target.corridor.name} · ${target.gw >= 0 ? '+' : ''}${target.gw.toFixed(1)} GW (${target.loadingPct.toFixed(0)}%)`;
