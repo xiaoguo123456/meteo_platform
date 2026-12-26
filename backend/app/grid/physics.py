@@ -45,14 +45,18 @@ def air_density_kg_m3(
     surface_pressure_hpa: float | np.ndarray | None = None,
     elevation_m: float = 0.0,
 ) -> float | np.ndarray:
-    """根据地面气压（或海拔）与气温计算空气密度（kg/m³）。"""
-    t_c = 15.0 if temperature_c is None else temperature_c
-    t_k = np.clip(np.asarray(t_c, dtype=float) + 273.15, 210.0, 330.0)
+    """根据地面气压（或海拔）与气温计算空气密度（kg/m³），自动兜底缺失/NaN 气象输入。"""
+    t_raw = np.asarray(15.0 if temperature_c is None else temperature_c, dtype=float)
+    t_clean = np.where(np.isfinite(t_raw), t_raw, 15.0)
+    t_k = np.clip(t_clean + 273.15, 210.0, 330.0)
+    elev = max(0.0, float(elevation_m or 0.0))
+    p_std_pa = 101325.0 * ((1.0 - 2.25577e-5 * elev) ** 5.25588)
     if surface_pressure_hpa is not None:
-        p_pa = np.clip(np.asarray(surface_pressure_hpa, dtype=float), 450.0, 1060.0) * 100.0
+        p_raw = np.asarray(surface_pressure_hpa, dtype=float)
+        p_clean = np.where(np.isfinite(p_raw), p_raw, p_std_pa / 100.0)
+        p_pa = np.clip(p_clean, 450.0, 1060.0) * 100.0
     else:
-        elev = max(0.0, float(elevation_m or 0.0))
-        p_pa = 101325.0 * ((1.0 - 2.25577e-5 * elev) ** 5.25588)
+        p_pa = p_std_pa
     rho = p_pa / (_R_DRY_AIR * t_k)
     if np.ndim(rho) == 0:
         return float(rho)

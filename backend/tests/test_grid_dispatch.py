@@ -32,6 +32,17 @@ class GridDispatchTestCase(unittest.TestCase):
         self.assertGreater(winter_noon, 0.42)
         self.assertLessEqual(extreme_cf, 1.0 / 1.15 + 1e-6)
 
+        # 3) 气象输入含 NaN（温度/气压缺测）时，空气密度与风电出力必须严格有限，不向 LP 传播 NaN
+        cf_nan_guard = physics.wind_cf_100m_vec(
+            np.array([8.0, 9.0, float("nan")]),
+            temperature_c=np.array([float("nan"), 10.0, 15.0]),
+            surface_pressure_hpa=np.array([1010.0, float("nan"), 1000.0]),
+            elevation_m=500.0,
+        )
+        self.assertTrue(bool(np.isfinite(cf_nan_guard).all()))
+        self.assertGreater(float(cf_nan_guard[0]), 0.1)
+        self.assertEqual(float(cf_nan_guard[2]), 0.0)
+
     def test_topology_real_sync_grids_and_subprovincial_routing(self) -> None:
         # 8 大真实电网区 + 38 节点 + 70 走廊完整性校验
         self.assertEqual(len(topology.GRID_REGION_ORDER), 8)
