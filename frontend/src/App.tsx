@@ -15,6 +15,7 @@ import { fieldColor, fields, type Grid } from './windMath';
 // 非首页模块全部按需分包加载，大幅缩小首屏 JS 体积（硅谷跨境线路收益明显）。
 const PowerOutlook=lazy(()=>import('./PowerOutlook'));
 const StationForecast=lazy(()=>import('./StationForecast'));
+const EnergyPanoramaPage=lazy(()=>import('./EnergyPanoramaPage'));
 const PricePage=lazy(()=>import('./PricePage'));
 const VppPage=lazy(()=>import('./VppPage'));
 const OpenApiPage=lazy(()=>import('./OpenApiPage'));
@@ -304,7 +305,7 @@ function WeatherApp({observationMode,onOpenStation}:{observationMode:boolean;onO
  </main></div>;
 }
 
-type PageMode='home'|'api-playground'|'api-docs'|'api-ai'|'observation'|'outlook'|'station'|'price'|'vpp'|'admin';
+type PageMode='home'|'api-playground'|'api-docs'|'api-ai'|'observation'|'outlook'|'station'|'grid-map'|'price'|'vpp'|'admin';
 
 export default function App(){
  const getMode=():PageMode=>{
@@ -314,6 +315,7 @@ export default function App(){
   if(h==='#api-docs')return 'api-docs';
   if(h==='#api-ai'||h==='#api-keys')return 'api-ai';
   if(h==='#outlook')return 'outlook';
+  if(h==='#grid-map')return 'grid-map';
   if(h==='#price')return 'price';
   if(h==='#vpp')return 'vpp';
   if(h==='#station')return 'station';
@@ -323,7 +325,7 @@ export default function App(){
  const [mode,setMode]=useState<PageMode>(getMode),[homeKey,setHomeKey]=useState(0);
  const [lastApi,setLastApi]=useState<'api-playground'|'api-docs'|'api-ai'>(()=>{const m=getMode();return m==='api-docs'||m==='api-ai'?m:'api-playground';});
  const [lastPower,setLastPower]=useState<'outlook'|'station'>(()=>getMode()==='station'?'station':'outlook');
- const [lastTrading,setLastTrading]=useState<'price'|'vpp'>(()=>getMode()==='vpp'?'vpp':'price');
+ const [lastTrading,setLastTrading]=useState<'grid-map'|'price'|'vpp'>(()=>{const m=getMode();return m==='price'||m==='vpp'?m:'grid-map';});
  // 全站登录态：undefined 表示检测中，null 表示未登录，string 表示已登录邮箱。
  const [userEmail,setUserEmail]=useState<string|null|undefined>(undefined);
  const [isAdmin,setIsAdmin]=useState(false);
@@ -364,6 +366,7 @@ export default function App(){
    observation:['葵花-9 号地球同步卫星实况云图 — 晴川观象','实时查看东亚与中国区域葵花-9 卫星真彩色与红外增强云图。'],
    outlook:['全国新能源功率态势与多模型爬坡预警 — 晴川观象','聚合全国风电光伏场站多模型出力预测、区域贡献排名与爬坡预警。'],
    station:['单站多模型风光功率预测 — 晴川观象','支持全国风电光伏场站 ECMWF/GFS/GRAPES 未来 7 天与近 14 天功率预测对比。'],
+   'grid-map':['中国电力全景图 — 实时风光场站 · 特高压潮流 · 现货电价 · 流域水情指挥大屏 — 晴川观象','WebGL 2.5D 交互式中国电力调度全景图：聚合全国 13,361 座集中式风光场站、2,846 县分布式光伏、72 条特高压潮流通道、38 核心节点、29 省现货电价与 18 大水电流域。'],
    price:['中国省级电力现货日前与实时出清电价 — 晴川观象','按日留存并可视化展示多省电力现货日前与实时出清电价曲线。'],
    vpp:['虚拟电厂与独立储能现货套利收益测算 — 晴川观象','基于真实电力现货电价曲线测算独立储能充放电策略、容量电价与回本周期。'],
    admin:['运营后台 — 晴川观象','晴川观象站点访问流量、用户管理与 API 调用监控后台。'],
@@ -395,7 +398,7 @@ export default function App(){
  const navigate=(next:PageMode,fromGroup?:string)=>{
   if(next==='api-playground'||next==='api-docs'||next==='api-ai')setLastApi(next);
   if(next==='outlook'||next==='station')setLastPower(next);
-  if(next==='price'||next==='vpp')setLastTrading(next);
+  if(next==='grid-map'||next==='price'||next==='vpp')setLastTrading(next);
   setOpenMenu(null);
   setMobileNavOpen(false);
   if(fromGroup)setSuppressedMenu(fromGroup);
@@ -407,11 +410,12 @@ export default function App(){
   navigate('station');
  };
  // 页面自身用 replaceState 写分享链接，不触发 hashchange；收到的 #home? 变化来自粘贴或前进后退，重新挂载首页以读取链接。
- useEffect(()=>{const changed=()=>{if(location.hash.startsWith('#home?'))setHomeKey(k=>k+1);const next=getMode();if(next==='api-playground'||next==='api-docs'||next==='api-ai')setLastApi(next);if(next==='outlook'||next==='station')setLastPower(next);if(next==='price'||next==='vpp')setLastTrading(next);setMobileNavOpen(false);setOpenMenu(null);setMode(next);};addEventListener('hashchange',changed);return()=>removeEventListener('hashchange',changed);},[]);
+ useEffect(()=>{const changed=()=>{if(location.hash.startsWith('#home?'))setHomeKey(k=>k+1);const next=getMode();if(next==='api-playground'||next==='api-docs'||next==='api-ai')setLastApi(next);if(next==='outlook'||next==='station')setLastPower(next);if(next==='grid-map'||next==='price'||next==='vpp')setLastTrading(next);setMobileNavOpen(false);setOpenMenu(null);setMode(next);};addEventListener('hashchange',changed);return()=>removeEventListener('hashchange',changed);},[]);
  const isApi=mode==='api-playground'||mode==='api-docs'||mode==='api-ai';
  const isPower=mode==='outlook'||mode==='station';
- const isTrading=mode==='price'||mode==='vpp';
+ const isTrading=mode==='grid-map'||mode==='price'||mode==='vpp';
  const isGlobe=mode==='home'||mode==='observation';
+ const isGridMap=mode==='grid-map';
  const apiTab:OpenApiTab=mode==='api-docs'?'docs':mode==='api-ai'?'ai':'playground';
  type NavEntry={id:string;title:string;active:boolean;onClick:()=>void;children?:{id:PageMode;title:string}[]};
  const navItems:NavEntry[]=[
@@ -427,6 +431,7 @@ export default function App(){
    {id:'station',title:'站点预测'},
   ]},
   {id:'trading',title:'电力交易',active:isTrading,onClick:()=>navigate(lastTrading,'trading'),children:[
+   {id:'grid-map',title:'电力全景图'},
    {id:'price',title:'现货电价'},
    {id:'vpp',title:'虚拟电厂'},
   ]},
@@ -439,12 +444,13 @@ export default function App(){
   observation:'葵花卫星',
   outlook:'新能源态势',
   station:'站点预测',
+  'grid-map':'电力全景图',
   price:'现货电价',
   vpp:'虚拟电厂',
   admin:'运营后台',
  };
  return <>
-  <header className={`topbar ${isGlobe?'topbar-overlay':'topbar-solid'}`}>
+  <header className={`topbar ${isGridMap?'topbar-overlay topbar-dark':isGlobe?'topbar-overlay':'topbar-solid'}`}>
    <button className="brand-name" onClick={()=>navigate('home')} aria-label="返回首页">
     <svg className="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
      <rect x="2" y="2" width="20" height="20" rx="6" fill="#165DFF"/>
@@ -527,7 +533,9 @@ export default function App(){
     ))}
    </nav>
   </>}
-  {isGlobe?<WeatherApp key={homeKey} observationMode={mode==='observation'} onOpenStation={jumpToStation}/>:<div className="page-body">
+  {isGlobe?<WeatherApp key={homeKey} observationMode={mode==='observation'} onOpenStation={jumpToStation}/>:isGridMap?<Suspense fallback={<div className="module-loading" style={{minHeight:'100vh',background:'#040914',color:'#cbd5e1'}}><span/>正在启动 WebGL 电力全景指挥图…</div>}>
+   <EnergyPanoramaPage onOpenStation={jumpToStation} onOpenPrice={()=>navigate('price')} onOpenVpp={()=>navigate('vpp')} onOpenOutlook={()=>navigate('outlook')}/>
+  </Suspense>:<div className="page-body">
    <Suspense fallback={<div className="module-loading"><span/>正在加载页面…</div>}>
     {mode==='admin'?<AdminPage email={userEmail} isAdmin={isAdmin} onRequireLogin={()=>openAuth('login')} onBackHome={()=>navigate('home')}/>:isApi?<OpenApiPage tab={apiTab} email={userEmail} onNavigateTab={t=>navigate(`api-${t}` as PageMode)} onRequireLogin={()=>openAuth('login')} onAuthExpired={()=>{setUserEmail(null);setIsAdmin(false);}}/>:mode==='vpp'?<VppPage email={userEmail} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={()=>{setUserEmail(null);setIsAdmin(false);}}/>:mode==='price'?<PricePage/>:mode==='outlook'?<PowerOutlook onOpenStation={jumpToStation}/>:<StationForecast/>}
    </Suspense>

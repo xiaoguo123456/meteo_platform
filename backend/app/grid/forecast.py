@@ -110,9 +110,15 @@ INTRA_BOTTLENECK_PAIRS: tuple[dict[str, str], ...] = (
 
 
 def invalidate_grid_dispatch_cache() -> None:
-    """场站目录或分布式台账热更新时清空聚点与调度预报缓存。"""
+    """场站目录或分布式台账热更新时清空聚点、调度预报与全景图资产缓存。"""
     _CLUSTER_CACHE.update({"stamp": None, "data": None})
     _DISPATCH_CACHE.clear()
+    try:
+        from .panorama import invalidate_panorama_cache
+
+        invalidate_panorama_cache()
+    except Exception:
+        pass
 
 
 def _get_live_clusters() -> tuple[dict[str, Any], int, int]:

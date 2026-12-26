@@ -352,6 +352,48 @@ async def grid_trading_briefing(
         raise HTTPException(status_code=503, detail=f"盘前交易晨报暂不可用：{error}") from error
 
 
+@app.get("/api/grid/panorama-assets")
+async def grid_panorama_assets() -> dict[str, object]:
+    """电力全景图全量风光场站、县域分布式光伏、大型水电站与核电基地紧凑台账。"""
+    from fastapi.responses import JSONResponse
+    from .grid.panorama import get_panorama_assets
+
+    payload = await asyncio.to_thread(get_panorama_assets)
+    return JSONResponse(
+        payload,
+        headers={
+            "Cache-Control": "public, max-age=300, s-maxage=900, stale-while-revalidate=900",
+            "CDN-Cache-Control": "max-age=900, stale-while-revalidate=900",
+        },
+    )
+
+
+@app.get("/api/grid/panorama-weather")
+async def grid_panorama_weather(
+    model: str = Query(default="ensemble", pattern="^(ensemble|ifs|gfs|aifs|grapes)$"),
+    field: str = Query(default="wind", pattern="^(wind|temperature|cloud|precipitation)$"),
+    valid_time: Optional[str] = Query(default=None),
+) -> dict[str, object]:
+    """电力全景图中国区 1.0° 实时气象风矢量与标量场切片（本地缓存直出，无缓存时优雅降级）。"""
+    from fastapi.responses import JSONResponse
+    from .grid.panorama import get_panorama_weather
+
+    payload = await asyncio.to_thread(
+        get_panorama_weather,
+        model=model,
+        field=field,
+        valid_time=valid_time,
+    )
+    max_age = 300 if payload.get("available") else 15
+    return JSONResponse(
+        payload,
+        headers={
+            "Cache-Control": f"public, max-age={min(60, max_age)}, s-maxage={max_age}",
+            "CDN-Cache-Control": f"max-age={max_age}",
+        },
+    )
+
+
 @app.get("/api/models/{model_id}/runs")
 def model_runs(model_id: str) -> dict[str, object]:
     try:
