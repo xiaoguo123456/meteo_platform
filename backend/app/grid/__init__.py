@@ -31,6 +31,11 @@ from .topology import (
     assign_station_to_node,
     grid_region_for_province,
 )
+from .verification import (
+    archive_dispatch_payload,
+    evaluate_pending_dates,
+    get_verification_dashboard,
+)
 
 __all__ = [
     "GRID_CORRIDORS",
@@ -42,11 +47,14 @@ __all__ = [
     "OFFICIAL_BENCHMARKS",
     "air_density_kg_m3",
     "apparent_temperature_c",
+    "archive_dispatch_payload",
     "assign_county_to_node",
     "assign_station_to_node",
     "cached_grid_dispatch",
     "compute_node_hydro_nuclear_bounds_mw",
+    "evaluate_pending_dates",
     "fetch_live_basin_hydrology",
+    "get_verification_dashboard",
     "grid_dispatch_forecast",
     "grid_dispatch_loop",
     "grid_region_for_province",

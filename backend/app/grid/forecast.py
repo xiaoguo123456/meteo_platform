@@ -888,6 +888,12 @@ async def _compute_grid_dispatch(hours: int, model: str) -> dict[str, Any]:
     key = (hours, model)
     _DISPATCH_CACHE[key] = (time.monotonic(), payload)
     _save_disk_cache(hours, model, payload)
+    try:
+        from . import verification
+
+        await asyncio.to_thread(verification.archive_dispatch_payload, payload, data_dir=get_settings().data_dir)
+    except Exception as exc:
+        log.debug("grid D+1 archive skipped: %s", exc)
     return payload
 
 
@@ -921,7 +927,7 @@ def cached_grid_dispatch(hours: int = 72, model: str = "ifs") -> dict[str, Any] 
 
 
 async def grid_dispatch_forecast(hours: int = 72, model: str = "ifs") -> dict[str, Any]:
-    """获取未来 24–72 小时全国 8 大电网区 / 38 节点 / 70 通道动态消纳预报（SWR + Singleflight）。"""
+    """获取未来 24–72 小时全国 8 大电网区 / 38 节点 / 72 通道动态消纳预报（SWR + Singleflight）。"""
     hours = max(24, min(int(hours), 72))
     model = model if model in site_forecast.MODEL_PARAMS else "ifs"
     key = (hours, model)
@@ -948,13 +954,27 @@ async def grid_dispatch_forecast(hours: int = 72, model: str = "ifs") -> dict[st
 
 
 async def grid_dispatch_loop() -> None:
-    """服务启动后静默预热默认 72h IFS 全国动态消纳调度，之后每 15 分钟自动刷新。"""
+    """服务启动后静默预热默认 72h IFS 全国动态消纳调度，每 15 分钟刷新 IFS，并每 2 小时同步归档 GFS/AIFS/GRAPES 四模式 D+1 复盘打榜。"""
+    from . import verification
+
     await asyncio.sleep(6.0)
+    tick = 0
     while True:
         try:
             await _compute_grid_dispatch(72, "ifs")
+            # 启动首轮及每 2 小时（8 轮）同步静默预热其余 3 套 NWP 模式并结算最新已出清的实盘现货电价
+            if tick % 8 == 0:
+                for extra_model in ("gfs", "aifs", "grapes"):
+                    try:
+                        await _compute_grid_dispatch(72, extra_model)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        log.warning("grid_dispatch_loop %s archive skipped: %s", extra_model, exc)
+            await asyncio.to_thread(verification.evaluate_pending_dates)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             log.warning("grid_dispatch_loop warmup skipped: %s", exc)
+        tick += 1
         await asyncio.sleep(_DISPATCH_SOFT_TTL)

@@ -379,6 +379,114 @@ class GridDispatchTestCase(unittest.TestCase):
         self.assertLess(float(np.mean(b_apr["nuclear_floor_mw"]["gd_prd"])), float(np.mean(b_aug["nuclear_floor_mw"]["gd_prd"])))
         self.assertLess(float(np.mean(b_typ["nuclear_floor_mw"]["gd_prd"])), float(np.mean(b_aug["nuclear_floor_mw"]["gd_prd"])) * 0.90)
 
+    def test_phase_d_verification_archive_lock_and_scoring(self) -> None:
+        import tempfile
+        from datetime import datetime, timedelta, timezone
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from fastapi.testclient import TestClient
+
+        from app import main as main_mod
+        from app.grid import verification
+        from app.price import store as price_store
+
+        now_cst = datetime.now(timezone(timedelta(hours=8)))
+        today_str = now_cst.date().isoformat()
+        tomorrow_str = (now_cst.date() + timedelta(days=1)).isoformat()
+
+        # 构造典型午谷晚峰 24h 净负荷与同相实盘日前电价
+        nl_24 = [
+            42, 40, 39, 38, 39, 41, 44, 46,
+            42, 34, 24, 16, 14, 18, 26, 36,
+            48, 56, 62, 65, 63, 56, 49, 45,
+        ]
+        da_24 = [
+            340, 325, 315, 310, 315, 330, 360, 380,
+            350, 260, 140, 80, 65, 95, 175, 290,
+            430, 520, 590, 640, 610, 510, 420, 370,
+        ]
+        rows_24 = [
+            {
+                "hour": h,
+                "time": f"{h:02d}:00",
+                "load_gw": 55.0 + (10.0 if 18 <= h <= 21 else 0.0),
+                "net_load_gw": float(nl_24[h]),
+                "re_avail_gw": max(0.0, 55.0 - nl_24[h]),
+                "re_actual_gw": max(0.0, 55.0 - nl_24[h] - (2.0 if 11 <= h <= 13 else 0.0)),
+                "re_curtail_gw": 2.0 if 11 <= h <= 13 else 0.0,
+            }
+            for h in range(24)
+        ]
+
+        payload_ifs = {
+            "generated_at": now_cst.isoformat(timespec="seconds"),
+            "engine_version": "phase_d_v3",
+            "model": "ifs",
+            "spot_signals": {
+                "320000000000": {
+                    "name": "江苏",
+                    "region": "华东",
+                    "by_date": {today_str: rows_24, tomorrow_str: rows_24},
+                }
+            },
+        }
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            price_dir = td_path / "price"
+            with (
+                patch.object(price_store, "ROOT", price_dir),
+                patch.object(verification, "get_settings", return_value=SimpleNamespace(data_dir=td_path)),
+            ):
+                price_store.initialize()
+                slots = [
+                    {
+                        "slot_end": (h + 1) * 60,
+                        "raw_time": f"{h + 1:02d}:00",
+                        "day_ahead": float(da_24[h]),
+                        "real_time": None,
+                    }
+                    for h in range(24)
+                ]
+                price_store.save_curve("320000000000", today_str, slots, now_cst.isoformat(timespec="seconds"))
+
+                # 1) 归档今日与明日快照
+                written = verification.archive_dispatch_payload(payload_ifs, data_dir=td_path)
+                self.assertEqual(written, 2)
+
+                # 2) 验证事前前瞻锁仓（手动写入 lead_hours=18 的历史前瞻记录，不得被同日刷新覆盖）
+                with verification._db(td_path) as conn:
+                    conn.execute(
+                        "UPDATE d1_snapshots SET lead_hours=18, issued_at='2026-01-01T10:00:00+08:00' WHERE target_date=? AND model='ifs'",
+                        (today_str,),
+                    )
+                verification.archive_dispatch_payload(payload_ifs, data_dir=td_path)
+                with verification._db(td_path) as conn:
+                    row = conn.execute(
+                        "SELECT lead_hours, issued_at FROM d1_snapshots WHERE target_date=? AND model='ifs'",
+                        (today_str,),
+                    ).fetchone()
+                self.assertEqual(int(row["lead_hours"]), 18)
+                self.assertEqual(row["issued_at"], "2026-01-01T10:00:00+08:00")
+
+                # 3) 自动结算并校验接口返回与所有精度指标
+                client = TestClient(main_mod.app)
+                resp = client.get("/api/grid/verification?days=30&model=all")
+                self.assertEqual(resp.status_code, 200, resp.text)
+                dash = resp.json()
+                sm = dash["summary"]
+                self.assertEqual(sm["evaluated_dates"], 1)
+                self.assertEqual(sm["prospective_dates"], 1)
+                self.assertGreater(sm["r_net_load_median"], 0.90)
+                self.assertGreater(sm["valley_auc_median"], 0.90)
+                self.assertGreater(sm["peak_auc_median"], 0.90)
+                self.assertGreater(sm["arb_capture_median"], 85.0)
+                self.assertEqual(sm["peak_hour_mae"], 0.0)
+                self.assertEqual(len(dash["model_leaderboard"]), 4)
+                self.assertGreaterEqual(len(dash["archived_upcoming"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

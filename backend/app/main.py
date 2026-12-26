@@ -306,6 +306,25 @@ async def grid_dispatch_data(
         raise HTTPException(status_code=503, detail=f"全国动态消纳调度预报暂不可用：{error}") from error
 
 
+@app.get("/api/grid/verification")
+async def grid_verification_data(
+    days: int = Query(default=30, ge=7, le=180),
+    model: str = Query(default="all", pattern="^(all|ifs|gfs|aifs|grapes)$"),
+) -> dict[str, object]:
+    """D+1 实时调度预测自动归档与 29 省现货电价每日实盘复盘、四模式打榜与漂移预警。"""
+    from fastapi.responses import JSONResponse
+    from .grid.verification import get_verification_dashboard
+
+    payload = await asyncio.to_thread(get_verification_dashboard, days=days, model=model)
+    return JSONResponse(
+        payload,
+        headers={
+            "Cache-Control": "public, max-age=60, s-maxage=120, stale-while-revalidate=120",
+            "CDN-Cache-Control": "max-age=120, stale-while-revalidate=120",
+        },
+    )
+
+
 @app.get("/api/models/{model_id}/runs")
 def model_runs(model_id: str) -> dict[str, object]:
     try:

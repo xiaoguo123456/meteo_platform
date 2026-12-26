@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { fetchJson } from './net';
+import GridVerificationCard from './GridVerificationCard';
 import './grid-dispatch.css';
 
 export type DispatchSeriesPoint = {
@@ -1390,8 +1391,17 @@ export default function GridDispatchPanel({
         </article>
       </section>
 
+      <GridVerificationCard
+        onSelectProvince={(provName) => {
+          const match = data.nodes.find(
+            (n) => n.name === provName || n.name.startsWith(provName) || n.province.startsWith(provName),
+          );
+          if (match) selectNodeDrill(match.node_id, match.region);
+        }}
+      />
+
       <div className="gd-footnote">
-        模型口径：基于 100m 轮毂风速 + 空气密度修正、Hay-Davies 倾角 POA 光伏、Copernicus GloFAS 18 大流域实时径流（92 座梯级水电）+ 20 座核电基地春秋检修日历、以及湿热/风寒体感温度与经度错峰 38 节点负荷引擎，在 8 大真实同步电网 × {data.node_count} 节点 × {data.corridor_count} 条走廊 × 储能约束下逐小时联合出清，零硬编码弃电率；预报模式 {data.model.toUpperCase()}，生成于 {fmtTime(data.generated_at)}。
+        模型口径：基于 100m 轮毂风速 + 空气密度修正、Hay-Davies 倾角 POA 光伏、Copernicus GloFAS 18 大流域实时径流（91 组梯级水电）+ 16 大核电基地（65 台机组）春秋检修日历、以及湿热/风寒体感温度与经度错峰 38 节点负荷引擎，在 8 大真实同步电网 × {data.node_count} 节点 × {data.corridor_count} 条走廊 × 储能约束下逐小时联合出清，零硬编码弃电率；预报模式 {data.model.toUpperCase()}，生成于 {fmtTime(data.generated_at)}。
       </div>
     </div>
   );
