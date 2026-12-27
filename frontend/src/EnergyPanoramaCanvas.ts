@@ -13,6 +13,12 @@ export function project(frame: MapFrame, projection: GeoProjection, coord: Posit
 
 export type AssetCluster = { x: number; y: number; items: AssetPoint[]; mw: number };
 
+/** 在小图幅缩小容量圆，放大后恢复尺寸。散点和文字避让共用同一个半径。 */
+export function assetRadius(mw: number, frame: MapFrame) {
+  const scale = Math.min(1, Math.max(.55, frame.width * frame.k / 820));
+  return 2.5 + Math.min(9, Math.sqrt(mw / 320)) * scale;
+}
+
 /** 按屏幕位置聚合，放大后逐步拆分。保留同坐标的全部项目，供列表逐一选择。 */
 export function clusterAssets(points: AssetPoint[], projection: GeoProjection, frame: MapFrame): AssetCluster[] {
   const cells = new Map<string, AssetCluster>();
@@ -32,10 +38,10 @@ export function clusterAssets(points: AssetPoint[], projection: GeoProjection, f
 }
 
 export const weatherScales: Record<PanoramaWeatherField, { min: number; max: number; colors: string[] }> = {
-  wind: { min: 0, max: 15, colors: ['#213758', '#225c95', '#198f9c', '#36bf98', '#f3bd66'] },
-  temperature: { min: -30, max: 40, colors: ['#574890', '#395dc3', '#2989b9', '#21a99e', '#afbc6b', '#db8748', '#cf5142'] },
-  cloud: { min: 0, max: 100, colors: ['#172e46', '#335281', '#597a9f', '#8da5bb', '#d0e3f0'] },
-  precipitation: { min: 0, max: 15, colors: ['#213952', '#1a887e', '#2cbf97', '#408de0', '#936be8'] },
+  wind: { min: 0, max: 15, colors: ['#edf5ff', '#a3dafe', '#46bec8', '#3dba95', '#f7b451'] },
+  temperature: { min: -30, max: 40, colors: ['#9380d4', '#739ff4', '#a0dcff', '#d1f2e8', '#ffea97', '#ffa863', '#ed6859'] },
+  cloud: { min: 0, max: 100, colors: ['#64a3ed', '#90c2ee', '#bad8f2', '#d6e4f3', '#f7f9fc'] },
+  precipitation: { min: 0, max: 15, colors: ['#eaf2fc', '#a3e8d7', '#41bea5', '#4496f2', '#9063d8'] },
 };
 
 function palette(colors: string[]) {
@@ -95,10 +101,10 @@ export function drawWeather(
   pixels.putImageData(data, 0, 0);
   ctx.drawImage(buffer, 0, 0, width, height);
   if (grid.field === 'wind') {
-    ctx.strokeStyle = 'rgba(245,253,255,.68)';
+    // 同一幅图上可能同时有白天与夜间。按已绘制的底色分两批描线，不再采样气象场。
+    const onLight = new Path2D(), onDark = new Path2D();
     ctx.lineWidth = 1.15;
     ctx.lineCap = 'round';
-    ctx.beginPath();
     for (let j = 14; j < height; j += 24) {
       for (let i = 14; i < width; i += 24) {
         const p = at(i, j);
@@ -112,14 +118,20 @@ export function drawWeather(
         const a = Math.cos(angle), b = Math.sin(angle);
         const len = Math.min(8, 2.2 + v * .5);
         const tipX = i + a * len, tipY = j + b * len;
-        ctx.moveTo(i - a * len, j - b * len);
-        ctx.lineTo(tipX, tipY);
-        ctx.lineTo(tipX - 3 * a + 2 * b, tipY - 3 * b - 2 * a);
-        ctx.moveTo(tipX, tipY);
-        ctx.lineTo(tipX - 3 * a - 2 * b, tipY - 3 * b + 2 * a);
+        const n = 4 * (Math.floor(j * h / height) * w + Math.floor(i * w / width));
+        const lightness = .2126 * data.data[n] + .7152 * data.data[n + 1] + .0722 * data.data[n + 2];
+        const path = lightness < 145 ? onDark : onLight;
+        path.moveTo(i - a * len, j - b * len);
+        path.lineTo(tipX, tipY);
+        path.lineTo(tipX - 3 * a + 2 * b, tipY - 3 * b - 2 * a);
+        path.moveTo(tipX, tipY);
+        path.lineTo(tipX - 3 * a - 2 * b, tipY - 3 * b + 2 * a);
       }
     }
-    ctx.stroke();
+    ctx.strokeStyle = 'rgba(18,70,116,.66)';
+    ctx.stroke(onLight);
+    ctx.strokeStyle = 'rgba(255,255,255,.9)';
+    ctx.stroke(onDark);
   }
   ctx.restore();
 }

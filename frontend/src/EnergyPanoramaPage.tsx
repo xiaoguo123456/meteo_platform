@@ -297,7 +297,7 @@ export default function EnergyPanoramaPage(actions: Actions) {
         <button className="ep-btn" title="数据与精度" aria-label="数据与精度" disabled={!grid} onClick={() => { setPlaying(false); setQuality(true); }}>
           <Icon name="verify"/><span>数据与精度</span>
         </button>
-        <button className="ep-btn" aria-label={focus ? '退出演示' : '演示模式'} title={focus ? '退出演示' : '演示模式'} onClick={() => { briefReturn.current = null; setPlaying(false); setFocus(!focus); }}>
+        <button className={'ep-btn' + (focus ? '' : ' ep-primary')} aria-label={focus ? '退出演示' : '演示模式'} title={focus ? '退出演示' : '演示模式'} onClick={() => { briefReturn.current = null; setPlaying(false); setFocus(!focus); }}>
           <Icon name={focus ? 'exit' : 'focus'} size={18}/><span>{focus ? '退出演示' : '演示'}</span>
         </button>
       </div>

@@ -65,7 +65,7 @@ function Market({ markets, stress, selected, time, onOpenPrice, onOpenVpp, onTim
       <p>所选时刻没有对应电价</p> :
       <>
         <strong className="ep-large">{fmt(h.p50)} <small>元/MWh · P50</small></strong>
-        <MiniCurve values={item.hourly.map(r => r.p50)} index={item.hourly.indexOf(h)} color="#88baff" onTime={i => {
+        <MiniCurve values={item.hourly.map(r => r.p50)} index={item.hourly.indexOf(h)} color="var(--brand)" onTime={i => {
           const idx = times.findIndex(t => { const c = formatCstClock(t); return c.dayKey === item.target_date && c.hourOfDay === item.hourly[i].hour; });
           if (idx >= 0) onTime(idx);
         }}/>
@@ -128,7 +128,7 @@ export default function EnergyPanoramaDrawer({ grid, rows, flows, assets, model,
         <section>
           <Options choices={options} value={metric} onChange={setMetric} label="地区趋势"/>
           <div className="ep-row ep-range"><span>{grid.times.length} 小时 · {options[metric]}</span><b>{fmt(now[metric], 2)} GW</b></div>
-          <MiniCurve values={data.map(r => r[metric])} index={index} onTime={onTime} color={metric === 'curtail' ? '#ffb273' : undefined}/>
+          <MiniCurve values={data.map(r => r[metric])} index={index} onTime={onTime} color={metric === 'curtail' ? 'var(--ep-amber)' : undefined}/>
         </section>
         {view !== 'price' && market}
         {row && <section><h3>调度节点</h3><div className="ep-list">{nodes.map(node =>
@@ -155,7 +155,7 @@ export default function EnergyPanoramaDrawer({ grid, rows, flows, assets, model,
             ['高载时长', load.includes(null) ? '—' : load.filter(v => v != null && v >= 90).length + ' 小时'],
           ]}/>
         </section>
-        {trend('负载率', load, '%', '#ffb273')}
+        {trend('负载率', load, '%', 'var(--ep-amber)')}
         {peak.loading != null && <section>
           <button className="ep-link" onClick={() => onTime(c.peak_index)}>负载峰值 · {shortTime(c.peak_time)}<Icon name="arrow" size={16}/></button>
           <Facts items={[[fmt(peak.loading) + '%', fmt(Math.abs(peak.flow), 2) + ' GW']]}/>
@@ -214,7 +214,7 @@ export default function EnergyPanoramaDrawer({ grid, rows, flows, assets, model,
             ['累计降雨', fmt(b.rain_72h_mm) + ' mm'], ['累计融雪', fmt(b.snowmelt_72h_mm) + ' mm'],
           ]}/>
         </section>
-        {aligned.some(Number.isFinite) && trend('流量推演', aligned, 'm³/s', '#81b4ff')}
+        {aligned.some(Number.isFinite) && trend('流量推演', aligned, 'm³/s', 'var(--brand)')}
         {!!stations?.length && <section><h3>水电站</h3><div className="ep-list">{stations.map(hydro =>
           <Item key={hydro[0]} entity={{ kind: 'hydro', hydro }} {...actions}><span>{hydro[1]}</span><b>{fmt(hydro[7], 2)} GW</b></Item>)}</div></section>}
       </>;

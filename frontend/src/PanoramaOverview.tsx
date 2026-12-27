@@ -184,7 +184,7 @@ export default function PanoramaOverview({ grid, index, view, filter, asset, mod
           <b>{r.p.name}</b>
           {allCold ? <span className="ep-meter" aria-hidden="true"><i style={{
             marginLeft: (Math.min(0, r.v!) - floor) / range * 100 + '%', width: Math.abs(r.v!) / range * 100 + '%',
-            background: r.v! < 0 ? 'var(--ep-amber)' : 'var(--ep-blue)',
+            background: r.v! < 0 ? 'var(--ep-amber)' : 'var(--brand)',
           }}/></span> : <span className="ep-muted ep-grow">{r.p.calibration_mode === 'online_ridge_supply_stack' ? r.p.train_paired_days + ' 天配对' : '冷启动'}</span>}
           <strong>{valueLabel(r.v, mode)}</strong>
         </Item>)}</div>

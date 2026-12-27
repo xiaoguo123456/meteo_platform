@@ -52,7 +52,7 @@ export function Options<T extends string>({ choices, value, onChange, label }: {
 
 export type Trend = 'windSolar' | 'load' | 'curtail' | 'high';
 const trends: Record<Trend, string> = { windSolar: '风光出力', load: '全国负荷', curtail: '弃风弃光', high: '高载通道' };
-const colors: Record<Trend, string> = { windSolar: '#52e0c4', load: '#81b4ff', curtail: '#ffb273', high: '#ffb273' };
+const colors: Record<Trend, string> = { windSolar: 'var(--ep-teal)', load: 'var(--brand)', curtail: 'var(--ep-amber)', high: 'var(--ep-amber)' };
 
 export function Timeline({ series, high, index, playing, speed, trend, onTime, onSpeed, onPlay, onTrend }: {
   series: DispatchSeriesPoint[]; high: (number | null)[]; index: number; playing: boolean; speed: number; trend: Trend;
@@ -94,10 +94,10 @@ export function Timeline({ series, high, index, playing, speed, trend, onTime, o
       <div className="ep-plot">
         <svg viewBox="0 0 1000 50" preserveAspectRatio="none" aria-hidden="true">
           <defs><linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
-            <stop stopColor={color} stopOpacity=".32"/><stop offset="1" stopColor={color} stopOpacity=".025"/>
+            <stop stopColor={color} stopOpacity=".19"/><stop offset="1" stopColor={color} stopOpacity=".025"/>
           </linearGradient></defs>
-          <path d="M0,48H1000 M0,25H1000" stroke="#a0cee2" strokeOpacity=".14" strokeDasharray="3 5"/>
-          {ticks.map((t, i) => t.hourOfDay === 0 && <path key={i} d={'M' + x(i) + ',0V50'} stroke="#a2bfd9" strokeOpacity=".33"/>)}
+          <path d="M0,48H1000 M0,25H1000" stroke="var(--border-default)" strokeDasharray="3 5"/>
+          {ticks.map((t, i) => t.hourOfDay === 0 && <path key={i} d={'M' + x(i) + ',0V50'} stroke="var(--border-strong)" strokeOpacity=".65"/>)}
           {!values.includes(null) && <path fill={'url(#' + id + ')'} d={path + 'V48H0Z'}/>}
           <path d={path} fill="none" stroke={color} strokeWidth="1.9" vectorEffect="non-scaling-stroke" strokeLinejoin="round"/>
         </svg>
@@ -116,7 +116,7 @@ export function Timeline({ series, high, index, playing, speed, trend, onTime, o
 }
 
 /** 分段绘制，任何缺时都断开。每张图只放一种量纲。 */
-export function MiniCurve({ values, index, color = '#57d9bd', onTime }: {
+export function MiniCurve({ values, index, color = 'var(--ep-teal)', onTime }: {
   values: (number | undefined | null)[]; index: number; color?: string; onTime?: (i: number) => void;
 }) {
   const nums = values.filter((v): v is number => v != null && Number.isFinite(v));

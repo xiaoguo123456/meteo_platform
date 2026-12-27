@@ -22,7 +22,7 @@ export type AssetFilter = keyof typeof ASSET_TYPES;
 export type WeatherLayer = keyof typeof WEATHER_TYPES;
 export type PriceMode = 'hour' | 'storage' | 'stress';
 export const ASSET_COLORS = {
-  wind: '#57e4d4', solar: '#ffd378', county: '#b6a4fa', hydro: '#62bdff', nuclear: '#ffa083',
+  wind: '#008575', solar: '#bd6707', county: '#7351bf', hydro: '#1761de', nuclear: '#ce4a38',
 };
 export type FlowFilter = 'high' | 'uhvdc' | 'ac_tie' | 'intra_section' | 'all';
 export const FLOW_TYPES = {

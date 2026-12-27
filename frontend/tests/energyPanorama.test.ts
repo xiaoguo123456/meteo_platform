@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict';
 import { geoEquirectangular } from 'd3-geo';
+import { createChinaConicProjection, PROVINCE_LABELS } from '../src/chinaMapGeo';
 import type { DispatchCorridor, GridDispatchPayload } from '../src/GridDispatchPanel';
 import { corridorAt } from '../src/gridFlow';
 import { matchesDispatch, panoramaUrl, validateGrid } from '../src/usePanoramaData';
 import { briefIndex, briefTitle } from '../src/panoramaBrief';
 import { hasPriceHistory, planForMode, rankPlans, storagePlan, validateForecast, type ProvinceForecastItem, type SpotForecastResponse } from '../src/priceForecastData';
 import {
-  alignHourly, assetPoints, fmt, formatCstClock, priceAt, provinceRows, queryPanoramaSearch, validateAssets,
+  alignHourly, assetPoints, fmt, formatCstClock, priceAt, provinceRows, queryPanoramaSearch, rankedFlows, validateAssets,
   type PanoramaAssetsPayload, type PanoramaWeatherPayload,
 } from '../src/energyPanoramaUtils';
-import { clusterAssets, weatherAt } from '../src/EnergyPanoramaCanvas';
-import { marketValue, noData, provinceFill, valueLabel } from '../src/panoramaMapData';
+import { assetRadius, clusterAssets, weatherAt } from '../src/EnergyPanoramaCanvas';
+import { exchangeScale, flowCurve, layoutLabels, marketValue, noData, provinceFill, routeMarks, transferColor, valueLabel } from '../src/panoramaMapData';
 
 const midnight = '2026-12-26T16:00:00Z';
 const cst = '2026-12-27T00:00:00+08:00';
@@ -114,6 +115,45 @@ const [row] = provinceRows(grid, 0, [market, { ...market, area_code: '1500000000
 assert.equal(row.net, 0, '省内送受相抵');
 assert.equal(row.markets.length, 2);
 assert.equal(provinceFill(row, 'price', cst, 'hour'), noData, '蒙东、蒙西不合成全省单一电价');
+for (const n of [-30, -7, 0, 7, 30]) {
+  assert.equal(exchangeScale[n + 30], provinceFill({ ...row, net: n }, 'exchange', cst, 'hour'), '图例与省域的送受色阶相同');
+}
+assert.notEqual(transferColor(0), noData, '零净交换与缺数据应区分');
+assert.notEqual(transferColor(7), transferColor(-7), '等量送出与受入应区分');
+assert.equal(transferColor(41), transferColor(30));
+
+const route = flowCurve(rankedFlows(grid, 0)[0], { width: 320, height: 250, x: 0, y: 0, k: 1 },
+  geoEquirectangular().center([111, 40]).translate([100, 120]).scale(6000));
+const reserved = routeMarks(route, false);
+assert.deepEqual(reserved.map(m => [m.x, m.y]), [[route.x1, route.y1], [route.x2, route.y2], [route.x, route.y]], '通道图保留两端和箭头位置');
+const middleY = (route.y1 + 2 * route.cy + route.y2) / 4;
+assert.ok(routeMarks(route, true).some(m => Math.abs(m.x - (route.x1 + route.x2) / 2) < 4 && Math.abs(m.y - middleY) < 1),
+  '省间送受图沿弧线避让，避免地名压在线路中段');
+
+const exchangeRows = new Map(Object.entries({ '150000': 34, '530000': 24, '510000': 17, '440000': -30, '320000': -26, '330000': -19 })
+  .map(([code, net]) => [code, { ...row, code, net, entity: { ...row.entity, code } }] as const));
+for (const [width, height] of [[1140, 565], [370, 289], [300, 289]]) {
+  const frame = { width, height, k: 1, x: 0, y: 0 };
+  const proj = createChinaConicProjection(width, height, width < 600 ? 10 : 38, width < 600 ? 16 : 19);
+  const anchors = Array.from(exchangeRows.keys(), code => {
+    const { short, coord } = PROVINCE_LABELS[code];
+    const [x, y] = proj(coord)!;
+    return { code, x, y, short, compact: false };
+  });
+  const marks = anchors.map(({ x, y }) => ({ x, y, r: 5 }));
+  const labels = layoutLabels(anchors, exchangeRows, frame, proj, 'exchange', cst, 'hour', null, marks).filter(l => l.sub);
+  assert.equal(labels.length, width < 600 ? 2 : 6, '紧凑图幅保留两个方向的首位，桌面保留各前三名');
+  for (const l of labels) {
+    assert.equal(l.entity?.kind === 'province' && l.entity.code, l.code, '外置标注仍指向原省份');
+    assert.ok(l.x >= l.w && l.x + l.w <= width && l.y >= l.h && l.y + l.h <= height);
+    assert.ok(!marks.some(m => Math.abs(l.x - m.x) < l.w + m.r && Math.abs(l.y - m.y) < l.h + m.r), '避开线路端点');
+    assert.ok(!labels.some(b => b !== l && Math.abs(b.x - l.x) < b.w + l.w && Math.abs(b.y - l.y) < b.h + l.h), '重点标注互不覆盖');
+    const anchor = anchors.find(a => a.code === l.code)!;
+    assert.ok(l.leader && Math.hypot(l.x + l.leader.x - anchor.x, l.y + l.leader.y - anchor.y) < 1e-6, '引线连回省区原始锚点');
+  }
+  assert.ok(assetRadius(5000, frame) > assetRadius(200, frame));
+  if (width < 600) assert.ok(assetRadius(5000, frame) < assetRadius(5000, { ...frame, k: 3 }), '小图幅缩小场站圆，放大后恢复');
+}
 const series = Array.from({ length: 48 }, (_, i) => ({
   ...grid.national.series[0], time: new Date(Date.parse(cst) + i * 3600000).toISOString(),
   re_actual_gw: i === 9 ? 50 : 0, re_curtail_gw: i === 13 ? 8 : i === 24 ? 10 : 0,

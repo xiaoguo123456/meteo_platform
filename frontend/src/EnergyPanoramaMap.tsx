@@ -9,9 +9,10 @@ import {
   type PriceMode, type ProvinceRow, type SelectedEntity, type WeatherLayer,
 } from './energyPanoramaUtils';
 import {
-  clusterAssets, drawWeather, project, weatherAt, weatherScales, type MapFrame,
+  assetRadius, clusterAssets, drawWeather, project, weatherAt, weatherScales, type MapFrame,
 } from './EnergyPanoramaCanvas';
-import { flowCurve, flowName, layoutLabels, marketValue, noData, provinceFill, ramps, valueLabel } from './panoramaMapData';
+import { exchangeScale, flowCurve, flowName, layoutLabels, marketValue, noData, provinceFill, ramps, routeMarks, valueLabel } from './panoramaMapData';
+import './china-map-base.css';
 
 type MapProps = {
   shapes: ChinaShapeCollection;
@@ -33,8 +34,11 @@ type MapProps = {
   controls?: ReactNode;
 };
 type Tip = { x: number; y: number; title: string; value: string; detail?: string };
+const lineColors = { high: '#df600b', normal: '#008776', unknown: '#79879a' };
 
-function Legend({ view, weather, field, mode, asset, count, night }: Pick<MapProps, 'view' | 'weather' | 'field' | 'mode' | 'asset'> & { count: number; night: boolean }) {
+function Legend({ view, weather, field, mode, asset, count, night, hasUnknown }: Pick<MapProps, 'view' | 'weather' | 'field' | 'mode' | 'asset'> & {
+  count: number; night: boolean; hasUnknown: boolean;
+}) {
   const scale = (colors: string[], first: string, mid: string, last: string) => <>
     <span className="ep-gradient" style={{ background: 'linear-gradient(to right,' + colors.join(',') + ')' }}/>
     <div className="ep-legend-ticks"><span>{first}</span><span>{mid}</span><span>{last}</span></div>
@@ -42,12 +46,13 @@ function Legend({ view, weather, field, mode, asset, count, night }: Pick<MapPro
   const body = () => {
     if (view === 'exchange') return <>
       <b>省间净送受 <span>GW</span></b>
-      {scale(ramps.exchange, '受入 30+', '0', '送出 30+')}
+      {scale(exchangeScale, '受入 30+', '0', '送出 30+')}
       {count > 0 && <span className="ep-line-key"><Icon name="line" size={21}/>直流输送前 {count} 条</span>}
     </>;
     if (view === 'corridor') return <>
       <b>通道负载率</b>
-      <div className="ep-color-keys"><span><i style={{ background: '#ffa05f' }}/>≥ 90%</span><span><i style={{ background: '#54cab9' }}/>&lt; 90%</span></div>
+      <div className="ep-color-keys"><span><i style={{ background: lineColors.high }}/>≥ 90%</span><span><i style={{ background: lineColors.normal }}/>&lt; 90%</span></div>
+      {hasUnknown && <span className="ep-line-key"><i style={{ background: lineColors.unknown }}/>负载未知</span>}
     </>;
     if (view === 'renewable') return <><b>风光消纳率</b>{scale([...ramps.renewable].reverse(), '≤60%', '80%', '100%')}</>;
     if (view === 'price') return <>
@@ -153,7 +158,8 @@ export default function EnergyPanoramaMap({
   const proj = geometry.mainProj;
   const graticule = useMemo(() => geoPath(proj)(geoGraticule().extent([[20, -18], [190, 79]]).step([10, 10])()) || '', [proj]);
   const canvas = useRef<HTMLCanvasElement>(null);
-  const outline = useMemo(() => new Path2D(geometry.mainPaths.map(p => p.d).join(' ')), [geometry]);
+  const land = useMemo(() => geometry.mainPaths.map(p => p.d).join(' '), [geometry]);
+  const outline = useMemo(() => new Path2D(land), [land]);
   const [night, setNight] = useState(false);
   const [showFlows, setShowFlows] = useState(true);
   const [tip, setTip] = useState<Tip | null>(null);
@@ -164,8 +170,6 @@ export default function EnergyPanoramaMap({
   const focusKey = entityKey(active);
   const time = grid.times[index];
   const rowByCode = useMemo(() => new Map(rows.map(row => [row.code, row])), [rows]);
-  const labels = useMemo(() => layoutLabels(geometry.labels, rowByCode, frame, proj, view, time, mode, active),
-    [geometry, rowByCode, frame, proj, view, time, mode, active]);
   const visibleFlows = useMemo(() => {
     if (selectedFlow) return [selectedFlow];
     if (view === 'corridor') return flows.filter(f =>
@@ -174,7 +178,18 @@ export default function EnergyPanoramaMap({
     return flows.filter(f => f.c.kind === 'uhvdc' && Math.abs(f.flow) >= .1)
       .sort((a, b) => Math.abs(b.flow) - Math.abs(a.flow)).slice(0, small ? 3 : 5);
   }, [view, filter, flows, showFlows, focusKey, small, selectedFlow]);
-  const clusters = useMemo(() => view === 'assets' ? clusterAssets(points, proj, frame) : [], [view, points, proj, frame]);
+  const clusters = useMemo(() => view === 'assets' ? clusterAssets(points, proj, frame)
+    .map(c => ({ ...c, r: assetRadius(c.mw, frame) })) : [], [view, points, proj, frame]);
+  const routes = useMemo(() => visibleFlows.map(f => ({ f, route: flowCurve(f, frame, proj) })), [visibleFlows, frame, proj]);
+  const nodes = useMemo(() => view === 'corridor' && !selectedFlow ? grid.nodes.map(node => {
+    const [x, y] = project(frame, proj, [node.load_lon, node.load_lat]);
+    return { node, x, y, r: 4 };
+  }) : [], [grid.nodes, frame, proj, view, selectedFlow]);
+  const marks = useMemo(() => [
+    ...clusters, ...nodes, ...routes.flatMap(({ route }) => routeMarks(route, view === 'exchange')),
+  ], [clusters, nodes, routes, view]);
+  const labels = useMemo(() => layoutLabels(geometry.labels, rowByCode, frame, proj, view, time, mode, active, marks),
+    [geometry, rowByCode, frame, proj, view, time, mode, active, marks]);
   const picked = useMemo(() => selected && view === 'assets'
     ? points.find(p => entityKey(p.entity) === entityKey(selected)) : undefined, [selected, view, points]);
   // 省内断面在全国尺度可能只有几个像素。依两端真实投影取景，播放和反向时保持镜头不动。
@@ -198,7 +213,7 @@ export default function EnergyPanoramaMap({
       autoCentered.current = false;
     }
   }, [selected, picked, grid.nodes, proj, center, width, height, reset]);
-  const detailLine = selectedFlow && flowCurve(selectedFlow, frame, proj);
+  const detailLine = selectedFlow && routes[0]?.route;
   const routeList = view === 'exchange' && k === 1 && !small && visibleFlows.length > 0 && width >= 850 && height >= 375;
   const hasWeather = view === 'weather' && field !== 'basin' && weather != null;
   useLayoutEffect(() => {
@@ -246,19 +261,11 @@ export default function EnergyPanoramaMap({
   const transform = 'translate(' + x + ' ' + y + ') scale(' + k + ')';
   return <div className="ep-map" ref={host}>
     <svg className="ep-geo" width={width} height={height} aria-hidden="true">
-      <defs>
-        <linearGradient id={id + 'light'} x1="0" y1="0" x2=".3" y2="1">
-          <stop stopColor="#9bfff3" stopOpacity=".13"/>
-          <stop offset=".55" stopColor="#346777" stopOpacity="0"/>
-          <stop offset="1" stopColor="#021326" stopOpacity=".17"/>
-        </linearGradient>
-        <g id={id + 'land'}>{geometry.mainPaths.map(p => <path key={p.code} d={p.d}/>)}</g></defs>
       <g transform={transform}>
-        <path className="ep-graticule" d={graticule}/>
-        <use href={'#' + id + 'land'} className="ep-shadow"/>
+        <path className="china-map-graticule" d={graticule}/>
+        <path className="ep-coast" d={land}/>
         {geometry.mainPaths.map(p => <path key={p.code} d={p.d} data-province={p.code}
           fill={provinceFill(rowByCode.get(p.code), view, time, mode)}/>)}
-        <use href={'#' + id + 'land'} fill={'url(#' + id + 'light)'}/>
       </g>
     </svg>
     {hasWeather && <canvas ref={canvas} className="ep-weather" aria-hidden="true"/>}
@@ -279,45 +286,43 @@ export default function EnergyPanoramaMap({
         const line = (basin.outline || []).map(p => project(frame, proj, p).join(',')).join(' ');
         return <g key={basin.basin_id} data-basin={basin.basin_id} className="ep-feature"
           {...events(e, basin.name, basin.status + ' · 来水 ' + signed(basin.anomaly_pct) + '%', fmt(basin.discharge_m3s, 0) + ' m³/s')}>
-          <polygon points={line} fill={color} stroke={highlight ? 'white' : '#9fcade'} strokeWidth={highlight ? 2 : .8} fillOpacity=".9"/>
+          <polygon points={line} fill={color} stroke={highlight ? 'var(--brand)' : '#799bb9'} strokeWidth={highlight ? 2 : .8} fillOpacity=".9"/>
           <circle cx={px} cy={py} r={highlight ? 7 : 4.5} fill={color} stroke="#ffffff" strokeWidth="1.5"/>
         </g>;
       })}
       <g className="ep-links">
-        {visibleFlows.map(f => {
-          const route = flowCurve(f, frame, proj);
+        {routes.map(({ f, route }) => {
           const focus = focusKey === entityKey(f.entity);
           const related = active?.kind === 'node' && (f.sender === active.node.node_id || f.receiver === active.node.node_id)
             || active?.kind === 'province' && (f.origin.province === active.name || f.destination.province === active.name);
           const hot = focus || related;
           const dim = !hot && (active?.kind === 'corridor' || active?.kind === 'node');
-          const color = selectedFlow ? (f.high ? '#ffb56d' : '#5cdad1') : hot ? '#fff2c6' : view === 'exchange' ? '#c7fff1'
-            : f.loading == null ? '#93a9c6' : f.high ? '#ffa463' : '#50c9c1';
+          const color = view === 'exchange' && !selectedFlow ? (hot ? 'var(--brand)' : 'var(--ep-route)')
+            : f.loading == null ? lineColors.unknown : f.high ? lineColors.high : lineColors.normal;
           const weight = hot ? 3.2 : view === 'exchange' ? Math.min(2.5, 1.35 + Math.abs(f.flow) / 16) : 1.65;
-          const faded = !hot && view === 'corridor' && visibleFlows.length > 12 && k < 1.65 && visibleFlows.indexOf(f) >= 8;
-          return <g key={f.c.corridor_id} data-route={f.c.corridor_id} opacity={dim ? .08 : faded ? .32 : hot ? 1 : view === 'exchange' ? .97 : f.high ? .94 : .68}
+          const faded = !hot && !f.high && view === 'corridor' && filter === 'all' && visibleFlows.length > 12 && k < 1.65;
+          return <g key={f.c.corridor_id} data-route={f.c.corridor_id} opacity={dim ? .12 : faded ? .45 : hot ? 1 : view === 'exchange' ? .97 : f.high ? .9 : .72}
             {...events(f.entity, flowName(f), fmt(Math.abs(f.flow), 2) + ' GW · ' + (f.loading == null ? '负载未知' : fmt(f.loading) + '%'), f.c.name)}>
             <path d={route.d} fill="none" stroke="transparent" strokeWidth={12} pointerEvents="stroke"/>
             <g pointerEvents="none" fill={color}>
-              <path d={route.d} fill="none" stroke="#031623" strokeOpacity=".46" strokeWidth={weight + 2.6}/>
+              <path d={route.d} fill="none" stroke="white" strokeOpacity=".85" strokeWidth={weight + 2.5}/>
               <path d={route.d} fill="none" stroke={color} strokeWidth={weight} strokeDasharray={f.flow ? undefined : '2 5'}/>
-              {(hot || view === 'exchange') && f.flow !== 0 && <path className="ep-motion" d={route.d} fill="none" stroke="white" strokeWidth={weight + .75} strokeLinecap="round" strokeDasharray="5 54"/>}
-              {route.len > 28 && !faded && f.flow !== 0 && <path d="M-5 -4.5L5 0 -5 4.5 -3 0Z" transform={'translate(' + route.x + ',' + route.y + ') rotate(' + route.angle + ')'} stroke={color} strokeWidth={1}/>}
+              {hot && f.flow !== 0 && <path className="ep-motion" d={route.d} fill="none" stroke="white" strokeWidth={weight * .6} strokeLinecap="round" strokeDasharray="5 54"/>}
+              {route.len > 28 && !faded && f.flow !== 0 && <path d="M-5 -4.5L5 0 -5 4.5 -3 0Z" transform={'translate(' + route.x + ',' + route.y + ') rotate(' + route.angle + ') scale(' + (small ? .73 : 1) + ')'} stroke={color} strokeWidth={1}/>}
               {(hot || view === 'exchange') && <>
-                <circle cx={route.x1} cy={route.y1} r="3.5" stroke={color} strokeWidth="1.5" fill="#0a554f"/>
-                <circle cx={route.x2} cy={route.y2} r="3.5" stroke="#163653" strokeWidth="1.1"/>
+                <circle cx={route.x1} cy={route.y1} r="3.5" stroke={color} strokeWidth="1.5" fill="white"/>
+                <circle cx={route.x2} cy={route.y2} r="3.5" stroke="white" strokeWidth="1.3"/>
               </>}
             </g>
           </g>;
         })}
       </g>
-      {view === 'corridor' && !selectedFlow && grid.nodes.map(node => {
-        const [px, py] = project(frame, proj, [node.load_lon, node.load_lat]);
+      {nodes.map(({ node, x: px, y: py }) => {
         const e = { kind: 'node' as const, node };
         const highlight = focusKey === entityKey(e);
         return <g key={node.node_id} className="ep-feature" data-node={node.node_id}
           {...events(e, node.name, '负荷 ' + fmt(node.hourly.load_gw[index]) + ' GW', '净送出 ' + signed(node.hourly.net_export_gw[index]) + ' GW')}>
-          <circle cx={px} cy={py} r={highlight ? 6 : 3.4} stroke="#c3e2fa" strokeWidth="1.2" fill={highlight ? '#f5bf5a' : '#20425b'}/>
+          <circle cx={px} cy={py} r={highlight ? 6 : 3.4} stroke="white" strokeWidth="1.2" fill={highlight ? 'var(--brand)' : '#354d6b'}/>
         </g>;
       })}
       {clusters.map(c => {
@@ -326,21 +331,21 @@ export default function EnergyPanoramaMap({
         const highlight = active && c.items.some(a => entityKey(a.entity) === focusKey);
         const color = ASSET_COLORS[asset];
         return <circle key={entityKey(first)} className="ep-feature" data-sites={c.items.length} cx={c.x} cy={c.y}
-          r={Math.min(12, 2.4 + Math.sqrt(c.mw / 280)) + (highlight ? 3 : 0)}
-          fill={color} fillOpacity={highlight ? 1 : .66} stroke={highlight ? 'white' : color} strokeWidth={highlight ? 2 : 1}
+          r={c.r + (highlight ? 3 : 0)}
+          fill={color} fillOpacity={highlight ? 1 : .79} stroke="white" strokeWidth={highlight ? 2 : .9}
           {...events(one ? first : null, one ? entityName(first) : ASSET_TYPES[asset] + ' · ' + c.items.length + (asset === 'county' ? ' 个区县' : ' 个项目'),
             fmt(c.mw) + ' MW', one ? c.items[0].province : '查看明细', one ? undefined : () => onGroup(c.items))}/>;
       })}
       <g className={'ep-map-labels ep-labels-' + view} textAnchor="middle" pointerEvents="none">
         {labels.filter(l => !detailLine || Math.abs(l.x - detailLine.x) > width * .4 ||
           Math.abs(l.y - height / 2) > height * .38).map(l => <g key={l.code} transform={'translate(' + l.x + ',' + l.y + ')'} className={l.big ? 'ep-prominent' : ''}>
-          {l.leader && <g stroke="#c4d9e8" strokeOpacity=".85">
-            <path d={'M' + (l.leader[0] - l.x) + ' ' + (l.leader[1] - l.y) + (l.leader[1] - l.y > 25 ? 'L-6 13' : 'L-17 0')} strokeWidth=".9"/>
-            <circle cx={l.leader[0] - l.x} cy={l.leader[1] - l.y} r="2" fill="#d7f1f9"/>
+          {l.leader && <g stroke="#6783a7" strokeOpacity=".9">
+            <line x1={l.leader.x} y1={l.leader.y} x2={l.leader.endX} y2={l.leader.endY} strokeWidth="1"/>
+            {view !== 'corridor' && view !== 'assets' && <circle cx={l.leader.x} cy={l.leader.y} r="2.3" fill="#4c6f9a" stroke="white"/>}
           </g>}
           <text dy={l.sub ? (small ? -2 : -4) : 4}>{l.text}</text>
-          {l.sub && <text className="ep-number" dy={small ? 10 : l.big ? 16 : 13}>{l.sub}</text>}
-          {l.entity && (l.leader || view === 'price') && <rect x="-16" y="-12" width="32" height="24" fill="transparent" pointerEvents="all" className="ep-feature" onClick={() => { if (!moved.current) onSelect(l.entity!); }}/>}
+          {l.sub && <text className={'ep-number' + (l.net ? (l.net > 0 ? ' is-send' : ' is-receive') : '')} dy={small ? 10 : l.big ? 16 : 13}>{l.sub}</text>}
+          {l.entity && (l.leader || l.big || view === 'price') && <rect x={-l.w} y={-l.h} width={2 * l.w} height={2 * l.h} fill="transparent" pointerEvents="all" className="ep-feature" onClick={() => { if (!moved.current) onSelect(l.entity!); }}/>}
         </g>)}
       </g>
       {selectedFlow && detailLine && <g className="ep-route-detail" pointerEvents="none">
@@ -351,21 +356,21 @@ export default function EnergyPanoramaMap({
           const labelY = upper ? -36 : 24;
           const name = n.name.replace(/负荷区|风光区|海风区/g, '');
           return <g key={n.node_id} transform={'translate(' + px + ',' + py + ')'} textAnchor="middle">
-            <circle r="12" fill={i ? '#7cb7fe' : '#61ebce'} fillOpacity=".18"/>
-            <circle r="5.5" fill={i ? '#7cb7fe' : '#61ebce'} stroke="white" strokeWidth="1.6"/>
-            <text className="ep-end-kind" y={labelY} fill={i ? '#9dcbff' : '#79f5dc'}>{caption}</text>
+            <circle r="12" fill={i ? 'var(--brand)' : 'var(--ep-teal)'} fillOpacity=".18"/>
+            <circle r="5.5" fill={i ? 'var(--brand)' : 'var(--ep-teal)'} stroke="white" strokeWidth="1.6"/>
+            <text className="ep-end-kind" y={labelY} fill={i ? 'var(--brand-active)' : 'var(--ep-teal)'}>{caption}</text>
             <text y={labelY + (small ? 14 : 18)}>{name}</text>
           </g>;
         })}
       </g>}
       <g pointerEvents="none">
         <defs><clipPath id={id + 'clip'}><rect x={inset.x} y={inset.y} width={inset.w} height={inset.h - 14}/></clipPath></defs>
-        <rect x={inset.x} y={inset.y} width={inset.w} height={inset.h} rx="3" fill="#0b2032" stroke="#345267"/>
+        <rect x={inset.x} y={inset.y} width={inset.w} height={inset.h} rx="4" className="china-map-inset-box"/>
         <g clipPath={'url(#' + id + 'clip)'}>
-          {geometry.scsPaths.map(p => <path key={p.code} d={p.d} fill="#365570" stroke="#7393a9" strokeWidth=".5"/>)}
-          <path d={geometry.scsDashPath} fill="none" stroke="#b2c8d8" strokeWidth="1.2"/>
+          {geometry.scsPaths.map(p => <path key={p.code} d={p.d} fill="#c9dff6" stroke="#7596bf" strokeWidth=".5"/>)}
+          <path d={geometry.scsDashPath} fill="none" stroke="#587ba6" strokeWidth="1.2"/>
         </g>
-        <text x={inset.x + inset.w / 2} y={inset.y + inset.h - 5} fontSize={small ? 9 : 10} fill="#a9c2d6" textAnchor="middle">南海诸岛</text>
+        <text x={inset.x + inset.w / 2} y={inset.y + inset.h - 5} fontSize={small ? 9 : 10} fill="var(--text-2)" textAnchor="middle">南海诸岛</text>
       </g>
     </svg>
     {controls}
@@ -379,8 +384,9 @@ export default function EnergyPanoramaMap({
     <div className={'ep-key' + (routeList ? ' has-flows' : '')}>
       {selectedFlow ? <div className="ep-legend ep-active-flow">
         <b>{flowName(selectedFlow)}</b>
-        <span>{fmt(Math.abs(selectedFlow.flow), 2)} GW · 负载率 {fmt(selectedFlow.loading)}%</span>
-      </div> : <Legend view={view} weather={weather} asset={asset} field={field} mode={mode} count={routeList ? 0 : visibleFlows.length} night={night}/>}
+        <span>{fmt(Math.abs(selectedFlow.flow), 2)} GW · {selectedFlow.loading == null ? '负载未知' : '负载率 ' + fmt(selectedFlow.loading) + '%'}</span>
+      </div> : <Legend view={view} weather={weather} asset={asset} field={field} mode={mode} count={routeList ? 0 : visibleFlows.length}
+        night={night} hasUnknown={view === 'corridor' && visibleFlows.some(f => f.loading == null)}/>}
       {routeList && <div className="ep-route-key">
         <div><Icon name="line" size={19}/>主要直流送电 <small>GW</small></div>
         {visibleFlows.map(f => <button key={f.c.corridor_id}

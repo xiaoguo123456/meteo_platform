@@ -453,7 +453,7 @@ export default function App(){
   admin:'运营后台',
  };
  return <>
-  <header className={`topbar ${isGridMap?'topbar-overlay topbar-dark':isGlobe?'topbar-overlay':'topbar-solid'}`}>
+  <header className={`topbar ${isGlobe?'topbar-overlay':'topbar-solid'}`}>
    <button className="brand-name" onClick={()=>navigate('home')} aria-label="返回首页">
     <svg className="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
      <rect x="2" y="2" width="20" height="20" rx="6" fill="#165DFF"/>
@@ -462,7 +462,7 @@ export default function App(){
     </svg>
     <span>晴川观象</span>
    </button>
-   <span className="mobile-current-page" aria-hidden="true">{activePageLabel[mode]}</span>
+   {!isGridMap&&<span className="mobile-current-page" aria-hidden="true">{activePageLabel[mode]}</span>}
    <nav aria-label="主导航">
     {navItems.map(item=>{
      if(!item.children){
@@ -536,7 +536,7 @@ export default function App(){
     ))}
    </nav>
   </>}
-  {isGlobe?<WeatherApp key={homeKey} observationMode={mode==='observation'} onOpenStation={jumpToStation}/>:isGridMap?<Suspense fallback={<div className="module-loading" style={{minHeight:'100vh',background:'#091826',color:'#cbd5e1'}}><span/>正在加载电力全景图…</div>}>
+  {isGlobe?<WeatherApp key={homeKey} observationMode={mode==='observation'} onOpenStation={jumpToStation}/>:isGridMap?<Suspense fallback={<div className="module-loading" style={{minHeight:'100dvh',justifyContent:'center'}}><span/>正在加载电力全景图…</div>}>
    <EnergyPanoramaPage onOpenStation={jumpToStation} onOpenPrice={focus=>navigate('price',undefined,focus)} onOpenVpp={()=>navigate('vpp')} onOpenOutlook={()=>navigate('outlook')}/>
   </Suspense>:<div className="page-body">
    <Suspense fallback={<div className="module-loading"><span/>正在加载页面…</div>}>
