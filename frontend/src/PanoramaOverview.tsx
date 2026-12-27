@@ -166,7 +166,7 @@ export default function PanoramaOverview({ grid, index, view, filter, asset, mod
     const noHistory = rows.flatMap(r => r.markets).filter((p): boolean => !hasPriceHistory(p));
     const plan = markets[0]?.p.storage_plan;
     const cold = markets.filter(r => r.p.calibration_mode !== 'online_ridge_supply_stack').length;
-    const floor = Math.min(0, markets.at(-1)?.v ?? 0);
+    const floor = Math.min(0, markets[markets.length - 1]?.v ?? 0);
     const range = Math.max(0, markets[0]?.v ?? 0) - floor || 1;
     const allCold = cold > 0 && cold === markets.length;
     return <>
