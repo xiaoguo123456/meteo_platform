@@ -1,25 +1,39 @@
-/**
- * 电力全景图（WebGL 2.5D 中国能源-气象指挥图）空间数据转换、气象采样、天文晨昏线与搜索索引工具。
- */
-
 import type { DispatchCorridor, DispatchNode, GridDispatchPayload } from './GridDispatchPanel';
 import type { HydroBasinDemItem } from './WatershedDemMap';
-import type { ProvinceForecastItem } from './PriceForecastPanel';
-import {
-  PROVINCE_LABELS,
-  SCS_TEN_DASHES,
-  type ChinaShapeCollection,
-} from './chinaMapGeo';
+import { hasPriceHistory, type ProvinceForecastItem } from './priceForecastData';
+export { hasPriceHistory, storagePlan } from './priceForecastData';
+import { PROVINCE_LABELS } from './chinaMapGeo';
+import { corridorAt } from './gridFlow';
 
 export type PanoramaModelId = 'ensemble' | 'ifs' | 'gfs' | 'aifs' | 'grapes';
 export type PanoramaWeatherField = 'wind' | 'temperature' | 'cloud' | 'precipitation';
-export type ProvinceMetricMode = 'price' | 'arbitrage' | 'util';
-export type PanoramaPresetId = 'command' | 'assets' | 'congestion' | 'spot_hydro';
+export const MAP_VIEWS = {
+  exchange: '省间送受', corridor: '通道负载', renewable: '风光消纳',
+  price: '现货电价', assets: '电源分布', weather: '气象水情',
+} as const;
+export const ASSET_TYPES = {
+  wind: '风电', solar: '光伏', county: '分布式', hydro: '水电', nuclear: '核电',
+} as const;
+export const WEATHER_TYPES = {
+  wind: '风速', temperature: '气温', cloud: '云量', precipitation: '降水', basin: '流域来水',
+} as const;
+export type MapView = keyof typeof MAP_VIEWS;
+export type AssetFilter = keyof typeof ASSET_TYPES;
+export type WeatherLayer = keyof typeof WEATHER_TYPES;
+export type PriceMode = 'hour' | 'storage' | 'stress';
+export const ASSET_COLORS = {
+  wind: '#57e4d4', solar: '#ffd378', county: '#b6a4fa', hydro: '#62bdff', nuclear: '#ffa083',
+};
+export type FlowFilter = 'high' | 'uhvdc' | 'ac_tie' | 'intra_section' | 'all';
+export const FLOW_TYPES = {
+  high: '高负载', uhvdc: '特高压直流', ac_tie: '省间交流', intra_section: '省内断面', all: '全部',
+};
+
 
 export type PanoramaStationTuple = [
   id: string,
   name: string,
-  typeCode: 0 | 1, // 0=wind, 1=solar
+  typeCode: 0 | 1, // 风电、光伏
   lon: number,
   lat: number,
   capMw: number,
@@ -33,7 +47,7 @@ export type PanoramaCountyTuple = [
   lon: number,
   lat: number,
   dpvMw: number,
-  warnCode: 0 | 1 | 2, // 0=green, 1=yellow, 2=red
+  warnCode: -1 | 0 | 1 | 2, // 未知、绿、黄、红
 ];
 
 export type PanoramaHydroTuple = [
@@ -62,6 +76,7 @@ export type PanoramaNuclearTuple = [
 ];
 
 export type PanoramaAssetsPayload = {
+  catalog_version?: string;
   counts: {
     stations: number;
     wind_stations: number;
@@ -71,6 +86,7 @@ export type PanoramaAssetsPayload = {
     counties: number;
     dpv_gw: number;
     red_counties: number;
+    unknown_counties?: number;
     yellow_counties: number;
     hydro_stations: number;
     hydro_gw: number;
@@ -78,6 +94,7 @@ export type PanoramaAssetsPayload = {
     nuclear_units: number;
     nuclear_gw: number;
   };
+  county_sources?: Record<string, [string, string]>;
   stations: PanoramaStationTuple[];
   counties: PanoramaCountyTuple[];
   hydro_stations: PanoramaHydroTuple[];
@@ -102,131 +119,21 @@ export type PanoramaWeatherPayload = {
   dy?: number;
   width?: number;
   height?: number;
-  u?: (number | null)[];
-  v?: (number | null)[];
+  u?: (number | null)[] | null;
+  v?: (number | null)[] | null;
   scalar?: (number | null)[] | null;
-};
-
-export type LayerVisibility = {
-  weather: boolean;
-  terminator: boolean;
-  corridors: boolean;
-  stations: boolean;
-  dpv: boolean;
-  nodes: boolean;
-  provinces: boolean;
-  hydroNuclear: boolean;
 };
 
 export type SelectedEntity =
   | { kind: 'node'; node: DispatchNode }
   | { kind: 'corridor'; corridor: DispatchCorridor }
-  | { kind: 'province'; code: string; name: string; forecast: ProvinceForecastItem | null; nodes: DispatchNode[] }
+  | { kind: 'province'; code: string; name: string; area?: string }
   | { kind: 'basin'; basin: HydroBasinDemItem }
   | { kind: 'station'; station: PanoramaStationTuple }
   | { kind: 'county'; county: PanoramaCountyTuple }
   | { kind: 'hydro'; hydro: PanoramaHydroTuple }
   | { kind: 'nuclear'; nuclear: PanoramaNuclearTuple };
 
-export type SearchCandidate = {
-  key: string;
-  kind: SelectedEntity['kind'];
-  title: string;
-  subtitle: string;
-  lon: number;
-  lat: number;
-  zoom: number;
-  badge: string;
-  entity: SelectedEntity;
-};
-
-export const PRESET_CONFIGS: Record<
-  PanoramaPresetId,
-  {
-    label: string;
-    short: string;
-    desc: string;
-    layers: LayerVisibility;
-    provinceMetric: ProvinceMetricMode;
-    weatherField: PanoramaWeatherField;
-    pitch: number;
-  }
-> = {
-  command: {
-    label: '全网调度大屏',
-    short: '全网调度',
-    desc: '风场流线 + 72 条跨区特高压潮流 + 38 节点 + 现货电价面',
-    layers: {
-      weather: true,
-      terminator: true,
-      corridors: true,
-      stations: true,
-      dpv: false,
-      nodes: true,
-      provinces: true,
-      hydroNuclear: true,
-    },
-    provinceMetric: 'price',
-    weatherField: 'wind',
-    pitch: 24,
-  },
-  assets: {
-    label: '2,018 GW 资产星图',
-    short: '资产星图',
-    desc: '13,361 座集中式风光星云 + 2,846 县分布式光伏 + 91 水电 & 16 核电',
-    layers: {
-      weather: false,
-      terminator: false,
-      corridors: true,
-      stations: true,
-      dpv: true,
-      nodes: false,
-      provinces: false,
-      hydroNuclear: true,
-    },
-    provinceMetric: 'util',
-    weatherField: 'wind',
-    pitch: 0,
-  },
-  congestion: {
-    label: '弃电与通道拥堵',
-    short: '弃电拥堵',
-    desc: '聚焦高负载特高压/省内断面脉冲、高弃电节点与风场输送',
-    layers: {
-      weather: true,
-      terminator: false,
-      corridors: true,
-      stations: false,
-      dpv: true,
-      nodes: true,
-      provinces: true,
-      hydroNuclear: false,
-    },
-    provinceMetric: 'util',
-    weatherField: 'wind',
-    pitch: 32,
-  },
-  spot_hydro: {
-    label: '明日现货与水情',
-    short: '现货水情',
-    desc: '29 省现货电价与储能套利 2.5D 地形 + 18 大 90m-DEM 流域水情',
-    layers: {
-      weather: true,
-      terminator: true,
-      corridors: true,
-      stations: false,
-      dpv: false,
-      nodes: true,
-      provinces: true,
-      hydroNuclear: true,
-    },
-    provinceMetric: 'arbitrage',
-    weatherField: 'precipitation',
-    pitch: 40,
-  },
-};
-
-// 6 位省级行政代码 -> 29 省现货 area_code 列表（支持河北/内蒙古等拆分区域）
 export const PROV_CODE_TO_SPOT_AREAS: Record<string, string[]> = {
   '130000': ['130000000001'],
   '140000': ['140000000000'],
@@ -258,7 +165,7 @@ export const PROV_CODE_TO_SPOT_AREAS: Record<string, string[]> = {
   '650000': ['650000000000'],
 };
 
-const PROV_CODE_TO_FULL_NAME: Record<string, string> = {
+export const PROV_CODE_TO_FULL_NAME: Record<string, string> = {
   '110000': '北京市',
   '120000': '天津市',
   '130000': '河北省',
@@ -292,378 +199,21 @@ const PROV_CODE_TO_FULL_NAME: Record<string, string> = {
   '650000': '新疆维吾尔自治区',
 };
 
-export function formatCstClock(iso: string | null | undefined): {
-  dateLabel: string;
-  timeLabel: string;
-  hourOfDay: number;
-  isDaylight: boolean;
-} {
-  if (!iso) {
-    return { dateLabel: '--/--', timeLabel: '--:--', hourOfDay: 12, isDaylight: true };
-  }
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) {
-    return { dateLabel: '--/--', timeLabel: '--:--', hourOfDay: 12, isDaylight: true };
-  }
-  const parts = new Intl.DateTimeFormat('zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).formatToParts(dt);
-  const get = (t: string) => parts.find((p) => p.type === t)?.value || '00';
-  const hourNum = Number(get('hour')) % 24;
-  return {
-    dateLabel: `${get('month')}-${get('day')}`,
-    timeLabel: `${String(hourNum).padStart(2, '0')}:${get('minute')}`,
-    hourOfDay: hourNum,
-    isDaylight: hourNum >= 6 && hourNum < 19,
-  };
-}
-
-function lerpHex(a: string, b: string, t: number): string {
-  const c = Math.max(0, Math.min(1, t));
-  const na = parseInt(a.slice(1), 16);
-  const nb = parseInt(b.slice(1), 16);
-  const r = Math.round(((na >> 16) & 255) + (((nb >> 16) & 255) - ((na >> 16) & 255)) * c);
-  const g = Math.round(((na >> 8) & 255) + (((nb >> 8) & 255) - ((na >> 8) & 255)) * c);
-  const bl = Math.round((na & 255) + ((nb & 255) - (na & 255)) * c);
-  return `#${[r, g, bl].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
-}
-
-export function priceToDarkColor(price: number | null): string {
-  if (price == null || !Number.isFinite(price)) return '#0d1a2e';
-  if (price <= 0) return '#06b6d4'; // 负电价 极冰青
-  if (price < 150) return lerpHex('#0891b2', '#1d4ed8', price / 150); // 深谷 冰蓝->深海蓝
-  if (price < 300) return lerpHex('#1e3a5f', '#2563eb', (price - 150) / 150);
-  if (price < 420) return lerpHex('#2563eb', '#d97706', (price - 300) / 120);
-  if (price < 580) return lerpHex('#d97706', '#ea580c', (price - 420) / 160);
-  return lerpHex('#ea580c', '#dc2626', Math.min(1, (price - 580) / 250));
-}
-
-export function arbitrageToDarkColor(wan: number | null): string {
-  if (wan == null || !Number.isFinite(wan)) return '#0d1a2e';
-  if (wan <= 0.5) return '#0f2036';
-  if (wan < 3.0) return lerpHex('#103956', '#059669', (wan - 0.5) / 2.5);
-  if (wan < 6.0) return lerpHex('#059669', '#f59e0b', (wan - 3.0) / 3.0);
-  return lerpHex('#f59e0b', '#f43f5e', Math.min(1, (wan - 6.0) / 6.0));
-}
-
-export function utilToDarkColor(utilPct: number | null): string {
-  if (utilPct == null || !Number.isFinite(utilPct)) return '#0d1a2e';
-  if (utilPct >= 99.0) return '#0c3547';
-  if (utilPct >= 95.0) return lerpHex('#0e7490', '#0c3547', (utilPct - 95) / 4);
-  if (utilPct >= 88.0) return lerpHex('#d97706', '#0e7490', (utilPct - 88) / 7);
-  return lerpHex('#dc2626', '#d97706', Math.max(0, (utilPct - 70) / 18));
-}
-
-export function basinAnomalyColor(anom: number): string {
-  if (anom <= -35) return '#dc2626';
-  if (anom <= -15) return '#f97316';
-  if (anom <= -5) return '#eab308';
-  if (anom < 12) return '#38bdf8';
-  if (anom < 35) return '#10b981';
-  return '#22d3ee';
-}
-
-export function buildEnrichedProvincesGeoJson(
-  shapes: ChinaShapeCollection | null,
-  dispatch: GridDispatchPayload | null,
-  priceByArea: Map<string, ProvinceForecastItem>,
-  metric: ProvinceMetricMode,
-  hourIdx: number,
-  hourOfDay: number,
-) {
-  if (!shapes) {
-    return { type: 'FeatureCollection' as const, features: [] };
-  }
-  const nodesByProv = new Map<string, DispatchNode[]>();
-  for (const n of dispatch?.nodes || []) {
-    const list = nodesByProv.get(n.province) || [];
-    list.push(n);
-    nodesByProv.set(n.province, list);
-  }
-
-  const features = shapes.features.map((f) => {
-    const code = f.properties.code;
-    const fullName = PROV_CODE_TO_FULL_NAME[code] || f.properties.name;
-    const areaCodes = PROV_CODE_TO_SPOT_AREAS[code] || [];
-    const matchedForecasts = areaCodes
-      .map((ac) => priceByArea.get(ac))
-      .filter((x): x is ProvinceForecastItem => Boolean(x));
-    const primaryForecast = matchedForecasts[0] || null;
-    const provNodes = nodesByProv.get(fullName) || [];
-
-    // 当前小时电价 P50（按 24h 时段对应），以及储能日净收益 & 当前小时利用率
-    let priceVal: number | null = null;
-    if (primaryForecast) {
-      const hr = primaryForecast.hourly.find((h) => h.hour === hourOfDay) || primaryForecast.hourly[hourOfDay % 24];
-      priceVal = hr ? hr.p50 : primaryForecast.summary.p50_avg;
-    }
-
-    let arbWan: number | null = null;
-    if (primaryForecast) {
-      const plan =
-        primaryForecast.storage_plan.recommended_mode === 'two_cycle'
-          ? primaryForecast.storage_plan.two_cycle
-          : primaryForecast.storage_plan.one_cycle;
-      arbWan = plan.net_revenue_wan;
-    }
-
-    let utilVal: number | null = null;
-    let curtGw = 0;
-    if (provNodes.length > 0) {
-      let avail = 0;
-      let actual = 0;
-      for (const n of provNodes) {
-        const av = n.hourly?.re_avail_gw?.[hourIdx] ?? 0;
-        const ac = n.hourly?.re_actual_gw?.[hourIdx] ?? 0;
-        avail += av;
-        actual += ac;
-        curtGw += n.hourly?.re_curtail_gw?.[hourIdx] ?? 0;
-      }
-      utilVal = avail > 0.05 ? (actual / avail) * 100 : provNodes[0].re_util_pct;
-    }
-
-    let fillColor = '#0d1a2e';
-    let extrudeM = 0;
-    let metricText = '—';
-    if (metric === 'price') {
-      fillColor = priceToDarkColor(priceVal);
-      extrudeM = priceVal != null ? Math.max(0, Math.min(240000, (priceVal + 40) * 320)) : 12000;
-      metricText = priceVal != null ? `${priceVal.toFixed(0)} 元/MWh` : '暂未开市';
-    } else if (metric === 'arbitrage') {
-      fillColor = arbitrageToDarkColor(arbWan);
-      extrudeM = arbWan != null ? Math.max(8000, Math.min(260000, arbWan * 28000)) : 8000;
-      metricText = arbWan != null ? `${arbWan.toFixed(2)} 万元/日` : '—';
-    } else {
-      fillColor = utilToDarkColor(utilVal);
-      const curtStress = utilVal != null ? Math.max(0, 100 - utilVal) : 0;
-      extrudeM = Math.max(10000, Math.min(260000, curtStress * 12000 + curtGw * 18000));
-      metricText = utilVal != null ? `${utilVal.toFixed(1)}%` : '—';
-    }
-
-    return {
-      type: 'Feature' as const,
-      properties: {
-        code,
-        name: PROVINCE_LABELS[code]?.short || f.properties.name,
-        full_name: fullName,
-        fill_color: fillColor,
-        extrude_m: Math.round(extrudeM),
-        metric_text: metricText,
-        price_p50: priceVal,
-        arb_wan: arbWan,
-        util_pct: utilVal,
-      },
-      geometry: f.geometry,
-    };
-  });
-
-  return { type: 'FeatureCollection' as const, features };
-}
-
-export function buildProvinceLabelsGeoJson() {
-  return {
-    type: 'FeatureCollection' as const,
-    features: Object.entries(PROVINCE_LABELS).map(([code, meta]) => ({
-      type: 'Feature' as const,
-      properties: { code, label: meta.short, compact: meta.compact ? 1 : 0 },
-      geometry: { type: 'Point' as const, coordinates: meta.coord },
-    })),
-  };
-}
-
-export function buildScsTenDashGeoJson() {
-  return {
-    type: 'FeatureCollection' as const,
-    features: SCS_TEN_DASHES.map((line, i) => ({
-      type: 'Feature' as const,
-      properties: { idx: i },
-      geometry: { type: 'LineString' as const, coordinates: line },
-    })),
-  };
-}
-
-export function buildGraticuleGeoJson() {
-  const features: Array<{
-    type: 'Feature';
-    properties: Record<string, never>;
-    geometry: { type: 'LineString'; coordinates: [number, number][] };
-  }> = [];
-  for (let lon = 70; lon <= 140; lon += 10) {
-    const coords: [number, number][] = [];
-    for (let lat = 10; lat <= 58; lat += 4) coords.push([lon, lat]);
-    features.push({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } });
-  }
-  for (let lat = 15; lat <= 55; lat += 10) {
-    const coords: [number, number][] = [];
-    for (let lon = 68; lon <= 142; lon += 4) coords.push([lon, lat]);
-    features.push({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } });
-  }
-  return { type: 'FeatureCollection' as const, features };
-}
-
-export function buildStationsGeoJson(assets: PanoramaAssetsPayload | null) {
-  if (!assets) return { type: 'FeatureCollection' as const, features: [] };
-  return {
-    type: 'FeatureCollection' as const,
-    features: assets.stations.map((s, idx) => ({
-      type: 'Feature' as const,
-      properties: {
-        idx,
-        id: s[0],
-        name: s[1],
-        type_code: s[2],
-        cap_mw: s[5],
-        weight: Math.min(1, Math.sqrt(Math.max(5, s[5])) / 22),
-        province: s[6],
-      },
-      geometry: { type: 'Point' as const, coordinates: [s[3], s[4]] },
-    })),
-  };
-}
-
-export function buildCountiesGeoJson(assets: PanoramaAssetsPayload | null) {
-  if (!assets) return { type: 'FeatureCollection' as const, features: [] };
-  return {
-    type: 'FeatureCollection' as const,
-    features: assets.counties.map((c, idx) => ({
-      type: 'Feature' as const,
-      properties: {
-        idx,
-        adcode: c[0],
-        county: c[1],
-        province: c[2],
-        dpv_mw: c[5],
-        warn_code: c[6],
-        weight: Math.min(1, Math.sqrt(Math.max(10, c[5])) / 28),
-      },
-      geometry: { type: 'Point' as const, coordinates: [c[3], c[4]] },
-    })),
-  };
-}
-
-export function buildHydroNuclearGeoJson(assets: PanoramaAssetsPayload | null) {
-  const hydro = {
-    type: 'FeatureCollection' as const,
-    features: (assets?.hydro_stations || []).map((h, idx) => ({
-      type: 'Feature' as const,
-      properties: {
-        idx,
-        id: h[0],
-        name: h[1],
-        basin_id: h[2],
-        installed_gw: h[7],
-        regulation: h[8],
-      },
-      geometry: { type: 'Point' as const, coordinates: [h[5], h[6]] },
-    })),
-  };
-  const nuclear = {
-    type: 'FeatureCollection' as const,
-    features: (assets?.nuclear_bases || []).map((n, idx) => ({
-      type: 'Feature' as const,
-      properties: {
-        idx,
-        id: n[0],
-        name: n[1],
-        installed_gw: n[6],
-        units: n[7],
-        tech: n[8],
-      },
-      geometry: { type: 'Point' as const, coordinates: [n[4], n[5]] },
-    })),
-  };
-  return { hydro, nuclear };
-}
-
-export function buildBasinsGeoJson(basins: HydroBasinDemItem[]) {
-  const features = basins
-    .filter((b) => Array.isArray(b.outline) && b.outline.length >= 3)
-    .map((b) => {
-      const ring = [...b.outline!];
-      const first = ring[0];
-      const last = ring[ring.length - 1];
-      if (first[0] !== last[0] || first[1] !== last[1]) {
-        ring.push(first);
-      }
-      return {
-        type: 'Feature' as const,
-        properties: {
-          basin_id: b.basin_id,
-          name: b.name,
-          anomaly_pct: b.anomaly_pct,
-          status: b.status,
-          fill_color: basinAnomalyColor(b.anomaly_pct),
-          installed_gw: b.major_installed_gw,
-        },
-        geometry: {
-          type: 'Polygon' as const,
-          coordinates: [ring],
-        },
-      };
-    });
-  return { type: 'FeatureCollection' as const, features };
-}
-
-export function buildNodesGeoJson(nodes: DispatchNode[], hourIdx: number) {
-  return {
-    type: 'FeatureCollection' as const,
-    features: nodes.map((n) => {
-      const loadGw = n.hourly?.load_gw?.[hourIdx] ?? n.peak_load_gw;
-      const curtGw = n.hourly?.re_curtail_gw?.[hourIdx] ?? 0;
-      const reGw = n.hourly?.re_actual_gw?.[hourIdx] ?? 0;
-      const util = n.hourly?.util_pct?.[hourIdx] ?? n.re_util_pct;
-      const color =
-        curtGw >= 1.5 || util < 88
-          ? '#f43f5e'
-          : curtGw >= 0.35 || util < 95
-            ? '#f59e0b'
-            : '#22d3ee';
-      const radius = Math.max(5.5, Math.min(13.5, 4.5 + Math.sqrt(Math.max(1, loadGw + n.total_re_cap_gw * 0.35)) * 0.72));
-      return {
-        type: 'Feature' as const,
-        properties: {
-          node_id: n.node_id,
-          name: n.name,
-          region: n.region,
-          load_gw: Number(loadGw.toFixed(1)),
-          re_gw: Number(reGw.toFixed(1)),
-          curt_gw: Number(curtGw.toFixed(2)),
-          util_pct: Number(util.toFixed(1)),
-          color,
-          radius,
-        },
-        geometry: {
-          type: 'Point' as const,
-          coordinates: [n.load_lon, n.load_lat],
-        },
-      };
-    }),
-  };
-}
-
-/**
- * 双线性插值采样中国区 1.0° 气象网格。
- */
 export function sampleWeatherGrid(
   grid: PanoramaWeatherPayload | null,
   lon: number,
   lat: number,
-): { u: number; v: number; scalar: number | null } | null {
-  if (!grid?.available || !grid.u || !grid.v || !grid.width || !grid.height) return null;
+) {
+  if (!grid?.available || !grid.width || !grid.height || grid.width < 2 || grid.height < 2) return null;
   const lon0 = grid.lon0 ?? 70;
   const lat0 = grid.lat0 ?? 14;
   const dx = grid.dx ?? 1;
   const dy = grid.dy ?? 1;
   const fx = (lon - lon0) / dx;
   const fy = (lat - lat0) / dy;
-  if (fx < 0 || fy < 0 || fx >= grid.width - 1 || fy >= grid.height - 1) return null;
-  const x0 = Math.floor(fx);
-  const y0 = Math.floor(fy);
+  if (!Number.isFinite(fx) || !Number.isFinite(fy) || fx < 0 || fy < 0 || fx > grid.width - 1 || fy > grid.height - 1) return null;
+  const x0 = Math.min(grid.width - 2, Math.floor(fx));
+  const y0 = Math.min(grid.height - 2, Math.floor(fy));
   const tx = fx - x0;
   const ty = fy - y0;
   const w = grid.width;
@@ -674,21 +224,22 @@ export function sampleWeatherGrid(
 
   const interp = (arr: (number | null)[] | null | undefined): number | null => {
     if (!arr) return null;
-    const v00 = arr[i00];
-    const v10 = arr[i10];
-    const v01 = arr[i01];
-    const v11 = arr[i11];
-    if (v00 == null || v10 == null || v01 == null || v11 == null) return null;
-    const a = v00 + (v10 - v00) * tx;
-    const b = v01 + (v11 - v01) * tx;
-    return a + (b - a) * ty;
+    // 恰落在格点或边界时，零权重邻点缺失不影响读值。
+    const mix = (a: number | null, b: number | null, t: number) => {
+      if (t === 0) return a;
+      if (t === 1) return b;
+      return a == null || b == null ? null : a + (b - a) * t;
+    };
+    const value = mix(mix(arr[i00], arr[i10], tx), mix(arr[i01], arr[i11], tx), ty);
+    return Number.isFinite(value) ? value : null;
   };
 
-  const u = interp(grid.u);
-  const v = interp(grid.v);
-  if (u == null || v == null) return null;
-  const scalar = grid.scalar ? interp(grid.scalar) : null;
-  return { u, v, scalar };
+  if (grid.field !== 'wind') {
+    const scalar = interp(grid.scalar);
+    return scalar == null ? null : { u: null, v: null, scalar };
+  }
+  const u = interp(grid.u), v = interp(grid.v);
+  return u == null || v == null ? null : { u, v, scalar: null };
 }
 
 /**
@@ -722,188 +273,170 @@ export function solarElevationDeg(lon: number, lat: number, subsolarLon: number,
   return Math.asin(Math.max(-1, Math.min(1, sinAlt))) / rad;
 }
 
-/**
- * 气象标量色带 RGBA（用于暗黑底图上的半透明叠加热层）。
- */
-export function weatherScalarRgba(field: PanoramaWeatherField, val: number): [number, number, number, number] {
-  if (field === 'temperature') {
-    // -20°C 冰蓝 -> 0°C 靛青 -> 15°C 翠绿 -> 30°C 琥珀 -> 40°C 炽红
-    const t = Math.max(0, Math.min(1, (val + 20) / 58));
-    if (t < 0.34) return [30, 120, 235, 105];
-    if (t < 0.58) return [20, 184, 166, 90];
-    if (t < 0.78) return [245, 158, 11, 108];
-    return [239, 68, 68, 130];
-  }
-  if (field === 'cloud') {
-    const t = Math.max(0, Math.min(1, val / 100));
-    if (t < 0.15) return [0, 0, 0, 0];
-    return [186, 214, 245, Math.round(t * 115)];
-  }
-  if (field === 'precipitation') {
-    if (val < 0.15) return [0, 0, 0, 0];
-    if (val < 1.5) return [56, 189, 248, 95];
-    if (val < 5.0) return [37, 99, 235, 135];
-    if (val < 15.0) return [139, 92, 246, 165];
-    return [244, 63, 94, 190];
-  }
-  return [0, 0, 0, 0];
+export const fmt = (n: number | null | undefined, digits = 1) =>
+  n == null || !Number.isFinite(n) ? '—' : (Math.abs(n) < 0.5 * 10 ** -digits ? 0 : n).toFixed(digits);
+export const signed = (n: number, digits = 1) => (n >= 0.5 * 10 ** -digits ? '+' : '') + fmt(n, digits);
+
+export function formatCstClock(iso?: string | null) {
+  const ms = iso ? Date.parse(iso) : NaN;
+  if (!Number.isFinite(ms)) return { dayKey: '', dateLabel: '—', timeLabel: '—', hourOfDay: -1 };
+  const t = new Date(ms + 8 * 3600000).toISOString();
+  return { dayKey: t.slice(0, 10), dateLabel: t.slice(5, 10).replace('-', '/'), timeLabel: t.slice(11, 16), hourOfDay: Number(t.slice(11, 13)) };
 }
 
-/**
- * 检索跨全站资产（省份/节点/通道/流域/水电/核电/集中式场站）的快速匹配列表。
- */
-export function queryPanoramaSearch(
-  rawQuery: string,
-  dispatch: GridDispatchPayload | null,
-  assets: PanoramaAssetsPayload | null,
-  priceByArea: Map<string, ProvinceForecastItem>,
-  limit = 14,
-): SearchCandidate[] {
-  const q = rawQuery.trim().toLowerCase();
-  if (!q) return [];
-  const results: SearchCandidate[] = [];
-  const push = (item: SearchCandidate) => {
-    if (results.length < limit) results.push(item);
+export function shortTime(iso?: string | null) {
+  const t = formatCstClock(iso);
+  return t.dayKey ? t.dateLabel + ' ' + t.timeLabel : '—';
+}
+
+/** 所有时序按实际有效时刻对齐。缺测保留空位，避免周前历史值移入预报窗口。 */
+export function alignHourly<T extends { time: string }>(rows: T[], times: string[]) {
+  const entries = new Map(rows.map(r => [Date.parse(r.time), r]));
+  return times.map(t => entries.get(Date.parse(t)));
+}
+
+export function priceAt(p: ProvinceForecastItem | undefined, iso: string) {
+  const t = formatCstClock(iso);
+  if (!hasPriceHistory(p) || p.target_date !== t.dayKey) return undefined;
+  return p.hourly.find(h => h.hour === t.hourOfDay && Number.isFinite(h.p50));
+}
+
+export function nodeSummary(nodes: DispatchNode[], i: number) {
+  const sum = (key: keyof DispatchNode['hourly']) => nodes.reduce((n, row) => n + row.hourly[key][i], 0);
+  const available = sum('re_avail_gw');
+  const output = sum('re_actual_gw');
+  return {
+    net: Math.round(sum('net_export_gw') * 100) / 100,
+    load: sum('load_gw'), available, output, curtail: sum('re_curtail_gw'),
+    wind: sum('wind_actual_gw'), solar: sum('solar_actual_gw'),
+    util: available > 0 ? Math.min(100, output / available * 100) : null,
   };
+}
 
-  // 1. 省份
-  for (const [code, meta] of Object.entries(PROVINCE_LABELS)) {
-    const fullName = PROV_CODE_TO_FULL_NAME[code] || meta.short;
-    if (meta.short.toLowerCase().includes(q) || fullName.toLowerCase().includes(q)) {
-      const areaCodes = PROV_CODE_TO_SPOT_AREAS[code] || [];
-      const forecast = areaCodes.map((ac) => priceByArea.get(ac)).find(Boolean) || null;
-      const nodes = (dispatch?.nodes || []).filter((n) => n.province === fullName);
-      push({
-        key: `prov-${code}`,
-        kind: 'province',
-        title: fullName,
-        subtitle: forecast
-          ? `明日 P50 均价 ${forecast.summary.p50_avg.toFixed(0)} 元/MWh · ${nodes.length} 节点`
-          : `${nodes.length} 个调度节点`,
-        lon: meta.coord[0],
-        lat: meta.coord[1],
-        zoom: 5.5,
-        badge: '省份',
-        entity: { kind: 'province', code, name: fullName, forecast, nodes },
-      });
+export function provinceRows(dispatch: GridDispatchPayload, i: number, prices: ProvinceForecastItem[]) {
+  return Object.entries(PROV_CODE_TO_FULL_NAME).map(([code, name]) => {
+    const nodes = dispatch.nodes.filter(n => n.province === name);
+    const areas = PROV_CODE_TO_SPOT_AREAS[code] ?? [];
+    const markets = prices.filter(p => areas.includes(p.area_code));
+    const entity = { kind: 'province' as const, code, name };
+    return { code, name, short: PROVINCE_LABELS[code].short, entity, nodes, markets, ...nodeSummary(nodes, i) };
+  }).filter(r => r.nodes.length);
+}
+
+export type ProvinceRow = ReturnType<typeof provinceRows>[number];
+
+export function rankedFlows(dispatch: GridDispatchPayload, i: number) {
+  const nodes = new Map(dispatch.nodes.map(n => [n.node_id, n]));
+  return dispatch.corridors.map(c => {
+    const at = corridorAt(c, i);
+    const origin = nodes.get(at.sender)!;
+    const destination = nodes.get(at.receiver)!;
+    return { ...at, origin, destination, c, entity: { kind: 'corridor' as const, corridor: c } };
+  }).filter(f => f.origin && f.destination && Number.isFinite(f.flow))
+    .sort((a, b) => (b.loading ?? -1) - (a.loading ?? -1) || Math.abs(b.flow) - Math.abs(a.flow));
+}
+export type FlowRow = ReturnType<typeof rankedFlows>[number];
+
+export function entityKey(e?: SelectedEntity | null): string {
+  switch (e?.kind) {
+    case 'province': return 'p' + e.code;
+    case 'node': return 'n' + e.node.node_id;
+    case 'corridor': return 'c' + e.corridor.corridor_id;
+    case 'basin': return 'b' + e.basin.basin_id;
+    case 'station': return 's' + e.station[0];
+    case 'county': return 'd' + e.county[0];
+    case 'hydro': return 'h' + e.hydro[0];
+    case 'nuclear': return 'r' + e.nuclear[0];
+    default: return '';
+  }
+}
+
+export function entityName(e: SelectedEntity) {
+  switch (e.kind) {
+    case 'province': return e.name;
+    case 'node': return e.node.name;
+    case 'corridor': return e.corridor.name;
+    case 'basin': return e.basin.name;
+    case 'station': return e.station[1];
+    case 'county': return e.county[1];
+    case 'hydro': return e.hydro[1];
+    case 'nuclear': return e.nuclear[1];
+  }
+}
+
+export type AssetPoint = {
+  lon: number; lat: number; mw: number; province: string; type: AssetFilter; entity: SelectedEntity;
+};
+
+/** 核实各类台账的记录数和标识。相同坐标可以对应多个独立项目。 */
+export function validateAssets(data: PanoramaAssetsPayload) {
+  for (const key of ['stations', 'counties', 'hydro_stations', 'nuclear_bases'] as const) {
+    const rows = data[key];
+    if (!Array.isArray(rows) || rows.length !== data.counts?.[key]) return '电源台账数量不符';
+    const ids = new Set<string>();
+    const i = key === 'hydro_stations' ? 5 : key === 'nuclear_bases' ? 4 : 3;
+    for (const row of rows) {
+      if (!Array.isArray(row) || !row[0] || typeof row[1] !== 'string' || ids.has(row[0])) return '电源台账标识缺失或重复';
+      ids.add(row[0]);
+      const [lon, lat, cap] = [row[i], row[i + 1], row[i + 2]];
+      if (typeof lon !== 'number' || typeof lat !== 'number' || typeof cap !== 'number' ||
+          ![lon, lat, cap].every(Number.isFinite) || Math.abs(lon) > 180 || Math.abs(lat) > 90 || cap < 0) return '电源台账位置或容量无效';
     }
   }
+  if (data.stations.some(r => r[2] !== 0 && r[2] !== 1)) return '电源类型无效';
+  return '';
+}
 
-  // 2. 38 核心节点
-  for (const n of dispatch?.nodes || []) {
-    if (n.name.toLowerCase().includes(q) || n.node_id.toLowerCase().includes(q) || n.region.toLowerCase().includes(q)) {
-      push({
-        key: `node-${n.node_id}`,
-        kind: 'node',
-        title: n.name,
-        subtitle: `${n.region} · 风光 ${n.total_re_cap_gw.toFixed(1)} GW · 利用率 ${n.re_util_pct.toFixed(1)}%`,
-        lon: n.load_lon,
-        lat: n.load_lat,
-        zoom: 6.2,
-        badge: '节点',
-        entity: { kind: 'node', node: n },
-      });
+export function assetPoints(assets: PanoramaAssetsPayload): AssetPoint[] {
+  const points: AssetPoint[] = [];
+  for (const s of assets.stations) points.push({
+    lon: s[3], lat: s[4], mw: s[5], province: s[6], type: s[2] === 0 ? 'wind' : 'solar', entity: { kind: 'station', station: s },
+  });
+  for (const c of assets.counties) points.push({
+    lon: c[3], lat: c[4], mw: c[5], province: c[2], type: 'county', entity: { kind: 'county', county: c },
+  });
+  for (const h of assets.hydro_stations) points.push({
+    lon: h[5], lat: h[6], mw: h[7] * 1000, province: h[4], type: 'hydro', entity: { kind: 'hydro', hydro: h },
+  });
+  for (const n of assets.nuclear_bases) points.push({
+    lon: n[4], lat: n[5], mw: n[6] * 1000, province: n[3], type: 'nuclear', entity: { kind: 'nuclear', nuclear: n },
+  });
+  return points.sort((a, b) => b.mw - a.mw);
+}
+
+export type SearchCandidate = { entity: SelectedEntity; badge: string; subtitle: string; asset?: AssetFilter };
+
+export function queryPanoramaSearch(raw: string, grid: GridDispatchPayload, points: AssetPoint[], limit = 16) {
+  const q = raw.trim().toLowerCase();
+  if (!q) return [];
+  const matches = (...values: string[]) => values.some(v => v?.toLowerCase().includes(q));
+  const results: SearchCandidate[] = [];
+  for (const [code, name] of Object.entries(PROV_CODE_TO_FULL_NAME)) {
+    if (matches(name, PROVINCE_LABELS[code].short)) {
+      results.push({ entity: { kind: 'province', code, name }, badge: '省区', subtitle: '省间送受' });
     }
   }
-
-  // 3. 72 通道
-  const nodeMap = new Map((dispatch?.nodes || []).map((n) => [n.node_id, n]));
-  for (const c of dispatch?.corridors || []) {
-    if (
-      c.name.toLowerCase().includes(q) ||
-      c.from_name.toLowerCase().includes(q) ||
-      c.to_name.toLowerCase().includes(q)
-    ) {
-      const fn = nodeMap.get(c.from_node);
-      const tn = nodeMap.get(c.to_node);
-      if (!fn || !tn) continue;
-      push({
-        key: `cor-${c.corridor_id}`,
-        kind: 'corridor',
-        title: c.name,
-        subtitle: `${c.from_name} → ${c.to_name} · 额定 ${c.cap_gw.toFixed(1)} GW · 峰值负载 ${c.peak_loading_pct.toFixed(0)}%`,
-        lon: (fn.load_lon + tn.load_lon) / 2,
-        lat: (fn.load_lat + tn.load_lat) / 2,
-        zoom: 5.2,
-        badge: c.kind === 'uhvdc' ? '特高压' : c.kind === 'intra_section' ? '省断面' : '省间交流',
-        entity: { kind: 'corridor', corridor: c },
-      });
-    }
+  for (const n of grid.nodes) {
+    if (matches(n.name, n.node_id, n.region)) results.push({
+      entity: { kind: 'node', node: n }, badge: '节点', subtitle: n.region + ' · ' + n.province,
+    });
   }
-
-  // 4. 18 大水电流域
-  for (const b of dispatch?.hydro_nuclear?.basins || []) {
-    if (b.name.toLowerCase().includes(q) || b.region_label.toLowerCase().includes(q)) {
-      push({
-        key: `basin-${b.basin_id}`,
-        kind: 'basin',
-        title: `${b.name}流域`,
-        subtitle: `${b.status} · 来水偏离 ${b.anomaly_pct >= 0 ? '+' : ''}${b.anomaly_pct.toFixed(1)}% · ${b.major_installed_gw.toFixed(1)} GW`,
-        lon: b.centroid_lon ?? b.gauge_lon,
-        lat: b.centroid_lat ?? b.gauge_lat,
-        zoom: 6.0,
-        badge: '流域',
-        entity: { kind: 'basin', basin: b },
-      });
-    }
+  for (const c of grid.corridors) {
+    if (matches(c.name, c.corridor_id, c.from_name, c.to_name)) results.push({
+      entity: { kind: 'corridor', corridor: c }, badge: '通道', subtitle: FLOW_TYPES[c.kind],
+    });
   }
-
-  // 5. 16 核电 & 91 大水电
-  for (const nb of assets?.nuclear_bases || []) {
-    if (nb[1].toLowerCase().includes(q) || nb[3].toLowerCase().includes(q)) {
-      push({
-        key: `nuc-${nb[0]}`,
-        kind: 'nuclear',
-        title: nb[1],
-        subtitle: `${nb[3]} · ${nb[6].toFixed(2)} GW (${nb[7]} 台) · ${nb[8]}`,
-        lon: nb[4],
-        lat: nb[5],
-        zoom: 7.4,
-        badge: '核电',
-        entity: { kind: 'nuclear', nuclear: nb },
-      });
-    }
+  for (const b of grid.hydro_nuclear?.basins ?? []) {
+    if (matches(b.name, b.region_label)) results.push({ entity: { kind: 'basin', basin: b }, badge: '流域', subtitle: b.region_label });
   }
-  for (const hs of assets?.hydro_stations || []) {
-    if (hs[1].toLowerCase().includes(q)) {
-      push({
-        key: `hyd-${hs[0]}`,
-        kind: 'hydro',
-        title: hs[1],
-        subtitle: `${hs[4]} · ${hs[7].toFixed(2)} GW · 水头 ${hs[9]}m`,
-        lon: hs[5],
-        lat: hs[6],
-        zoom: 7.5,
-        badge: '水电',
-        entity: { kind: 'hydro', hydro: hs },
-      });
-    }
+  // 场站已按容量排序，优先名称精确命中，再保留相同搜索词下的大型项目。
+  for (const a of points) {
+    if (!matches(entityName(a.entity), entityKey(a.entity).slice(1))) continue;
+    results.push({ entity: a.entity, badge: ASSET_TYPES[a.type], subtitle: a.province + ' · ' + fmt(a.mw) + ' MW', asset: a.type });
   }
-
-  // 6. 13,361 集中式风光场站（按装机降序取前若干）
-  if (results.length < limit && assets?.stations) {
-    const matchedStations: PanoramaStationTuple[] = [];
-    for (const s of assets.stations) {
-      if (s[1].toLowerCase().includes(q) || s[6].toLowerCase().includes(q)) {
-        matchedStations.push(s);
-        if (matchedStations.length >= 24) break;
-      }
-    }
-    matchedStations.sort((a, b) => b[5] - a[5]);
-    for (const s of matchedStations) {
-      push({
-        key: `st-${s[0]}`,
-        kind: 'station',
-        title: s[1],
-        subtitle: `${s[6]} · ${s[2] === 0 ? '风电' : '光伏'} · ${s[5].toFixed(0)} MW`,
-        lon: s[3],
-        lat: s[4],
-        zoom: 8.5,
-        badge: s[2] === 0 ? '风电' : '光伏',
-        entity: { kind: 'station', station: s },
-      });
-    }
-  }
-
-  return results;
+  const score = (item: SearchCandidate) => {
+    const name = entityName(item.entity).toLowerCase();
+    return name === q || entityKey(item.entity).slice(1).toLowerCase() === q ? 0 : name.startsWith(q) ? 1 : 2;
+  };
+  return results.sort((a, b) => score(a) - score(b)).slice(0, limit);
 }

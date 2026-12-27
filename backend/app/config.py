@@ -4,6 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -16,6 +17,8 @@ class Settings(BaseSettings):
     open_meteo_flood_base_url: str = "https://flood-api.open-meteo.com/v1/flood"
     open_meteo_satellite_base_url: Optional[str] = None
     open_meteo_satellite_model: str = "jma_jaxa_himawari"
+    # 仅复用最后一个气象请求的空余位置。设为 0 可按原有点数做对照。
+    grid_extra_weather_points: int = Field(default=48, ge=0, le=48)
 
     model_config = SettingsConfigDict(env_prefix="METEO_", env_file=".env", extra="ignore")
 

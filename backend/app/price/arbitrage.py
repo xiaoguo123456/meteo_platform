@@ -35,6 +35,9 @@ def _resample_day_to_96(rows: list[Any]) -> tuple[list[float | None], list[float
     rt_den = [0.0] * SLOTS
     fetched_at = ''
     prev_end = 0
+    # 同日支持纯整点、半小时或 5/15 分钟混合。缺一行不能把下一口价延长到缺失时段。
+    ends = [int(r['slot_end']) for r in rows]
+    allowed = {60} if all(t % 60 == 0 for t in ends) else {30} if all(t % 30 == 0 for t in ends) else {5, 15}
 
     for r in rows:
         end = int(r['slot_end'])
@@ -42,6 +45,8 @@ def _resample_day_to_96(rows: list[Any]) -> tuple[list[float | None], list[float
             continue
         start = prev_end
         prev_end = end
+        if end > 1440 or end - start not in allowed or end % (end - start):
+            continue
         da = r['day_ahead']
         rt = r['real_time']
         ft = r['fetched_at'] or ''
@@ -56,15 +61,15 @@ def _resample_day_to_96(rows: list[Any]) -> tuple[list[float | None], list[float
             overlap = min(end, s1) - max(start, s0)
             if overlap <= 0:
                 continue
-            if da is not None:
+            if da is not None and math.isfinite(float(da)):
                 da_num[idx] += float(da) * overlap
                 da_den[idx] += overlap
-            if rt is not None:
+            if rt is not None and math.isfinite(float(rt)):
                 rt_num[idx] += float(rt) * overlap
                 rt_den[idx] += overlap
 
-    da_curve = [round(da_num[i] / da_den[i], 2) if da_den[i] > 0 else None for i in range(SLOTS)]
-    rt_curve = [round(rt_num[i] / rt_den[i], 2) if rt_den[i] > 0 else None for i in range(SLOTS)]
+    da_curve = [round(da_num[i] / da_den[i], 2) if da_den[i] == SLOT_MINUTES else None for i in range(SLOTS)]
+    rt_curve = [round(rt_num[i] / rt_den[i], 2) if rt_den[i] == SLOT_MINUTES else None for i in range(SLOTS)]
     return da_curve, rt_curve, fetched_at
 
 

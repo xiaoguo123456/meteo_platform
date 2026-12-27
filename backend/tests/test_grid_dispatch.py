@@ -6,6 +6,7 @@ import unittest
 
 import numpy as np
 
+from app.config import Settings
 from app.grid import calibration, dispatch, physics, topology
 
 
@@ -229,7 +230,9 @@ class GridDispatchTestCase(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             grid_fc.invalidate_grid_dispatch_cache()
             grid_fc._DISPATCH_INFLIGHT.clear()
-            fake_settings = SimpleNamespace(
+            fake_settings = Settings(
+                _env_file=None,
+                grid_extra_weather_points=48,
                 data_dir=Path(td),
                 open_meteo_base_url="http://127.0.0.1:8090/v1/forecast",
             )
@@ -242,10 +245,14 @@ class GridDispatchTestCase(unittest.TestCase):
                 self.assertEqual(r1.status_code, 200, r1.text)
                 body = r1.json()
                 self.assertEqual(body["hours"], 48)
-                self.assertEqual(body["engine_version"], "phase_f_v5")
+                self.assertEqual(body["engine_version"], "grid_v6")
                 self.assertEqual(body["load_model"], "apparent_temp_sunset_lon_sector_v4")
                 self.assertEqual(body["region_count"], 8)
                 self.assertEqual(body["node_count"], 38)
+                self.assertGreaterEqual(body["grid_point_count"], body["base_grid_point_count"])
+                self.assertEqual(
+                    (body["grid_point_count"] + 71) // 72, (body["base_grid_point_count"] + 71) // 72,
+                )
                 self.assertEqual(body["corridor_count"], len(topology.GRID_CORRIDORS))
                 self.assertEqual([r["region"] for r in body["regions"]], list(topology.GRID_REGION_ORDER))
                 self.assertEqual(len(body["intra_bottlenecks"]), 6)
@@ -470,16 +477,12 @@ class GridDispatchTestCase(unittest.TestCase):
                 ]
                 price_store.save_curve("320000000000", today_str, slots, now_cst.isoformat(timespec="seconds"))
 
-                # 1) 归档今日与明日快照
-                written = verification.archive_dispatch_payload(payload_ifs, data_dir=td_path)
+                # 1) 用昨日 06:00 真实归档路径建立提前 18 小时的事前记录。
+                issued = (now_cst - timedelta(days=1)).replace(hour=6, minute=0, second=0, microsecond=0)
+                written = verification.archive_dispatch_payload(payload_ifs, data_dir=td_path, archived_at=issued)
                 self.assertEqual(written, 2)
 
-                # 2) 验证事前前瞻锁仓（手动写入 lead_hours=18 的历史前瞻记录，不得被同日刷新覆盖）
-                with verification._db(td_path) as conn:
-                    conn.execute(
-                        "UPDATE d1_snapshots SET lead_hours=18, issued_at='2026-01-01T10:00:00+08:00' WHERE target_date=? AND model='ifs'",
-                        (today_str,),
-                    )
+                # 2) 事前归档不能被同日刷新覆盖。
                 verification.archive_dispatch_payload(payload_ifs, data_dir=td_path)
                 with verification._db(td_path) as conn:
                     row = conn.execute(
@@ -487,7 +490,7 @@ class GridDispatchTestCase(unittest.TestCase):
                         (today_str,),
                     ).fetchone()
                 self.assertEqual(int(row["lead_hours"]), 18)
-                self.assertEqual(row["issued_at"], "2026-01-01T10:00:00+08:00")
+                self.assertEqual(row["issued_at"], issued.isoformat())
 
                 # 3) 自动结算并校验接口返回与所有精度指标
                 client = TestClient(main_mod.app)
@@ -496,6 +499,12 @@ class GridDispatchTestCase(unittest.TestCase):
                 dash = resp.json()
                 sm = dash["summary"]
                 self.assertEqual(sm["evaluated_dates"], 1)
+                current = client.get("/api/grid/verification?days=30&engine_version=current").json()
+                self.assertEqual(current["summary"]["engine_version"], "grid_v6")
+                self.assertEqual(current["summary"]["evaluated_dates"], 0)
+                self.assertEqual(current["archived_upcoming"], [])
+                historic = client.get("/api/grid/verification?days=30&engine_version=phase_d_v3").json()
+                self.assertEqual(historic["summary"]["evaluated_dates"], 1)
                 self.assertEqual(sm["prospective_dates"], 1)
                 self.assertGreater(sm["r_net_load_median"], 0.90)
                 self.assertGreater(sm["valley_auc_median"], 0.90)

@@ -22,7 +22,7 @@ from .grid.calibration import PhysicsCalibration, _NODE_WIND_MICROSCALE, _is_off
 from .grid.physics import solar_cf_poa, solar_cf_poa_vec, wind_cf_100m, wind_cf_100m_vec
 from .grid.topology import assign_station_to_node
 
-_PHYSICS_ENGINE_VERSION = "100m_rho_poa_v2"
+_PHYSICS_ENGINE_VERSION = "100m_rho_poa_v3"
 _PHYS_CAL = PhysicsCalibration()
 
 
@@ -157,6 +157,9 @@ def _catalog_rows() -> tuple[dict[str, Any], ...]:
     rows = []
     for item in raw:
         name = item.get("name_local") or item.get("name") or "未命名站点"
+        original = str(item.get("name") or "").lower()
+        # 译名可能丢失海上标识，保留原始台账中明确标注的海陆信息。
+        offshore = "offshore" in original
         rows.append({
             "id": item["id"], "name": name, "short_name": name[:18],
             "province": _normalize_province(item.get("province")), "city": item.get("city") or "",
@@ -164,6 +167,7 @@ def _catalog_rows() -> tuple[dict[str, Any], ...]:
             "latitude": item["latitude"], "longitude": item["longitude"],
             "capacity_kw": item["capacity_kw"], "source": item.get("source"),
             "owner_name": item.get("owner_name"), "is_catalog": True,
+            **({"is_offshore": offshore} if item["type"] == "wind" and (offshore or "onshore" in original) else {}),
         })
     return tuple(rows)
 
@@ -236,6 +240,14 @@ def _all_stations() -> list[dict[str, Any]]:
     for row in _custom_rows():
         by_id[row["id"]] = dict(row, is_custom=True)
     return list(by_id.values())
+
+
+def grid_stations() -> list[dict[str, Any]]:
+    """全国台账只采用有来源的在运项目。自建站与无来源的精选站仍可用于单站预测。"""
+    return [
+        row for row in _all_stations()
+        if not row.get("is_custom") and not (row.get("is_featured") and not row.get("source"))
+    ]
 
 
 def list_stations(keyword: str = "", type_: str | None = None, province: str = "", sort: str = "capacity", limit: int = 60, offset: int = 0) -> dict[str, Any]:

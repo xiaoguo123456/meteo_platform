@@ -75,10 +75,13 @@ def wind_cf_100m_vec(
     wind_speed_scale: float = 1.0,
 ) -> np.ndarray:
     """向量化 100m 轮毂风电交流出力系数（0..1）。"""
+    shear = (100.0 / 10.0) ** (0.11 if is_offshore else 0.143)
     if v100_ms is not None:
         v = np.asarray(v100_ms, dtype=float)
+        if v10_ms is not None:
+            # 局部缺报逐格用近地风切变外推，保留有效的零风速。
+            v = np.where(np.isfinite(v), v, np.asarray(v10_ms, dtype=float) * shear)
     elif v10_ms is not None:
-        shear = (100.0 / 10.0) ** (0.11 if is_offshore else 0.143)
         v = np.asarray(v10_ms, dtype=float) * shear
     else:
         return np.zeros(0, dtype=float)

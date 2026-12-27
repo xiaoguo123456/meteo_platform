@@ -1,10 +1,6 @@
-"""实时 72 小时全国 8 大真实电网区域 / 38 节点 / 70 通道动态消纳与联合调度预报引擎（Phase B）。
+"""全国风光消纳与联合调度推演，按有效时刻聚合代表点气象和调度网络。
 
-特性：
-1. 复用 Phase A 经国家能源局 2026 Q1–Q3 与 2026-11 现货电价标定通过的 100m 风电 / POA 光伏物理模型与 HiGHS 稀疏 LP 引擎；
-2. 面向全库 13,361 座集中式场站 + 2,846 县域分布式光伏做 38 节点装机加权聚点（~171 个 0.5° 格点），
-   并发向自部署 Open-Meteo `/forecast` 拉取未来 24–72h 实时气象（支持 IFS / GFS / AIFS / GRAPES 与缺省要素平滑降级）；
-3. 毫秒级内存 SWR + 磁盘冷启动快照 + Singleflight 防击穿 + 后台 15 分钟自动预热，并直接产出 29 省现货电价联动信号。
+单模型调度、四模式融合、台账、通道负载与日前归档共用相同口径。
 """
 
 from __future__ import annotations
@@ -22,11 +18,13 @@ import numpy as np
 
 from .. import site_forecast
 from ..config import get_settings
+from .catalog import load_grid_catalog
 from .calibration import (
     PhysicsCalibration,
     build_node_clusters,
     compute_node_available_series,
 )
+from .metrics import corridor_metrics, dispatch_alerts, risk_from_util, summarize_rows
 from .dispatch import (
     DispatchParams,
     compute_conventional_bounds_mw,
@@ -54,13 +52,14 @@ from .watershed_model import (
 CST = timezone(timedelta(hours=8))
 log = logging.getLogger(__name__)
 
-_ENGINE_VERSION = "phase_f_v5"
+_ENGINE_VERSION = "grid_v6"
 _FORECAST_CHUNK_SIZE = 72
 _FORECAST_MAX_CONCURRENCY = 6
 _DISPATCH_SOFT_TTL = 900.0
 _DISPATCH_HARD_TTL = 3600.0
 _DISPATCH_DISK_MAX_AGE = 21600.0
 
+_INVALIDATED_AT = 0.0
 _CLUSTER_CACHE: dict[str, Any] = {"stamp": None, "data": None}
 _DISPATCH_CACHE: dict[tuple[int, str], tuple[float, dict[str, Any]]] = {}
 _DISPATCH_INFLIGHT: dict[tuple[int, str], asyncio.Task[dict[str, Any]]] = {}
@@ -111,6 +110,8 @@ INTRA_BOTTLENECK_PAIRS: tuple[dict[str, str], ...] = (
 
 def invalidate_grid_dispatch_cache() -> None:
     """场站目录或分布式台账热更新时清空聚点、调度预报与全景图资产缓存。"""
+    global _INVALIDATED_AT
+    _INVALIDATED_AT = time.time()
     _CLUSTER_CACHE.update({"stamp": None, "data": None})
     _DISPATCH_CACHE.clear()
     try:
@@ -122,25 +123,25 @@ def invalidate_grid_dispatch_cache() -> None:
 
 
 def _get_live_clusters() -> tuple[dict[str, Any], int, int]:
-    stations = site_forecast._all_stations()
-    from ..stations import distributed_pv as dpv_mod
-
-    dpv_counties = dpv_mod.all_counties_for_forecast()
-    stamp = (len(stations), len(dpv_counties))
+    stations, dpv_counties, stamp, skipped = load_grid_catalog()
     if _CLUSTER_CACHE["stamp"] == stamp and _CLUSTER_CACHE["data"] is not None:
-        return _CLUSTER_CACHE["data"], stamp[0], stamp[1]
-    clusters = build_node_clusters(stations, dpv_counties)
+        return _CLUSTER_CACHE["data"], len(stations), len(dpv_counties)
+    clusters = build_node_clusters(
+        stations, dpv_counties,
+        extra_points=get_settings().grid_extra_weather_points, batch_size=_FORECAST_CHUNK_SIZE,
+    )
+    clusters["catalog_version"] = stamp
+    clusters["catalog_quality"] = skipped
     _CLUSTER_CACHE.update({"stamp": stamp, "data": clusters})
-    return clusters, stamp[0], stamp[1]
+    return clusters, len(stations), len(dpv_counties)
 
 
 def _iso_cst(raw: str) -> str:
     s = str(raw).strip().replace(" ", "T")
-    if len(s) == 16:
-        return f"{s}:00+08:00"
-    if len(s) == 19 and "+" not in s and "Z" not in s:
-        return f"{s}+08:00"
-    return s
+    dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=CST)
+    return dt.astimezone(CST).isoformat(timespec="seconds")
 
 
 def _clean_float_list(arr: Any, start: int, end: int) -> list[float | None]:
@@ -188,32 +189,29 @@ async def _fetch_chunk_forecast(
             payloads = raw if isinstance(raw, list) else [raw]
             if len(payloads) != len(chunk):
                 raise RuntimeError(f"{model.upper()} 返回格点数不匹配 ({len(payloads)}/{len(chunk)})")
-            times_out: list[str] = []
+            start = datetime.fromisoformat(_iso_cst(now_prefix))
+            times_out = [(start + timedelta(hours=i)).isoformat() for i in range(hours)]
             points_out: dict[str, dict[str, Any]] = {}
             for (key, _, _), payload in zip(chunk, payloads):
                 hourly = payload.get("hourly") or {}
-                raw_times = list(hourly.get("time") or [])
-                if not raw_times:
+                # 按绝对时刻取数，不能将上游缺少尾部的前一窗口贴到当前时间轴。
+                indices = {_iso_cst(t): i for i, t in enumerate(hourly.get("time") or [])}
+                if not all(t in indices for t in times_out):
                     continue
-                start_idx = next((idx for idx, t in enumerate(raw_times) if str(t).replace(" ", "T")[:16] >= now_prefix), 0)
-                if len(raw_times) - start_idx < hours:
-                    start_idx = max(0, len(raw_times) - hours)
-                end_idx = start_idx + hours
-                sliced_times = [_iso_cst(t) for t in raw_times[start_idx:end_idx]]
-                if len(sliced_times) > len(times_out):
-                    times_out = sliced_times
-                t2m = [15.0 if v is None else v for v in _clean_float_list(hourly.get("temperature_2m"), start_idx, end_idx)]
-                w10 = [0.0 if v is None else v for v in _clean_float_list(hourly.get("wind_speed_10m"), start_idx, end_idx)]
-                raw_w100 = _clean_float_list(hourly.get("wind_speed_100m"), start_idx, end_idx)
-                has_w100 = any(v is not None for v in raw_w100)
-                w100 = [0.0 if v is None else v for v in raw_w100] if has_w100 else None
-                ghi = [0.0 if v is None else v for v in _clean_float_list(hourly.get("shortwave_radiation"), start_idx, end_idx)]
-                raw_sp = _clean_float_list(hourly.get("surface_pressure"), start_idx, end_idx)
-                has_sp = any(v is not None for v in raw_sp)
-                sp = [1013.0 if v is None else v for v in raw_sp] if has_sp else None
-                raw_rh = _clean_float_list(hourly.get("relative_humidity_2m"), start_idx, end_idx)
-                has_rh = any(v is not None for v in raw_rh)
-                rh = [60.0 if v is None else v for v in raw_rh] if has_rh else None
+
+                def series(name: str) -> list[float | None]:
+                    raw = hourly.get(name) or []
+                    cleaned = _clean_float_list(raw, 0, len(raw))
+                    return [cleaned[indices[t]] if indices[t] < len(cleaned) else None for t in times_out]
+
+                t2m, w10 = series("temperature_2m"), series("wind_speed_10m")
+                ghi = series("shortwave_radiation")
+                if any(v is None for arr in (t2m, w10, ghi) for v in arr):
+                    continue
+                w100 = series("wind_speed_100m")
+                sp = series("surface_pressure")
+                raw_rh = series("relative_humidity_2m")
+                rh = [60.0 if v is None else v for v in raw_rh] if any(v is not None for v in raw_rh) else None
                 points_out[key] = {
                     "elevation": float(payload.get("elevation") or 0.0),
                     "t2m": t2m,
@@ -274,19 +272,25 @@ async def _fetch_live_grid_weather(
             if not best_times or len(merged_pts) < len(ordered) * 0.7:
                 raise first_err or RuntimeError(f"{cand.upper()} 有效格点不足 ({len(merged_pts)}/{len(ordered)})")
             # 补齐极端情况偶发缺漏的个别格点（用最近邻已拉取格点兜底），避免 KeyError
-            if len(merged_pts) < len(ordered):
+            missing_count = len(ordered) - len(merged_pts)
+            if missing_count:
                 avail_keys = [(k, unique_points[k][0], unique_points[k][1]) for k in merged_pts]
                 for k, la, lo in ordered:
                     if k not in merged_pts:
-                        nearest_k = min(avail_keys, key=lambda x: (x[1] - la) ** 2 + (x[2] - lo) ** 2)[0]
+                        nearest_k = min(avail_keys, key=lambda x: (x[1] - la) ** 2 + ((x[2] - lo) * math.cos(math.radians(la))) ** 2)[0]
                         merged_pts[k] = merged_pts[nearest_k]
-            sample = next(iter(merged_pts.values()))
-            has_signal = any(v > 0.0 for v in (sample.get("w100") or sample.get("w10") or [])) or any(
-                v > 0.0 for v in (sample.get("ghi") or [])
-            )
-            if not has_signal:
+            if not any(
+                v is not None and v > 0 for pt in merged_pts.values()
+                for k in ("w100", "w10", "ghi") for v in (pt.get(k) or [])
+            ):
                 raise RuntimeError(f"{cand.upper()} 返回全空气象要素")
-            return cand, {"timestamps": best_times, "points": merged_pts}
+            quality = {
+                "nearest_points": missing_count,
+                "total_points": len(ordered),
+                "wind_extrapolated_hours": sum(v is None for pt in merged_pts.values() for v in pt["w100"]),
+                "pressure_estimated_hours": sum(v is None for pt in merged_pts.values() for v in pt["sp"]),
+            }
+            return cand, {"timestamps": best_times, "points": merged_pts, "quality": quality}
         except Exception as exc:
             last_err = exc
             log.warning("grid dispatch weather fetch failed for %s: %s", cand, exc)
@@ -300,14 +304,6 @@ def _r2(val: float) -> float:
 
 def _r1(val: float) -> float:
     return round(float(val), 1)
-
-
-def _risk_from_util(util_pct: float, peak_curtail_gw: float, cap_gw: float) -> str:
-    if util_pct < 86.0 or (cap_gw > 1.0 and peak_curtail_gw >= max(1.5, cap_gw * 0.14)):
-        return "high"
-    if util_pct < 95.0 or (cap_gw > 1.0 and peak_curtail_gw >= max(0.4, cap_gw * 0.05)):
-        return "medium"
-    return "low"
 
 
 def _solve_and_format_dispatch(
@@ -326,8 +322,11 @@ def _solve_and_format_dispatch(
     t_solve_start = time.perf_counter()
     times: list[str] = list(weather["timestamps"])[:hours]
     T = len(times)
-    if T == 0:
-        raise RuntimeError("实时调度气象时间轴为空")
+    if T != hours or not times or any(
+        datetime.fromisoformat(_iso_cst(b)) - datetime.fromisoformat(_iso_cst(a)) != timedelta(hours=1)
+        for a, b in zip(times, times[1:])
+    ):
+        raise RuntimeError("调度气象时刻缺失或不连续")
     weather_trimmed = {"timestamps": times, "points": weather["points"]}
 
     calib = PhysicsCalibration()
@@ -388,7 +387,7 @@ def _solve_and_format_dispatch(
     CONV_MAX = np.zeros((n_nodes, T), dtype=float)
     SCHG = np.zeros((n_nodes, T), dtype=float)
     SDIS = np.zeros((n_nodes, T), dtype=float)
-    NEXP = np.zeros((n_nodes, T), dtype=float)
+    UNSERVED = np.zeros((n_nodes, T), dtype=float)
 
     sol_nodes = sol["nodes"]
     sol_corrs = sol["corridors"]
@@ -410,7 +409,7 @@ def _solve_and_format_dispatch(
         CONV_MAX[i] = conv_max_mw[nid]
         SCHG[i] = nr["storage_chg_mw"]
         SDIS[i] = nr["storage_dis_mw"]
-        NEXP[i] = nr["net_export_mw"]
+        UNSERVED[i] = nr["unserved_mw"]
 
     F = np.zeros((n_corrs, T), dtype=float)
     for c_i, cor in enumerate(GRID_CORRIDORS):
@@ -440,6 +439,7 @@ def _solve_and_format_dispatch(
         rcurt_s = wcurt_s + scurt_s
         nl_s = l_s - ract_s
         conv_s = np.sum(CONV[idxs], axis=0) / 1000.0
+        unserved_s = np.sum(UNSERVED[idxs], axis=0) / 1000.0
         schg_s = np.sum(SCHG[idxs], axis=0) / 1000.0
         sdis_s = np.sum(SDIS[idxs], axis=0) / 1000.0
         # 区域对外净送出仅累加跨出该节点集合的走廊（避免省内/区内双边抵消误差）
@@ -475,6 +475,7 @@ def _solve_and_format_dispatch(
                 "re_actual_gw": _r2(ract_s[t]),
                 "re_curtail_gw": _r2(rcurt_s[t]),
                 "conv_gw": _r2(conv_s[t]),
+                "unserved_gw": round(float(unserved_s[t]), 4),
                 "storage_chg_gw": _r2(schg_s[t]),
                 "storage_dis_gw": _r2(sdis_s[t]),
                 "util_pct": _r1(util),
@@ -487,53 +488,7 @@ def _solve_and_format_dispatch(
     def _summarize_group(idxs: list[int], series_rows: list[dict[str, Any]]) -> dict[str, Any]:
         w_cap = sum(wind_cap_gw[GRID_NODES[i].node_id] for i in idxs)
         s_cap = sum(solar_cap_gw[GRID_NODES[i].node_id] for i in idxs)
-        load_gwh = sum(r["load_gw"] for r in series_rows)
-        wa_gwh = sum(r["wind_avail_gw"] for r in series_rows)
-        wact_gwh = sum(r["wind_actual_gw"] for r in series_rows)
-        wcurt_gwh = sum(r["wind_curtail_gw"] for r in series_rows)
-        sa_gwh = sum(r["solar_avail_gw"] for r in series_rows)
-        sact_gwh = sum(r["solar_actual_gw"] for r in series_rows)
-        scurt_gwh = sum(r["solar_curtail_gw"] for r in series_rows)
-        re_avail_gwh = wa_gwh + sa_gwh
-        re_act_gwh = wact_gwh + sact_gwh
-        re_curt_gwh = wcurt_gwh + scurt_gwh
-        w_util = 100.0 if wa_gwh <= 0.05 else min(100.0, wact_gwh / wa_gwh * 100.0)
-        s_util = 100.0 if sa_gwh <= 0.05 else min(100.0, sact_gwh / sa_gwh * 100.0)
-        re_util = 100.0 if re_avail_gwh <= 0.05 else min(100.0, re_act_gwh / re_avail_gwh * 100.0)
-        peak_curt_row = max(series_rows, key=lambda r: r["re_curtail_gw"])
-        net_loads = [r["net_load_gw"] for r in series_rows]
-        max_nl_ramp = max((net_loads[t] - net_loads[t - 1] for t in range(1, T)), default=0.0)
-        return {
-            "wind_cap_gw": _r2(w_cap),
-            "solar_cap_gw": _r2(s_cap),
-            "total_re_cap_gw": _r2(w_cap + s_cap),
-            "load_gwh": _r1(load_gwh),
-            "peak_load_gw": _r2(max(r["load_gw"] for r in series_rows)),
-            "wind_avail_gwh": _r1(wa_gwh),
-            "wind_actual_gwh": _r1(wact_gwh),
-            "wind_curtail_gwh": _r1(wcurt_gwh),
-            "wind_util_pct": _r1(w_util),
-            "solar_avail_gwh": _r1(sa_gwh),
-            "solar_actual_gwh": _r1(sact_gwh),
-            "solar_curtail_gwh": _r1(scurt_gwh),
-            "solar_util_pct": _r1(s_util),
-            "re_avail_gwh": _r1(re_avail_gwh),
-            "re_actual_gwh": _r1(re_act_gwh),
-            "re_curtail_gwh": _r1(re_curt_gwh),
-            "re_util_pct": _r1(re_util),
-            "re_share_pct": _r1(re_act_gwh / max(load_gwh, 0.1) * 100.0),
-            "curtail_hours": sum(1 for r in series_rows if r["re_curtail_gw"] >= 0.08),
-            "peak_curtail_gw": _r2(peak_curt_row["re_curtail_gw"]),
-            "peak_curtail_time": peak_curt_row["time"],
-            "peak_curtail_index": series_rows.index(peak_curt_row),
-            "storage_charge_gwh": _r1(sum(r["storage_chg_gw"] for r in series_rows)),
-            "storage_discharge_gwh": _r1(sum(r["storage_dis_gw"] for r in series_rows)),
-            "net_export_gwh": _r1(sum(r.get("net_export_gw", 0.0) for r in series_rows)),
-            "min_net_load_gw": _r2(min(net_loads)),
-            "max_net_load_gw": _r2(max(net_loads)),
-            "max_net_load_ramp_gw": _r2(max_nl_ramp),
-            "risk_level": _risk_from_util(re_util, peak_curt_row["re_curtail_gw"], w_cap + s_cap),
-        }
+        return summarize_rows({"wind_cap_gw": w_cap, "solar_cap_gw": s_cap}, series_rows)
 
     # 1. 全国总览
     all_idxs = list(range(n_nodes))
@@ -585,10 +540,12 @@ def _solve_and_format_dispatch(
                 "solar_avail_gw": [r["solar_avail_gw"] for r in n_series],
                 "solar_actual_gw": [r["solar_actual_gw"] for r in n_series],
                 "dpv_actual_gw": [r["dpv_actual_gw"] for r in n_series],
+                "dpv_avail_gw": np.round(SA_D[i] / 1000.0, 4).tolist(),
                 "re_avail_gw": [r["re_avail_gw"] for r in n_series],
                 "re_actual_gw": [r["re_actual_gw"] for r in n_series],
                 "re_curtail_gw": [r["re_curtail_gw"] for r in n_series],
                 "conv_gw": [r["conv_gw"] for r in n_series],
+                "unserved_gw": [r["unserved_gw"] for r in n_series],
                 "net_export_gw": [r["net_export_gw"] for r in n_series],
                 "storage_chg_gw": [r["storage_chg_gw"] for r in n_series],
                 "storage_dis_gw": [r["storage_dis_gw"] for r in n_series],
@@ -598,7 +555,7 @@ def _solve_and_format_dispatch(
         nodes_out.append(node_entry)
         node_summary_map[nid] = node_entry
 
-    # 4. 72 条输电通道实时潮流与拥堵率
+    # 4. 逐时潮流与方向负载率
     corridors_out: list[dict[str, Any]] = []
     corridor_map: dict[str, dict[str, Any]] = {}
     for c_i, cor in enumerate(GRID_CORRIDORS):
@@ -608,13 +565,6 @@ def _solve_and_format_dispatch(
             if cor.kind == "uhvdc"
             else (params.corridor_avail_intra if cor.kind == "intra_section" else params.corridor_avail_ac)
         )
-        eff_fwd_gw = max(0.05, cor.cap_mw * avail_scale / 1000.0)
-        eff_rev_gw = max(0.05, cor.rev_cap_mw * avail_scale / 1000.0) if cor.rev_cap_mw > 0 else eff_fwd_gw
-        load_ratios = np.where(fl_gw >= 0, fl_gw / eff_fwd_gw, -fl_gw / eff_rev_gw) * 100.0
-        peak_idx = int(np.argmax(load_ratios))
-        peak_loading = float(load_ratios[peak_idx])
-        avg_loading = float(np.mean(load_ratios))
-        congested_h = int(np.sum(load_ratios >= 90.0))
         u_node = GRID_NODE_BY_ID[cor.from_node]
         v_node = GRID_NODE_BY_ID[cor.to_node]
         c_entry = {
@@ -628,82 +578,21 @@ def _solve_and_format_dispatch(
             "to_name": v_node.name,
             "to_region": v_node.grid_region,
             "cap_gw": _r2(cor.cap_mw / 1000.0),
-            "eff_cap_gw": _r2(eff_fwd_gw),
-            "net_gwh": _r1(float(np.sum(fl_gw))),
-            "peak_gw": _r2(float(np.max(np.abs(fl_gw)))),
-            "avg_loading_pct": _r1(avg_loading),
-            "peak_loading_pct": _r1(peak_loading),
-            "peak_time": times[peak_idx],
-            "peak_index": peak_idx,
-            "congested_hours": congested_h,
-            "hourly_gw": [_r2(x) for x in fl_gw],
+            "eff_cap_gw": cor.cap_mw * avail_scale / 1000.0,
+            "eff_rev_cap_gw": cor.rev_cap_mw * avail_scale / 1000.0,
         }
+        c_entry = corridor_metrics(c_entry, fl_gw, times)
         corridors_out.append(c_entry)
         corridor_map[cor.corridor_id] = c_entry
 
     corridors_out.sort(key=lambda c: (-c["peak_loading_pct"], -abs(c["net_gwh"])))
 
     # 5. 自动生成动态弃电与断面拥堵预警（Top 12）
-    alerts: list[dict[str, Any]] = []
-    for n_entry in sorted(nodes_out, key=lambda n: -n["re_curtail_gwh"]):
-        if n_entry["peak_curtail_gw"] < 0.35 and n_entry["re_curtail_gwh"] < 1.5:
-            continue
-        nid = n_entry["node_id"]
-        pk_idx = int(n_entry["peak_curtail_index"])
-        # 查找该节点在峰值弃电时刻最拥堵的送出通道
-        out_corrs = [
-            c for c in corridors_out
-            if c["from_node"] == nid and c["hourly_gw"][pk_idx] > 0.1
-        ]
-        bottleneck = max(out_corrs, key=lambda c: c["hourly_gw"][pk_idx] / max(c["eff_cap_gw"], 0.1), default=None)
-        b_note = ""
-        if bottleneck and (bottleneck["hourly_gw"][pk_idx] / max(bottleneck["eff_cap_gw"], 0.1)) >= 0.80:
-            b_load = bottleneck["hourly_gw"][pk_idx] / max(bottleneck["eff_cap_gw"], 0.1) * 100.0
-            b_note = f"，受「{bottleneck['name']}」高载（{b_load:.0f}%）制约"
-        sev = "high" if n_entry["risk_level"] == "high" else "medium"
-        alerts.append(
-            {
-                "id": f"curtail:{nid}",
-                "kind": "curtailment",
-                "severity": sev,
-                "region": n_entry["region"],
-                "node_id": nid,
-                "node_name": n_entry["name"],
-                "corridor_id": bottleneck["corridor_id"] if bottleneck else None,
-                "time": n_entry["peak_curtail_time"],
-                "time_index": pk_idx,
-                "curtail_gw": n_entry["peak_curtail_gw"],
-                "curtail_gwh": n_entry["re_curtail_gwh"],
-                "util_pct": n_entry["re_util_pct"],
-                "title": f"{n_entry['name']} 预计弃电峰值 {n_entry['peak_curtail_gw']:.2f} GW",
-                "detail": f"未来 {T}h 累计弃电 {n_entry['re_curtail_gwh']:.1f} GWh（利用率 {n_entry['re_util_pct']:.1f}%）{b_note}",
-            }
-        )
-    for c_entry in corridors_out:
-        if c_entry["congested_hours"] < 4 or c_entry["peak_loading_pct"] < 92.0:
-            continue
-        alerts.append(
-            {
-                "id": f"congestion:{c_entry['corridor_id']}",
-                "kind": "congestion",
-                "severity": "high" if c_entry["congested_hours"] >= 16 else "medium",
-                "region": c_entry["from_region"],
-                "node_id": c_entry["from_node"],
-                "node_name": c_entry["from_name"],
-                "corridor_id": c_entry["corridor_id"],
-                "time": c_entry["peak_time"],
-                "time_index": c_entry["peak_index"],
-                "loading_pct": c_entry["peak_loading_pct"],
-                "congested_hours": c_entry["congested_hours"],
-                "title": f"{c_entry['name']} 持续满载拥堵",
-                "detail": f"峰值潮流 {c_entry['peak_gw']:.2f} GW（有效负载率 {c_entry['peak_loading_pct']:.0f}%），未来 {T}h 拥堵 {c_entry['congested_hours']} 小时",
-            }
-        )
-    alerts.sort(key=lambda a: (0 if a["severity"] == "high" else 1, -(a.get("curtail_gwh") or 0.0), -(a.get("congested_hours") or 0)))
+    alerts = dispatch_alerts(nodes_out, corridors_out, T)
 
     # 6. 29 省现货电价联动信号（供 PricePage 三轨联动与明日风险雷达直接消费）
-    tomorrow_str = (datetime.now(CST).date() + timedelta(days=1)).isoformat()
-    today_str = datetime.now(CST).date().isoformat()
+    today_str = times[0][:10]
+    tomorrow_str = (datetime.fromisoformat(today_str).date() + timedelta(days=1)).isoformat()
     spot_signals: dict[str, dict[str, Any]] = {}
     for area_code, (area_name, nids) in SPOT_AREA_TO_NODES.items():
         idxs = [node_idx[nid] for nid in nids if nid in node_idx]
@@ -771,7 +660,7 @@ def _solve_and_format_dispatch(
             for r in target_rows
         ]
         valley_stress_max = max(stress_vals) if stress_vals else -1.0
-        c_risk = _risk_from_util(t_util, pk_curt, cap_sum)
+        c_risk = risk_from_util(t_util, pk_curt, cap_sum)
         # 省内断面提示（如甘肃河西/新疆基地/苏北/粤东西）
         sub_notes = []
         if len(nids) > 1:
@@ -835,9 +724,15 @@ def _solve_and_format_dispatch(
         "hours": T,
         "model": model_used,
         "model_requested": model_requested,
+        "catalog_version": clusters.get("catalog_version"),
+        "catalog_quality": clusters.get("catalog_quality", {}),
         "station_count": station_count,
         "county_count": county_count,
         "grid_point_count": len(clusters["unique_points"]),
+        "base_grid_point_count": clusters.get("base_point_count", len(clusters["unique_points"])),
+        "weather_quality": weather.get("quality", {}),
+        "direction_resolves": sol.get("direction_resolves", 0),
+        "dispatch_diagnostics": sol.get("diagnostics", {}),
         "region_count": len(regions_out),
         "node_count": len(nodes_out),
         "corridor_count": len(corridors_out),
@@ -852,7 +747,7 @@ def _solve_and_format_dispatch(
         "nodes": nodes_out,
         "corridors": corridors_out,
         "intra_bottlenecks": intra_pairs_out,
-        "alerts": alerts[:12],
+        "alerts": alerts,
         "spot_signals": spot_signals,
         "hydro_nuclear": summarize_hydro_nuclear_status(hydrology, today_str, watershed_fusion=watershed_fusion),
     }
@@ -869,7 +764,8 @@ def _save_disk_cache(hours: int, model: str, payload: dict[str, Any]) -> None:
         tmp = path.with_suffix(".tmp")
         tmp.write_text(
             json.dumps(
-                {"saved_at": time.time(), "engine_version": _ENGINE_VERSION, "payload": payload},
+                {"saved_at": time.time(), "engine_version": _ENGINE_VERSION,
+                 "extra_points": get_settings().grid_extra_weather_points, "payload": payload},
                 ensure_ascii=False,
                 separators=(",", ":"),
             ),
@@ -880,6 +776,16 @@ def _save_disk_cache(hours: int, model: str, payload: dict[str, Any]) -> None:
         pass
 
 
+def _source_age(payload: dict[str, Any]) -> float:
+    """按真实生成时刻计算年龄，不因进程重启、读取磁盘或二次融合而刷新。"""
+    try:
+        issued = datetime.fromisoformat(_iso_cst(payload["generated_at"]))
+    except (KeyError, ValueError, TypeError):
+        return math.inf
+    age = time.time() - issued.timestamp()
+    return max(0.0, age) if age >= -60.0 else math.inf
+
+
 def _load_disk_cache(hours: int, model: str) -> dict[str, Any] | None:
     path = _disk_cache_path(hours, model)
     if not path.exists():
@@ -888,11 +794,22 @@ def _load_disk_cache(hours: int, model: str) -> dict[str, Any] | None:
         raw = json.loads(path.read_text(encoding="utf-8"))
         if raw.get("engine_version") != _ENGINE_VERSION:
             return None
-        if time.time() - float(raw.get("saved_at") or 0.0) > _DISPATCH_DISK_MAX_AGE:
+        if raw.get("extra_points") != get_settings().grid_extra_weather_points:
+            return None
+        saved = float(raw.get("saved_at") or 0.0)
+        if saved < _INVALIDATED_AT or time.time() - saved > _DISPATCH_DISK_MAX_AGE:
             return None
         payload = raw.get("payload")
-        if isinstance(payload, dict) and isinstance(payload.get("national"), dict):
-            return payload
+        if not isinstance(payload, dict) or not isinstance(payload.get("national"), dict):
+            return None
+        if _source_age(payload) >= _DISPATCH_DISK_MAX_AGE:
+            return None
+        # 重启后尚未建聚类时，也必须检查磁盘快照与本地最新台账是否一致。
+        if not _CLUSTER_CACHE["stamp"]:
+            _get_live_clusters()
+        if not _CLUSTER_CACHE["stamp"] or payload.get("catalog_version") != _CLUSTER_CACHE["stamp"]:
+            return None
+        return payload
     except (OSError, ValueError, TypeError):
         return None
     return None
@@ -907,6 +824,7 @@ async def _safe_fetch_watershed_meteo(model: str) -> dict[str, Any] | None:
 
 
 async def _compute_grid_dispatch(hours: int, model: str) -> dict[str, Any]:
+    epoch = _INVALIDATED_AT
     clusters, st_cnt, ct_cnt = await asyncio.to_thread(_get_live_clusters)
     t0 = time.perf_counter()
     (used_model, weather), hydrology, watershed_meteo = await asyncio.gather(
@@ -928,20 +846,22 @@ async def _compute_grid_dispatch(hours: int, model: str) -> dict[str, Any]:
         hydrology=hydrology,
         watershed_meteo=watershed_meteo,
     )
+    if epoch != _INVALIDATED_AT or clusters.get("catalog_version") != _CLUSTER_CACHE["stamp"]:
+        raise RuntimeError("推演期间台账已更新，请重新加载")
     key = (hours, model)
     _DISPATCH_CACHE[key] = (time.monotonic(), payload)
-    _save_disk_cache(hours, model, payload)
+    await asyncio.to_thread(_save_disk_cache, hours, model, payload)
     try:
         from . import price_forecast, verification
 
-        await asyncio.to_thread(
+        archive = await asyncio.to_thread(
             price_forecast.attach_price_forecasts_to_dispatch,
             payload,
             data_dir=get_settings().data_dir,
         )
-        await asyncio.to_thread(verification.archive_dispatch_payload, payload, data_dir=get_settings().data_dir)
+        await asyncio.to_thread(verification.archive_dispatch_payload, archive, data_dir=get_settings().data_dir)
     except Exception as exc:
-        log.debug("grid D+1 archive skipped: %s", exc)
+        log.warning("次日调度归档失败，%s", exc)
     return payload
 
 
@@ -973,37 +893,42 @@ def cached_grid_dispatch(hours: int = 72, model: str = "ifs") -> dict[str, Any] 
         }
         if not base_payloads:
             return None
-        w_info = verification.compute_ensemble_weights(lookback_days=14, data_dir=get_settings().data_dir)
+        w_info = verification.compute_ensemble_weights(
+            lookback_days=14, engine_version=_ENGINE_VERSION, data_dir=get_settings().data_dir,
+        )
         return price_forecast.blend_dispatch_payloads(base_payloads, w_info)
     key = (hours, model)
     entry = _DISPATCH_CACHE.get(key)
-    if entry and (time.monotonic() - entry[0]) < _DISPATCH_HARD_TTL:
-        return entry[1]
+    if entry and (time.monotonic() - entry[0]) < _DISPATCH_DISK_MAX_AGE and _source_age(entry[1]) < _DISPATCH_DISK_MAX_AGE:
+        if not _CLUSTER_CACHE["stamp"] or entry[1].get("catalog_version") == _CLUSTER_CACHE["stamp"]:
+            return entry[1]
     disk = _load_disk_cache(hours, model)
     if disk:
-        _DISPATCH_CACHE[key] = (time.monotonic() - _DISPATCH_SOFT_TTL - 1.0, disk)
+        _DISPATCH_CACHE[key] = (time.monotonic() - _source_age(disk), disk)
         return disk
     return None
 
 
 async def grid_dispatch_ensemble(hours: int = 72, *, trigger_missing: bool = True) -> dict[str, Any]:
-    """融合已就绪的 IFS / GFS / AIFS / GRAPES 四模式联合调度，按近 14 日因果权重输出最优集成预报与分歧度。"""
+    """融合已就绪的 IFS / GFS / AIFS / GRAPES 四模式联合调度，按近 14 日因果权重输出集成预报与分歧度。"""
     from . import price_forecast, verification
 
     hours = max(24, min(int(hours), 72))
     base_models = ("ifs", "gfs", "aifs", "grapes")
-    payloads: dict[str, dict[str, Any]] = {}
-    for m in base_models:
-        p = cached_grid_dispatch(hours, m)
-        if p is not None:
-            payloads[m] = p
+
+    def collect_cached() -> dict[str, dict[str, Any]]:
+        return {m: p for m in base_models if (p := cached_grid_dispatch(hours, m)) is not None}
+
+    payloads = await asyncio.to_thread(collect_cached)
 
     if not payloads:
         payloads["ifs"] = await grid_dispatch_forecast(hours=hours, model="ifs")
 
     if trigger_missing:
         for m in base_models:
-            if m not in payloads:
+            # 与后台预热周期一致。命中磁盘的过期模式也要触发更新。
+            refresh_after = _DISPATCH_SOFT_TTL if m == "ifs" else _DISPATCH_SOFT_TTL * 8
+            if m not in payloads or _source_age(payloads[m]) >= refresh_after:
                 try:
                     bg = _start_refresh(hours, m)
                     bg.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
@@ -1013,6 +938,7 @@ async def grid_dispatch_ensemble(hours: int = 72, *, trigger_missing: bool = Tru
     w_info = await asyncio.to_thread(
         verification.compute_ensemble_weights,
         14,
+        engine_version=_ENGINE_VERSION,
         data_dir=get_settings().data_dir,
     )
     blended = await asyncio.to_thread(price_forecast.blend_dispatch_payloads, payloads, w_info)
@@ -1020,7 +946,7 @@ async def grid_dispatch_ensemble(hours: int = 72, *, trigger_missing: bool = Tru
 
 
 async def grid_dispatch_forecast(hours: int = 72, model: str = "ifs") -> dict[str, Any]:
-    """获取未来 24–72 小时全国 8 大电网区 / 38 节点 / 72 通道动态消纳预报（支持四模式动态最优融合 ensemble）。"""
+    """获取未来 24–72 小时全国 8 大电网区 / 38 节点 / 72 通道动态消纳预报（支持四模式动态融合 ensemble）。"""
     hours = max(24, min(int(hours), 72))
     model_norm = str(model or "ifs").lower().strip()
     if model_norm == "ensemble":
@@ -1029,8 +955,8 @@ async def grid_dispatch_forecast(hours: int = 72, model: str = "ifs") -> dict[st
     key = (hours, model)
 
     cached = _DISPATCH_CACHE.get(key)
-    if cached:
-        age = time.monotonic() - cached[0]
+    if cached and (not _CLUSTER_CACHE["stamp"] or cached[1].get("catalog_version") == _CLUSTER_CACHE["stamp"]):
+        age = max(time.monotonic() - cached[0], _source_age(cached[1]))
         if age < _DISPATCH_SOFT_TTL:
             return cached[1]
         if age < _DISPATCH_HARD_TTL:
@@ -1038,11 +964,12 @@ async def grid_dispatch_forecast(hours: int = 72, model: str = "ifs") -> dict[st
             bg.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
             return cached[1]
 
-    disk = _load_disk_cache(hours, model)
+    disk = await asyncio.to_thread(_load_disk_cache, hours, model)
     if disk:
-        _DISPATCH_CACHE[key] = (time.monotonic() - _DISPATCH_SOFT_TTL - 1.0, disk)
-        bg = _start_refresh(hours, model)
-        bg.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+        _DISPATCH_CACHE[key] = (time.monotonic() - _source_age(disk), disk)
+        if _source_age(disk) >= _DISPATCH_SOFT_TTL:
+            bg = _start_refresh(hours, model)
+            bg.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
         return disk
 
     task = _start_refresh(hours, model)
@@ -1050,19 +977,19 @@ async def grid_dispatch_forecast(hours: int = 72, model: str = "ifs") -> dict[st
 
 
 async def grid_dispatch_loop() -> None:
-    """服务启动后静默预热默认 72h IFS 全国动态消纳调度，每 15 分钟刷新 IFS，并每 2 小时同步归档四模式 + 最优融合 D+1 复盘打榜。"""
+    """服务启动后静默预热默认 72h IFS 全国动态消纳调度，每 15 分钟刷新 IFS，并每 2 小时同步归档四模式 + 融合 D+1 复盘打榜。"""
     from . import price_forecast, verification
 
     await asyncio.sleep(6.0)
     tick = 0
     while True:
         try:
-            await _compute_grid_dispatch(72, "ifs")
+            await asyncio.shield(_start_refresh(72, "ifs"))
             # 启动首轮及每 2 小时（8 轮）同步静默预热其余 3 套 NWP 模式并结算最新已出清的实盘现货电价
             if tick % 8 == 0:
                 for extra_model in ("gfs", "aifs", "grapes"):
                     try:
-                        await _compute_grid_dispatch(72, extra_model)
+                        await asyncio.shield(_start_refresh(72, extra_model))
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
@@ -1070,14 +997,14 @@ async def grid_dispatch_loop() -> None:
             # 融合最新四模式缓存并归档 ensemble D+1 定量电价快照
             try:
                 ens_payload = await grid_dispatch_ensemble(hours=72, trigger_missing=False)
-                await asyncio.to_thread(
+                ens_archive = await asyncio.to_thread(
                     price_forecast.attach_price_forecasts_to_dispatch,
                     ens_payload,
                     data_dir=get_settings().data_dir,
                 )
                 await asyncio.to_thread(
                     verification.archive_dispatch_payload,
-                    ens_payload,
+                    ens_archive,
                     data_dir=get_settings().data_dir,
                 )
             except asyncio.CancelledError:

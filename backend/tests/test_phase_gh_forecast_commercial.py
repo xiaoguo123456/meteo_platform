@@ -246,7 +246,7 @@ class PhaseGHForecastCommercialTestCase(unittest.TestCase):
         self.assertGreater(blended["national"]["summary"]["max_re_spread_gw"], 80.0)
         for pt in blended["national"]["series"]:
             self.assertAlmostEqual(pt["re_actual_gw"] + pt["re_curtail_gw"], pt["re_avail_gw"], delta=0.05)
-            self.assertAlmostEqual(pt["net_load_gw"], max(0.0, pt["load_gw"] - pt["re_actual_gw"]), delta=0.05)
+            self.assertAlmostEqual(pt["net_load_gw"], pt["load_gw"] - pt["re_actual_gw"], delta=0.05)
         self.assertGreater(blended["spot_signals"]["320000000000"]["divergence"]["max_nl_spread_gw"], 1.0)
 
         # 2. 验证因果 14 日动态权重：严格排除 target_date >= before_date，且高分模型权重自动抬升
@@ -263,6 +263,12 @@ class PhaseGHForecastCommercialTestCase(unittest.TestCase):
                                 r_net_load, arb_capture_pct, scored_at)
                                VALUES (?, ?, '320000000000', '江苏', '华东', 16, 24, ?, ?, '2026-12-26T00:00:00+08:00')""",
                             (d_str, m, r_val, arb_val),
+                        )
+                        issued_at = (date.fromisoformat(d_str) - timedelta(days=1)).isoformat() + "T08:00:00+08:00"
+                        c.execute(
+                            """INSERT INTO d1_snapshots VALUES
+                               (?, ?, '320000000000', '江苏', '华东', ?, '测试版', 16, '[]')""",
+                            (d_str, m, issued_at),
                         )
                 # 写入一条“未来/当日”极端异常数据验证严格因果屏蔽
                 c.execute(
@@ -398,7 +404,8 @@ class PhaseGHForecastCommercialTestCase(unittest.TestCase):
                     for h in range(24)
                 ]
                 price_store.save_curve("320000000000", today_str, slots, now_cst.isoformat(timespec="seconds"))
-                written = verification.archive_dispatch_payload(ens_payload, data_dir=td_path)
+                issued = (now_cst - timedelta(days=1)).replace(hour=7, minute=30)
+                written = verification.archive_dispatch_payload(ens_payload, data_dir=td_path, archived_at=issued)
                 self.assertEqual(written, 1)
                 dash = verification.get_verification_dashboard(days=30, model="all", data_dir=td_path)
                 self.assertEqual(dash["summary"]["focus_model"], "ensemble")
@@ -485,6 +492,10 @@ class PhaseGHForecastCommercialTestCase(unittest.TestCase):
 
         with (
             patch("app.grid.forecast.grid_dispatch_forecast", new=AsyncMock(return_value=fake_disp)),
+            patch.object(price_forecast, "_tomorrow_cst", return_value="2026-12-27"),
+            patch.object(price_forecast, "load_historical_hourly_da", return_value={
+                "320000000000": {"2026-12-25": np.linspace(100, 400, 24)},
+            }),
             patch.object(open_api_store, "verify_and_consume_token", return_value=(fake_key_info, None, 200, {})),
             patch.object(open_api_store, "record_usage", return_value=None),
         ):

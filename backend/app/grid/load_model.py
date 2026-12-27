@@ -308,14 +308,14 @@ def _holiday_multiplier(dt: datetime, industrial_share: float) -> float:
     d = dt.date()
     # 工业占比越高，连续生产越多、节假日跌幅越温和
     ind_blend = max(0.0, min(1.0, (industrial_share - 0.30) / 0.55))
+    if d in _TIAOXIU_WORKDAYS:
+        return 1.0
     if d in _SPRING_FESTIVAL_CORE:
         return 0.79 + 0.11 * ind_blend
     if d in _SPRING_FESTIVAL_SHOULDER:
         return 0.90 + 0.05 * ind_blend
     if d in _MAJOR_HOLIDAYS:
         return 0.89 + 0.06 * ind_blend
-    if d in _TIAOXIU_WORKDAYS:
-        return 1.0
     if d.weekday() >= 5:
         return 0.945 + 0.035 * ind_blend
     return 1.0

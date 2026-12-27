@@ -2,12 +2,12 @@
 
 核心防泄露机制：
 1. 每次 72h 实时联合调度生成后，自动按 29 个现货省沉淀次日（D+1）及后日（D+2）的 24h 预报快照（含 IFS / GFS / AIFS / GRAPES 四套 NWP 模式）；
-2. 一旦进入目标交易日（target_date <= 当日北京时间），严禁覆盖已入库的 D+1 事前前瞻快照（lead_hours > 0），确保真前瞻精度绝不被事后信息污染；
+2. 按项目晨报时点锁定交易日前一天北京时间 08:00 前的最后一版，不使用日内或临近午夜重算结果；
 3. 当日/次日实盘日前现货电价落盘至 `price.sqlite` 后，自动计算每省每日：
-   - 净负荷相关性 r(NetLoad, DA) vs 纯风光相关性 r(RE, DA)；
+   - 出清压力与日前价的相关性 r(Stress, DA) vs 纯风光相关性 r(RE, DA)；
    - 深谷低价（<150 元/MWh 或当日底部 20%）ROC-AUC 与晚峰高价（当日顶部 20%）ROC-AUC；
    - 晚峰相位误差（预测净负荷晚峰小时 vs 实盘电价晚峰小时）；
-   - 储能套利实盘捕获率（按模型预测净负荷选最佳 2h 充 / 2h 放，按次日实盘出清电价结算 / 完美先知最大套利价差）；
+   - 高低时段价差捕获率（各取 2 小时，不考虑充放顺序、效率和电量约束）；
 4. 输出四模式打榜、逐日滚动精度趋势、29 省稳定性评分卡与模型漂移预警。
 """
 
@@ -26,7 +26,9 @@ import numpy as np
 
 from ..config import get_settings
 from ..price import store as price_store
+from ..price.arbitrage import _resample_day_to_96
 from .dispatch import compute_price_stress_index
+from .metrics import complete_physical_day
 
 CST = timezone(timedelta(hours=8))
 log = logging.getLogger(__name__)
@@ -39,6 +41,20 @@ _PRIOR_MODEL_WEIGHTS: dict[str, float] = {
     "gfs": 0.22,
     "grapes": 0.16,
 }
+# 旧版提前量可能四舍五入，筛选时还要核对实际归档时间。所有归档均为带时区的 ISO 时间。
+_MORNING = """
+    lead_hours BETWEEN 16 AND 24
+    AND datetime(issued_at, '+8 hours') BETWEEN datetime(target_date, '-1 day') AND datetime(target_date, '-16 hours')
+"""
+_TRACEABLE_SCORE = f"""
+    valid_hours = 24 AND EXISTS (
+        SELECT 1 FROM d1_snapshots snap
+        WHERE snap.target_date = d1_daily_scores.target_date AND snap.model = d1_daily_scores.model
+          AND snap.area_code = d1_daily_scores.area_code AND snap.lead_hours = d1_daily_scores.lead_hours
+          AND (? IS NULL OR snap.engine_version = ?)
+          AND {_MORNING}
+    )
+"""
 _INITIALIZED_PATHS: set[Path] = set()
 
 
@@ -149,12 +165,12 @@ def _roc_auc_safe(y_true: np.ndarray, scores: np.ndarray) -> float | None:
 
 
 def _arb_capture_ratio(net_load: np.ndarray, prices: np.ndarray, k: int = 2) -> tuple[float | None, float]:
-    """按模型预测的净负荷最低 k 小时充电、最高 k 小时放电，在次日实盘电价上结算，计算相对完美先知的价差捕获率(%)。"""
+    """预测最高、最低各 k 小时的实盘价差占理想价差的比例，不等同于储能收益。"""
     if len(prices) < 18 or len(prices) != len(net_load):
         return None, 0.0
     order_p = np.argsort(prices)
     oracle_spread = float(np.mean(prices[order_p[-k:]]) - np.mean(prices[order_p[:k]]))
-    if oracle_spread < 30.0:
+    if oracle_spread < 30.0 or np.ptp(net_load) < 1e-8:
         return None, round(oracle_spread, 2)
     order_nl = np.argsort(net_load)
     chg_idx = order_nl[:k]
@@ -164,14 +180,10 @@ def _arb_capture_ratio(net_load: np.ndarray, prices: np.ndarray, k: int = 2) -> 
     return round(ratio, 2), round(oracle_spread, 2)
 
 
-def archive_dispatch_payload(payload: dict[str, Any], *, data_dir: Path | None = None) -> int:
-    """将一次实时调度结果按 29 省现货区归档至 `d1_snapshots`。
-
-    规则：
-    - 仅归档完整覆盖 >= 20 小时的自然日；
-    - 未来日期（target_date > 当日）作为真 D+1/D+2 前瞻快照持续更新至开盘前；
-    - 当日或历史日期若已存在 lead_hours > 0 的事前前瞻快照，则绝不覆盖，防止事后信息污染。
-    """
+def archive_dispatch_payload(
+    payload: dict[str, Any], *, data_dir: Path | None = None, archived_at: datetime | None = None,
+) -> int:
+    """以实际归档时刻锁定晨报版本。其他时次可留档，但不进入次日评分或训练。"""
     initialize(data_dir)
     spot_signals = payload.get("spot_signals") or {}
     if not isinstance(spot_signals, dict) or not spot_signals:
@@ -179,13 +191,16 @@ def archive_dispatch_payload(payload: dict[str, Any], *, data_dir: Path | None =
     model = str(payload.get("model") or "ifs").lower()
     if model not in _MODELS_ORDER:
         return 0
-    issued_at = str(payload.get("generated_at") or datetime.now(CST).isoformat(timespec="seconds"))
+    now_cst = archived_at or datetime.now(CST)
+    if now_cst.tzinfo is None:
+        raise ValueError("归档时刻必须含时区")
+    now_cst = now_cst.astimezone(CST)
+    issued_at = now_cst.isoformat(timespec="seconds")
     engine_version = str(payload.get("engine_version") or "phase_d_v3")
-    now_cst = datetime.now(CST)
-    today_str = now_cst.date().isoformat()
 
     written = 0
     with _db(data_dir) as c:
+        c.execute("BEGIN IMMEDIATE")
         for area_code, sig in spot_signals.items():
             by_date = sig.get("by_date") or {}
             if not isinstance(by_date, dict):
@@ -193,22 +208,21 @@ def archive_dispatch_payload(payload: dict[str, Any], *, data_dir: Path | None =
             area_name = str(sig.get("name") or area_code)
             region = str(sig.get("region") or "")
             for target_date, rows in by_date.items():
-                if not isinstance(rows, list) or len(rows) < 20:
+                if not complete_physical_day(rows):
                     continue
                 try:
                     t_dt = datetime.fromisoformat(f"{target_date}T00:00:00+08:00")
                 except ValueError:
                     continue
-                lead_h = max(0, int(round((t_dt - now_cst).total_seconds() / 3600.0)))
+                if t_dt <= now_cst:
+                    continue
+                # 提前量向下取整，前一日 08:00 后的预测不会因四舍五入混入。
+                lead_h = max(0, int((t_dt - now_cst).total_seconds() // 3600))
                 existing = c.execute(
-                    "SELECT lead_hours FROM d1_snapshots WHERE target_date=? AND model=? AND area_code=?",
+                    "SELECT issued_at FROM d1_snapshots WHERE target_date=? AND model=? AND area_code=?",
                     (target_date, model, area_code),
                 ).fetchone()
-                # 防泄露锁：已进入交易日且存在事前前瞻快照时，绝不覆盖
-                if existing is not None and target_date <= today_str and int(existing["lead_hours"]) > 0:
-                    continue
-                if existing is not None and target_date <= today_str and lead_h == 0:
-                    # 已有当日快照也不必重复覆盖
+                if existing and (lead_h < 16 or str(existing["issued_at"]) >= issued_at):
                     continue
                 compact_rows = [
                     {
@@ -216,7 +230,8 @@ def archive_dispatch_payload(payload: dict[str, Any], *, data_dir: Path | None =
                         "load_gw": round(float(r.get("load_gw") or 0.0), 3),
                         "net_load_gw": round(float(r.get("net_load_gw") or 0.0), 3),
                         "re_avail_gw": round(float(r.get("re_avail_gw") or 0.0), 3),
-                        "re_actual_gw": round(float(r.get("re_actual_gw") or 0.0), 3),
+                        **{k: round(float(r[k]), 4) for k in
+                           ("re_actual_gw", "price_stress_spread", "net_load_spread_gw") if r.get(k) is not None},
                         "re_curtail_gw": round(float(r.get("re_curtail_gw") or 0.0), 3),
                         **(
                             {"price_stress": round(float(r["price_stress"]), 4)}
@@ -271,36 +286,33 @@ def archive_dispatch_payload(payload: dict[str, Any], *, data_dir: Path | None =
 def _load_hourly_da_prices(trade_date: str) -> dict[str, dict[int, float]]:
     """从 `price.sqlite` 读取指定交易日全部省份的逐小时日前出清均价。"""
     price_store.initialize()
-    out_raw: dict[str, dict[int, list[float]]] = {}
+    grouped: dict[str, list[Any]] = {}
     try:
         with price_store.db() as pc:
             rows = pc.execute(
-                "SELECT area_code, slot_end, day_ahead FROM clear_price_curve WHERE trade_date=? AND day_ahead IS NOT NULL ORDER BY area_code, slot_end",
+                "SELECT area_code, slot_end, day_ahead, real_time, fetched_at "
+                "FROM clear_price_curve WHERE trade_date=? ORDER BY area_code, slot_end",
                 (trade_date,),
             ).fetchall()
     except sqlite3.Error as exc:
         log.warning("verification failed to read price.sqlite for %s: %s", trade_date, exc)
         return {}
 
-    prev_end: dict[str, int] = {}
-    for r in rows:
-        code = str(r["area_code"])
-        end_m = int(r["slot_end"])
-        start_m = prev_end.get(code, 0)
-        if end_m <= start_m:
-            start_m = max(0, end_m - 15)
-        prev_end[code] = end_m
-        hr = min(23, max(0, start_m // 60))
-        out_raw.setdefault(code, {}).setdefault(hr, []).append(float(r["day_ahead"]))
-
-    return {
-        code: {hr: sum(vals) / len(vals) for hr, vals in hmap.items()}
-        for code, hmap in out_raw.items()
-    }
+    # 与训练、储能测算使用同一重采样口径。一个小时必须恰好覆盖四个完整刻钟。
+    for row in rows:
+        grouped.setdefault(str(row["area_code"]), []).append(row)
+    result: dict[str, dict[int, float]] = {}
+    for code, area_rows in grouped.items():
+        curve, _, _ = _resample_day_to_96(area_rows)
+        result[code] = {
+            h: sum(slots) / 4 for h in range(24)
+            if None not in (slots := curve[h * 4 : (h + 1) * 4])
+        }
+    return result
 
 
 def evaluate_pending_dates(max_days: int = 45, *, data_dir: Path | None = None) -> int:
-    """将已归档的 D+1/当日预报快照与 `price.sqlite` 中已出清的实盘日前电价逐省逐日自动打分。"""
+    """将符合晨报截点的次日预报快照与 `price.sqlite` 中已出清的实盘日前电价逐省逐日自动打分。"""
     initialize(data_dir)
     scored_now = datetime.now(CST).isoformat(timespec="seconds")
     cutoff = (datetime.now(CST).date() - timedelta(days=max_days)).isoformat()
@@ -309,8 +321,8 @@ def evaluate_pending_dates(max_days: int = 45, *, data_dir: Path | None = None) 
         snap_dates = [
             str(r[0])
             for r in c.execute(
-                "SELECT DISTINCT target_date FROM d1_snapshots WHERE target_date >= ? ORDER BY target_date ASC",
-                (cutoff,),
+                f"SELECT DISTINCT target_date FROM d1_snapshots WHERE target_date BETWEEN ? AND ? AND {_MORNING} ORDER BY target_date ASC",
+                (cutoff, scored_now[:10]),
             ).fetchall()
         ]
 
@@ -321,21 +333,23 @@ def evaluate_pending_dates(max_days: int = 45, *, data_dir: Path | None = None) 
             continue
         with _db(data_dir) as c:
             snaps = c.execute(
-                "SELECT * FROM d1_snapshots WHERE target_date=?",
+                f"SELECT * FROM d1_snapshots WHERE target_date=? AND {_MORNING}",
                 (trade_date,),
             ).fetchall()
             for snap in snaps:
                 area_code = str(snap["area_code"])
                 hr_prices = da_map.get(area_code)
-                if not hr_prices or len(hr_prices) < 18:
+                if not hr_prices or len(hr_prices) != 24:
                     continue
                 try:
                     pred_rows = json.loads(snap["hours_json"])
                 except ValueError:
                     continue
-                pred_by_hr = {int(r["hour"]): r for r in pred_rows if "hour" in r}
+                if not complete_physical_day(pred_rows):
+                    continue
+                pred_by_hr = {r["hour"]: r for r in pred_rows}
                 common_hrs = sorted(set(pred_by_hr.keys()) & set(hr_prices.keys()))
-                if len(common_hrs) < 18:
+                if len(pred_rows) != 24 or len(common_hrs) != 24:
                     continue
 
                 p_arr = np.array([hr_prices[h] for h in common_hrs], dtype=float)
@@ -356,12 +370,9 @@ def evaluate_pending_dates(max_days: int = 45, *, data_dir: Path | None = None) 
                 if r_nl is not None and r_re is not None:
                     beats = 1 if r_nl > abs(r_re) else 0
 
-                # 深谷预警 ROC-AUC：优先按 <150 元/MWh 绝对门槛，若当日无 <150 则回退当日底部 20%
+                # 深谷定义始终与前端的 150 元/MWh 阈值一致，正负样本不足则不计 AUC。
                 valley_score = (cu_arr / np.maximum(l_arr, 0.1)) * 3.0 - (nl_arr / np.maximum(l_arr, 0.1))
                 y_val = (p_arr < 150.0).astype(int)
-                if int(np.sum(y_val)) < 2:
-                    p20 = float(np.percentile(p_arr, 20))
-                    y_val = (p_arr <= p20).astype(int)
                 valley_auc = _roc_auc_safe(y_val, valley_score)
 
                 # 晚峰/高价尖峰 ROC-AUC（当日顶部 20%）
@@ -472,9 +483,10 @@ def compute_ensemble_weights(
     lookback_days: int = 14,
     *,
     before_date: str | None = None,
+    engine_version: str | None = None,
     data_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """严格因果计算近 14 日四模式（IFS/GFS/AIFS/GRAPES）动态最优融合权重。
+    """严格因果计算近 14 日四模式（IFS/GFS/AIFS/GRAPES）动态融合权重。
 
     仅使用 target_date < before_date（默认 < 当日北京时间）的已出清 D+1 评分，
     冷启动阶段按样本天数向物理先验权重平滑收缩，防止小样本权重塌缩。
@@ -492,13 +504,23 @@ def compute_ensemble_weights(
         rows = [
             dict(r)
             for r in c.execute(
-                """SELECT target_date, model, r_net_load, arb_capture_pct, price_mae
+                f"""SELECT target_date, model, area_code, r_net_load, arb_capture_pct, price_mae
                    FROM d1_daily_scores
-                   WHERE target_date >= ? AND target_date < ? AND model IN ('ifs','gfs','aifs','grapes')""",
-                (cutoff, ref_day),
+                   WHERE target_date >= ? AND target_date < ? AND {_TRACEABLE_SCORE}
+                     AND r_net_load IS NOT NULL AND arb_capture_pct IS NOT NULL
+                     AND model IN ('ifs','gfs','aifs','grapes')""",
+                (cutoff, ref_day, engine_version, engine_version),
             ).fetchall()
         ]
 
+    # 横向比较只取共同的交易区和日期，避免各自拿到难度不同的省份。
+    matched: dict[str, set[tuple[str, str]]] = {}
+    for row in rows:
+        matched.setdefault(row["model"], set()).add((row["target_date"], row["area_code"]))
+    common = set.intersection(*matched.values()) if matched else set()
+    rows = [r for r in rows if (r["target_date"], r["area_code"]) in common]
+    # 仅在所有可比模式都报出定量电价时引入 MAE 惩罚，不能让缺报者占优。
+    missing_prices = {(r["target_date"], r["area_code"]) for r in rows if r["price_mae"] is None}
     if not rows:
         return {
             "weights": dict(_PRIOR_MODEL_WEIGHTS),
@@ -518,9 +540,13 @@ def compute_ensemble_weights(
             continue
         r_med = _median_or_none([r["r_net_load"] for r in m_rows], 4)
         arb_med = _median_or_none([r["arb_capture_pct"] for r in m_rows], 2)
-        mae_med = _median_or_none([r["price_mae"] for r in m_rows], 2)
-        # 综合技巧得分：50% 净负荷相关性 + 50% 储能套利捕获率（如有定量电价 MAE 则附加轻微惩罚）
-        skill = 0.50 * float(r_med or 0.55) + 0.50 * (float(arb_med or 65.0) / 100.0)
+        mae_med = _median_or_none([
+            r["price_mae"] for r in m_rows if (r["target_date"], r["area_code"]) not in missing_prices
+        ], 2)
+        # 综合技巧得分：50% 出清压力相关性 + 50% 高低时段价差捕获率（如有定量电价 MAE 则附加轻微惩罚）
+        if r_med is None or arb_med is None:
+            continue
+        skill = 0.50 * r_med + 0.50 * arb_med / 100.0
         if mae_med is not None:
             skill -= min(0.12, float(mae_med) * 0.0008)
         raw_skills[m] = skill
@@ -547,11 +573,13 @@ def compute_ensemble_weights(
     mean_skill = sum(raw_skills.values()) / len(raw_skills)
     tau = 0.08
     exp_w: dict[str, float] = {}
-    for m in _BASE_MODELS:
-        s_val = raw_skills.get(m, mean_skill - 0.03)
+    for m, s_val in raw_skills.items():
         exp_w[m] = math.exp(max(-4.0, min(4.0, (s_val - mean_skill) / tau)))
     tot_exp = sum(exp_w.values()) or 1.0
-    data_w = {m: exp_w[m] / tot_exp for m in _BASE_MODELS}
+    # 没有评分的模式保留自身先验，只重分配可比模式的份额。
+    mass = sum(_PRIOR_MODEL_WEIGHTS[m] for m in exp_w)
+    data_w = dict(_PRIOR_MODEL_WEIGHTS)
+    data_w.update({m: mass * w / tot_exp for m, w in exp_w.items()})
 
     eff_days = min(day_counts) if day_counts else 0
     shrink = min(0.80, eff_days / 12.0)  # 始终保留 >=20% 先验稳定性，防止单周天气型导致过拟合
@@ -579,9 +607,11 @@ def load_historical_snapshots(
     before_date: str,
     lookback_days: int = 60,
     area_codes: list[str] | None = None,
+    model: str | None = None,
+    engine_version: str | None = None,
     data_dir: Path | None = None,
 ) -> dict[str, dict[str, list[dict[str, Any]]]]:
-    """严格因果加载历史物理调度快照（target_date < before_date），优先 ensemble → ifs → 其余模式。"""
+    """按截点提取完整快照。训练时限定同模型同引擎，未指定时保留通用查询的模式优先级。"""
     initialize(data_dir)
     try:
         ref_dt = datetime.fromisoformat(f"{before_date}T00:00:00+08:00").date()
@@ -592,9 +622,15 @@ def load_historical_snapshots(
     priority = {"ensemble": 0, "ifs": 1, "aifs": 2, "gfs": 3, "grapes": 4}
     query = (
         "SELECT target_date, model, area_code, hours_json FROM d1_snapshots "
-        "WHERE target_date >= ? AND target_date < ?"
+        f"WHERE target_date >= ? AND target_date < ? AND {_MORNING}"
     )
     params: list[Any] = [cutoff, before_date]
+    if model:
+        query += " AND model=?"
+        params.append(model)
+    if engine_version:
+        query += " AND engine_version=?"
+        params.append(engine_version)
     if area_codes:
         ph = ",".join("?" for _ in area_codes)
         query += f" AND area_code IN ({ph})"
@@ -614,14 +650,16 @@ def load_historical_snapshots(
                 rows = json.loads(r["hours_json"])
             except ValueError:
                 continue
-            if isinstance(rows, list) and len(rows) >= 20:
+            if complete_physical_day(rows):
                 best_rank[key] = rk
                 out.setdefault(code, {})[d_str] = rows
     return out
 
 
-def get_verification_dashboard(days: int = 30, model: str = "all", *, data_dir: Path | None = None) -> dict[str, Any]:
-    """返回 D+1 自动复盘全景看板数据：总体评分卡、五模式（含最优融合）打榜、逐日趋势、29 省稳定性表与漂移预警。"""
+def get_verification_dashboard(
+    days: int = 30, model: str = "all", *, engine_version: str | None = None, data_dir: Path | None = None,
+) -> dict[str, Any]:
+    """按指定引擎复盘次日预测，省略版本可回顾全部历史。"""
     initialize(data_dir)
     # 每次查询前尝试毫秒级补齐最新已出清日期的评分
     evaluate_pending_dates(max_days=max(days, 30), data_dir=data_dir)
@@ -637,19 +675,19 @@ def get_verification_dashboard(days: int = 30, model: str = "all", *, data_dir: 
         all_rows = [
             dict(r)
             for r in c.execute(
-                "SELECT * FROM d1_daily_scores WHERE target_date >= ? ORDER BY target_date ASC, area_code ASC",
-                (cutoff,),
+                f"SELECT * FROM d1_daily_scores WHERE target_date > ? AND target_date <= ? AND {_TRACEABLE_SCORE} ORDER BY target_date ASC, area_code ASC",
+                (cutoff, today_str, engine_version, engine_version),
             ).fetchall()
         ]
         upcoming_rows = [
             dict(r)
             for r in c.execute(
-                """SELECT target_date, model, count(*) AS area_count, max(lead_hours) AS lead_hours, max(issued_at) AS issued_at
+                f"""SELECT target_date, model, count(*) AS area_count, max(lead_hours) AS lead_hours, max(issued_at) AS issued_at
                    FROM d1_snapshots
-                   WHERE target_date >= ?
+                   WHERE target_date >= ? AND (? IS NULL OR engine_version = ?) AND {_MORNING}
                    GROUP BY target_date, model
                    ORDER BY target_date ASC, model ASC""",
-                (today_str,),
+                (today_str, engine_version, engine_version),
             ).fetchall()
         ]
 
@@ -699,8 +737,8 @@ def get_verification_dashboard(days: int = 30, model: str = "all", *, data_dir: 
     model_leaderboard.sort(
         key=lambda x: (
             x["samples"] == 0,
-            -(x["arb_capture_median"] or -999.0),
-            -(x["r_net_load_median"] or -999.0),
+            -(x["arb_capture_median"] if x["arb_capture_median"] is not None else -999.0),
+            -(x["r_net_load_median"] if x["r_net_load_median"] is not None else -999.0),
         )
     )
 
@@ -799,15 +837,18 @@ def get_verification_dashboard(days: int = 30, model: str = "all", *, data_dir: 
                     "region": entry["region"],
                     "r_net_load": r_nl_med,
                     "arb_capture_pct": arb_med,
-                    "reason": f"{entry['name']} 近 {entry['days']} 日实盘相关性 {r_nl_med} / 储能套利捕获 {arb_med}%，建议排查市场规则或装机变动",
+                    "reason": f"{entry['name']} 近 {entry['days']} 日实盘相关性 {r_nl_med} / 高低时段价差捕获 {arb_med}%，建议排查市场规则或装机变动",
                 }
             )
-    provinces_out.sort(key=lambda x: (-(x["arb_capture_pct"] or -999.0), -(x["r_net_load"] or -999.0)))
+    provinces_out.sort(key=lambda x: (-(x["arb_capture_pct"] if x["arb_capture_pct"] is not None else -999.0), -(x["r_net_load"] if x["r_net_load"] is not None else -999.0)))
 
     beats_all = [r["net_load_beats_re"] for r in focus_rows if r["net_load_beats_re"] is not None]
-    ens_weights = compute_ensemble_weights(lookback_days=14, data_dir=data_dir)
+    ens_weights = compute_ensemble_weights(lookback_days=14, engine_version=engine_version, data_dir=data_dir)
     summary = {
+        "engine_version": engine_version,
         "window_days": days,
+        "cutoff_cst": "08:00",
+        "price_samples": sum(r.get("price_mae") is not None for r in focus_rows),
         "focus_model": focus_model_label,
         "evaluated_dates": len(by_date),
         "prospective_dates": len({r["target_date"] for r in focus_rows if int(r["lead_hours"]) > 0}),

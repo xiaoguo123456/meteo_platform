@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { fetchJson } from './net';
+import { useState } from 'react';
+import { usePanoramaData } from './usePanoramaData';
 
 type VerSummary = {
   window_days: number;
@@ -110,12 +110,10 @@ const MODEL_NAMES: Record<string, string> = {
 };
 
 const STATUS_LABEL: Record<ProvScoreRow['status'], string> = {
-  healthy: '稳健',
+  healthy: '未触发',
   watch: '观察',
   drift: '漂移预警',
 };
-
-const verClientCache = new Map<string, GridVerificationPayload>();
 
 const fmtNum = (v: number | null | undefined, digits = 3, signed = false) => {
   if (v == null || Number.isNaN(v)) return '—';
@@ -135,49 +133,12 @@ export default function GridVerificationCard({
   const [model, setModel] = useState<string>('all');
   const [expanded, setExpanded] = useState<boolean>(false);
   const [tick, setTick] = useState<number>(0);
-  const cacheKey = `${days}:${model}`;
-  const [data, setData] = useState<GridVerificationPayload | null>(() => verClientCache.get(cacheKey) ?? null);
-  const [loading, setLoading] = useState<boolean>(() => !verClientCache.has(cacheKey));
-
-  useEffect(() => {
-    const cached = verClientCache.get(cacheKey);
-    if (cached && tick === 0) {
-      setData(cached);
-      setLoading(false);
-      return;
-    }
-    const abort = new AbortController();
-    setLoading(true);
-    fetchJson<GridVerificationPayload>(`/api/grid/verification?days=${days}&model=${model}`, {
-      signal: abort.signal,
-      timeout: 20000,
-    })
-      .then((res) => {
-        verClientCache.set(cacheKey, res);
-        setData(res);
-      })
-      .catch(() => {
-        /* 静默保留上次缓存 */
-      })
-      .finally(() => {
-        if (!abort.signal.aborted) setLoading(false);
-      });
-    return () => abort.abort();
-  }, [days, model, cacheKey, tick]);
-
-  if (!data && loading) {
-    return (
-      <section className="outlook-card gd-ver-card">
-        <div className="gd-section-head">
-          <div>
-            <span className="outlook-card-kicker">D+1 PROSPECTIVE REPLAY · 实盘自动复盘与四模式打榜</span>
-            <h3>正在读取 D+1 实盘精度复盘账本…</h3>
-          </div>
-        </div>
-      </section>
-    );
-  }
-  if (!data) return null;
+  const { data, error, retry } = usePanoramaData<GridVerificationPayload>(
+    `/api/grid/verification?days=${days}&model=${model}&engine_version=current`, tick,
+  );
+  if (!data) return <section className="outlook-card gd-ver-card">
+    {error ? <div className="gd-error-card">复盘加载失败<button onClick={retry}>重试</button></div> : '正在读取日前复盘…'}
+  </section>;
 
   const { summary, model_leaderboard, daily_trend, provinces, drift_alerts, archived_upcoming } = data;
   const visibleProvs = expanded ? provinces : provinces.slice(0, 10);
@@ -196,13 +157,13 @@ export default function GridVerificationCard({
   const upcomingList = Array.from(upcomingByDate.values());
 
   return (
-    <section className="outlook-card gd-ver-card" style={{ opacity: loading ? 0.72 : 1, transition: 'opacity .15s ease' }}>
+    <section className="outlook-card gd-ver-card">
       <div className="gd-section-head">
         <div>
           <span className="outlook-card-kicker">
-            D+1 PROSPECTIVE REPLAY &amp; 4-MODEL LEADERBOARD · 事前锁仓防泄露 · 实盘日前现货自动结算
+            交易日前一天 08:00 前的最后一版预测
           </span>
-          <h3>D+1 实时预报自动复盘 &amp; 四大气象模式实盘打榜</h3>
+          <h3>日前电价复盘与模型对比</h3>
         </div>
         <div className="gd-control-actions">
           <div className="gd-seg-group" role="group" aria-label="复盘窗口">
@@ -219,7 +180,7 @@ export default function GridVerificationCard({
               </button>
             ))}
           </div>
-          <button type="button" className="gd-refresh-btn" onClick={() => setTick((t) => t + 1)}>
+          <button type="button" className="gd-refresh-btn" onClick={() => setTick(Date.now())}>
             刷新复盘
           </button>
         </div>
@@ -228,43 +189,43 @@ export default function GridVerificationCard({
       {/* 5 项实盘复盘核心指标 */}
       <div className="gd-ver-kpi-row">
         <div className="gd-ver-kpi">
-          <span>已结算实盘样本</span>
+          <span>完整结算样本</span>
           <strong>
-            {summary.evaluated_dates} 天 · {summary.evaluated_samples} <small>省日</small>
+            {summary.evaluated_dates} 天 · {summary.evaluated_samples} <small>交易区日</small>
           </strong>
-          <em>其中真 D+1 事前前瞻 {summary.prospective_dates} 天</em>
+          <em>{summary.province_count} 个交易区</em>
         </div>
         <div className="gd-ver-kpi">
-          <span>净负荷相关性 r 中位数</span>
+          <span>出清压力与日前价相关性</span>
           <strong>{fmtNum(summary.r_net_load_median, 3, true)}</strong>
-          <em>净负荷胜出纯风光 {fmtPct(summary.beats_re_pct)}</em>
+          <em>相关性高于单看风光的比例 {fmtPct(summary.beats_re_pct)}</em>
         </div>
         <div className="gd-ver-kpi">
-          <span>深谷 / 晚峰 ROC-AUC</span>
+          <span>低价 / 高价 ROC-AUC</span>
           <strong>
             {fmtNum(summary.valley_auc_median, 3)} / {fmtNum(summary.peak_auc_median, 3)}
           </strong>
-          <em>低价预警 (&lt;150元) / 晚峰高价识别</em>
+          <em>低于 150 元/MWh · 全日最高两成</em>
         </div>
         <div className="gd-ver-kpi accent">
-          <span>储能套利实盘捕获率</span>
+          <span>高低时段价差捕获率</span>
           <strong>{fmtPct(summary.arb_capture_median)}</strong>
           <em>
             {summary.price_mae_median != null
               ? `定量电价 MAE ${summary.price_mae_median.toFixed(1)} 元 · 覆盖 ${fmtPct(summary.p10_p90_cov_median, 0)}`
-              : '按预测净负荷 2h 充放 / 完美先知最大价差'}
+              : '按压力指数取最高、最低各两小时'}
           </em>
         </div>
         <div className="gd-ver-kpi">
-          <span>晚峰相位误差 / 漂移监控</span>
-          <strong>{summary.peak_hour_mae != null ? `±${summary.peak_hour_mae.toFixed(2)} h` : '—'}</strong>
+          <span>晚峰时刻误差 / 漂移监控</span>
+          <strong>{summary.peak_hour_mae != null ? `${summary.peak_hour_mae.toFixed(2)} h` : '—'}</strong>
           <em className={summary.drift_count > 0 ? 'c-danger' : ''}>
-            {summary.drift_count > 0 ? `${summary.drift_count} 省触发漂移预警` : '全网模型稳健无漂移'}
+            {summary.drift_count > 0 ? `${summary.drift_count} 个交易区触发预警` : summary.evaluated_samples ? '未触发漂移预警' : '暂无完整复盘样本'}
           </em>
         </div>
       </div>
 
-      {/* 多模式实时实盘打榜（含四模式动态最优融合） */}
+      {/* 按所选时间窗展示各模型的可用样本 */}
       <div className="gd-ver-models">
         {model_leaderboard.map((row, idx) => {
           const hasData = row.samples > 0;
@@ -279,11 +240,11 @@ export default function GridVerificationCard({
               <div className="gd-ver-model-top">
                 <span className="gd-ver-rank">{hasData ? `#${idx + 1}` : '待结算'}</span>
                 <strong>{MODEL_NAMES[row.model] ?? row.model.toUpperCase()}</strong>
-                <small>{row.samples} 省日</small>
+                <small>{row.samples} 交易区日</small>
               </div>
               <div className="gd-ver-model-stats">
                 <span>
-                  套利捕获 <b>{fmtPct(row.arb_capture_median)}</b>
+                  价差捕获 <b>{fmtPct(row.arb_capture_median)}</b>
                 </span>
                 <span>
                   r <b>{fmtNum(row.r_net_load_median, 3, true)}</b>
@@ -296,7 +257,7 @@ export default function GridVerificationCard({
                   )}
                 </span>
                 <span>
-                  晚峰误差 <b>{row.peak_hour_mae != null ? `±${row.peak_hour_mae.toFixed(1)}h` : '—'}</b>
+                  晚峰误差 <b>{row.peak_hour_mae != null ? `${row.peak_hour_mae.toFixed(1)}h` : '—'}</b>
                 </span>
               </div>
             </button>
@@ -308,7 +269,7 @@ export default function GridVerificationCard({
       {data.ensemble_weights && (
         <div className="gd-ver-upcoming" style={{ marginTop: 8 }}>
           <span className="gd-ver-upcoming-label">
-            当前四模式融合权重（{data.ensemble_weights.source === 'd1_rolling_14d' ? `近14日实盘自适应` : '物理先验融合'}）：
+            融合权重（{data.ensemble_weights.source === 'd1_rolling_14d' ? `近 14 日复盘` : '先验'}）
           </span>
           {Object.entries(data.ensemble_weights.weights).map(([m, w]) => (
             <span key={m} className="gd-ver-up-pill">
@@ -321,7 +282,7 @@ export default function GridVerificationCard({
       {/* 已锁定的未来 D+1 归档快照状态条 */}
       {upcomingList.length > 0 && (
         <div className="gd-ver-upcoming">
-          <span className="gd-ver-upcoming-label">已锁仓待次日实盘结算：</span>
+          <span className="gd-ver-upcoming-label">待结算</span>
           {upcomingList.map((u) => (
             <span key={u.date} className="gd-ver-up-pill">
               <b>{u.date}</b> · {u.models.map((m) => (m === 'ensemble' ? '融合' : m.toUpperCase())).join('/')}
@@ -342,14 +303,14 @@ export default function GridVerificationCard({
       {/* 逐日复盘精简轨迹 */}
       {daily_trend.length > 0 && (
         <div className="gd-ver-trend">
-          <span className="gd-ver-sub-title">最近实盘逐日复盘轨迹（{daily_trend.length} 日）：</span>
+          <span className="gd-ver-sub-title">逐日复盘（{daily_trend.length} 日）</span>
           <div className="gd-ver-trend-pills">
             {daily_trend.slice(-10).map((d) => (
               <span key={d.date} className={`gd-ver-day-chip ${d.prospective ? 'prospective' : ''}`}>
                 <b>{d.date.slice(5)}</b>
                 <small>{d.prospective ? 'D+1' : '同日'}</small>
                 <em>r {fmtNum(d.r_net_load_median, 2, true)}</em>
-                <em>套利 {fmtPct(d.arb_capture_median, 0)}</em>
+                <em>价差捕获 {fmtPct(d.arb_capture_median, 0)}</em>
               </span>
             ))}
           </div>
@@ -360,7 +321,7 @@ export default function GridVerificationCard({
       {provinces.length > 0 ? (
         <div className="gd-ver-table-block">
           <div className="gd-ver-table-head">
-            <span className="gd-ver-sub-title">29 省实盘复盘评分卡（按储能套利捕获率排序，共 {provinces.length} 省）</span>
+            <span className="gd-ver-sub-title">分区复盘 · {provinces.length} 个交易区</span>
             {provinces.length > 10 && (
               <button type="button" className="gd-link-btn" onClick={() => setExpanded((v) => !v)}>
                 {expanded ? '收起' : `展开全部 ${provinces.length} 省`}
@@ -374,10 +335,10 @@ export default function GridVerificationCard({
                   <th>现货省份</th>
                   <th>样本</th>
                   <th>净负荷 r (vs 纯风光)</th>
-                  <th>深谷 / 晚峰 AUC</th>
+                  <th>低价 / 高价 AUC</th>
                   <th>电价 MAE / 覆盖率</th>
-                  <th>储能套利捕获率</th>
-                  <th>晚峰相位误差</th>
+                  <th>高低时段价差捕获率</th>
+                  <th>晚峰时刻误差</th>
                   <th>状态</th>
                 </tr>
               </thead>
@@ -417,7 +378,7 @@ export default function GridVerificationCard({
                           <b className="mono">{fmtPct(p.arb_capture_pct)}</b>
                         </div>
                       </td>
-                      <td className="mono">{p.peak_hour_mae != null ? `±${p.peak_hour_mae.toFixed(1)} h` : '—'}</td>
+                      <td className="mono">{p.peak_hour_mae != null ? `${p.peak_hour_mae.toFixed(1)} h` : '—'}</td>
                       <td>
                         <span className={`gd-ver-status st-${p.status}`}>{STATUS_LABEL[p.status]}</span>
                       </td>
@@ -430,7 +391,7 @@ export default function GridVerificationCard({
         </div>
       ) : (
         <div className="gd-ver-empty">
-          后台已自动开启四模式（IFS / GFS / AIFS / GRAPES）与最优融合（Ensemble）D+1 事前快照锁仓，待对应交易日日前现货电价出清入库后将自动逐日结算打榜。
+          所选模型和日期范围内，尚无完整的日前预测与出清价配对样本。
         </div>
       )}
     </section>

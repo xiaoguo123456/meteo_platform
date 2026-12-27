@@ -42,7 +42,7 @@ class GridPanoramaTests(unittest.TestCase):
             self.assertTrue(15.0 <= row[4] <= 55.5)
         for row in payload["counties"][:50]:
             self.assertEqual(len(row), 7)
-            self.assertIn(row[6], (0, 1, 2))
+            self.assertIn(row[6], (-1, 0, 1, 2))
             self.assertTrue(70.0 <= row[3] <= 138.0)
             self.assertTrue(15.0 <= row[4] <= 55.5)
         # 二次命中内存缓存应直接返回同一对象

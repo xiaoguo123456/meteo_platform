@@ -4,6 +4,7 @@ import { fetchJson } from './net';
 import GridVerificationCard from './GridVerificationCard';
 import WatershedDemMap, { type HydroBasinDemItem } from './WatershedDemMap';
 import TradingBriefingModal from './TradingBriefingModal';
+import { corridorAt, HIGH_LOADING_PCT } from './gridFlow';
 import './grid-dispatch.css';
 
 export type DispatchSeriesPoint = {
@@ -25,6 +26,8 @@ export type DispatchSeriesPoint = {
   storage_dis_gw: number;
   util_pct: number;
   net_export_gw?: number;
+  unserved_gw?: number;
+  re_spread_gw?: number;
 };
 
 export type DispatchSummary = {
@@ -108,6 +111,8 @@ export type DispatchCorridor = {
   to_region: string;
   cap_gw: number;
   eff_cap_gw: number;
+  eff_rev_cap_gw?: number;
+  hourly_loading_pct?: number[];
   net_gwh: number;
   peak_gw: number;
   avg_loading_pct: number;
@@ -204,6 +209,9 @@ export type NuclearBaseSummary = {
 
 export type HydroNuclearStatus = {
   hydrology_source: string;
+  flow_times?: string[];
+  runoff_source?: string;
+  runoff_is_baseline?: boolean;
   watershed_dem_source?: string;
   watershed_meteo_source?: string | null;
   watershed_zone_count?: number;
@@ -223,7 +231,33 @@ export type HydroNuclearStatus = {
   nuclear_bases: NuclearBaseSummary[];
 };
 
+export type GridWeatherQuality = {
+  nearest_points?: number;
+  total_points?: number;
+  wind_extrapolated_hours?: number;
+  pressure_estimated_hours?: number;
+};
+
+type DispatchDiagnostics = {
+  reserve_shortfall_gwh?: number;
+  must_run_reduction_gwh?: number;
+};
+
 export type GridDispatchPayload = {
+  ensemble_meta?: {
+    available_models: string[];
+    model_count: number;
+    weights: Record<string, number>;
+    weight_source: string;
+    evaluated_days: number;
+    hourly_model_count?: number[];
+    hourly_weights?: Record<string, number>[];
+    source_times?: Record<string, string>;
+    hydrology_model?: string;
+  };
+  weather_quality?: GridWeatherQuality & { by_model?: Record<string, GridWeatherQuality> };
+  dispatch_diagnostics?: DispatchDiagnostics & { by_model?: Record<string, DispatchDiagnostics> };
+  catalog_version?: string;
   generated_at: string;
   engine_version?: string;
   load_model?: string;
@@ -256,7 +290,7 @@ type ModelId = 'ensemble' | 'ifs' | 'gfs' | 'aifs' | 'grapes';
 type CorridorFilter = 'all' | 'congested' | 'uhvdc' | 'ac_tie' | 'intra_section';
 
 const MODELS: readonly [ModelId, string][] = [
-  ['ensemble', '四模式最优融合 (Ensemble)'],
+  ['ensemble', '多模式融合'],
   ['ifs', 'ECMWF IFS'],
   ['gfs', 'NOAA GFS'],
   ['aifs', 'ECMWF AIFS'],
@@ -405,13 +439,13 @@ export default function GridDispatchPanel({
 
   useEffect(() => {
     const cached = gridDispatchClientCache.get(cacheKey);
-    if (cached && refreshTick === 0) {
+    if (cached && refreshTick === 0 && Date.now() - Date.parse(cached.generated_at) < 15 * 60_000) {
       setData(cached);
       setLoading(false);
       setError('');
       return;
     }
-    if (initialData && initialData.hours === hours && initialData.model === model && refreshTick === 0) {
+    if (initialData && Date.now() - Date.parse(initialData.generated_at) < 15 * 60_000 && initialData.hours === hours && initialData.model === model && refreshTick === 0) {
       gridDispatchClientCache.set(cacheKey, initialData);
       setData(initialData);
       setLoading(false);
@@ -419,6 +453,7 @@ export default function GridDispatchPanel({
       return;
     }
     const abort = new AbortController();
+    setData(null);
     setLoading(true);
     setError('');
     fetchJson<GridDispatchPayload>(`/api/grid/dispatch?hours=${hours}&model=${model}`, {
@@ -426,6 +461,7 @@ export default function GridDispatchPanel({
       timeout: 60000,
     })
       .then((res) => {
+        if (abort.signal.aborted) return;
         gridDispatchClientCache.set(cacheKey, res);
         setData(res);
         setLockedHour((prev) => Math.min(prev, Math.max(0, res.times.length - 1)));
@@ -583,15 +619,14 @@ export default function GridDispatchPanel({
 
     return data.corridors
       .map((c) => {
-        const nowGw = c.hourly_gw[activeHourIdx] ?? 0;
-        const nowLoadPct = Math.min(100, Math.abs(nowGw) / Math.max(c.eff_cap_gw, 0.05) * 100);
-        return { ...c, nowGw, nowLoadPct };
+        const at = corridorAt(c, activeHourIdx);
+        return { ...c, at, nowGw: at.flow, nowLoadPct: at.loading ?? -1 };
       })
       .filter((c) => {
         if (scopeNodeIds && !scopeNodeIds.has(c.from_node) && !scopeNodeIds.has(c.to_node)) {
           return false;
         }
-        if (corridorFilter === 'congested') return c.peak_loading_pct >= 85 || c.nowLoadPct >= 85;
+        if (corridorFilter === 'congested') return c.peak_loading_pct >= HIGH_LOADING_PCT || c.at.high;
         if (corridorFilter !== 'all') return c.kind === corridorFilter;
         return true;
       })
@@ -642,8 +677,8 @@ export default function GridDispatchPanel({
       <div className="gd-loading-card">
         <div className="gd-loading-spinner" aria-hidden="true" />
         <div>
-          <strong>正在执行全国 38 节点 × 70 通道 72 小时联合调度求解…</strong>
-          <p>实时聚合全库集中式风光与 2,846 县分布式光伏，通过 HiGHS 稀疏线性规划推演动态弃风弃光与跨区潮流</p>
+          <strong>正在加载 {hours} 小时调度推演…</strong>
+          <p>聚合集中式风光与县域分布式光伏，通过 HiGHS 稀疏线性规划推演动态弃风弃光与跨区潮流</p>
         </div>
       </div>
     );
@@ -672,7 +707,7 @@ export default function GridDispatchPanel({
       <section className="outlook-card gd-control-card">
         <div className="gd-control-top">
           <div>
-            <span className="outlook-card-kicker">NATIONAL GRID JOINT LP DISPATCH · 零硬编码动态消纳引擎</span>
+            <span className="outlook-card-kicker">{data.model.toUpperCase()} · {fmtTime(data.generated_at)} 生成</span>
             <h2 className="gd-title">{activeTarget.title}</h2>
             <p className="gd-subtitle">{activeTarget.subtitle}</p>
           </div>
@@ -831,7 +866,7 @@ export default function GridDispatchPanel({
         </div>
 
         <div className="gd-kpi">
-          <span className="gd-kpi-label">储能实时充放（抽蓄+电化学）</span>
+          <span className="gd-kpi-label">储能充放推演（抽蓄+电化学）</span>
           <strong className="gd-kpi-val">
             {currentPt
               ? currentPt.storage_chg_gw > currentPt.storage_dis_gw + 0.05
@@ -947,9 +982,9 @@ export default function GridDispatchPanel({
               </div>
             </div>
 
-            {/* 轨 2：实时消纳利用率 (%) 与储能净充放 (GW) */}
+            {/* 轨 2：风光消纳率 (%) 与储能净充放 (GW) */}
             <div className="gd-subpane-head">
-              <span>轨 2 · 实时消纳利用率 (%) & 储能净充放（向下=充电吸纳弃电 / 向上=放电顶峰）</span>
+              <span>轨 2 · 风光消纳率 (%) & 储能净充放（向下=充电吸纳弃电 / 向上=放电顶峰）</span>
               <span>储能幅值 ±{chartGeom.stoAbsMax} GW</span>
             </div>
             <div className="gd-pane-row">
@@ -964,7 +999,7 @@ export default function GridDispatchPanel({
                 onPointerLeave={() => setHoverHour(null)}
                 onClick={(e) => handlePlotPointer(e as unknown as ReactPointerEvent<HTMLDivElement>, true)}
               >
-                <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="实时消纳利用率与储能充放">
+                <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="风光消纳率与储能充放">
                   <path d="M0 12H100M0 51H100M0 90H100" stroke="#edf0f5" strokeWidth="1" vectorEffect="non-scaling-stroke" />
                   {chartGeom.dayMarkers.map((dm) => (
                     <path
@@ -1039,7 +1074,7 @@ export default function GridDispatchPanel({
           <div className="gd-section-head">
             <div>
               <span className="outlook-card-kicker">CURTAILMENT & CONGESTION WATCH · 点击直达对应节点与峰值时刻</span>
-              <h3>未来 {data.hours}h 动态弃电与断面阻塞预警（{data.alerts.length} 条）</h3>
+              <h3>未来 {data.hours}h 弃电与通道高载预警（{data.alerts.length} 条）</h3>
             </div>
             {data.alerts.length > 6 && (
               <button type="button" className="gd-link-btn" onClick={() => setAlertsExpanded((v) => !v)}>
@@ -1057,7 +1092,7 @@ export default function GridDispatchPanel({
               >
                 <div className="gd-alert-top">
                   <span className={`gd-alert-badge kind-${a.kind}`}>
-                    {a.kind === 'curtailment' ? '弃电预警' : '断面拥堵'}
+                    {a.kind === 'curtailment' ? '弃电预警' : '通道高载'}
                   </span>
                   <span className="gd-alert-region">{a.region}</span>
                   <time>{fmtShortDayHour(a.time)}</time>
@@ -1124,7 +1159,7 @@ export default function GridDispatchPanel({
         </section>
       )}
 
-      {/* 全国 18 大流域 90m-DEM 产汇流 + GloFAS 实时水情 & 16 座核电基地基荷 */}
+      {/* 流域来水与核电基荷估计 */}
       {data.hydro_nuclear && data.hydro_nuclear.basins.length > 0 && (() => {
         const hn = data.hydro_nuclear;
         const visibleBasins = basinsExpanded ? hn.basins : hn.basins.slice(0, 9);
@@ -1153,10 +1188,10 @@ export default function GridDispatchPanel({
             <div className="gd-section-head">
               <div>
                 <span className="outlook-card-kicker">
-                  90m-DEM WATERSHED &amp; NUCLEAR · {isDemFused ? '90m-DEM 新安江-融雪-河网 × GloFAS 实时同化' : hn.hydrology_source === 'copernicus_glofas_v4' ? 'Copernicus GloFAS 实时径流' : '十年水文气候基线'} · {hn.target_date}
+                  {hn.runoff_is_baseline ? '径流采用气候基线' : isDemFused ? '流域产汇流推演' : '径流模型估计'} · {hn.target_date}
                 </span>
                 <h3>
-                  {hn.basin_count} 大流域 90m-DEM 产汇流水情（{hn.major_hydro_station_count} 组梯级 · P=9.81ηQH）&amp; {hn.nuclear_base_count} 座核电基荷
+                  {hn.basin_count} 个流域来水与 {hn.nuclear_base_count} 座核电基地
                 </h3>
               </div>
               <div className="gd-hn-pills">
@@ -1259,7 +1294,7 @@ export default function GridDispatchPanel({
         );
       })()}
 
-      {/* 下半区双栏：左 38 节点消纳表 + 右 72 条输电通道实时潮流与拥堵榜 */}
+      {/* 下半区双栏：左 38 节点消纳表 + 右 72 条输电通道推演潮流与拥堵榜 */}
       <section className="gd-lower-grid">
         <article className="outlook-card gd-table-card">
           <div className="gd-section-head">
@@ -1341,7 +1376,7 @@ export default function GridDispatchPanel({
             {(
               [
                 ['all', '全部通道'],
-                ['congested', '高载拥堵 (≥85%)'],
+                ['congested', '高负载 (≥90%)'],
                 ['uhvdc', '特高压直流'],
                 ['ac_tie', '省间交流'],
                 ['intra_section', '省内断面'],
@@ -1365,20 +1400,20 @@ export default function GridDispatchPanel({
               <thead>
                 <tr>
                   <th>输电走廊</th>
-                  <th>实时潮流</th>
+                  <th>推演潮流</th>
                   <th>有效负载率</th>
-                  <th>{data.hours}h 净送 / 拥堵</th>
+                  <th>{data.hours}h 净送 / 高载</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredCorridors.slice(0, 35).map((c) => {
-                  const loadTier = c.nowLoadPct >= 90 ? 'hot' : c.nowLoadPct >= 70 ? 'warm' : 'cool';
-                  const dirLabel = c.nowGw >= 0 ? `${c.from_name} → ${c.to_name}` : `${c.to_name} → ${c.from_name}`;
+                  const loadTier = c.at.high ? 'hot' : c.nowLoadPct >= 70 ? 'warm' : 'cool';
+                  const dirLabel = `${c.at.from} ${c.nowGw ? '→' : '—'} ${c.at.to}`;
                   return (
                     <tr
                       key={c.corridor_id}
-                      onClick={() => selectNodeDrill(c.from_node, c.from_region)}
-                      title={`额定 ${c.cap_gw} GW / 有效运行限额 ${c.eff_cap_gw} GW · 点击查看送端节点`}
+                      onClick={() => selectNodeDrill(c.at.sender, c.at.region)}
+                      title={`额定 ${c.cap_gw} GW / 有效运行限额 ${c.at.cap ?? "未知"} GW · 点击查看送端节点`}
                     >
                       <td>
                         <div className="gd-corr-name">
@@ -1389,19 +1424,19 @@ export default function GridDispatchPanel({
                       </td>
                       <td className="mono">
                         <b>{Math.abs(c.nowGw).toFixed(2)}</b>
-                        <small>/{c.eff_cap_gw.toFixed(1)} GW</small>
+                        <small>/{c.at.cap?.toFixed(2) ?? "—"} GW</small>
                       </td>
                       <td>
                         <div className="gd-bar-cell">
                           <span className="gd-bar-track">
-                            <i className={`load-${loadTier}`} style={{ width: `${Math.max(2, Math.min(100, c.nowLoadPct))}%` }} />
+                            <i className={`load-${loadTier}`} style={{ width: `${Math.max(0, Math.min(100, c.nowLoadPct))}%` }} />
                           </span>
-                          <b className={`mono load-text-${loadTier}`}>{c.nowLoadPct.toFixed(0)}%</b>
+                          <b className={`mono load-text-${loadTier}`}>{c.at.loading == null ? "—" : `${c.nowLoadPct.toFixed(1)}%`}</b>
                         </div>
                       </td>
                       <td className="mono">
                         <span>{c.net_gwh >= 0 ? '+' : ''}{c.net_gwh.toFixed(0)} GWh</span>
-                        {c.congested_hours > 0 && <small className="c-danger"> · 堵{c.congested_hours}h</small>}
+                        {c.congested_hours > 0 && <small className="c-danger"> · 高载{c.congested_hours}h</small>}
                       </td>
                     </tr>
                   );
@@ -1426,9 +1461,6 @@ export default function GridDispatchPanel({
         }}
       />
 
-      <div className="gd-footnote">
-        模型口径（Phase F/G）：100m 轮毂风速 + 空气密度修正、Hay-Davies 倾角 POA 光伏、90m-SRTM HydroBASINS Level-6（258 子集水区 / Copernicus GLO-90 四高程带）新安江蓄满产流 + HBV-Snow 高寒融雪 + 河网 DAG 演进与 Copernicus GloFAS 实时同化、91 组梯级水电 P=9.81ηQH 变水头兴利库容质量守恒模型 + 16 大核电基地（65 机组）春秋检修日历、以及湿热/风寒体感温度 × 经度与天文日落错峰 38 节点负荷引擎，支持近 14 日实盘因果加权四模式融合（Ensemble）与 29 省定量电价预测；当前模式 {data.model.toUpperCase()}，生成于 {fmtTime(data.generated_at)}。
-      </div>
       <TradingBriefingModal open={briefingOpen} onClose={() => setBriefingOpen(false)} />
     </div>
   );

@@ -594,13 +594,16 @@ async def query_spot_price_forecast(
                     "region": p["region"],
                     "target_date": p["target_date"],
                     "calibration_mode": p["calibration_mode"],
+                    "price_available": p["price_available"],
+                    "recommended_mode": sp["recommended_mode"],
+                    "stress_mode": sp["stress_mode"],
                     "summary": p["summary"],
                     "divergence": p["divergence"],
                     "curtail_gwh": p.get("curtail_gwh"),
                     "recommendation": sp["recommendation"],
                     "confidence": sp["confidence"],
-                    "one_cycle": {k: v for k, v in sp["one_cycle"].items() if k != "hourly_action"},
-                    "two_cycle": {k: v for k, v in sp["two_cycle"].items() if k != "hourly_action"},
+                    "one_cycle": {k: v for k, v in sp["one_cycle"].items() if k != "hourly_action"} if sp["one_cycle"] else None,
+                    "two_cycle": {k: v for k, v in sp["two_cycle"].items() if k != "hourly_action"} if sp["two_cycle"] else None,
                 }
             )
         data = {**data, "provinces": slim_provs}

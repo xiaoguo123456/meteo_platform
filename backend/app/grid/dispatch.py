@@ -63,15 +63,18 @@ class DispatchParams:
     storage_rte: float = 0.82
     # 弃电在风电与集中光伏间按实时出力拆分时的光伏相对权重（反映午间光伏爬坡更快、AGC 响应更灵敏）
     solar_curtail_weight: float = 1.25
-    # 分布式光伏红区县在主网/配网过剩时可参与柔性限电的比例上限
-    dpv_curtail_penalty: float = 135.0
-    cent_curtail_penalty: float = 100.0
+    # 以常规电源基准边际成本为集中式弃电惩罚，沿用分布式优先级 1.35 倍。
+    # 全部为模型相对权重，避免把优先级分数与线损、过网费混作不同量级。
+    dpv_curtail_penalty: float = 5.4
+    cent_curtail_penalty: float = 4.0
     # 常规电源调峰基准边际成本（节点侧按 GridNode.conv_marginal_cost 展开）与发改委实盘过网费（省间交流 ~3.5 分/度，特高压直流 ~8.5 分/度）
     conv_cost: float = 4.0
     ac_wheel_cost: float = 0.35
     dc_wheel_cost: float = 0.85
     storage_cycle_cost: float = 0.45
     unserved_penalty: float = 10000.0
+    # 高于常规供给边际成本，低于紧急深调与缺供的代价。
+    reserve_shortfall_cost: float = 10.0
 
 
 # 24 小时典型日负荷形态（均值归一化为 1.0；体现中国高比例制造业谷电平滑、午间 11-13h 午休浅谷与 17-21h 晚峰主导特征）
@@ -361,7 +364,9 @@ def solve_dispatch_window(
     off_dis = off_chg + n_st
     off_soc = off_dis + n_st
     vps = off_soc + n_st
-    n_vars = vps * n_t
+    # 逐时变量之后，每个储能节点另设一个期末储备缺额变量。
+    off_reserve = vps * n_t
+    n_vars = off_reserve + n_st
 
     c = np.zeros(n_vars, dtype=float)
     lb = np.zeros(n_vars, dtype=float)
@@ -385,8 +390,11 @@ def solve_dispatch_window(
             red_max = DPV_av[i] * (1.0 - rs) + np.minimum(DPV_av[i] * rs, L[i] * rs * 0.85 + 200.0)
             dpv_cap[i] = np.minimum(DPV_av[i], red_max)
 
+    # 以风光最高弃电惩罚为损耗的机会成本。线路计实际线损，储能在充入时一次计提
+    # 一个完整循环的损耗，避免给无效循环、长距离绕送或期末不放电额外奖励。
+    loss_cost = max(p.cent_curtail_penalty, p.dpv_curtail_penalty)
     # 设置目标系数与变量上下界
-    # 优先级（成本越低越优先保留）：必开常规电源 (-600) > 分布式光伏 (-135) > 集中式风光 (-100) > 灵活常规 (+1.2~+6.1 区域梯度)
+    # 优先级（成本越低越优先保留）：必开常规电源 > 分布式光伏 > 集中式风光 > 灵活常规
     for t in range(n_t):
         base = t * vps
         c[base + off_re : base + off_re + n_nodes] = -p.cent_curtail_penalty
@@ -405,16 +413,17 @@ def solve_dispatch_window(
 
         for ci, cor, fwd_cap, _rev_cap in eff_corridors:
             idx = base + off_fwd + ci
-            c[idx] = p.dc_wheel_cost if cor.kind == "uhvdc" else p.ac_wheel_cost
+            wheel = p.dc_wheel_cost if cor.kind == "uhvdc" else p.ac_wheel_cost
+            c[idx] = wheel + loss_cost * cor.loss_rate
             lb[idx] = fwd_cap * cor.min_flow_ratio
             ub[idx] = fwd_cap
         for bi, (_ci, cor, _fwd_cap, rev_cap) in enumerate(bidir_edges):
             idx = base + off_rev + bi
-            c[idx] = p.ac_wheel_cost
+            c[idx] = p.ac_wheel_cost + loss_cost * cor.loss_rate
             ub[idx] = rev_cap
 
         for si, ni in enumerate(st_nodes):
-            c[base + off_chg + si] = p.storage_cycle_cost
+            c[base + off_chg + si] = p.storage_cycle_cost + loss_cost * (1.0 - eta * eta)
             ub[base + off_chg + si] = st_p_mw[ni]
             c[base + off_dis + si] = p.storage_cycle_cost
             ub[base + off_dis + si] = st_p_mw[ni]
@@ -516,6 +525,17 @@ def solve_dispatch_window(
     ub_vals: list[float] = []
     b_ub_list: list[float] = []
     ub_cursor = 0
+    # 期末优先保留期初基准电量。滚动时不锁死上窗结余，缺供时允许动用储备。
+    # SOC(T) + shortfall >= min(SOC(0), 35% 可用容量)，代价远低于缺供惩罚。
+    reserve = np.minimum(init_soc_arr, 0.35 * st_e_mwh[st_nodes])
+    for si in range(n_st):
+        c[off_reserve + si] = p.reserve_shortfall_cost
+        ub[off_reserve + si] = reserve[si]
+        ub_rows.extend((ub_cursor, ub_cursor))
+        ub_cols.extend(((n_t - 1) * vps + off_soc + si, off_reserve + si))
+        ub_vals.extend((-1.0, -1.0))
+        b_ub_list.append(-reserve[si])
+        ub_cursor += 1
     dc_edges = [
         (ci, cor, fwd_cap, fwd_cap * min(1.0, cor.ramp_ratio_per_h * p.uhvdc_ramp_scale))
         for ci, cor, fwd_cap, _ in eff_corridors
@@ -553,19 +573,44 @@ def solve_dispatch_window(
     a_ub = sparse.csc_matrix((ub_vals, (ub_rows, ub_cols)), shape=(ub_cursor, n_vars)) if ub_cursor > 0 else None
     b_ub = np.asarray(b_ub_list, dtype=float) if ub_cursor > 0 else None
 
-    res = linprog(
-        c,
-        A_ub=a_ub,
-        b_ub=b_ub,
-        A_eq=a_eq,
-        b_eq=b_eq,
-        bounds=list(zip(lb, ub)),
-        method="highs",
-    )
-    if not res.success or res.x is None:
-        raise RuntimeError(f"全网联合调度 LP 求解失败: {res.message}")
-
-    x = res.x.reshape(n_t, vps)
+    # 负弃电成本可能鼓励同一储能同时充放、同一通道对送，用损耗虚增消纳。
+    # 先求松弛解，再固定冲突方向并重解全部平衡、爬坡和 SOC 约束。
+    # 这是可行解启发式，不能将其宣称为含互斥约束的全局最优解。
+    reverse_fwd = np.asarray([ci for ci, *_ in bidir_edges], dtype=int) + off_fwd
+    reverse_rev = np.arange(n_rev) + off_rev
+    charge = np.arange(n_st) + off_chg
+    discharge = np.arange(n_st) + off_dis
+    upper = ub[:off_reserve].reshape(n_t, vps)
+    lower = lb[:off_reserve].reshape(n_t, vps)
+    for pass_no in range(7):
+        res = linprog(
+            c, A_ub=a_ub, b_ub=b_ub, A_eq=a_eq, b_eq=b_eq,
+            bounds=np.column_stack((lb, ub)), method="highs",
+        )
+        if not res.success or res.x is None:
+            raise RuntimeError(f"全网联合调度求解失败，{res.message}")
+        x = res.x[:off_reserve].reshape(n_t, vps)
+        conflicts = False
+        for forward, reverse, factor in (
+            (charge, discharge, eta * eta), (reverse_fwd, reverse_rev, 1.0),
+        ):
+            fwd, rev = x[:, forward], x[:, reverse]
+            overlap = (fwd > 1e-6) & (rev > 1e-6)
+            conflicts = conflicts or bool(overlap.any())
+            if not overlap.any() and pass_no != 5:
+                continue
+            # 按电量增减选充放方向，线路按净潮流选方向，保留强制送电下界。
+            # 极端退化时一并锁定剩余方向，使求解次数有上界。
+            if pass_no >= 5:
+                overlap = (upper[:, forward] > 0) & (upper[:, reverse] > 0)
+            t_idx, pair_idx = np.nonzero(overlap)
+            keep_fwd = (fwd * factor >= rev) | (lower[:, forward] > 0)
+            disabled = np.where(keep_fwd[t_idx, pair_idx], reverse[pair_idx], forward[pair_idx])
+            upper[t_idx, disabled] = 0.0
+        if not conflicts:
+            break
+    else:
+        raise RuntimeError("储能或通道互斥校验未通过")
     p_re_mat = np.clip(x[:, off_re : off_re + n_nodes].T, 0.0, RE_av)
     p_dpv_mat = np.clip(x[:, off_dpv : off_dpv + n_nodes].T, 0.0, DPV_av)
     p_conv_mat = np.maximum(0.0, x[:, off_cbase : off_cbase + n_nodes].T + x[:, off_cflex : off_cflex + n_nodes].T)
@@ -639,6 +684,15 @@ def solve_dispatch_window(
         "corridors": corridor_net,
         "end_soc_mwh": end_soc,
         "end_dc_flow_mw": end_dc_flow,
+        "direction_resolves": pass_no,
+        "diagnostics": {
+            "line_loss_gwh": round(float(net_export.sum()) / 1000.0, 3),
+            "storage_loss_gwh": round(float(chg_mat.sum() * (1 - eta) + dis_mat.sum() * (inv_eta - 1)) / 1000.0, 3),
+            "start_soc_gwh": round(float(init_soc_arr.sum()) / 1000.0, 3),
+            "end_soc_gwh": round(sum(end_soc.values()) / 1000.0, 3),
+            "reserve_shortfall_gwh": round(float(np.maximum(0.0, reserve - x[-1, off_soc:]).sum()) / 1000.0, 3),
+            "must_run_reduction_gwh": round(float(np.maximum(0.0, MR - p_conv_mat).sum()) / 1000.0, 3),
+        },
     }
 
 

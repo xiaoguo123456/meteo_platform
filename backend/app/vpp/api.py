@@ -498,6 +498,8 @@ async def _build_live_grid_vpp_plan(
     if not sel:
         raise HTTPException(404, f'暂无区域 {area_code} 的明日电价预测')
 
+    if sel.get('train_price_days') == 0 or sel.get('calibration_mode') == 'no_price_history':
+        raise HTTPException(422, '该交易区缺少历史电价，无法生成储能计划')
     hourly = sel['hourly']
     p10_96 = [float(r['p10']) for r in hourly for _ in range(4)]
     p50_96 = [float(r['p50']) for r in hourly for _ in range(4)]

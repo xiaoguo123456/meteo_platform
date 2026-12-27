@@ -37,6 +37,32 @@ def terminal_valuation(next_or_current_price, params):
     return max(0.0, gross * eta_out * 0.95)
 
 
+def _solve_exclusive(cost, a_ub, b_ub, a_eq, b_eq, upper, n):
+    """常规情形保留快速线性规划，负电价诱发同充同放时增加逐时段方向变量。"""
+    result = linprog(cost, A_ub=a_ub, b_ub=b_ub, A_eq=a_eq, b_eq=b_eq,
+                     bounds=np.column_stack((np.zeros_like(upper), upper)), method='highs')
+    if not result.success or not np.any(np.minimum(result.x[:n], result.x[n:2*n]) > 1e-7):
+        return result
+    # 充电 <= 充电上限 × z，放电 <= 放电上限 × (1 - z)。
+    # 仅把方向设为二元变量。原功率、可用时段、循环上限与首末电量约束全部保留。
+    width = len(cost)
+    bounds = np.r_[upper, np.ones(n)]
+    exclusive = np.zeros((2*n, width + n))
+    t = np.arange(n)
+    exclusive[t, t] = 1
+    exclusive[t, width + t] = -upper[:n]
+    exclusive[n+t, n+t] = 1
+    exclusive[n+t, width + t] = upper[n:2*n]
+    return linprog(
+        np.r_[cost, np.zeros(n)],
+        A_ub=np.vstack((np.pad(a_ub, ((0, 0), (0, n))), exclusive)),
+        b_ub=np.r_[b_ub, np.zeros(n), upper[n:2*n]],
+        A_eq=None if a_eq is None else np.pad(a_eq, ((0, 0), (0, n))),
+        b_eq=b_eq, bounds=np.column_stack((np.zeros_like(bounds), bounds)),
+        integrality=np.r_[np.zeros(width, dtype=int), np.ones(n, dtype=int)], method='highs',
+    )
+
+
 def solve(price, params, can_charge=None, can_discharge=None, degradation=None, adjust=True,
           initial_soc=None, terminal_value=None):
     """最大化 售电收入 - 购电支出 - 损耗成本（及输配电费差额、辅助服务机会成本）。返回 (充电, 放电)。
@@ -81,12 +107,11 @@ def solve(price, params, can_charge=None, can_discharge=None, degradation=None, 
     ])
     a_eq = stored[-1:] if terminal_value is None else None
     b_eq = [-init_e] if terminal_value is None else None
-    result = linprog(cost, A_ub=a_ub, b_ub=b_ub, A_eq=a_eq, b_eq=b_eq,
-                     bounds=[(0, float(u)) for u in upper], method='highs')
+    result = _solve_exclusive(cost, a_ub, b_ub, a_eq, b_eq, upper, n)
     if not result.success:
         raise ValueError(f'充放电优化求解失败：{result.message}')
     values = np.where(result.x < 1e-7, 0, result.x)
-    return values[:n].round(6).tolist(), values[n:].round(6).tolist()
+    return values[:n].round(6).tolist(), values[n:2*n].round(6).tolist()
 
 
 def clear(price, params, charge_below=None, discharge_above=None):
@@ -180,8 +205,8 @@ def reoptimize_intraday(day_ahead, real_time, c_da, d_da, params, rolling_models
         eq_dev = np.hstack([-np.eye(rem), np.eye(rem), -np.eye(rem), np.eye(rem)])
         a_eq = eq_dev if terminal_value is not None else np.vstack([st[-1:], eq_dev])
         b_eq = net_da if terminal_value is not None else np.concatenate([[-stored_e], net_da])
-        res = linprog(cost, A_ub=a_ub, b_ub=b_ub, A_eq=a_eq, b_eq=b_eq,
-                      bounds=[(0, limit)]*(2*rem) + [(0, 2*limit)]*(2*rem), method='highs')
+        upper = np.r_[np.full(2*rem, limit), np.full(2*rem, 2*limit)]
+        res = _solve_exclusive(cost, a_ub, b_ub, a_eq, b_eq, upper, rem)
         take = rem if (k + ROLLING_STEP >= stop_at and cutoff_limit is not None) else min(ROLLING_STEP, rem)
         if res.success:
             cs = np.where(res.x[:take] < 1e-7, 0, res.x[:take])

@@ -53,6 +53,11 @@ class OptimizeTests(unittest.TestCase):
     def test_negative_price_does_not_charge_and_discharge_together(self):
         charge, discharge = optimize.solve([-100.0]*96, PARAMS)
         self.assertLessEqual(max(c+d for c, d in zip(charge, discharge)), 0.25+1e-6)
+        self.assertTrue(all(min(c, d) == 0 for c, d in zip(charge, discharge)))
+        # 仅最后时段有负电价，初始和终止均为空仓，不能用自循环获利。
+        c, d = optimize.solve([0.0] * 95 + [-100.0], PARAMS)
+        self.assertAlmostEqual(sum(c) + sum(d), 0)
+        self.assertEqual((len(c), len(d)), (96, 96))
 
     def test_missing_price_only_matters_when_energy_moves(self):
         charge, discharge = [0.25]+[0]*95, [0]*96

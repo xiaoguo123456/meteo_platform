@@ -295,7 +295,7 @@ async def grid_dispatch_data(
     hours: int = Query(default=72, ge=24, le=72),
     model: str = Query(default="ifs", pattern="^(ensemble|ifs|gfs|aifs|grapes)$"),
 ) -> dict[str, object]:
-    """全国 8 大真实同步电网区 / 38 节点 / 70 通道 24–72h 动态消纳、弃风弃光与跨区潮流联合调度预报（支持四模式动态最优融合 ensemble）。"""
+    """全国 8 区、38 节点、72 通道的 24 至 72 小时消纳与潮流推演，支持单模型和多模型融合。"""
     from fastapi.responses import JSONResponse
 
     try:
@@ -315,12 +315,15 @@ async def grid_dispatch_data(
 async def grid_verification_data(
     days: int = Query(default=30, ge=7, le=180),
     model: str = Query(default="all", pattern="^(all|ensemble|ifs|gfs|aifs|grapes)$"),
+    engine_version: str = Query(default="all", pattern=r"^[A-Za-z0-9_.-]{1,64}$"),
 ) -> dict[str, object]:
-    """D+1 实时调度预测自动归档与 29 省现货电价每日实盘复盘、五模式打榜与漂移预警。"""
+    """按交易日前一天 08:00 前的有效归档复盘。current 只看当前引擎，all 保留跨版本回顾。"""
     from fastapi.responses import JSONResponse
+    from .grid.forecast import _ENGINE_VERSION
     from .grid.verification import get_verification_dashboard
 
-    payload = await asyncio.to_thread(get_verification_dashboard, days=days, model=model)
+    version = {"all": None, "current": _ENGINE_VERSION}.get(engine_version, engine_version)
+    payload = await asyncio.to_thread(get_verification_dashboard, days=days, model=model, engine_version=version)
     return JSONResponse(
         payload,
         headers={

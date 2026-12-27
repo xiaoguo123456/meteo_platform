@@ -621,7 +621,7 @@ def compute_station_cascade_power_mw(
     if q_basin_daily_base is not None and len(q_basin_daily_base) == len(q_basin_t):
         q_base_nat = np.maximum(1.0, q_basin_daily_base * st.flow_ratio)
         storm_wave = np.maximum(0.0, q_nat - q_base_nat * 1.05)
-        q_reg = q_reg + storm_wave * storm_pass * 0.45
+        # 小时来水已含洪峰，额外压力只抬升必发比例，不能再次增加水量。
         storm_excess_ratio = np.clip(storm_wave / q_base_nat, 0.0, 1.5)
 
     # 2) 动态有效净水头 H_eff(t)：大库汛限降落 / 秋冬蓄满高水头 + 特枯死水位水头折损
@@ -639,6 +639,7 @@ def compute_station_cascade_power_mw(
     _, _, _, cf_lo, cf_hi = _REGULATION_SPECS.get(st.regulation, _REGULATION_SPECS["seasonal"])
     p_max_cap = p_inst_mw * min(0.92, cf_hi + 0.06) * drought_m
     p_max_floor = p_inst_mw * (cf_lo * 0.78) * drought_m
+    p_vol_mw = np.minimum(p_vol_mw, p_max_cap)
     p_max_mw = np.clip(np.maximum(p_vol_mw * pk_mult, p_max_floor), p_vol_mw, p_max_cap)
 
     vol_util = np.clip(p_vol_mw / max(p_inst_mw, 1.0), 0.0, 1.0)
@@ -925,11 +926,10 @@ def summarize_hydro_nuclear_status(
         if rain_72h >= 25.0 or storm_delta >= 20.0:
             storm_alert_count += 1
 
-        # 每 3 小时抽稀输出 72h 融合流量曲线（24 点，兼顾精度与 JSON 轻量）
+        # 与调度时间轴逐小时对齐，避免把第 24 小时高亮在第三天。
         hourly_q_compact: list[float] = []
         if q_fused_arr is not None and len(q_fused_arr) > 0:
-            step = max(1, len(q_fused_arr) // 24)
-            hourly_q_compact = [round(float(v), 1) for v in q_fused_arr[::step][:25]]
+            hourly_q_compact = [round(float(v), 1) for v in q_fused_arr]
 
         basins_out.append({
             "basin_id": b.basin_id,
@@ -993,6 +993,9 @@ def summarize_hydro_nuclear_status(
     )
     return {
         "hydrology_source": hydro_src,
+        "runoff_source": hydrology.get("source", "unknown"),
+        "runoff_is_baseline": str(hydrology.get("source", "")).endswith("climatology_fallback"),
+        "flow_times": list((watershed_fusion or {}).get("timestamps") or []),
         "watershed_dem_source": dem_cat.get("source", "HydroBASINS_v1c_Level6_90m_SRTM + Copernicus_GLO90_DEM"),
         "watershed_meteo_source": (watershed_fusion or {}).get("meteo_source"),
         "watershed_zone_count": int(dem_cat.get("zone_count", 35)),

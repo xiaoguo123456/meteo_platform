@@ -2,132 +2,13 @@ import { useEffect, useMemo, useState } from 'react';
 import type { PointerEvent } from 'react';
 import { fetchJson } from './net';
 
-export type ForecastHourRow = {
-  hour: number;
-  time: string;
-  p10: number;
-  p50: number;
-  p90: number;
-  band_width: number;
-  valley_prob_pct: number;
-  neg_prob_pct: number;
-  peak_prob_pct: number;
-  net_load_gw: number;
-  re_avail_gw: number;
-  re_curtail_gw: number;
-  price_stress: number;
-  net_load_spread_gw: number;
-};
+import { hasPriceHistory, planForMode, rankPlans, validateForecast, type CycleMode, type ForecastFocus, type ProvinceForecastItem, type SpotForecastResponse,
+  type StorageCyclePlan, type StorageWindow } from './priceForecastData';
 
-export type StorageWindow = {
-  start: string;
-  end: string;
-  hours: number;
-  energy_mwh: number;
-};
-
-export type StorageCyclePlan = {
-  max_cycles: number;
-  charge_windows: StorageWindow[];
-  discharge_windows: StorageWindow[];
-  charge_mwh: number;
-  discharge_mwh: number;
-  avg_charge_price: number | null;
-  avg_discharge_price: number | null;
-  gross_spread: number;
-  net_revenue_yuan: number;
-  net_revenue_wan: number;
-  net_per_mwh: number;
-  conservative_yuan: number;
-  upside_yuan: number;
-  hourly_action: { hour: number; action: 'charge' | 'discharge' | 'idle'; charge_mwh: number; discharge_mwh: number }[];
-};
-
-export type ProvinceForecastItem = {
-  area_code: string;
-  name: string;
-  region: string;
-  target_date: string;
-  calibration_mode: string;
-  train_price_days: number;
-  train_paired_days: number;
-  p_floor: number;
-  p_cap: number;
-  curtail_gwh: number;
-  re_util_pct: number;
-  curtail_risk: 'high' | 'medium' | 'low';
-  bottleneck_note: string;
-  divergence: {
-    models_used: string[];
-    max_nl_spread_gw: number;
-    max_re_spread_gw: number;
-    divergence_index_pct: number;
-    level: 'high' | 'medium' | 'low';
-    peak_hour: number;
-  };
-  summary: {
-    p50_avg: number;
-    p50_min: number;
-    p50_min_hour: number;
-    p50_max: number;
-    p50_max_hour: number;
-    p50_spread: number;
-    avg_band_width: number;
-    max_valley_prob_pct: number;
-    max_valley_hour: number;
-    max_neg_prob_pct: number;
-    max_peak_prob_pct: number;
-    max_peak_hour: number;
-    hist_7d_avg: number;
-    hist_7d_std: number;
-  };
-  hourly: ForecastHourRow[];
-  storage_plan: {
-    power_mw: number;
-    capacity_mwh: number;
-    round_trip_eff: number;
-    degradation_cost: number;
-    recommended_mode: 'one_cycle' | 'two_cycle' | 'hold';
-    recommendation: string;
-    confidence: 'high' | 'medium' | 'low';
-    one_cycle: StorageCyclePlan;
-    two_cycle: StorageCyclePlan;
-  };
-};
-
-export type SpotForecastResponse = {
-  generated_at: string;
-  target_date: string;
-  model: string;
-  ensemble_meta?: {
-    available_models: string[];
-    model_count: number;
-    weights: Record<string, number>;
-    weight_source: string;
-    evaluated_days: number;
-  } | null;
-  unit: string;
-  province_count: number;
-  storage_config: {
-    power_mw: number;
-    capacity_mwh: number;
-    round_trip_eff: number;
-    degradation_cost: number;
-  };
-  national_highlights: {
-    high_valley_count: number;
-    high_peak_count: number;
-    high_divergence_count: number;
-    top_arbitrage_province: string | null;
-    top_arbitrage_yuan_mwh: number | null;
-  };
-  provinces: ProvinceForecastItem[];
-};
-
-type ModelOpt = 'ensemble' | 'ifs' | 'aifs' | 'gfs' | 'grapes';
+type ModelOpt = ForecastFocus['model'];
 
 const MODEL_OPTS: readonly [ModelOpt, string][] = [
-  ['ensemble', '四模式融合'],
+  ['ensemble', '多模式融合'],
   ['ifs', 'IFS'],
   ['aifs', 'AIFS'],
   ['gfs', 'GFS'],
@@ -135,18 +16,23 @@ const MODEL_OPTS: readonly [ModelOpt, string][] = [
 ];
 
 const DIV_LABELS: Record<'high' | 'medium' | 'low', string> = {
-  high: '高分歧 · 警惕 DART',
+  high: '高分歧',
   medium: '中度分歧',
-  low: '四模式一致',
+  low: '低分歧',
 };
 
-const CONF_LABELS: Record<'high' | 'medium' | 'low', string> = {
-  high: '高确定性',
-  medium: '稳健可执行',
-  low: '保守观望',
-};
+function planTag(plan: StorageCyclePlan | null, detail = false) {
+  if (!plan) return <span className="pf-tag pf-tag-low">观望</span>;
+  const value = plan.conservative_yuan;
+  const status = value > 0 ? '压力后为正' : value < 0 ? '压力后为负' : '压力后持平';
+  return <span className={'pf-tag pf-tag-' + (value > 0 ? 'medium' : 'low')}>
+    最多 {plan.max_cycles} 次循环{detail && ' · ' + status}
+  </span>;
+}
 
-const forecastCache = new Map<string, SpotForecastResponse>();
+function tomorrowCst() {
+  return new Date(Date.now() + 32 * 3600000).toISOString().slice(0, 10);
+}
 
 const fmtWins = (wins: StorageWindow[]) =>
   wins.length ? wins.map((w) => `${w.start}–${w.end}`).join(' / ') : '无动作';
@@ -158,7 +44,7 @@ function FanPriceChart({
   cyclePlan,
 }: {
   item: ProvinceForecastItem;
-  cyclePlan: StorageCyclePlan;
+  cyclePlan: StorageCyclePlan | null;
 }) {
   const [hover, setHover] = useState<number | null>(null);
   const hours = item.hourly;
@@ -204,7 +90,7 @@ function FanPriceChart({
   }, [lo, hi, span]);
 
   const actionByHour = useMemo(
-    () => new Map(cyclePlan.hourly_action.map((a) => [a.hour, a])),
+    () => new Map((cyclePlan?.hourly_action ?? []).map((a) => [a.hour, a])),
     [cyclePlan],
   );
 
@@ -220,10 +106,10 @@ function FanPriceChart({
   return (
     <div className="pf-chart-box">
       <div className="pf-chart-legend">
-        <span><i className="pf-lg-band" />P10–P90 保形置信带</span>
+        <span><i className="pf-lg-band" />P10–P90 预测区间</span>
         <span><i className="pf-lg-p50" />P50 定量预测 (元/MWh)</span>
-        <span><i className="pf-lg-chg" />建议充电时段</span>
-        <span><i className="pf-lg-dis" />建议放电时段</span>
+        <span><i className="pf-lg-chg" />充电时段</span>
+        <span><i className="pf-lg-dis" />放电时段</span>
         {active && (
           <div className="pf-hover-readout">
             <strong>{active.time}</strong>
@@ -234,7 +120,7 @@ function FanPriceChart({
             <span>净负荷 {active.net_load_gw.toFixed(1)} GW</span>
             {activeAct && activeAct.action !== 'idle' && (
               <em className={`pf-act-pill ${activeAct.action}`}>
-                {activeAct.action === 'charge' ? `充 ${activeAct.charge_mwh.toFixed(1)} MWh` : `放 ${activeAct.discharge_mwh.toFixed(1)} MWh`}
+                {activeAct.action === 'mixed' ? `分时充 ${activeAct.charge_mwh.toFixed(1)} / 放 ${activeAct.discharge_mwh.toFixed(1)} MWh` : activeAct.action === 'charge' ? `充 ${activeAct.charge_mwh.toFixed(1)} MWh` : `放 ${activeAct.discharge_mwh.toFixed(1)} MWh`}
               </em>
             )}
           </div>
@@ -255,7 +141,7 @@ function FanPriceChart({
           onPointerDown={onMove}
           onPointerLeave={() => setHover(null)}
         >
-          <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label={`${item.name} 明日定量电价预测 P10/P50/P90 置信带图`}>
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label={`${item.name} 日前电价预测 P10/P50/P90 区间`}>
             {/* 充放电背景时段高亮 */}
             {hours.map((r) => {
               const act = actionByHour.get(r.hour);
@@ -267,7 +153,7 @@ function FanPriceChart({
                   y={0}
                   width={100 / 24}
                   height={100}
-                  fill={act.action === 'charge' ? 'rgba(20, 201, 201, 0.14)' : 'rgba(245, 63, 63, 0.12)'}
+                  fill={act.action === 'mixed' ? 'rgba(99, 102, 241, 0.14)' : act.action === 'charge' ? 'rgba(20, 201, 201, 0.14)' : 'rgba(245, 63, 63, 0.12)'}
                 />
               );
             })}
@@ -291,7 +177,7 @@ function FanPriceChart({
             {500 >= lo && 500 <= hi && (
               <line x1={0} x2={100} y1={y(500)} y2={y(500)} stroke="#ff7d00" strokeDasharray="2 2" strokeWidth={0.4} vectorEffect="non-scaling-stroke" />
             )}
-            {/* P10–P90 置信带与曲线 */}
+            {/* P10–P90 预测区间与曲线 */}
             <path d={bandPath} fill="rgba(22, 93, 255, 0.14)" />
             <path d={p90Path} fill="none" stroke="rgba(22, 93, 255, 0.35)" strokeWidth={1.1} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
             <path d={p10Path} fill="none" stroke="rgba(22, 93, 255, 0.35)" strokeWidth={1.1} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
@@ -311,6 +197,7 @@ function FanPriceChart({
 }
 
 export default function PriceForecastPanel({
+  focus,
   defaultAreaCode = '320000000000',
   powerMw = 10,
   capacityMwh = 20,
@@ -318,6 +205,7 @@ export default function PriceForecastPanel({
   degradationCost = 50,
   onOpenBriefing,
 }: {
+  focus?: ForecastFocus;
   defaultAreaCode?: string;
   powerMw?: number;
   capacityMwh?: number;
@@ -325,277 +213,255 @@ export default function PriceForecastPanel({
   degradationCost?: number;
   onOpenBriefing?: () => void;
 }) {
-  const [model, setModel] = useState<ModelOpt>('ensemble');
-  const [cycleMode, setCycleMode] = useState<'auto' | 'one_cycle' | 'two_cycle'>('auto');
-  const [selectedArea, setSelectedArea] = useState<string>(defaultAreaCode);
-  const cacheKey = `${model}:${powerMw}:${capacityMwh}:${roundTripEff}:${degradationCost}`;
-  const [data, setData] = useState<SpotForecastResponse | null>(() => forecastCache.get(cacheKey) ?? null);
-  const [loading, setLoading] = useState<boolean>(() => !forecastCache.has(cacheKey));
-  const [error, setError] = useState<string>('');
+  const [model, setModel] = useState<ModelOpt>(focus?.model || 'ensemble');
+  const [cycleMode, setCycleMode] = useState<CycleMode>(focus?.stress ? 'stress' : 'auto');
+  const [selectedArea, setSelectedArea] = useState<string>(focus?.area || defaultAreaCode);
+  const [tomorrow, setTomorrow] = useState(tomorrowCst);
+  const [fixedDay, setFixedDay] = useState(focus?.date);
+  const day = fixedDay && fixedDay > tomorrow ? fixedDay : tomorrow;
+  const [revision, setRevision] = useState(0);
+  const requestKey = [day, model, powerMw, capacityMwh, roundTripEff, degradationCost, revision].join('/');
+  const [result, setResult] = useState<{ key: string; data?: SpotForecastResponse; error?: string }>();
+  const data = result?.key === requestKey ? result.data : null;
+  const error = result?.key === requestKey ? result.error : null;
+  useEffect(() => {
+    const timer = window.setInterval(() => setTomorrow(tomorrowCst()), 30000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
-    const cached = forecastCache.get(cacheKey);
-    if (cached) {
-      setData(cached);
-      setLoading(false);
-    } else {
-      setLoading(true);
-    }
-    setError('');
     const abort = new AbortController();
     const qs = new URLSearchParams({
-      model,
+      model, date: day,
       power_mw: String(powerMw),
       capacity_mwh: String(capacityMwh),
       round_trip_eff: String(roundTripEff),
       degradation_cost: String(degradationCost),
     });
+    if (revision) qs.set('_refresh', String(revision));
     fetchJson<SpotForecastResponse>(`/api/price/forecast?${qs.toString()}`, {
       signal: abort.signal,
       timeout: 25000,
     })
       .then((res) => {
-        forecastCache.set(cacheKey, res);
-        setData(res);
+        if (abort.signal.aborted) return;
+        if (res.target_date !== day || res.model !== model) throw new Error('电价预测与所选交易日或模式不符');
+        const issue = validateForecast(res);
+        if (issue) throw new Error(issue);
+        setResult({ key: requestKey, data: res });
       })
       .catch((e) => {
-        if (!abort.signal.aborted) setError((e as Error).message);
-      })
-      .finally(() => {
-        if (!abort.signal.aborted) setLoading(false);
+        if (!abort.signal.aborted) setResult({ key: requestKey, error: (e as Error).message });
       });
     return () => abort.abort();
-  }, [cacheKey, model, powerMw, capacityMwh, roundTripEff, degradationCost]);
+  }, [requestKey, day, model, powerMw, capacityMwh, roundTripEff, degradationCost, revision]);
 
-  const activeItem = useMemo(() => {
-    if (!data?.provinces.length) return null;
-    return data.provinces.find((p) => p.area_code === selectedArea) ?? data.provinces[0];
-  }, [data, selectedArea]);
+  const priced = useMemo(() => rankPlans(data?.provinces ?? [], cycleMode), [data, cycleMode]);
+  const missing = data?.provinces.filter(p => !hasPriceHistory(p)).map(p => p.name) ?? [];
+  const activeItem = priced.find(r => r.item.area_code === selectedArea)?.item ?? data?.provinces.find(hasPriceHistory);
+  const activeCyclePlan = activeItem ? planForMode(activeItem, cycleMode) : null;
 
-  const activeCyclePlan = useMemo(() => {
-    if (!activeItem) return null;
-    if (cycleMode === 'one_cycle') return activeItem.storage_plan.one_cycle;
-    if (cycleMode === 'two_cycle') return activeItem.storage_plan.two_cycle;
-    return activeItem.storage_plan.recommended_mode === 'two_cycle'
-      ? activeItem.storage_plan.two_cycle
-      : activeItem.storage_plan.one_cycle;
-  }, [activeItem, cycleMode]);
-
-  if (!data && loading) {
-    return <div className="price-empty">正在融合四模式气象与 38 节点物理供需栈，计算全国 29 省明日定量电价预测（P10/P50/P90）…</div>;
-  }
-
+  const stressed = cycleMode === 'stress';
+  const income = (plan: StorageCyclePlan) => stressed ? plan.conservative_yuan : plan.net_revenue_yuan;
   return (
-    <div className="pf-root" style={{ opacity: loading ? 0.72 : 1, transition: 'opacity .15s ease' }}>
-      {error && <div className="price-error"><span>{error}</span></div>}
-
-      {data && activeItem && activeCyclePlan && (
-        <>
-          {/* 顶部全国明日交易亮点条 */}
-          <section className="price-card pf-hero-card">
-            <div className="pf-head">
-              <div>
-                <span className="pf-kicker">PHASE G · 4-MODEL ENSEMBLE &amp; QUANTITATIVE DAY-AHEAD PRICE FORECAST</span>
-                <h2>明日（{data.target_date}）29 省定量日前电价预测 &amp; 储能实战计划</h2>
-              </div>
-              <div className="pf-controls">
-                <div className="nexus-model-tabs" role="group" aria-label="预测驱动模型">
-                  {MODEL_OPTS.map(([id, label]) => (
-                    <button key={id} type="button" className={model === id ? 'active' : ''} onClick={() => setModel(id)}>
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                {onOpenBriefing && (
-                  <button type="button" className="pf-briefing-btn" onClick={onOpenBriefing}>
-                    查看 08:00 盘前晨报
-                  </button>
-                )}
-              </div>
+    <div className="pf-root">
+      <section className="price-card pf-hero-card">
+        <div className="pf-head">
+          <h2>{day} 日前电价与储能测算</h2>
+          {day !== tomorrow && <button className="pf-briefing-btn" onClick={() => setFixedDay(undefined)}>返回明日</button>}
+          <div className="pf-controls">
+            <div className="nexus-model-tabs" role="group" aria-label="预测驱动模型">
+              {MODEL_OPTS.map(([id, label]) => (
+                <button key={id} type="button" className={model === id ? 'active' : ''} onClick={() => setModel(id)}>
+                  {label}
+                </button>
+              ))}
             </div>
-
-            {data.ensemble_meta && (
-              <div className="pf-ens-bar">
-                <span className="pf-ens-badge">
-                  四模式动态权重（{data.ensemble_meta.weight_source === 'd1_rolling_14d' ? `近14日D+1实盘` : '物理先验融合'}）
-                </span>
-                <div className="pf-ens-weights">
-                  {Object.entries(data.ensemble_meta.weights).map(([m, w]) => (
-                    <span key={m}>
-                      <b>{m.toUpperCase()}</b> {(w * 100).toFixed(0)}%
-                    </span>
-                  ))}
-                </div>
-                <span className="pf-ens-note">
-                  深谷预警 {data.national_highlights.high_valley_count} 省 · 晚峰冲高 {data.national_highlights.high_peak_count} 省 · 高分歧 {data.national_highlights.high_divergence_count} 省
-                </span>
-              </div>
+            {onOpenBriefing && (
+              <button type="button" className="pf-briefing-btn" onClick={onOpenBriefing}>
+                查看 08:00 盘前晨报
+              </button>
             )}
+          </div>
+        </div>
 
-            {/* 单省定量电价与储能充放电实战面板 */}
-            <div className="pf-detail-head">
-              <div className="pf-detail-title">
-                <h3>
-                  {activeItem.name}
-                  <small>{activeItem.region}</small>
-                </h3>
-                <span className={`pf-tag pf-tag-${activeItem.storage_plan.confidence}`}>
-                  {activeItem.storage_plan.recommendation} · {CONF_LABELS[activeItem.storage_plan.confidence]}
+        {error && <div className="price-error">{error} <button type="button" onClick={() => setRevision(Date.now())}>重试</button></div>}
+        {!error && !data && <div className="price-empty">正在计算日前电价…</div>}
+        {missing.length > 0 && <div className="price-error">{missing.join('、')}缺少历史电价，暂不提供估价与策略</div>}
+        {data?.ensemble_meta && (
+          <div className="pf-ens-bar">
+            <span className="pf-ens-badge">
+              {data.ensemble_meta.model_count} 个模式（{data.ensemble_meta.weight_source === 'd1_rolling_14d' ? `近 14 日复盘` : '先验权重'}）
+            </span>
+            <div className="pf-ens-weights">
+              {Object.entries(data.ensemble_meta.weights).map(([m, w]) => (
+                <span key={m}>
+                  <b>{m.toUpperCase()}</b> {(w * 100).toFixed(0)}%
                 </span>
-                <span className={`pf-tag pf-div-${activeItem.divergence.level}`}>
-                  {DIV_LABELS[activeItem.divergence.level]}
-                  {activeItem.divergence.max_nl_spread_gw > 0 ? ` (±${activeItem.divergence.max_nl_spread_gw.toFixed(1)} GW)` : ''}
-                </span>
-              </div>
-              <div className="pf-cycle-switch" role="group" aria-label="储能循环模式">
-                {(
-                  [
-                    ['auto', '智能推荐'],
-                    ['one_cycle', '1充1放'],
-                    ['two_cycle', '2充2放'],
-                  ] as const
-                ).map(([id, label]) => (
-                  <button key={id} type="button" className={cycleMode === id ? 'active' : ''} onClick={() => setCycleMode(id)}>
-                    {label}
-                  </button>
-                ))}
-              </div>
+              ))}
             </div>
+            <span className="pf-ens-note">
+              深谷信号 {data.national_highlights.high_valley_count} 区 · 高价信号 {data.national_highlights.high_peak_count} 区 · 高分歧 {data.national_highlights.high_divergence_count} 区
+            </span>
+          </div>
+        )}
 
-            <dl className="price-stats pf-kpi-grid">
-              <div>
-                <dt>明日预测 P50 均价</dt>
-                <dd>
-                  {activeItem.summary.p50_avg.toFixed(1)}
-                  <small>近7日均价 {activeItem.summary.hist_7d_avg.toFixed(0)} 元</small>
-                </dd>
-              </div>
-              <div>
-                <dt>预测峰谷价差 (P50)</dt>
-                <dd className="spread">
-                  {activeItem.summary.p50_spread.toFixed(1)}
-                  <small>
-                    谷 {activeItem.summary.p50_min.toFixed(0)}({String(activeItem.summary.p50_min_hour).padStart(2, '0')}时) → 峰 {activeItem.summary.p50_max.toFixed(0)}({String(activeItem.summary.p50_max_hour).padStart(2, '0')}时)
-                  </small>
-                </dd>
-              </div>
-              <div>
-                <dt>深谷(&lt;150) / 冲高(≥500)概率</dt>
-                <dd>
-                  {activeItem.summary.max_valley_prob_pct.toFixed(0)}% / {activeItem.summary.max_peak_prob_pct.toFixed(0)}%
-                  <small>
-                    {activeItem.summary.max_neg_prob_pct >= 5 ? `负价概率 ${activeItem.summary.max_neg_prob_pct.toFixed(0)}%` : `P10–P90 均宽 ${activeItem.summary.avg_band_width.toFixed(0)} 元`}
-                  </small>
-                </dd>
-              </div>
-              <div>
-                <dt>明日最优充 / 放时段</dt>
-                <dd className="pf-win-dd">
-                  <b>充 {fmtWins(activeCyclePlan.charge_windows)}</b>
-                  <small>放 {fmtWins(activeCyclePlan.discharge_windows)}</small>
-                </dd>
-              </div>
-              <div>
-                <dt>预期净套利（{powerMw}MW/{capacityMwh}MWh）</dt>
-                <dd className={activeCyclePlan.net_revenue_yuan >= 0 ? 'spread' : 'negative'}>
-                  {fmtYuan(activeCyclePlan.net_revenue_yuan)}
-                  <small>
-                    {activeCyclePlan.net_per_mwh.toFixed(0)} 元/MWh · 区间 [{fmtYuan(activeCyclePlan.conservative_yuan)}, {fmtYuan(activeCyclePlan.upside_yuan)}]
-                  </small>
-                </dd>
-              </div>
-            </dl>
+        {activeItem && <>
+        <div className="pf-detail-head">
+          <div className="pf-detail-title">
+            <h3>
+              {activeItem.name}
+              <small>{activeItem.region}</small>
+            </h3>
+            {planTag(activeCyclePlan, true)}
+            <span className={`pf-tag pf-div-${activeItem.divergence.level}`}>
+              {activeItem.divergence.models_used.length < 2 ? '单模式' : DIV_LABELS[activeItem.divergence.level]}
+              {activeItem.divergence.max_nl_spread_gw > 0 ? ` (极差 ${activeItem.divergence.max_nl_spread_gw.toFixed(1)} GW)` : ''}
+            </span>
+          </div>
+          <div className="pf-cycle-switch" role="group" aria-label="储能循环模式">
+            {(
+              [
+                ['auto', '策略选择'],
+                ['stress', '压力筛选'],
+                ['one_cycle', '最多 1 次循环'],
+                ['two_cycle', '最多 2 次循环'],
+              ] as const
+            ).map(([id, label]) => (
+              <button key={id} type="button" className={cycleMode === id ? 'active' : ''} onClick={() => setCycleMode(id)}>
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
 
-            <FanPriceChart item={activeItem} cyclePlan={activeCyclePlan} />
+        <dl className="price-stats pf-kpi-grid">
+          <div>
+            <dt>P50 预测均价</dt>
+            <dd>
+              {activeItem.summary.p50_avg.toFixed(1)}
+              <small>近7日均价 {activeItem.summary.hist_7d_avg.toFixed(0)} 元</small>
+            </dd>
+          </div>
+          <div>
+            <dt>预测峰谷价差 (P50)</dt>
+            <dd className="spread">
+              {activeItem.summary.p50_spread.toFixed(1)}
+              <small>
+                谷 {activeItem.summary.p50_min.toFixed(0)}({String(activeItem.summary.p50_min_hour).padStart(2, '0')}时) → 峰 {activeItem.summary.p50_max.toFixed(0)}({String(activeItem.summary.p50_max_hour).padStart(2, '0')}时)
+              </small>
+            </dd>
+          </div>
+          <div>
+            <dt>深谷(&lt;150) / 高价(≥500)最大小时概率</dt>
+            <dd>
+              {activeItem.summary.max_valley_prob_pct.toFixed(0)}% / {activeItem.summary.max_peak_prob_pct.toFixed(0)}%
+              <small>
+                {activeItem.summary.max_neg_prob_pct >= 5 ? `负价最大小时概率 ${activeItem.summary.max_neg_prob_pct.toFixed(0)}%` : `P10–P90 均宽 ${activeItem.summary.avg_band_width.toFixed(0)} 元`}
+              </small>
+            </dd>
+          </div>
+          <div>
+            <dt>充放时段</dt>
+            <dd className="pf-win-dd">
+              {activeCyclePlan ? <><b>充 {fmtWins(activeCyclePlan.charge_windows)}</b>
+              <small>放 {fmtWins(activeCyclePlan.discharge_windows)}</small></> : '观望'}
+            </dd>
+          </div>
+          <div>
+            <dt>{stressed ? '压力情景净收益' : '净收益测算'}（{powerMw}MW/{capacityMwh}MWh）</dt>
+            {activeCyclePlan ? <dd className={income(activeCyclePlan) >= 0 ? 'spread' : 'negative'}>
+              {fmtYuan(income(activeCyclePlan))}
+              <small>
+                {(income(activeCyclePlan) / capacityMwh).toFixed(0)} 元/MWh · {stressed ? 'P50 测算 ' : '压力情景 '}
+                {fmtYuan(stressed ? activeCyclePlan.net_revenue_yuan : activeCyclePlan.conservative_yuan)}
+              </small>
+            </dd> : <dd>—</dd>}
+          </div>
+        </dl>
 
-            <div className="pf-meta-foot">
-              <span>
-                校准模式：{activeItem.calibration_mode === 'online_ridge_supply_stack'
-                  ? `在线物理供需栈岭回归（已配对 ${activeItem.train_paired_days} 天 D+1 样本）`
-                  : `历史分时基底（${activeItem.train_price_days} 天实盘）+ 38 节点物理供需形变`}
-              </span>
-              <span>
-                明日 38 节点 LP 弃电：{activeItem.curtail_gwh.toFixed(1)} GWh（利用率 {activeItem.re_util_pct.toFixed(1)}%）
-                {activeItem.bottleneck_note ? ` · ${activeItem.bottleneck_note}` : ''}
-              </span>
-            </div>
-          </section>
+        <FanPriceChart item={activeItem} cyclePlan={activeCyclePlan} />
 
-          {/* 全国 29 省明日套利与电价机会排行表 */}
-          <section className="price-card">
-            <div className="price-section-head">
-              <div>
-                <h2>全国 29 省明日电价预测与储能实战计划总览（{data.target_date}）</h2>
-                <span>点击任意省份即时切换上方 P10/P50/P90 置信带与充放电窗口 · 按 {powerMw}MW/{capacityMwh}MWh 预期净收益降序</span>
-              </div>
-            </div>
-            <div className="price-table-wrap">
-              <table className="price-table pf-rank-table">
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>现货省份</th>
-                    <th>P50 谷→峰 (元)</th>
-                    <th>深谷 / 冲高概率</th>
-                    <th>推荐策略</th>
-                    <th>建议充电时段</th>
-                    <th>建议放电时段</th>
-                    <th>预期净收益</th>
-                    <th>四模式分歧</th>
+        <div className="pf-meta-foot">
+          <span>
+            {activeItem.calibration_mode === 'online_ridge_supply_stack'
+              ? `岭回归（已配对 ${activeItem.train_paired_days} 天 D+1 样本）`
+              : `冷启动 · ${activeItem.train_price_days} 天历史价与供需修正 · 概率为模型估计`}
+          </span>
+          <span>
+            预计弃电 {activeItem.curtail_gwh.toFixed(1)} GWh（利用率 {activeItem.re_util_pct.toFixed(1)}%）
+            {activeItem.bottleneck_note ? ` · ${activeItem.bottleneck_note}` : ''}
+          </span>
+        </div>
+        </>}
+      </section>
+      {activeItem && <section className="price-card">
+        <div className="price-section-head">
+          <h2>{priced.length} 个交易区 · 日前电价与储能</h2>
+        </div>
+        <div className="price-table-wrap">
+          <table className="price-table pf-rank-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>交易区</th>
+                <th>P50 谷→峰 (元/MWh)</th>
+                <th>深谷 / 高价最大小时概率</th>
+                <th>储能策略</th>
+                <th>充电时段</th>
+                <th>放电时段</th>
+                <th>{stressed ? '压力情景净收益' : '测算净收益'}</th>
+                <th>模式分歧</th>
+              </tr>
+            </thead>
+            <tbody>
+              {priced.map(({ item: p, plan: best }, idx) => {
+                const active = p.area_code === activeItem.area_code;
+                return (
+                  <tr
+                    key={p.area_code}
+                    className={`has-curve${active ? ' active' : ''}`}
+                    onClick={() => setSelectedArea(p.area_code)}
+                  >
+                    <td>{idx + 1}</td>
+                    <td>
+                      <strong>{p.name}</strong>
+                      <small style={{ display: 'block', color: '#86909c', fontSize: 11 }}>{p.region}</small>
+                    </td>
+                    <td>
+                      <b>{p.summary.p50_min.toFixed(0)}</b> → <b>{p.summary.p50_max.toFixed(0)}</b>
+                      <small style={{ display: 'block', color: '#4e5969', fontSize: 11 }}>价差 {p.summary.p50_spread.toFixed(0)}</small>
+                    </td>
+                    <td>
+                      <span className={p.summary.max_valley_prob_pct >= 50 ? 'pf-hi-val' : ''}>
+                        {p.summary.max_valley_prob_pct.toFixed(0)}%
+                      </span>
+                      {' / '}
+                      <span className={p.summary.max_peak_prob_pct >= 50 ? 'pf-hi-pk' : ''}>
+                        {p.summary.max_peak_prob_pct.toFixed(0)}%
+                      </span>
+                    </td>
+                    <td>
+                      {planTag(best)}
+                    </td>
+                    <td className="mono">{best ? fmtWins(best.charge_windows) : '—'}</td>
+                    <td className="mono">{best ? fmtWins(best.discharge_windows) : '—'}</td>
+                    <td>
+                      {best ? <><b className={income(best) / capacityMwh >= 80 ? 'pf-hi-val' : ''}>{(income(best) / capacityMwh).toFixed(0)} 元/MWh</b>
+                      <small style={{ display: 'block', color: '#86909c', fontSize: 11 }}>{fmtYuan(income(best))}/日</small></> : '—'}
+                    </td>
+                    <td>
+                      <span className={`pf-tag pf-div-${p.divergence.level}`}>
+                        {p.divergence.models_used.length < 2 ? '—' : DIV_LABELS[p.divergence.level]}
+                      </span>
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {data.provinces.map((p, idx) => {
-                    const use2 = p.storage_plan.recommended_mode === 'two_cycle';
-                    const best = use2 ? p.storage_plan.two_cycle : p.storage_plan.one_cycle;
-                    const active = p.area_code === activeItem.area_code;
-                    return (
-                      <tr
-                        key={p.area_code}
-                        className={`has-curve${active ? ' active' : ''}`}
-                        onClick={() => setSelectedArea(p.area_code)}
-                      >
-                        <td>{idx + 1}</td>
-                        <td>
-                          <strong>{p.name}</strong>
-                          <small style={{ display: 'block', color: '#86909c', fontSize: 11 }}>{p.region}</small>
-                        </td>
-                        <td>
-                          <b>{p.summary.p50_min.toFixed(0)}</b> → <b>{p.summary.p50_max.toFixed(0)}</b>
-                          <small style={{ display: 'block', color: '#4e5969', fontSize: 11 }}>价差 {p.summary.p50_spread.toFixed(0)}</small>
-                        </td>
-                        <td>
-                          <span className={p.summary.max_valley_prob_pct >= 50 ? 'pf-hi-val' : ''}>
-                            {p.summary.max_valley_prob_pct.toFixed(0)}%
-                          </span>
-                          {' / '}
-                          <span className={p.summary.max_peak_prob_pct >= 50 ? 'pf-hi-pk' : ''}>
-                            {p.summary.max_peak_prob_pct.toFixed(0)}%
-                          </span>
-                        </td>
-                        <td>
-                          <span className={`pf-tag pf-tag-${p.storage_plan.confidence}`}>{p.storage_plan.recommendation}</span>
-                        </td>
-                        <td className="mono">{fmtWins(best.charge_windows)}</td>
-                        <td className="mono">{fmtWins(best.discharge_windows)}</td>
-                        <td>
-                          <b className={best.net_per_mwh >= 80 ? 'pf-hi-val' : ''}>{best.net_per_mwh.toFixed(0)} 元/MWh</b>
-                          <small style={{ display: 'block', color: '#86909c', fontSize: 11 }}>{fmtYuan(best.net_revenue_yuan)}/日</small>
-                        </td>
-                        <td>
-                          <span className={`pf-tag pf-div-${p.divergence.level}`}>
-                            {p.divergence.level === 'high' ? '高分歧' : p.divergence.level === 'medium' ? '中' : '一致'}
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </>
-      )}
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>}
     </div>
   );
 }

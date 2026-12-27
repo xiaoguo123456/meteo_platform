@@ -346,12 +346,12 @@ def render_briefing_markdown(briefing: dict[str, Any]) -> str:
         lines.append(f"- **全国核电可用基荷**：{nuc_gw:.1f} GW（沿海 20 基地实时台风/换料大修耦合）")
 
     recap = sections.get("d1_verification_recap") or {}
-    if recap.get("evaluated_dates"):
+    if recap.get("evaluated_dates") and recap.get("leader_model"):
         mae_txt = f" · 定量电价 MAE {recap['price_mae_median']:.1f} 元/MWh" if recap.get("price_mae_median") is not None else ""
         lines.append("")
         lines.append(
-            f"> **近 14 日实盘复盘**：已滚动验证 {recap['evaluated_dates']} 天，领跑模型 `{str(recap.get('leader_model') or 'IFS').upper()}`"
-            f"（中位相关性 r={recap.get('leader_r')} · 储能套利捕获 {recap.get('leader_arb_capture_pct')}%{mae_txt}）"
+            f"> **近 14 日实盘复盘**：已滚动验证 {recap['evaluated_dates']} 天，领跑模型 `{str(recap['leader_model']).upper()}`"
+            f"（中位相关性 r={recap.get('leader_r')} · 高低时段价差捕获率 {recap.get('leader_arb_capture_pct')}%{mae_txt}）"
         )
     return "\n".join(lines)
 
@@ -370,11 +370,18 @@ async def build_daily_briefing(
         price_forecast.get_spot_price_forecast(model=model, target_date=target_date, data_dir=data_dir),
         grid_fc.grid_dispatch_forecast(hours=72, model=model),
     )
-    verif_dash = await asyncio.to_thread(verification.get_verification_dashboard, 14, "all", data_dir=data_dir)
+    verif_dash = await asyncio.to_thread(
+        verification.get_verification_dashboard, 14, "all",
+        engine_version=disp_data.get("engine_version"), data_dir=data_dir,
+    )
 
-    provs = pf_data.get("provinces") or []
+    provs = [p for p in pf_data.get("provinces") or [] if p.get("train_price_days") != 0]
     top_arb: list[dict[str, Any]] = []
-    for p in provs[:8]:
+    for p in provs:
+        if len(top_arb) >= 8:
+            break
+        if p["storage_plan"]["recommended_mode"] == "hold":
+            continue
         sp = p["storage_plan"]
         use_2 = sp["recommended_mode"] == "two_cycle"
         best = sp["two_cycle"] if use_2 else sp["one_cycle"]
@@ -494,15 +501,15 @@ async def build_daily_briefing(
         "leader_model": leader.get("model"),
         "leader_r": leader.get("r_net_load_median"),
         "leader_arb_capture_pct": leader.get("arb_capture_median"),
-        "price_mae_median": verif_sum.get("price_mae_median"),
-        "p10_p90_cov_median": verif_sum.get("p10_p90_cov_median"),
+        "price_mae_median": leader.get("price_mae_median"),
+        "p10_p90_cov_median": leader.get("p10_p90_cov_median"),
         "ensemble_weights": (verif_dash.get("ensemble_weights") or {}).get("weights") or {},
     }
 
     t_date = pf_data["target_date"]
     top_names = "、".join(p["name"] for p in top_arb[:2]) if top_arb else "全国"
     hl_parts = [
-        f"明日 {pf_data['national_highlights']['high_valley_count']} 省深谷预警、{pf_data['national_highlights']['high_peak_count']} 省晚峰冲高",
+        f"{t_date} 有 {len(provs)} 个交易区可估价，{pf_data['national_highlights']['high_valley_count']} 个深谷预警、{pf_data['national_highlights']['high_peak_count']} 个高价预警" if provs else f"{t_date} 暂无可用电价预测",
         f"{top_names} 储能套利居前（最高 {top_arb[0]['best_net_per_mwh']:.0f} 元/MWh）" if top_arb else "",
     ]
     if pf_data["national_highlights"]["high_divergence_count"] > 0:
@@ -571,6 +578,7 @@ async def send_webhook_briefing(
     webhook_id: int,
     *,
     trigger_type: str = "manual_test",
+    scheduled_for: datetime | None = None,
     briefing: dict[str, Any] | None = None,
     data_dir: Path | None = None,
 ) -> dict[str, Any]:
@@ -588,7 +596,7 @@ async def send_webhook_briefing(
     br = briefing or await build_daily_briefing(data_dir=data_dir)
     body = format_webhook_payload(hook["channel_type"], br)
     sent_at = datetime.now(CST).isoformat(timespec="seconds")
-    today_str = datetime.now(CST).date().isoformat()
+    today_str = (scheduled_for or datetime.now(CST)).date().isoformat()
     ok = False
     http_status: int | None = None
     msg = ""
@@ -680,7 +688,7 @@ async def run_scheduled_briefings_once(*, now_cst: datetime | None = None, data_
     sent_count = 0
     for h in due:
         try:
-            res = await send_webhook_briefing(h["id"], trigger_type="scheduled", briefing=br, data_dir=data_dir)
+            res = await send_webhook_briefing(h["id"], trigger_type="scheduled", scheduled_for=now_dt, briefing=br, data_dir=data_dir)
             if res["ok"]:
                 sent_count += 1
         except Exception as exc:

@@ -1,10 +1,7 @@
-"""Phase G：四模式动态最优融合（Ensemble）+ 29 省日前现货电价定量预测（元/MWh · P10/P50/P90）与明日储能实战计划引擎。
+"""多模式融合、日前电价预测与储能情景测算。
 
-核心原则：
-1. 严格因果零泄露：融合权重仅取 target_date < 当日的近 14 日 D+1 实盘评分；定量电价在线校准严格仅取 d < target_date 的历史出清电价与历史调度快照；
-2. 双态无缝衔接：冷启动（历史配对快照 < 7 天）自动以 price.sqlite 历史分时基底 + 38 节点物理供需曲线形变驱动；热态（≥ 7 天）自动切入分省物理供需栈在线岭回归校准；
-3. 保形置信带 + 四模式分歧度：历史样本外残差分位数（Split-Conformal）与 IFS/GFS/AIFS/GRAPES 四模式物理离散度平方和耦合，量化 P10/P50/P90 与深谷/尖峰概率；
-4. 明日储能实战计划：复用 HiGHS 线性规划求解 1 充 1 放 / 2 充 2 放最优时段窗口与预期净收益（元/MWh · 万元/日），支持 D+1 自动闭环复盘。
+只使用交易日之前的历史完整日。配对样本不足时采用分时基准和供需修正，
+足够时使用逐交易区的岭回归。区间使用滚动残差和气象模式分歧度估计。
 """
 
 from __future__ import annotations
@@ -18,12 +15,12 @@ from typing import Any
 
 import numpy as np
 
-from ..config import get_settings
 from ..price import arbitrage as price_arb
 from ..price import store as price_store
 from ..vpp import forecast as vpp_forecast
 from ..vpp import optimize as vpp_optimize
 from .dispatch import compute_price_stress_index
+from .metrics import complete_physical_day, corridor_metrics, dispatch_alerts, risk_from_util, summarize_rows
 from . import verification
 
 CST = timezone(timedelta(hours=8))
@@ -46,14 +43,6 @@ def _norm_cdf(z: float) -> float:
     return 0.5 * (1.0 + math.erf(z / math.sqrt(2.0)))
 
 
-def _risk_from_util(util_pct: float, peak_curt_gw: float, cap_gw: float) -> str:
-    if util_pct < 92.0 or (cap_gw > 0.5 and peak_curt_gw >= max(1.2, cap_gw * 0.14)):
-        return "high"
-    if util_pct < 96.5 or (cap_gw > 0.5 and peak_curt_gw >= max(0.35, cap_gw * 0.06)):
-        return "medium"
-    return "low"
-
-
 def _divergence_level(div_pct: float, max_nl_spread_gw: float) -> str:
     """结合四模式极差相对均值负荷占比与绝对 GW 分歧，避免大省正常 7%–10% 波动被误标为高分歧。"""
     if div_pct >= 45.0 or (div_pct >= 32.0 and max_nl_spread_gw >= 14.0):
@@ -70,8 +59,17 @@ def blend_dispatch_payloads(
     payloads_by_model: dict[str, dict[str, Any]],
     weight_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """将 1–4 套单模式调度载荷按因果权重融合为第 5 套最优预报（model='ensemble'），并附带四模式分歧度。"""
-    avail = [m for m in _BASE_MODELS if m in payloads_by_model and isinstance(payloads_by_model[m], dict)]
+    """按有效时刻融合 1–4 套单模式调度场景，附带逐小时来源、权重与分歧度。"""
+    # 多个请求可能回退到同一模式。按真实来源去重，优先保留原生请求。
+    actual: dict[str, dict[str, Any]] = {}
+    for requested, payload in payloads_by_model.items():
+        if not isinstance(payload, dict) or not payload.get("times"):
+            continue
+        source = str(payload.get("model") or requested).lower()
+        if source in _BASE_MODELS and (requested == source or source not in actual):
+            actual[source] = payload
+    payloads_by_model = actual
+    avail = [m for m in _BASE_MODELS if m in actual]
     if not avail:
         raise ValueError("无可用于融合的单模式调度预报载荷")
 
@@ -80,8 +78,15 @@ def blend_dispatch_payloads(
     w_sum = sum(w_avail.values()) or 1.0
     weights = {m: w_avail[m] / w_sum for m in avail}
 
-    anchor_model = "ifs" if "ifs" in avail else max(avail, key=lambda m: weights[m])
+    # 以最新有效时段为时间轴。各小时对实际有值的模型重新归一化。
+    anchor_model = max(avail, key=lambda m: (actual[m]["times"][0], m == "ifs", weights[m]))
     anchor = payloads_by_model[anchor_model]
+    # 热更新期间不跨引擎或台账版本混合，也不把未标明版本的数据并入新批次。
+    avail = [
+        m for m in avail
+        if all(actual[m].get(key) == anchor.get(key) for key in ("catalog_version", "engine_version"))
+    ]
+    weights = {m: w_avail[m] / sum(w_avail[k] for k in avail) for m in avail}
     times: list[str] = list(anchor.get("times") or [])
     T = len(times)
     if T == 0:
@@ -92,6 +97,14 @@ def blend_dispatch_payloads(
     for m in avail:
         m_times = payloads_by_model[m].get("times") or []
         time_maps[m] = {ts: idx for idx, ts in enumerate(m_times)}
+
+    timeline = {ts[:13] for ts in times}
+    source_times = {m: actual[m].get("generated_at") for m in avail if actual[m].get("generated_at")}
+    hourly_weights = []
+    for ts in times:
+        active = [m for m in avail if ts in time_maps[m]]
+        total = sum(weights[m] for m in active)
+        hourly_weights.append({m: round(weights[m] / total, 6) for m in active})
 
     def _blend_series_field(series_by_m: dict[str, list[dict[str, Any]]], key: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """返回 (weighted_mean[T], spread_max_min[T], weighted_std[T])。"""
@@ -138,6 +151,7 @@ def blend_dispatch_payloads(
             "re_actual_gw",
             "re_curtail_gw",
             "conv_gw",
+            "unserved_gw",
             "storage_chg_gw",
             "storage_dis_gw",
         ]
@@ -150,11 +164,11 @@ def blend_dispatch_payloads(
             blended[f] = mu
             if include_spread and f in ("re_avail_gw", "net_load_gw"):
                 spreads[f] = sp
-        # 功率守恒微调：确保 actual + curtail == avail，net_load == max(0, load - actual)
+        # 功率守恒微调：确保 actual + curtail == avail，net_load == load - actual，负值表示风光出力超过本地负荷
         blended["re_avail_gw"] = blended["wind_avail_gw"] + blended["solar_avail_gw"]
         blended["re_actual_gw"] = np.minimum(blended["re_avail_gw"], blended["wind_actual_gw"] + blended["solar_actual_gw"])
         blended["re_curtail_gw"] = np.maximum(0.0, blended["re_avail_gw"] - blended["re_actual_gw"])
-        blended["net_load_gw"] = np.maximum(0.0, blended["load_gw"] - blended["re_actual_gw"])
+        blended["net_load_gw"] = blended["load_gw"] - blended["re_actual_gw"]
 
         rows_out: list[dict[str, Any]] = []
         for t in range(T):
@@ -176,6 +190,7 @@ def blend_dispatch_payloads(
                 "re_actual_gw": _r2(ract),
                 "re_curtail_gw": _r2(blended["re_curtail_gw"][t]),
                 "conv_gw": _r2(blended["conv_gw"][t]),
+                "unserved_gw": round(float(blended["unserved_gw"][t]), 4),
                 "storage_chg_gw": _r2(blended["storage_chg_gw"][t]),
                 "storage_dis_gw": _r2(blended["storage_dis_gw"][t]),
                 "util_pct": _r1(util),
@@ -188,62 +203,10 @@ def blend_dispatch_payloads(
             rows_out.append(row)
         return rows_out
 
-    def _summarize_rows(base_summary: dict[str, Any], series_rows: list[dict[str, Any]]) -> dict[str, Any]:
-        w_cap = float(base_summary.get("wind_cap_gw") or 0.0)
-        s_cap = float(base_summary.get("solar_cap_gw") or 0.0)
-        load_gwh = sum(r["load_gw"] for r in series_rows)
-        wa_gwh = sum(r["wind_avail_gw"] for r in series_rows)
-        wact_gwh = sum(r["wind_actual_gw"] for r in series_rows)
-        wcurt_gwh = sum(r["wind_curtail_gw"] for r in series_rows)
-        sa_gwh = sum(r["solar_avail_gw"] for r in series_rows)
-        sact_gwh = sum(r["solar_actual_gw"] for r in series_rows)
-        scurt_gwh = sum(r["solar_curtail_gw"] for r in series_rows)
-        re_avail_gwh = wa_gwh + sa_gwh
-        re_act_gwh = wact_gwh + sact_gwh
-        re_curt_gwh = max(0.0, re_avail_gwh - re_act_gwh)
-        w_util = 100.0 if wa_gwh <= 0.05 else min(100.0, wact_gwh / wa_gwh * 100.0)
-        s_util = 100.0 if sa_gwh <= 0.05 else min(100.0, sact_gwh / sa_gwh * 100.0)
-        re_util = 100.0 if re_avail_gwh <= 0.05 else min(100.0, re_act_gwh / re_avail_gwh * 100.0)
-        peak_curt_row = max(series_rows, key=lambda r: r["re_curtail_gw"])
-        net_loads = [r["net_load_gw"] for r in series_rows]
-        max_nl_ramp = max((net_loads[t] - net_loads[t - 1] for t in range(1, T)), default=0.0)
-        out = {
-            "wind_cap_gw": _r2(w_cap),
-            "solar_cap_gw": _r2(s_cap),
-            "total_re_cap_gw": _r2(w_cap + s_cap),
-            "load_gwh": _r1(load_gwh),
-            "peak_load_gw": _r2(max(r["load_gw"] for r in series_rows)),
-            "wind_avail_gwh": _r1(wa_gwh),
-            "wind_actual_gwh": _r1(wact_gwh),
-            "wind_curtail_gwh": _r1(wcurt_gwh),
-            "wind_util_pct": _r1(w_util),
-            "solar_avail_gwh": _r1(sa_gwh),
-            "solar_actual_gwh": _r1(sact_gwh),
-            "solar_curtail_gwh": _r1(scurt_gwh),
-            "solar_util_pct": _r1(s_util),
-            "re_avail_gwh": _r1(re_avail_gwh),
-            "re_actual_gwh": _r1(re_act_gwh),
-            "re_curtail_gwh": _r1(re_curt_gwh),
-            "re_util_pct": _r1(re_util),
-            "re_share_pct": _r1(re_act_gwh / max(load_gwh, 0.1) * 100.0),
-            "curtail_hours": sum(1 for r in series_rows if r["re_curtail_gw"] >= 0.08),
-            "peak_curtail_gw": _r2(peak_curt_row["re_curtail_gw"]),
-            "peak_curtail_time": peak_curt_row["time"],
-            "peak_curtail_index": series_rows.index(peak_curt_row),
-            "storage_charge_gwh": _r1(sum(r["storage_chg_gw"] for r in series_rows)),
-            "storage_discharge_gwh": _r1(sum(r["storage_dis_gw"] for r in series_rows)),
-            "net_export_gwh": _r1(sum(r.get("net_export_gw", 0.0) for r in series_rows)),
-            "min_net_load_gw": _r2(min(net_loads)),
-            "max_net_load_gw": _r2(max(net_loads)),
-            "max_net_load_ramp_gw": _r2(max_nl_ramp),
-            "risk_level": _risk_from_util(re_util, peak_curt_row["re_curtail_gw"], w_cap + s_cap),
-        }
-        return out
-
     # 1. 全国
     nat_series_by_m = {m: (payloads_by_model[m].get("national") or {}).get("series") or [] for m in avail}
     nat_series = _blend_series_rows(nat_series_by_m, include_net_export=False, include_spread=True)
-    nat_summary = _summarize_rows((anchor.get("national") or {}).get("summary") or {}, nat_series)
+    nat_summary = summarize_rows((anchor.get("national") or {}).get("summary") or {}, nat_series)
     nat_summary["max_re_spread_gw"] = _r2(max((r.get("re_spread_gw", 0.0) for r in nat_series), default=0.0))
     nat_summary["max_net_load_spread_gw"] = _r2(max((r.get("net_load_spread_gw", 0.0) for r in nat_series), default=0.0))
 
@@ -257,7 +220,7 @@ def blend_dispatch_payloads(
         r_name = base_reg["region"]
         r_series_by_m = {m: (reg_maps[m].get(r_name) or {}).get("series") or [] for m in avail}
         r_series = _blend_series_rows(r_series_by_m, include_net_export=True, include_spread=True)
-        r_summary = _summarize_rows(base_reg, r_series)
+        r_summary = summarize_rows(base_reg, r_series)
         regions_out.append(
             {
                 "region": r_name,
@@ -290,10 +253,14 @@ def blend_dispatch_payloads(
         "re_actual_gw",
         "re_curtail_gw",
         "conv_gw",
+        "unserved_gw",
         "net_export_gw",
         "storage_chg_gw",
         "storage_dis_gw",
     )
+    has_dpv_avail = all(n.get("hourly", {}).get("dpv_avail_gw") for m in avail for n in actual[m]["nodes"])
+    if has_dpv_avail:
+        hourly_keys = (*hourly_keys, "dpv_avail_gw")
     for base_node in anchor.get("nodes") or []:
         nid = base_node["node_id"]
         blended_h: dict[str, np.ndarray] = {k: np.zeros(T, dtype=float) for k in hourly_keys}
@@ -313,7 +280,7 @@ def blend_dispatch_payloads(
         blended_h["re_avail_gw"] = blended_h["wind_avail_gw"] + blended_h["solar_avail_gw"]
         blended_h["re_actual_gw"] = np.minimum(blended_h["re_avail_gw"], blended_h["wind_actual_gw"] + blended_h["solar_actual_gw"])
         blended_h["re_curtail_gw"] = np.maximum(0.0, blended_h["re_avail_gw"] - blended_h["re_actual_gw"])
-        blended_h["net_load_gw"] = np.maximum(0.0, blended_h["load_gw"] - blended_h["re_actual_gw"])
+        blended_h["net_load_gw"] = blended_h["load_gw"] - blended_h["re_actual_gw"]
 
         n_series = [
             {
@@ -327,10 +294,12 @@ def blend_dispatch_payloads(
                 "solar_actual_gw": _r2(blended_h["solar_actual_gw"][t]),
                 "solar_curtail_gw": _r2(max(0.0, blended_h["solar_avail_gw"][t] - blended_h["solar_actual_gw"][t])),
                 "dpv_actual_gw": _r2(blended_h["dpv_actual_gw"][t]),
+                **({"dpv_avail_gw": round(float(blended_h["dpv_avail_gw"][t]), 4)} if has_dpv_avail else {}),
                 "re_avail_gw": _r2(blended_h["re_avail_gw"][t]),
                 "re_actual_gw": _r2(blended_h["re_actual_gw"][t]),
                 "re_curtail_gw": _r2(blended_h["re_curtail_gw"][t]),
                 "conv_gw": _r2(blended_h["conv_gw"][t]),
+                "unserved_gw": round(float(blended_h["unserved_gw"][t]), 4),
                 "net_export_gw": _r2(blended_h["net_export_gw"][t]),
                 "storage_chg_gw": _r2(blended_h["storage_chg_gw"][t]),
                 "storage_dis_gw": _r2(blended_h["storage_dis_gw"][t]),
@@ -342,7 +311,7 @@ def blend_dispatch_payloads(
             }
             for t in range(T)
         ]
-        n_summary = _summarize_rows(base_node, n_series)
+        n_summary = summarize_rows(base_node, n_series)
         n_entry = {
             "node_id": nid,
             "name": base_node["name"],
@@ -381,27 +350,14 @@ def blend_dispatch_payloads(
                 num += weights[m] * float(arr[idx])
                 den += weights[m]
             fl_arr[t] = num / den if den > 0 else 0.0
-        eff_cap = max(0.05, float(base_c.get("eff_cap_gw") or 1.0))
-        load_ratios = np.abs(fl_arr) / eff_cap * 100.0
-        pk_idx = int(np.argmax(load_ratios))
-        c_entry = {
-            **base_c,
-            "net_gwh": _r1(float(np.sum(fl_arr))),
-            "peak_gw": _r2(float(np.max(np.abs(fl_arr)))),
-            "avg_loading_pct": _r1(float(np.mean(load_ratios))),
-            "peak_loading_pct": _r1(float(load_ratios[pk_idx])),
-            "peak_time": times[pk_idx],
-            "peak_index": pk_idx,
-            "congested_hours": int(np.sum(load_ratios >= 90.0)),
-            "hourly_gw": [_r2(x) for x in fl_arr],
-        }
+        c_entry = corridor_metrics(base_c, fl_arr, times)
         corridors_out.append(c_entry)
         corridor_map[cid] = c_entry
     corridors_out.sort(key=lambda c: (-c["peak_loading_pct"], -abs(c["net_gwh"])))
 
     # 5. 29 省 spot_signals 融合 + 逐时四模式分歧度计算
-    tomorrow_str = (datetime.now(CST).date() + timedelta(days=1)).isoformat()
-    today_str = datetime.now(CST).date().isoformat()
+    today_str = times[0][:10]
+    tomorrow_str = (date.fromisoformat(today_str) + timedelta(days=1)).isoformat()
     spot_signals_out: dict[str, dict[str, Any]] = {}
     anchor_signals = anchor.get("spot_signals") or {}
 
@@ -423,7 +379,8 @@ def blend_dispatch_payloads(
                     continue
                 for r in d_rows:
                     h = int(r.get("hour", 0))
-                    hr_bucket.setdefault(h, []).append((m, weights[m], r))
+                    if f"{d_str}T{h:02d}" in timeline:
+                        hr_bucket.setdefault(h, []).append((m, weights[m], r))
             if not hr_bucket:
                 continue
             hrs_sorted = sorted(hr_bucket.keys())
@@ -490,6 +447,8 @@ def blend_dispatch_payloads(
                 )
             by_date_out[d_str] = day_rows
 
+        if not by_date_out:
+            continue
         target_date = tomorrow_str if tomorrow_str in by_date_out else (today_str if today_str in by_date_out else sorted(by_date_out)[0])
         target_rows = by_date_out[target_date]
         t_curt_gwh = sum(r["re_curtail_gw"] for r in target_rows)
@@ -538,7 +497,7 @@ def blend_dispatch_payloads(
             "net_load_max_gw": _r2(t_nl_max),
             "evening_net_load_ramp_gw": _r2(t_nl_ramp),
             "net_export_gwh": _r1(t_net_exp),
-            "curtail_risk": _risk_from_util(t_util, pk_curt, cap_sum),
+            "curtail_risk": risk_from_util(t_util, pk_curt, cap_sum),
             "bottleneck_note": base_sig.get("bottleneck_note", ""),
             "divergence": {
                 "models_used": avail,
@@ -571,8 +530,8 @@ def blend_dispatch_payloads(
                 }
             )
 
-    # 7. 保留原有预警并在多模式分歧显著时补充四模式分歧预警
-    alerts_out = list(anchor.get("alerts") or [])
+    # 按融合结果重建预警，避免沿用单一模型的风险和峰值时刻。
+    alerts_out = dispatch_alerts(nodes_out, corridors_out, T)
     if len(avail) >= 2:
         high_div = sorted(
             [s for s in spot_signals_out.values() if s["divergence"]["level"] == "high"],
@@ -580,6 +539,10 @@ def blend_dispatch_payloads(
         )
         for s in high_div[:3]:
             d = s["divergence"]
+            at = f"{s['target_date']}T{d['peak_hour']:02d}:00"
+            index = next((i for i, ts in enumerate(times) if ts[:16] == at), None)
+            if index is None:
+                continue
             alerts_out.append(
                 {
                     "id": f"divergence:{s['area_code']}",
@@ -589,15 +552,22 @@ def blend_dispatch_payloads(
                     "node_id": s["node_ids"][0] if s["node_ids"] else "",
                     "node_name": s["name"],
                     "corridor_id": None,
-                    "time": f"{s['target_date']}T{d['peak_hour']:02d}:00:00+08:00",
-                    "time_index": 0,
-                    "title": f"{s['name']} 四模式分歧度高（净负荷分歧 {d['max_nl_spread_gw']:.1f} GW）",
+                    "time": times[index],
+                    "time_index": index,
+                    "title": f"{s['name']} 模型分歧度高（净负荷分歧 {d['max_nl_spread_gw']:.1f} GW）",
                     "detail": f"{'/'.join(m.upper() for m in avail)} 在 {d['peak_hour']:02d}:00 分歧达均值负荷 {d['divergence_index_pct']:.1f}%，建议关注日前/实时价差套利风险",
                 }
             )
 
     return {
-        "generated_at": datetime.now(CST).isoformat(timespec="seconds"),
+        "generated_at": max(source_times.values(), default=times[0]),
+        "blended_at": datetime.now(CST).isoformat(timespec="seconds"),
+        "dispatch_diagnostics": {
+            "by_model": {m: actual[m]["dispatch_diagnostics"] for m in avail if actual[m].get("dispatch_diagnostics")},
+        },
+        "weather_quality": {
+            "by_model": {m: actual[m].get("weather_quality", {}) for m in avail}
+        },
         "engine_version": anchor.get("engine_version", "phase_f_v5"),
         "load_model": anchor.get("load_model", "apparent_temp_sunset_lon_sector_v4"),
         "hours": T,
@@ -606,13 +576,20 @@ def blend_dispatch_payloads(
         "ensemble_meta": {
             "available_models": avail,
             "model_count": len(avail),
+            "hourly_model_count": [len(w) for w in hourly_weights],
+            "hourly_weights": hourly_weights,
+            "source_times": source_times,
+            "hydrology_model": anchor_model,
             "weights": {m: round(weights[m], 4) for m in avail},
             "weight_source": (weight_info or {}).get("source", "prior"),
             "evaluated_days": int((weight_info or {}).get("evaluated_days") or 0),
         },
+        "catalog_version": anchor.get("catalog_version"),
+        "catalog_quality": anchor.get("catalog_quality", {}),
         "station_count": anchor.get("station_count", 0),
         "county_count": anchor.get("county_count", 0),
         "grid_point_count": anchor.get("grid_point_count", 0),
+        "base_grid_point_count": anchor.get("base_grid_point_count", anchor.get("grid_point_count", 0)),
         "region_count": len(regions_out),
         "node_count": len(nodes_out),
         "corridor_count": len(corridors_out),
@@ -634,38 +611,25 @@ def blend_dispatch_payloads(
 
 
 def _extract_phys_24(rows: list[dict[str, Any]]) -> dict[str, np.ndarray]:
-    """将 20–24h 列表对齐补齐为标准 24 小时物理特征向量。"""
-    by_h = {int(r["hour"]): r for r in rows if "hour" in r}
-    hrs = sorted(by_h.keys())
-    if not hrs:
-        z = np.zeros(24, dtype=float)
-        return {
-            "load": np.full(24, 10.0),
-            "nl": np.full(24, 8.0),
-            "re": np.full(24, 2.0),
-            "curt": z.copy(),
-            "ps": z.copy(),
-            "ps_spread": z.copy(),
-            "nl_spread": z.copy(),
-        }
+    """按小时排序。负荷、净负荷、风光可用量、弃电量任一缺测均不参与。"""
+    if not complete_physical_day(rows):
+        raise ValueError("需要完整的 24 小时供需曲线")
+    ordered = sorted(rows, key=lambda row: row["hour"])
 
-    def _interp(key: str, default: float = 0.0) -> np.ndarray:
-        xs = [h for h in hrs if by_h[h].get(key) is not None]
-        if not xs:
-            return np.full(24, default, dtype=float)
-        ys = [float(by_h[h][key]) for h in xs]
-        return np.interp(np.arange(24, dtype=float), np.array(xs, dtype=float), np.array(ys, dtype=float))
+    def column(key: str) -> np.ndarray:
+        return np.array([row[key] for row in ordered], dtype=float)
 
-    ld = np.maximum(0.1, _interp("load_gw", 10.0))
-    nl = _interp("net_load_gw", 8.0)
-    re = _interp("re_avail_gw", 2.0)
-    cu = np.maximum(0.0, _interp("re_curtail_gw", 0.0))
-    if any(by_h[h].get("price_stress") is not None for h in hrs):
-        ps = _interp("price_stress", 0.0)
-    else:
-        ps = compute_price_stress_index(ld, nl, cu)
-    ps_sp = np.maximum(0.0, _interp("price_stress_spread", 0.0))
-    nl_sp = np.maximum(0.0, _interp("net_load_spread_gw", 0.0))
+    def spread(key: str) -> np.ndarray:
+        return np.maximum(0.0, np.array([row.get(key) or 0.0 for row in ordered], dtype=float))
+
+    ld = np.maximum(0.1, column("load_gw"))
+    nl = column("net_load_gw")
+    re = column("re_avail_gw")
+    cu = column("re_curtail_gw")
+    ps = (column("price_stress") if all(r.get("price_stress") is not None for r in ordered)
+          else compute_price_stress_index(ld, nl, cu))
+    ps_sp = spread("price_stress_spread")
+    nl_sp = spread("net_load_spread_gw")
     return {
         "load": ld,
         "nl": nl,
@@ -688,20 +652,8 @@ def _causal_diurnal_anchor(
     """
     past = [d for d in sorted_dates if d < target_date]
     if not past:
-        default_curve = np.array(
-            [
-                290, 275, 265, 260, 265, 280, 310, 345,
-                340, 295, 230, 185, 175, 195, 235, 295,
-                375, 445, 495, 510, 480, 420, 360, 320,
-            ],
-            dtype=float,
-        )
-        return default_curve, 320.0, 95.0, 0.0, 1000.0
-
-    try:
-        t_d = date.fromisoformat(target_date)
-    except ValueError:
-        t_d = date.fromisoformat(past[-1]) + timedelta(days=1)
+        raise ValueError("交易日前没有完整历史价格，无法构造分时基准")
+    t_d = date.fromisoformat(target_date)
 
     recent_all = past[-45:]
     all_mat = np.vstack([da_by_date[d] for d in recent_all])
@@ -709,7 +661,7 @@ def _causal_diurnal_anchor(
     obs_max = float(np.max(all_mat))
     global_std = max(5.0, float(np.std(all_mat)))
 
-    # 省域市场出清上下限：仅对历史出现过负电价的省份开放负价下限，避免无负价市场误报负电价
+    # 基于近期价格的经验截断范围，与交易区执行的市场限价分开。
     if obs_min < 0.0:
         p_floor = max(-120.0, obs_min - 25.0)
     elif obs_min <= 5.0:
@@ -718,7 +670,7 @@ def _causal_diurnal_anchor(
         p_floor = max(0.0, obs_min - 0.15 * global_std)
     p_cap = min(1500.0, max(obs_max * 1.08, obs_max + 25.0))
 
-    # 指数衰减权（半衰期 ~8 天，兼顾近期煤价/水电丰枯水平与多周平滑稳定性）
+    # 指数衰减时间常数为 8 天。
     w_all = np.array(
         [math.exp(-max(1, (t_d - date.fromisoformat(d)).days) / 8.0) for d in recent_all],
         dtype=float,
@@ -853,6 +805,29 @@ def _fit_predict_weighted_ridge(
     return pred
 
 
+def _price_interval(
+    p50: np.ndarray, residuals: list[np.ndarray], sigma_7d: float,
+    p_floor: float, p_cap: float, weather_spread: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """用滚动残差分位数估计区间。邻域池化、缩放及截断后需要用留出日核验覆盖率。"""
+    n_res = len(residuals)
+    if n_res >= 3:
+        errors = np.vstack(residuals)
+        # h-1、h、h+1 共用分时残差，按样本量向全日分位数收缩。
+        neighbors = (np.arange(24)[:, None] + np.arange(-1, 2)) % 24
+        global_q = np.percentile(errors, [10, 90])[:, None]
+        hourly_q = np.percentile(errors[:, neighbors], [10, 90], axis=(0, 2))
+        blend = min(0.75, n_res / 18.0)
+        q10, q90 = (blend * hourly_q + (1 - blend) * global_q) * math.sqrt(1 + 1.5 / n_res)
+    else:
+        half = max(18.0, 0.45 * sigma_7d)
+        q10, q90 = np.full(24, -half), np.full(24, half)
+    min_half = 3.0 if sigma_7d < 6.0 else max(8.0, 0.14 * sigma_7d)
+    lo = np.maximum(min_half, np.hypot(np.maximum(0.0, -q10), 0.60 * weather_spread))
+    hi = np.maximum(min_half, np.hypot(np.maximum(0.0, q90), 0.60 * weather_spread))
+    return np.maximum(p50 - lo, p_floor), np.minimum(p50 + hi, p_cap)
+
+
 def forecast_province_day_causal(
     *,
     area_code: str,
@@ -866,9 +841,19 @@ def forecast_province_day_causal(
 ) -> dict[str, Any]:
     """单省单日严格因果日前电价定量预测（P10/P50/P90 元/MWh + 深谷/尖峰概率）。
 
-    完全共享于线上实时服务与 55 天严格滚动前瞻回测，杜绝训练-推理漂移。
+    线上与回放共用特征生成方法。历史版本可用性由传入数据的时间截点决定。
     """
-    sorted_da_dates = sorted(d for d, arr in hist_da_by_date.items() if d < target_date and len(arr) == 24)
+    sorted_da_dates = sorted(
+        d for d, arr in hist_da_by_date.items() if d < target_date and len(arr) == 24 and np.isfinite(arr).all()
+    )
+    if not sorted_da_dates:
+        # 无有效历史时保留交易区及供需信息，避免把固定先验曲线发布为电价预测。
+        return {
+            "area_code": area_code, "name": area_name, "region": region, "target_date": target_date,
+            "calibration_mode": "no_price_history", "price_available": False,
+            "train_price_days": 0, "train_paired_days": 0, "p_floor": None, "p_cap": None,
+            "summary": None, "hourly": [],
+        }
     anchor_24, mu_7d, sigma_7d, p_floor, p_cap = _causal_diurnal_anchor(target_date, sorted_da_dates, hist_da_by_date)
     phys_t = _extract_phys_24(target_hours)
     ps_t = phys_t["ps"]
@@ -879,12 +864,12 @@ def forecast_province_day_causal(
     phys_map: dict[str, dict[str, np.ndarray]] = {}
     if hist_phys_by_date:
         for d, rows in hist_phys_by_date.items():
-            if d < target_date and isinstance(rows, list) and len(rows) >= 20:
+            if d < target_date and complete_physical_day(rows):
                 phys_map[d] = _extract_phys_24(rows)
     sorted_phys_dates = sorted(phys_map.keys())
     paired_dates = [d for d in sorted_da_dates if d in phys_map][-45:]
 
-    # 构建在线训练集与严格因果样本外残差矩阵 E (用于 Split-Conformal P10/P90)
+    # 构建在线训练集与严格因果样本外残差矩阵 E (用于 滚动残差分位数 P10/P90)
     calibration_mode = "cold_start_physics"
     delta_hat = np.zeros(24, dtype=float)
     oof_residuals: list[np.ndarray] = []
@@ -927,7 +912,7 @@ def forecast_province_day_causal(
             max_shift = max(35.0, 2.1 * sigma_7d)
             delta_hat = np.clip(raw_delta, -max_shift, max_shift)
 
-            # 严格样本外（Leave-One-Day-Out / 最近 18 天回溯）收集保形残差
+            # 最近 18 天逐日向前验证，收集样本外残差
             eval_start = max(5, n_tr - 18)
             for idx_e in range(eval_start, n_tr):
                 # 仅用 idx_e 之前的历史训练预测 idx_e（严格时序因果 OOF）
@@ -943,7 +928,10 @@ def forecast_province_day_causal(
                 sub_rw = np.repeat(sub_dw, 24)
                 sub_alpha = max(24.0, 340.0 / math.sqrt(max(1.0, float(idx_e))))
                 pred_d = _fit_predict_weighted_ridge(sub_x, sub_y, sub_rw, train_x_list[idx_e], alpha=sub_alpha)
-                pred_d = np.clip(pred_d, -max_shift, max_shift)
+                # 历史误差只能使用当时可得的波动护栏。
+                _, _, past_sigma, _, _ = _causal_diurnal_anchor(train_days_meta[idx_e], sorted_da_dates, hist_da_by_date)
+                limit = max(35.0, 2.1 * past_sigma)
+                pred_d = np.clip(pred_d, -limit, limit)
                 oof_residuals.append(train_y_list[idx_e] - pred_d)
 
     if calibration_mode == "cold_start_physics":
@@ -951,7 +939,7 @@ def forecast_province_day_causal(
         p_phys_shape = mu_7d + 0.78 * sigma_7d * ps_z_t - 0.85 * sigma_7d * cu_r_t
         shape_delta = 0.28 * (p_phys_shape - anchor_24)
         day_shift = np.zeros(24, dtype=float)
-        if prev_day_hours and len(prev_day_hours) >= 20:
+        if complete_physical_day(prev_day_hours):
             prev_p = _extract_phys_24(prev_day_hours)
             ps_scale = max(float(np.std(prev_p["ps"])), 0.18)
             day_shift = 0.30 * sigma_7d * np.clip((ps_t - prev_p["ps"]) / ps_scale, -2.0, 2.0)
@@ -960,7 +948,7 @@ def forecast_province_day_causal(
         max_shift = max(30.0, 1.8 * sigma_7d)
         delta_hat = np.clip(shape_delta + day_shift, -max_shift, max_shift)
 
-        # 用历史电价自身相对因果分时基底的样本外偏差标定保形置信带
+        # 用历史电价自身相对因果分时基底的样本外偏差标定经验预测区间
         for d in sorted_da_dates[-21:]:
             past_d = [x for x in sorted_da_dates if x < d]
             if len(past_d) < 2:
@@ -970,41 +958,10 @@ def forecast_province_day_causal(
 
     p50_raw = np.clip(anchor_24 + delta_hat, p_floor, p_cap)
 
-    # ── 保形分位数（Split-Conformal P10 / P90） + 四模式物理离散度加宽 ──
-    n_res = len(oof_residuals)
-    if n_res >= 3:
-        res_mat = np.vstack(oof_residuals)  # (n_res, 24)
-        # 有限样本保形修正因子（确保小样本保形区间实盘覆盖率贴近 80%）
-        c_n = math.sqrt(1.0 + 1.5 / max(n_res, 3))
-        global_q10 = float(np.percentile(res_mat, 10))
-        global_q90 = float(np.percentile(res_mat, 90))
-        q10_h = np.zeros(24, dtype=float)
-        q90_h = np.zeros(24, dtype=float)
-        # 分时段邻域池化（h-1, h, h+1）捕捉晚峰高波动与深夜低波动的异方差结构
-        hour_blend = min(0.75, n_res / 18.0)
-        for h in range(24):
-            nb = [(h - 1) % 24, h, (h + 1) % 24]
-            pooled = res_mat[:, nb].ravel()
-            lq10 = float(np.percentile(pooled, 10))
-            lq90 = float(np.percentile(pooled, 90))
-            q10_h[h] = (hour_blend * lq10 + (1.0 - hour_blend) * global_q10) * c_n
-            q90_h[h] = (hour_blend * lq90 + (1.0 - hour_blend) * global_q90) * c_n
-    else:
-        default_half = max(18.0, 0.45 * sigma_7d)
-        q10_h = np.full(24, -default_half, dtype=float)
-        q90_h = np.full(24, default_half, dtype=float)
-
-    # 4 模式 NWP 物理离散度转化为价格不确定性（元/MWh）并与历史残差正交叠加
     ps_scale_t = max(float(np.std(ps_t)), 0.18)
     nwp_yuan_spread = np.minimum(1.35 * sigma_7d, 1.28 * sigma_7d * (phys_t["ps_spread"] / ps_scale_t))
-    min_half = 3.0 if sigma_7d < 6.0 else max(8.0, 0.14 * sigma_7d)
-
-    lo_half = np.maximum(min_half, np.sqrt(np.maximum(0.0, -q10_h) ** 2 + (0.60 * nwp_yuan_spread) ** 2))
-    hi_half = np.maximum(min_half, np.sqrt(np.maximum(0.0, q90_h) ** 2 + (0.60 * nwp_yuan_spread) ** 2))
-
-    p10 = np.clip(p50_raw - lo_half, p_floor, p50_raw)
-    p90 = np.clip(p50_raw + hi_half, p50_raw, p_cap)
-    p50 = np.clip(p50_raw, p10, p90)
+    p10, p90 = _price_interval(p50_raw, oof_residuals, sigma_7d, p_floor, p_cap, nwp_yuan_spread)
+    p50 = p50_raw
 
     # ── 逐时深谷(<150元)、负电价(<=0元)与高价尖峰(>=500元)概率 ──
     hourly_out: list[dict[str, Any]] = []
@@ -1055,6 +1012,7 @@ def forecast_province_day_causal(
         "region": region,
         "target_date": target_date,
         "calibration_mode": calibration_mode,
+        "price_available": True,
         "train_price_days": len(sorted_da_dates),
         "train_paired_days": len(paired_dates),
         "p_floor": round(p_floor, 1),
@@ -1082,7 +1040,7 @@ def forecast_province_day_causal(
 # ── 3. 明日储能实战充放电计划表（1-Cycle & 2-Cycle HiGHS LP） ──────────────────────
 
 
-def _slots_to_windows(power_96: list[float], threshold: float = 0.05) -> list[dict[str, Any]]:
+def _slots_to_windows(power_96: list[float], threshold: float = 1e-6) -> list[dict[str, Any]]:
     """将 96 点（15 分钟）充/放电能量序列合并为紧凑时间窗（如 11:00–13:00）。"""
     windows: list[dict[str, Any]] = []
     start: int | None = None
@@ -1100,7 +1058,7 @@ def _slots_to_windows(power_96: list[float], threshold: float = 0.05) -> list[di
                     "start": f"{(start * 15) // 60:02d}:{(start * 15) % 60:02d}",
                     "end": f"{(idx * 15) // 60:02d}:{(idx * 15) % 60:02d}",
                     "hours": round((idx - start) * 0.25, 2),
-                    "energy_mwh": round(acc, 2),
+                    "energy_mwh": round(acc, 6),
                 }
             )
             start = None
@@ -1111,13 +1069,13 @@ def _slots_to_windows(power_96: list[float], threshold: float = 0.05) -> list[di
                 "start": f"{(start * 15) // 60:02d}:{(start * 15) % 60:02d}",
                 "end": "24:00",
                 "hours": round((96 - start) * 0.25, 2),
-                "energy_mwh": round(acc, 2),
+                "energy_mwh": round(acc, 6),
             }
         )
     return windows
 
 
-def pack_hourly_schedule(c_96: list[float], d_96: list[float], threshold: float = 0.05) -> tuple[list[float], list[float]]:
+def pack_hourly_schedule(c_96: list[float], d_96: list[float], threshold: float = 1e-6) -> tuple[list[float], list[float]]:
     """对小时均价平铺 96 点的 LP 解执行小时内无缝紧致重排。
 
     数学性质：同一小时内 4 个 15 分钟时段电价完全相同；在纯充或纯放小时内重排 4 个时段，
@@ -1151,6 +1109,16 @@ def pack_hourly_schedule(c_96: list[float], d_96: list[float], threshold: float 
     return c_out, d_out
 
 
+def select_storage_mode(one: dict[str, Any], two: dict[str, Any], *, stress: bool = False) -> str:
+    """沿用原收益门槛。压力筛选时只保留不利情景净值仍为正的候选。"""
+    if (two["net_per_mwh"] >= 100.0 and two["net_revenue_yuan"] > one["net_revenue_yuan"] * 1.15
+            and (not stress or two["conservative_yuan"] > 0)):
+        return "two_cycle"
+    if one["net_per_mwh"] >= 45.0 and (not stress or one["conservative_yuan"] > 0):
+        return "one_cycle"
+    return "hold"
+
+
 def build_tomorrow_storage_plan(
     hourly_forecast: list[dict[str, Any]],
     *,
@@ -1159,15 +1127,22 @@ def build_tomorrow_storage_plan(
     round_trip_eff: float = 0.85,
     degradation_cost: float = 50.0,
 ) -> dict[str, Any]:
-    """基于明日定量 P10/P50/P90 电价预测，生成 1 充 1 放与 2 充 2 放储能实战调度计划及稳健收益区间。"""
+    """按日前电价比较等效循环上限为一次和两次的策略，并在相同动作下复算压力情景。"""
+    if (not all(math.isfinite(x) for x in (power_mw, capacity_mwh, round_trip_eff, degradation_cost))
+            or min(power_mw, capacity_mwh) <= 0 or not 0 < round_trip_eff <= 1 or degradation_cost < 0):
+        raise ValueError("储能功率、容量、效率或折旧参数无效")
+    if len(hourly_forecast) != 24 or any(r.get("hour", i) != i for i, r in enumerate(hourly_forecast)):
+        raise ValueError("储能测算需要按 0 至 23 时排列的完整电价曲线")
     p10_24 = [float(r["p10"]) for r in hourly_forecast]
     p50_24 = [float(r["p50"]) for r in hourly_forecast]
     p90_24 = [float(r["p90"]) for r in hourly_forecast]
+    if any(not (-math.inf < lo <= mid <= hi < math.inf) for lo, mid, hi in zip(p10_24, p50_24, p90_24)):
+        raise ValueError("电价分位数缺测或顺序不正确")
 
     p10_96 = [v for v in p10_24 for _ in range(4)]
     p50_96 = [v for v in p50_24 for _ in range(4)]
     p90_96 = [v for v in p90_24 for _ in range(4)]
-    eta = math.sqrt(max(0.25, min(1.0, round_trip_eff)))
+    eta = math.sqrt(round_trip_eff)
 
     def _solve_mode(max_cycles: float) -> dict[str, Any]:
         params = {
@@ -1213,13 +1188,14 @@ def build_tomorrow_storage_plan(
         for h in range(24):
             hc = float(np.sum(c_arr[h * 4 : (h + 1) * 4]))
             hd = float(np.sum(d_arr[h * 4 : (h + 1) * 4]))
-            act = "charge" if hc > 0.05 else ("discharge" if hd > 0.05 else "idle")
+            # 不同刻钟可能先放后充，不能把整小时标为单一动作。
+            act = "mixed" if min(hc, hd) > 1e-6 else "charge" if hc > 1e-6 else "discharge" if hd > 1e-6 else "idle"
             hourly_action.append(
                 {
                     "hour": h,
                     "action": act,
-                    "charge_mwh": round(hc, 2),
-                    "discharge_mwh": round(hd, 2),
+                    "charge_mwh": round(hc, 6),
+                    "discharge_mwh": round(hd, 6),
                 }
             )
 
@@ -1227,14 +1203,14 @@ def build_tomorrow_storage_plan(
             "max_cycles": max_cycles,
             "charge_windows": _slots_to_windows(c_96),
             "discharge_windows": _slots_to_windows(d_96),
-            "charge_mwh": round(tot_c, 2),
-            "discharge_mwh": round(tot_d, 2),
+            "charge_mwh": round(tot_c, 6),
+            "discharge_mwh": round(tot_d, 6),
             "avg_charge_price": round(avg_chg, 1) if avg_chg is not None else None,
             "avg_discharge_price": round(avg_dis, 1) if avg_dis is not None else None,
             "gross_spread": gross_spread,
             "net_revenue_yuan": round(net_p50, 1),
             "net_revenue_wan": round(net_p50 / 10000.0, 3),
-            "net_per_mwh": round(net_p50 / max(capacity_mwh, 0.1), 1),
+            "net_per_mwh": round(net_p50 / capacity_mwh, 1),
             "conservative_yuan": round(net_conservative, 1),
             "upside_yuan": round(net_upside, 1),
             "hourly_action": hourly_action,
@@ -1243,22 +1219,14 @@ def build_tomorrow_storage_plan(
     plan_1 = _solve_mode(1.0)
     plan_2 = _solve_mode(2.0)
 
-    # 策略推荐：双充收益高于单充 >= 15% 且单位容量净收益 >= 80 元/MWh 推荐双充，否则单充或观望
-    if plan_2["net_per_mwh"] >= 100.0 and plan_2["net_revenue_yuan"] > plan_1["net_revenue_yuan"] * 1.15:
-        rec_mode = "two_cycle"
-        rec_label = "建议双充双放"
-    elif plan_1["net_per_mwh"] >= 45.0:
-        rec_mode = "one_cycle"
-        rec_label = "建议单充单放"
-    else:
-        rec_mode = "hold"
-        rec_label = "价差偏窄·保守观望"
-
+    rec_mode = select_storage_mode(plan_1, plan_2)
+    stress_mode = select_storage_mode(plan_1, plan_2, stress=True)
+    rec_label = {"one_cycle": "最多一次等效循环", "two_cycle": "最多两次等效循环", "hold": "观望"}[rec_mode]
     best_plan = plan_2 if rec_mode == "two_cycle" else plan_1
     confidence = (
         "high"
         if best_plan["conservative_yuan"] > 0 and best_plan["net_per_mwh"] >= 90.0
-        else ("medium" if best_plan["net_revenue_yuan"] > 0 else "low")
+        else ("medium" if best_plan["conservative_yuan"] > 0 else "low")
     )
 
     return {
@@ -1267,8 +1235,9 @@ def build_tomorrow_storage_plan(
         "round_trip_eff": round_trip_eff,
         "degradation_cost": degradation_cost,
         "recommended_mode": rec_mode,
+        "stress_mode": stress_mode,
         "recommendation": rec_label,
-        "confidence": confidence,
+        "confidence": confidence if rec_mode != "hold" else "low",
         "one_cycle": plan_1,
         "two_cycle": plan_2,
     }
@@ -1307,8 +1276,9 @@ def attach_price_forecasts_to_dispatch(
     *,
     data_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """为调度载荷的 `spot_signals[*].by_date[*]` 原地挂载定量 `price_p10 / price_p50 / price_p90` 字段，供 D+1 自动归档打分。"""
-    spot_signals = dispatch_payload.get("spot_signals") or {}
+    """只为归档副本附加电价，避免并发读缓存时看到部分交易区的中间状态。"""
+    spot_signals = copy.deepcopy(dispatch_payload.get("spot_signals") or {})
+    dispatch_payload = {**dispatch_payload, "spot_signals": spot_signals}
     if not isinstance(spot_signals, dict) or not spot_signals:
         return dispatch_payload
 
@@ -1318,7 +1288,7 @@ def attach_price_forecasts_to_dispatch(
             d_str
             for sig in spot_signals.values()
             for d_str, rows in (sig.get("by_date") or {}).items()
-            if isinstance(rows, list) and len(rows) >= 20
+            if complete_physical_day(rows)
         }
     )
     if not all_dates:
@@ -1326,6 +1296,8 @@ def attach_price_forecasts_to_dispatch(
 
     max_date = all_dates[-1]
     hist_snaps = verification.load_historical_snapshots(
+        model=dispatch_payload.get("model"),
+        engine_version=dispatch_payload.get("engine_version"),
         before_date=max_date,
         lookback_days=60,
         data_dir=data_dir,
@@ -1335,12 +1307,10 @@ def attach_price_forecasts_to_dispatch(
         by_date = sig.get("by_date") or {}
         area_da = hist_da.get(area_code) or {}
         area_snaps = hist_snaps.get(area_code) or {}
-        sorted_d = sorted(by_date.keys())
-        for idx_d, d_str in enumerate(sorted_d):
-            rows = by_date[d_str]
-            if not isinstance(rows, list) or len(rows) < 20:
+        for d_str, rows in by_date.items():
+            if not complete_physical_day(rows):
                 continue
-            prev_rows = by_date.get(sorted_d[idx_d - 1]) if idx_d > 0 else None
+            prev_rows = by_date.get((date.fromisoformat(d_str) - timedelta(days=1)).isoformat())
             fc = forecast_province_day_causal(
                 area_code=area_code,
                 area_name=str(sig.get("name") or area_code),
@@ -1351,6 +1321,8 @@ def attach_price_forecasts_to_dispatch(
                 hist_phys_by_date=area_snaps,
                 prev_day_hours=prev_rows,
             )
+            if not fc["train_price_days"]:
+                continue
             fc_by_h = {int(r["hour"]): r for r in fc["hourly"]}
             for r in rows:
                 h = int(r.get("hour", 0))
@@ -1359,6 +1331,11 @@ def attach_price_forecasts_to_dispatch(
                     r["price_p50"] = fc_by_h[h]["p50"]
                     r["price_p90"] = fc_by_h[h]["p90"]
     return dispatch_payload
+
+
+def _tomorrow_cst() -> str:
+    """交易日以请求时的北京时间为准。跨零点的缓存可能从前一天开始。"""
+    return (datetime.now(CST).date() + timedelta(days=1)).isoformat()
 
 
 async def get_spot_price_forecast(
@@ -1382,14 +1359,20 @@ async def get_spot_price_forecast(
     dispatch_payload = await grid_dispatch_forecast(hours=72, model=model_norm)
     stamp = price_store.db_stamp()
     gen_at = str(dispatch_payload.get("generated_at") or "")
+    meta = dispatch_payload.get("ensemble_meta") or {}
+    ref_date = target_date or _tomorrow_cst()
     cache_key = (
         model_norm,
+        dispatch_payload.get("model"),
+        dispatch_payload.get("engine_version"),
+        tuple(dispatch_payload.get("times") or ()),
         area_code or "__all__",
-        target_date or "__tomorrow__",
-        round(power_mw, 2),
-        round(capacity_mwh, 2),
-        round(round_trip_eff, 3),
-        round(degradation_cost, 1),
+        ref_date,
+        tuple(sorted(meta.get("source_times", {}).items())),
+        tuple(sorted(meta.get("weights", {}).items())),
+        tuple(tuple(sorted(row.items())) for row in meta.get("hourly_weights", [])),
+        dispatch_payload.get("catalog_version"),
+        power_mw, capacity_mwh, round_trip_eff, degradation_cost,
         stamp,
         gen_at,
     )
@@ -1398,8 +1381,6 @@ async def get_spot_price_forecast(
         return cached[1]
 
     spot_signals = dispatch_payload.get("spot_signals") or {}
-    tomorrow_str = (datetime.now(CST).date() + timedelta(days=1)).isoformat()
-    today_str = datetime.now(CST).date().isoformat()
     hist_da = load_historical_hourly_da()
 
     # 筛选目标省份
@@ -1407,8 +1388,9 @@ async def get_spot_price_forecast(
     if area_code and area_code not in spot_signals:
         raise ValueError(f"不支持的现货区域代码：{area_code}")
 
-    ref_date = target_date or tomorrow_str
     hist_snaps = verification.load_historical_snapshots(
+        model=dispatch_payload.get("model"),
+        engine_version=dispatch_payload.get("engine_version"),
         before_date=ref_date,
         lookback_days=60,
         area_codes=codes if area_code else None,
@@ -1419,16 +1401,14 @@ async def get_spot_price_forecast(
     for code in codes:
         sig = spot_signals[code]
         by_date = sig.get("by_date") or {}
-        avail_dates = sorted(d for d, r in by_date.items() if isinstance(r, list) and len(r) >= 20)
-        if not avail_dates:
-            continue
-        chosen_date = (
-            target_date
-            if (target_date and target_date in by_date and len(by_date[target_date]) >= 20)
-            else (tomorrow_str if tomorrow_str in avail_dates else (today_str if today_str in avail_dates else avail_dates[0]))
+        avail_dates = sorted(
+            d for d, rows in by_date.items()
+            if complete_physical_day(rows)
         )
-        idx_c = avail_dates.index(chosen_date) if chosen_date in avail_dates else 0
-        prev_rows = by_date.get(avail_dates[idx_c - 1]) if idx_c > 0 else None
+        if ref_date not in avail_dates:
+            continue
+        chosen_date = ref_date
+        prev_rows = by_date.get((date.fromisoformat(chosen_date) - timedelta(days=1)).isoformat())
         area_da = hist_da.get(code) or {}
         area_snaps = hist_snaps.get(code) or {}
 
@@ -1442,22 +1422,31 @@ async def get_spot_price_forecast(
             hist_phys_by_date=area_snaps,
             prev_day_hours=prev_rows,
         )
-        storage_plan = build_tomorrow_storage_plan(
-            fc["hourly"],
-            power_mw=power_mw,
-            capacity_mwh=capacity_mwh,
-            round_trip_eff=round_trip_eff,
-            degradation_cost=degradation_cost,
-        )
+        if fc["price_available"]:
+            storage_plan = build_tomorrow_storage_plan(
+                fc["hourly"],
+                power_mw=power_mw,
+                capacity_mwh=capacity_mwh,
+                round_trip_eff=round_trip_eff,
+                degradation_cost=degradation_cost,
+            )
+            if not fc["train_paired_days"] and storage_plan["confidence"] == "high":
+                storage_plan["confidence"] = "medium"
+        else:
+            storage_plan = {
+                "power_mw": power_mw, "capacity_mwh": capacity_mwh, "round_trip_eff": round_trip_eff,
+                "degradation_cost": degradation_cost, "recommended_mode": "hold", "stress_mode": "hold", "confidence": "low",
+                "recommendation": "缺少历史电价", "one_cycle": None, "two_cycle": None,
+            }
 
         # 多日（48–72h）曲线仅在查单省时完整展开以控制全国总览体积
         multi_day: list[dict[str, Any]] = []
-        if area_code:
-            for d_idx, d_str in enumerate(avail_dates):
+        if area_code and fc["price_available"]:
+            for d_str in avail_dates:
                 if d_str == chosen_date:
                     multi_day.append({"date": d_str, "summary": fc["summary"], "hourly": fc["hourly"]})
                 else:
-                    p_r = by_date.get(avail_dates[d_idx - 1]) if d_idx > 0 else None
+                    p_r = by_date.get((date.fromisoformat(d_str) - timedelta(days=1)).isoformat())
                     fc_d = forecast_province_day_causal(
                         area_code=code,
                         area_name=str(sig.get("name") or code),
@@ -1468,50 +1457,66 @@ async def get_spot_price_forecast(
                         hist_phys_by_date=area_snaps,
                         prev_day_hours=p_r,
                     )
-                    multi_day.append({"date": d_str, "summary": fc_d["summary"], "hourly": fc_d["hourly"]})
+                    if fc_d["price_available"]:
+                        multi_day.append({"date": d_str, "summary": fc_d["summary"], "hourly": fc_d["hourly"]})
 
+        day_rows = by_date[chosen_date]
+        available = sum(r["re_avail_gw"] for r in day_rows)
+        actual = sum(r["re_actual_gw"] for r in day_rows)
+        use_pct = min(100.0, actual / available * 100.0) if available > 0.05 else 100.0
+        peak_curt = max(r["re_curtail_gw"] for r in day_rows)
+        cap = sum(n["total_re_cap_gw"] for n in dispatch_payload.get("nodes", []) if n["node_id"] in sig.get("node_ids", ()))
+        peak_div = max(day_rows, key=lambda r: r.get("net_load_spread_gw", 0.0))
+        nl_spread = peak_div.get("net_load_spread_gw", 0.0)
+        div_pct = round(100 * nl_spread / max(0.5, np.mean([r["load_gw"] for r in day_rows])), 1)
         provinces_out.append(
             {
                 **fc,
-                "curtail_gwh": sig.get("curtail_gwh", 0.0),
-                "re_util_pct": sig.get("re_util_pct", 100.0),
-                "curtail_risk": sig.get("curtail_risk", "low"),
-                "bottleneck_note": sig.get("bottleneck_note", ""),
-                "divergence": sig.get("divergence") or {
-                    "models_used": [dispatch_payload.get("model", model_norm)],
-                    "max_nl_spread_gw": 0.0,
-                    "max_re_spread_gw": 0.0,
-                    "divergence_index_pct": 0.0,
-                    "level": "low",
-                    "peak_hour": 12,
+                "curtail_gwh": _r1(sum(r["re_curtail_gw"] for r in day_rows)),
+                "re_util_pct": _r1(use_pct),
+                "curtail_risk": risk_from_util(use_pct, peak_curt, cap),
+                "bottleneck_note": sig.get("bottleneck_note", "") if sig.get("target_date") == chosen_date else "",
+                "divergence": {
+                    "models_used": (sig.get("divergence") or {}).get("models_used") or [dispatch_payload.get("model", model_norm)],
+                    "max_nl_spread_gw": nl_spread,
+                    "max_re_spread_gw": max(r.get("re_spread_gw", 0.0) for r in day_rows),
+                    "divergence_index_pct": float(div_pct),
+                    "level": _divergence_level(div_pct, nl_spread),
+                    "peak_hour": peak_div["hour"],
                 },
                 "storage_plan": storage_plan,
                 **({"multi_day": multi_day} if multi_day else {}),
             }
         )
 
-    # 按明日最佳储能套利净收益（元/MWh）降序排列，方便交易员直接锁定套利高地
-    provinces_out.sort(
-        key=lambda p: (
-            -max(
-                float(p["storage_plan"]["one_cycle"]["net_per_mwh"]),
-                float(p["storage_plan"]["two_cycle"]["net_per_mwh"]),
-            ),
-            -float(p["summary"]["p50_spread"]),
-        )
-    )
+    if not provinces_out:
+        raise ValueError(f"{ref_date} 暂无完整的 24 小时调度预报")
 
-    high_valley = [p for p in provinces_out if p["summary"]["max_valley_prob_pct"] >= 50.0]
-    high_peak = [p for p in provinces_out if p["summary"]["max_peak_prob_pct"] >= 50.0]
+    def recommended_value(item: dict[str, Any]) -> float:
+        storage = item["storage_plan"]
+        mode = storage["recommended_mode"]
+        return float(storage[mode]["net_per_mwh"]) if mode != "hold" else 0.0
+
+    provinces_out.sort(key=lambda p: (
+        not p["price_available"], -recommended_value(p), -(p["summary"] or {}).get("p50_spread", 0.0)
+    ))
+    priced = [p for p in provinces_out if p["train_price_days"] > 0]
+    top = next((p for p in priced if p["storage_plan"]["recommended_mode"] != "hold"), None)
+    high_valley = [p for p in priced if p["summary"]["max_valley_prob_pct"] >= 50.0]
+    high_peak = [p for p in priced if p["summary"]["max_peak_prob_pct"] >= 50.0]
     high_div = [p for p in provinces_out if (p.get("divergence") or {}).get("level") == "high"]
 
     result: dict[str, Any] = {
         "generated_at": datetime.now(CST).isoformat(timespec="seconds"),
-        "target_date": provinces_out[0]["target_date"] if provinces_out else ref_date,
+        "target_date": ref_date,
+        "dispatch_generated_at": gen_at,
+        "dispatch_engine_version": dispatch_payload.get("engine_version"),
+        "dispatch_catalog_version": dispatch_payload.get("catalog_version"),
         "model": dispatch_payload.get("model", model_norm),
         "ensemble_meta": dispatch_payload.get("ensemble_meta"),
         "unit": "元/MWh",
         "province_count": len(provinces_out),
+        "priced_count": len(priced),
         "storage_config": {
             "power_mw": power_mw,
             "capacity_mwh": capacity_mwh,
@@ -1522,13 +1527,8 @@ async def get_spot_price_forecast(
             "high_valley_count": len(high_valley),
             "high_peak_count": len(high_peak),
             "high_divergence_count": len(high_div),
-            "top_arbitrage_province": provinces_out[0]["name"] if provinces_out else None,
-            "top_arbitrage_yuan_mwh": max(
-                provinces_out[0]["storage_plan"]["one_cycle"]["net_per_mwh"],
-                provinces_out[0]["storage_plan"]["two_cycle"]["net_per_mwh"],
-            )
-            if provinces_out
-            else None,
+            "top_arbitrage_province": top["name"] if top else None,
+            "top_arbitrage_yuan_mwh": recommended_value(top) if top else None,
         },
         "provinces": provinces_out,
     }

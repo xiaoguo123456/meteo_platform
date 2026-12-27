@@ -516,7 +516,9 @@ def fuse_watershed_with_glofas(
     # 构造 GloFAS 逐日查表
     g_dates: list[str] = list((glofas_hydrology or {}).get("dates") or [])
     g_basins: dict[str, list[float]] = dict((glofas_hydrology or {}).get("basins") or {})
-    has_glofas = bool(g_dates and g_basins)
+    has_glofas = bool(g_dates and g_basins) and not str(
+        (glofas_hydrology or {}).get("source", "")
+    ).endswith("climatology_fallback")
 
     # 构建模拟时间轴的索引查表（兼容小时级与日级输入）
     sim_idx_by_ts: dict[str, int] = {}
@@ -540,7 +542,7 @@ def fuse_watershed_with_glofas(
         swe_all = sim_b["swe_mm"]
         clim_m = _BASIN_CLIM_MONTHLY_FALLBACK.get(bid, (1000.0,) * 12)
 
-        # 1) 严格因果 14 天过去窗口锚定比率 κ_b（仅使用 <= t0_date 的重叠日期）
+        # 1) 严格因果 14 天过去窗口锚定比率 κ_b（只取起报前完整日，避免当天未来降水影响初值）
         g_map: dict[str, float] = {}
         if has_glofas and bid in g_basins:
             qs_g = g_basins[bid]
@@ -550,7 +552,7 @@ def fuse_watershed_with_glofas(
 
         overlap_g: list[float] = []
         overlap_s: list[float] = []
-        past_dates = sorted(d for d in sim_idxs_by_date if d <= t0_date)[-14:]
+        past_dates = sorted(d for d, idx in sim_idxs_by_date.items() if d < t0_date and len(idx) == steps_per_day)[-14:]
         for d_str in past_dates:
             if d_str in g_map:
                 idxs_d = sim_idxs_by_date[d_str]

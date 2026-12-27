@@ -3,6 +3,7 @@ import type {KeyboardEvent} from 'react';
 import './price.css';
 import {fetchJson} from './net';
 import {CompareAndMapView,NEXUS_MODELS,RiskRadarCard,UnifiedNexusBoard,type NexusModelId} from './PriceNexusSection';
+import type {ForecastFocus} from './priceForecastData';
 import PriceForecastPanel from './PriceForecastPanel';
 import TradingBriefingModal from './TradingBriefingModal';
 
@@ -170,12 +171,12 @@ let priceStatusCache:Status|null=null;
 let priceDatesCache:DateItem[]=[];
 const priceDayCache=new Map<string,Day>();
 
-export default function PricePage(){
+export default function PricePage({forecastFocus}:{forecastFocus?:ForecastFocus}){
   const [status,setStatus]=useState<Status|null>(()=>priceStatusCache),[dates,setDates]=useState<DateItem[]>(()=>priceDatesCache),[date,setDate]=useState('');
   const [day,setDay]=useState<Day|null>(()=>priceDayCache.get('')??null);
   const [area,setArea]=useState(()=>{const cached=priceDayCache.get('');if(!cached)return '';return cached.provinces.some(p=>p.area_code===DEFAULT_AREA)?DEFAULT_AREA:cached.provinces[0]?.area_code??'';});
   const [error,setError]=useState(''),[loading,setLoading]=useState(()=>!priceDayCache.has('')),[tick,setTick]=useState(0);
-  const [viewTab,setViewTab]=useState<'single'|'forecast'|'compare'>('single');
+  const [viewTab,setViewTab]=useState<'single'|'forecast'|'compare'>(forecastFocus?'forecast':'single');
   const [briefingOpen,setBriefingOpen]=useState(false);
   const [showNexus,setShowNexus]=useState(true);
   const [nexusModel,setNexusModel]=useState<NexusModelId>('ifs');
@@ -222,14 +223,14 @@ export default function PricePage(){
               status.state==='expired'?<>{clockWithYear(status.checked_at)} 检测到失效，需要更新 token</>:
               status.state==='missing'?<>需要写入 token 后才能拉取</>:<>{status.message||'等待首次拉取'}</>}</small></div>
         </div>}
-        {day&&<DatePicker options={options} value={day.date} onChange={setDate}/>}
+        {viewTab!=='forecast'&&day&&<DatePicker options={options} value={day.date} onChange={setDate}/>}
       </div>
     </header>
 
     <div className="price-mode-tabs-row">
       <div className="price-mode-tabs" role="tablist" aria-label="现货电价分析视图">
         <button type="button" role="tab" aria-selected={viewTab==='single'} className={viewTab==='single'?'active':''} onClick={()=>setViewTab('single')}>单省三轨联动（电价 × 出力 × 气象）</button>
-        <button type="button" role="tab" aria-selected={viewTab==='forecast'} className={viewTab==='forecast'?'active':''} onClick={()=>setViewTab('forecast')}>明日定量电价预测（P10/P50/P90 · 储能计划）</button>
+        <button type="button" role="tab" aria-selected={viewTab==='forecast'} className={viewTab==='forecast'?'active':''} onClick={()=>setViewTab('forecast')}>日前电价预测与储能计划</button>
         <button type="button" role="tab" aria-selected={viewTab==='compare'} className={viewTab==='compare'?'active':''} onClick={()=>setViewTab('compare')}>跨省电价对比 &amp; 全国地图</button>
       </div>
       <button type="button" className="pf-briefing-btn" onClick={()=>setBriefingOpen(true)}>
@@ -238,7 +239,7 @@ export default function PricePage(){
     </div>
 
     {viewTab==='forecast'?(
-      <PriceForecastPanel defaultAreaCode={area||DEFAULT_AREA} onOpenBriefing={()=>setBriefingOpen(true)}/>
+      <PriceForecastPanel defaultAreaCode={area||DEFAULT_AREA} focus={forecastFocus}/>
     ):<>
       {error&&<div className="price-error"><span>{error}</span><button type="button" onClick={()=>setTick(t=>t+1)}>重试</button></div>}
       {!day&&loading?<div className="price-empty">读取中…</div>:day&&<>

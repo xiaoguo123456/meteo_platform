@@ -1,0 +1,75 @@
+import { useEffect, useRef } from 'react';
+import { usePanoramaData } from './usePanoramaData';
+import type { GridDispatchPayload } from './GridDispatchPanel';
+import { fmt, shortTime } from './energyPanoramaUtils';
+import { Icon, StateMessage } from './PanoramaUI';
+
+type Verification = {
+  summary: {
+    evaluated_dates: number; evaluated_samples: number; price_samples?: number;
+    price_mae_median: number | null; p10_p90_cov_median: number | null;
+    r_net_load_median: number | null; peak_hour_mae: number | null;
+  };
+};
+
+export default function PanoramaQuality({ grid, index, pricing, onClose, replayNote }: {
+  replayNote?: string; grid: GridDispatchPayload; index: number; pricing: boolean; onClose: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const report = usePanoramaData<Verification>('/api/grid/verification?' + new URLSearchParams({
+    days: '30', model: grid.model, engine_version: grid.engine_version || 'current',
+  }));
+  const meta = grid.ensemble_meta;
+  const sample = report.data?.summary;
+  const atHour = meta?.hourly_weights?.[index];
+  const models = atHour ? Object.keys(atHour) : meta?.available_models || [grid.model];
+  const active = meta?.hourly_model_count?.[index] ?? models.length;
+  const hydro = grid.hydro_nuclear;
+  const quality = grid.weather_quality;
+  const count = models.reduce((n, m) => n + ((quality?.by_model?.[m] ?? quality)?.nearest_points ?? 0), 0);
+  const diagnostics = grid.dispatch_diagnostics;
+  const reserve = models.filter(m => ((diagnostics?.by_model?.[m] ?? diagnostics)?.reserve_shortfall_gwh ?? 0) > 0);
+  const reduced = models.filter(m => ((diagnostics?.by_model?.[m] ?? diagnostics)?.must_run_reduction_gwh ?? 0) > 0);
+  useEffect(() => {
+    const el = dialog.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+  return <dialog ref={dialog} className="ep-quality" aria-labelledby="ep-quality-title" onCancel={onClose}
+    onClick={e => { if (e.target === dialog.current) onClose(); }}>
+    <section>
+      <div className="ep-row"><h2 id="ep-quality-title">数据与精度</h2><button className="ep-icon" aria-label="关闭数据与精度" onClick={onClose}><Icon name="close" size={20}/></button></div>
+      {replayNote && <p className="ep-warn">{replayNote}</p>}
+      <h3>日前电价复盘 · 近 30 天</h3>
+      {report.error ? <StateMessage retry={report.retry}>复盘加载失败</StateMessage> : !sample ? <StateMessage>正在读取复盘…</StateMessage> :
+        <><div className="ep-quality-kpis">
+          <div><span>已评估交易日</span><b>{sample.evaluated_dates} 天</b></div>
+          <div><span>有效电价样本</span><b>{sample.price_samples ?? (sample.evaluated_samples === 0 ? 0 : '—')} 组</b></div>
+          <div><span>平均绝对误差中位数</span><b>{sample.price_samples ? fmt(sample.price_mae_median) : '—'} 元/MWh</b></div>
+          <div><span>预测区间覆盖率中位数</span><b>{sample.price_samples ? fmt(sample.p10_p90_cov_median) : '—'} %</b></div>
+        </div>
+        <p>{sample.price_samples ? '按交易区和交易日配对，区间取 P10 至 P90，统计日前 08:00 前锁定的预测。' : '尚无可核验的日前电价样本。'}负荷、风光出力和潮流为模型推演，缺少独立实测对照。</p></>}
+      {pricing && <><h3>储能测算</h3>
+        <p>按 P50 分时电价优化充放电，计入效率和折旧。压力筛选将充电价向 P90、放电价向 P10 各移动 35%，只保留净收益仍为正的方案。未计实际成交差异。</p></>}
+      <h3>调度推演 · {shortTime(grid.times[index])}</h3>
+      <div className="ep-quality-kpis">
+        <div><span>集中式风光场站</span><b>{grid.station_count.toLocaleString('zh-CN')} 座</b></div>
+        <div><span>分布式光伏区县</span><b>{grid.county_count.toLocaleString('zh-CN')} 个</b></div>
+        <div><span>代表气象点</span><b>{grid.grid_point_count} 个</b></div>
+        <div><span>调度网络</span><b>{grid.nodes.length} 节点 · {grid.corridors.length} 通道</b></div>
+      </div>
+      <p>场站按装机与空间分组，代表点驱动风光功率。负荷按天气和时段估计，跨区交换按输电限额及线损优化。省间净送受按通道送端计量。</p>
+      <h3>{meta ? '多模型融合' : '气象来源'} · 该时刻 {active} 个模型</h3>
+      <div className="ep-sources">{models.map(m => <div key={m}>
+        <b>{m.toUpperCase()}</b>
+        <span>生成于 {shortTime(meta?.source_times?.[m] || (!meta ? grid.generated_at : null))}</span>
+        {meta && <span>{!atHour && '基础'}权重 {fmt((atHour || meta.weights)[m] * 100, 1)}%</span>}
+      </div>)}</div>
+      {meta && <p>{meta.weight_source === 'prior' ? '采用先验权重' : '按历史复盘调整权重'}，逐小时按可用模型重新分配。融合值为场景均值，不能直接用作设备充放电指令。</p>}
+      {count > 0 && <p className="ep-warn">{count} 个模型气象点使用邻近点补齐。</p>}
+      {reserve.length > 0 && <p className="ep-warn">{reserve.join('、').toUpperCase()} 场景期末储能低于目标储备。</p>}
+      {reduced.length > 0 && <p className="ep-warn">{reduced.join('、').toUpperCase()} 场景常规电源出力曾低于最小运行目标。</p>}
+      {hydro && <p>水情参考 {(meta?.hydrology_model || grid.model).toUpperCase()} 场景{hydro.runoff_is_baseline ? '，径流使用气候基线' : ''}。核电按月度可用率估计。</p>}
+    </section>
+  </dialog>;
+}

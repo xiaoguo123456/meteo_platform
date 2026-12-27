@@ -2,6 +2,7 @@ import {SatelliteObservationPanel, warmSatellite} from './SatellitePanel';
 import type {EarthTexture} from './basemap';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import PointForecast, { type ProvinceOutline } from './PointForecast';
+import type { ForecastFocus } from './priceForecastData';
 import type { OpenApiTab } from './OpenApiPage';
 import AuthModal from './AuthModal';
 import WeatherGlobe, { type FocusTarget, type ProvinceShapes } from './WeatherGlobe';
@@ -322,6 +323,7 @@ export default function App(){
   if(h==='#observation')return 'observation';
   return 'home';
  };
+ const [forecastFocus,setForecastFocus]=useState<ForecastFocus>();
  const [mode,setMode]=useState<PageMode>(getMode),[homeKey,setHomeKey]=useState(0);
  const [lastApi,setLastApi]=useState<'api-playground'|'api-docs'|'api-ai'>(()=>{const m=getMode();return m==='api-docs'||m==='api-ai'?m:'api-playground';});
  const [lastPower,setLastPower]=useState<'outlook'|'station'>(()=>getMode()==='station'?'station':'outlook');
@@ -366,7 +368,7 @@ export default function App(){
    observation:['葵花-9 号地球同步卫星实况云图 — 晴川观象','实时查看东亚与中国区域葵花-9 卫星真彩色与红外增强云图。'],
    outlook:['全国新能源功率态势与多模型爬坡预警 — 晴川观象','聚合全国风电光伏场站多模型出力预测、区域贡献排名与爬坡预警。'],
    station:['单站多模型风光功率预测 — 晴川观象','支持全国风电光伏场站 ECMWF/GFS/GRAPES 未来 7 天与近 14 天功率预测对比。'],
-   'grid-map':['中国电力全景图 — 实时风光场站 · 特高压潮流 · 现货电价 · 流域水情指挥大屏 — 晴川观象','WebGL 2.5D 交互式中国电力调度全景图：聚合全国 13,361 座集中式风光场站、2,846 县分布式光伏、72 条特高压潮流通道、38 核心节点、29 省现货电价与 18 大水电流域。'],
+   'grid-map':['电力全景图 · 全国电力供需与风光消纳推演 — 晴川观象','逐小时查看省间送受电、通道负载、风光消纳和现货电价预测，联动场站、气象和流域水情。'],
    price:['中国省级电力现货日前与实时出清电价 — 晴川观象','按日留存并可视化展示多省电力现货日前与实时出清电价曲线。'],
    vpp:['虚拟电厂与独立储能现货套利收益测算 — 晴川观象','基于真实电力现货电价曲线测算独立储能充放电策略、容量电价与回本周期。'],
    admin:['运营后台 — 晴川观象','晴川观象站点访问流量、用户管理与 API 调用监控后台。'],
@@ -395,7 +397,8 @@ export default function App(){
   setUserEmail(null);
   setIsAdmin(false);
  };
- const navigate=(next:PageMode,fromGroup?:string)=>{
+ const navigate=(next:PageMode,fromGroup?:string,forecast?:ForecastFocus)=>{
+  setForecastFocus(forecast);
   if(next==='api-playground'||next==='api-docs'||next==='api-ai')setLastApi(next);
   if(next==='outlook'||next==='station')setLastPower(next);
   if(next==='grid-map'||next==='price'||next==='vpp')setLastTrading(next);
@@ -533,11 +536,11 @@ export default function App(){
     ))}
    </nav>
   </>}
-  {isGlobe?<WeatherApp key={homeKey} observationMode={mode==='observation'} onOpenStation={jumpToStation}/>:isGridMap?<Suspense fallback={<div className="module-loading" style={{minHeight:'100vh',background:'#040914',color:'#cbd5e1'}}><span/>正在启动 WebGL 电力全景指挥图…</div>}>
-   <EnergyPanoramaPage onOpenStation={jumpToStation} onOpenPrice={()=>navigate('price')} onOpenVpp={()=>navigate('vpp')} onOpenOutlook={()=>navigate('outlook')}/>
+  {isGlobe?<WeatherApp key={homeKey} observationMode={mode==='observation'} onOpenStation={jumpToStation}/>:isGridMap?<Suspense fallback={<div className="module-loading" style={{minHeight:'100vh',background:'#091826',color:'#cbd5e1'}}><span/>正在加载电力全景图…</div>}>
+   <EnergyPanoramaPage onOpenStation={jumpToStation} onOpenPrice={focus=>navigate('price',undefined,focus)} onOpenVpp={()=>navigate('vpp')} onOpenOutlook={()=>navigate('outlook')}/>
   </Suspense>:<div className="page-body">
    <Suspense fallback={<div className="module-loading"><span/>正在加载页面…</div>}>
-    {mode==='admin'?<AdminPage email={userEmail} isAdmin={isAdmin} onRequireLogin={()=>openAuth('login')} onBackHome={()=>navigate('home')}/>:isApi?<OpenApiPage tab={apiTab} email={userEmail} onNavigateTab={t=>navigate(`api-${t}` as PageMode)} onRequireLogin={()=>openAuth('login')} onAuthExpired={()=>{setUserEmail(null);setIsAdmin(false);}}/>:mode==='vpp'?<VppPage email={userEmail} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={()=>{setUserEmail(null);setIsAdmin(false);}}/>:mode==='price'?<PricePage/>:mode==='outlook'?<PowerOutlook onOpenStation={jumpToStation}/>:<StationForecast/>}
+    {mode==='admin'?<AdminPage email={userEmail} isAdmin={isAdmin} onRequireLogin={()=>openAuth('login')} onBackHome={()=>navigate('home')}/>:isApi?<OpenApiPage tab={apiTab} email={userEmail} onNavigateTab={t=>navigate(`api-${t}` as PageMode)} onRequireLogin={()=>openAuth('login')} onAuthExpired={()=>{setUserEmail(null);setIsAdmin(false);}}/>:mode==='vpp'?<VppPage email={userEmail} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={()=>{setUserEmail(null);setIsAdmin(false);}}/>:mode==='price'?<PricePage forecastFocus={forecastFocus}/>:mode==='outlook'?<PowerOutlook onOpenStation={jumpToStation}/>:<StationForecast/>}
    </Suspense>
   </div>}
   <AuthModal open={authOpen} initialMode={authMode} onClose={()=>setAuthOpen(false)} onSuccess={(em,adm)=>{setUserEmail(em);setIsAdmin(Boolean(adm));}}/>

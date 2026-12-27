@@ -257,7 +257,7 @@ async def price_forecast_endpoint(
     round_trip_eff: float = Query(0.85, ge=0.5, le=0.98),
     degradation_cost: float = Query(50.0, ge=0.0, le=1000.0),
 ):
-    """29 省明日及未来 72h 定量日前电价预测（元/MWh · P10/P50/P90 置信带）、四模式分歧度与明日储能充放电实战计划。"""
+    """按完整交易日提供电价预测区间、模型分歧度和储能策略测算。无历史价时不发布估价。"""
     from ..grid.price_forecast import get_spot_price_forecast
 
     try:

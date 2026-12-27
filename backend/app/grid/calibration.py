@@ -1,11 +1,4 @@
-"""全国 38 节点 8760 小时 ERA5 历史回测、物理参数校准与官方对账模块。
-
-职责：
-1. 将全量 13,361 座集中式场站 + 2,846 个县域分布式光伏按 38 调度节点做装机加权空间聚类（区分陆上/海上风电、集中式/分布式光伏与负荷中心），
-   生成 ~170 个 0.5° 代表格点；
-2. 批量拉取并本地缓存过去 12 个月（8760 小时）ERA5 逐时气象（100m/10m 风速、地表太阳短波辐射、2m 气温、地表气压与海拔）；
-3. 驱动 physics.py 与 dispatch.py 联立求解全年 38 节点 × 70 走廊 × 储能动态供需平衡，输出与国家能源局/消纳监测预警中心官方口径的逐项对账结果。
-"""
+"""按节点与电源类型聚类，使用 ERA5 逐时气象回算出力和调度，与统计口径对账。"""
 
 from __future__ import annotations
 
@@ -15,6 +8,7 @@ import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -29,6 +23,7 @@ from .dispatch import (
 )
 from .hydro_nuclear import compute_node_hydro_nuclear_bounds_mw
 from .physics import solar_cf_poa_vec, wind_cf_100m_vec
+from .sampling import refine_grid, snap
 from .topology import (
     GRID_CORRIDORS,
     GRID_NODE_BY_ID,
@@ -82,9 +77,20 @@ _NODE_WIND_MICROSCALE: dict[str, float] = {
 }
 
 
+_COAST = ("辽宁", "河北", "天津", "山东", "江苏", "上海", "浙江", "福建", "广东", "广西", "海南", "台湾", "香港", "澳门")
+
+
 def _is_offshore_wind(station: dict[str, Any]) -> bool:
-    nm = str(station.get("name") or station.get("short_name") or "")
-    return any(k in nm for k in ("海上", "海风", "场址", "潮间带", "滩涂风"))
+    """优先使用明确的海陆信息。“场址”和“青海风电”等地名不能作为海上证据。"""
+    if station.get("type") not in (None, "wind"):
+        return False
+    if isinstance(station.get("is_offshore"), bool):
+        return station["is_offshore"]
+    province = str(station.get("province") or "").strip()
+    if province and not province.startswith(_COAST):
+        return False
+    nm = str(station.get("name") or station.get("short_name") or "").lower()
+    return any(part in nm for part in ("海上", "近海风", "远海风", "潮间带", "海风项目", "海风示范", "offshore"))
 
 
 def _weighted_kmeans_2d(
@@ -142,15 +148,18 @@ def _weighted_kmeans_2d(
                 sla += la * w
                 slo += lo * w
         if sw > 0:
-            clusters.append((round(sla / sw, 3), round(slo / sw, 3), round(sw, 2)))
+            clusters.append((round(sla / sw, 3), round(slo / sw, 3), sw))
     return clusters
 
 
 def build_node_clusters(
     stations: Sequence[dict[str, Any]],
     dpv_counties: Sequence[dict[str, Any]],
+    *,
+    extra_points: int = 0,
+    batch_size: int | None = None,
 ) -> dict[str, Any]:
-    """将全量场站与 2,846 县分布式光伏按 38 节点聚类，同时汇总各节点装机与分布式红区占比。"""
+    """按调度节点聚类，同时汇总各节点装机与分布式红区占比。"""
     w_on_pts: dict[str, list[tuple[float, float, float]]] = {n.node_id: [] for n in GRID_NODES}
     w_off_pts: dict[str, list[tuple[float, float, float]]] = {n.node_id: [] for n in GRID_NODES}
     sc_pts: dict[str, list[tuple[float, float, float]]] = {n.node_id: [] for n in GRID_NODES}
@@ -201,10 +210,8 @@ def build_node_clusters(
     unique_grid_points: dict[str, tuple[float, float]] = {}
 
     def _snap(la: float, lo: float) -> str:
-        gla = round(round(la * 2.0) / 2.0, 2)
-        glo = round(round(lo * 2.0) / 2.0, 2)
-        key = f"{gla:.2f},{glo:.2f}"
-        unique_grid_points[key] = (gla, glo)
+        key, coord = snap(la, lo)
+        unique_grid_points[key] = coord
         return key
 
     wind_cap_gw: dict[str, float] = {}
@@ -242,9 +249,22 @@ def build_node_clusters(
         solar_dpv_cap_gw[nid] = dpv_tot / 1000.0
         dpv_red_share[nid] = (dpv_red_mw[nid] / dpv_tot_mw[nid]) if dpv_tot_mw[nid] > 0 else 0.0
 
+    original_size = len(unique_grid_points)
+    if batch_size:
+        extra_points = min(extra_points, (-original_size) % batch_size)
+    if extra_points > 0:
+        groups = {
+            (nid, kind): points
+            for kind, data in (("wind_onshore", w_on_pts), ("wind_offshore", w_off_pts),
+                               ("solar_cent", sc_pts), ("solar_dpv", dpv_pts))
+            for nid, points in data.items()
+        }
+        refine_grid(groups, node_clusters, unique_grid_points, extra_points)
+
     return {
         "node_clusters": node_clusters,
         "unique_points": unique_grid_points,
+        "base_point_count": original_size,
         "wind_cap_gw": wind_cap_gw,
         "solar_cent_cap_gw": solar_cent_cap_gw,
         "solar_dpv_cap_gw": solar_dpv_cap_gw,
@@ -303,17 +323,31 @@ def fetch_or_load_era5_archive(
                     time.sleep(wait)
 
             items = payload if isinstance(payload, list) else [payload]
+            if len(items) != len(chunk):
+                raise ValueError("ERA5 返回格点数不匹配")
             for k, item in zip(chunk, items):
                 hr = item.get("hourly") or {}
                 if not timestamps and hr.get("time"):
                     timestamps = list(hr["time"])
+                if not timestamps or hr.get("time") != timestamps:
+                    raise ValueError(f"ERA5 格点 {k} 的时间轴不一致")
+
+                def field(name: str, digits: int, *, optional: bool = False) -> list[float | None]:
+                    vals = hr.get(name) or ([None] * len(timestamps) if optional else [])
+                    if len(vals) != len(timestamps):
+                        raise ValueError(f"ERA5 格点 {k} 的 {name} 时长不符")
+                    out = [round(float(x), digits) if x is not None and math.isfinite(float(x)) else None for x in vals]
+                    if not optional and None in out:
+                        raise ValueError(f"ERA5 格点 {k} 的 {name} 有缺测")
+                    return out
+
                 existing[k] = {
                     "elevation": float(item.get("elevation") or 0.0),
-                    "t2m": [round(float(x), 1) if x is not None else 15.0 for x in (hr.get("temperature_2m") or [])],
-                    "w10": [round(float(x), 2) if x is not None else 0.0 for x in (hr.get("wind_speed_10m") or [])],
-                    "w100": [round(float(x), 2) if x is not None else 0.0 for x in (hr.get("wind_speed_100m") or [])],
-                    "ghi": [round(float(x), 1) if x is not None else 0.0 for x in (hr.get("shortwave_radiation") or [])],
-                    "sp": [round(float(x), 1) if x is not None else 1013.0 for x in (hr.get("surface_pressure") or [])],
+                    "t2m": field("temperature_2m", 1),
+                    "w10": field("wind_speed_10m", 2),
+                    "w100": field("wind_speed_100m", 2, optional=True),
+                    "ghi": field("shortwave_radiation", 1),
+                    "sp": field("surface_pressure", 1, optional=True),
                 }
             # 逐批原子落盘，确保限流/中断绝不丢失已拉取点位
             cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -460,6 +494,24 @@ def compute_node_available_series(
     }
 
 
+def _complete_window_mask(timestamps: Sequence[str], start: str, end: str) -> np.ndarray | None:
+    """北京时间半开区间逐小时对齐，缺测、重时和乱序均不可冒充完整季度。"""
+    tz = timezone(timedelta(hours=8))
+    first = datetime.fromisoformat(start).replace(tzinfo=tz)
+    stop = datetime.fromisoformat(end).replace(tzinfo=tz)
+    expected = first
+    mask = np.zeros(len(timestamps), dtype=bool)
+    for i, ts in enumerate(timestamps):
+        dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+        dt = dt.astimezone(tz) if dt.tzinfo else dt.replace(tzinfo=tz)
+        if first <= dt < stop:
+            if dt != expected:
+                return None
+            mask[i] = True
+            expected += timedelta(hours=1)
+    return mask if expected == stop else None
+
+
 def run_full_backtest(
     cluster_bundle: dict[str, Any],
     weather_bundle: dict[str, Any],
@@ -525,13 +577,10 @@ def run_full_backtest(
         solar_dpv_cap_gw=cluster_bundle["solar_dpv_cap_gw"],
     )
 
-    # 额外切出 2026 Q1-Q3 (2026-01-01 ~ 2026-09-30) 与国家能源局 2026-10-30 发布会精确同窗对账
-    q13_mask = np.array(
-        [("2026-01-01" <= str(ts)[:10] <= "2026-09-30") for ts in timestamps],
-        dtype=bool,
-    )
+    # 仅当 2026 年前三季度 6552 个整点完整时提供同窗对账。
+    q13_mask = _complete_window_mask(timestamps, "2026-01-01", "2026-10-01")
     q13_summary = None
-    if int(np.sum(q13_mask)) >= 2000:
+    if q13_mask is not None:
         q13_summary = aggregate_region_summary(
             disp,
             wind_cap_gw=cluster_bundle["wind_cap_gw"],
