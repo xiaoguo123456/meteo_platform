@@ -30,7 +30,8 @@ class TransmissionTests(unittest.TestCase):
         self.assertEqual(len({s["url"] for s in book["sources"].values()}), len(book["sources"]))
         for s in book["sources"].values():
             self.assertTrue(s["title"].strip())
-            self.assertTrue(urlparse(s["url"]).hostname.endswith(".gov.cn"))
+            host = urlparse(s["url"]).hostname
+            self.assertTrue(host.endswith(".gov.cn") or host in {"www.impc.com.cn", "www.csg.cn"})
             self.assertLessEqual(datetime.fromisoformat(s["date"]), datetime.fromisoformat(book["reviewed"]))
         for cid, edge in EDGES.items():
             row = book["corridors"][cid]

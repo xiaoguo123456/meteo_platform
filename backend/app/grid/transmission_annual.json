@@ -1,0 +1,129 @@
+{
+  "year": 2024,
+  "url": "https://prpq.nea.gov.cn/ndbg/13475.html",
+  "published": "2025-03-31",
+  "pdf": "https://prpq.nea.gov.cn/uploads/file1/20250331/67ea4fb889529.pdf",
+  "sha256": "af0c088a6c25511ec9fa9f758af374c5a22d0002e2c507a9450f2d64c85e5e95",
+  "systems": {
+    "龙政": {
+      "mw": 3000,
+      "energy_yi_kwh": 121.95,
+      "utilization_pct": 46.28,
+      "page": 123
+    },
+    "江城": {
+      "mw": 3000,
+      "energy_yi_kwh": 145.85,
+      "utilization_pct": 55.35,
+      "page": 123
+    },
+    "德宝": {
+      "mw": 3000,
+      "energy_yi_kwh": 156.95,
+      "utilization_pct": 59.56,
+      "page": 123
+    },
+    "银东": {
+      "mw": 4000,
+      "energy_yi_kwh": 225.3,
+      "utilization_pct": 64.12,
+      "page": 123
+    },
+    "复奉": {
+      "mw": 6400,
+      "energy_yi_kwh": 263.78,
+      "utilization_pct": 46.92,
+      "page": 127
+    },
+    "锦苏": {
+      "mw": 7200,
+      "energy_yi_kwh": 342.05,
+      "utilization_pct": 54.08,
+      "page": 127
+    },
+    "天中": {
+      "mw": 8000,
+      "energy_yi_kwh": 454.09,
+      "utilization_pct": 64.62,
+      "page": 127
+    },
+    "宾金": {
+      "mw": 8000,
+      "energy_yi_kwh": 288.47,
+      "utilization_pct": 41.05,
+      "page": 127
+    },
+    "灵绍": {
+      "mw": 8000,
+      "energy_yi_kwh": 557.13,
+      "utilization_pct": 79.28,
+      "page": 127
+    },
+    "祁韶": {
+      "mw": 8000,
+      "energy_yi_kwh": 354.04,
+      "utilization_pct": 50.38,
+      "page": 127
+    },
+    "雁淮": {
+      "mw": 8000,
+      "energy_yi_kwh": 543.86,
+      "utilization_pct": 77.39,
+      "page": 127
+    },
+    "鲁固": {
+      "mw": 10000,
+      "energy_yi_kwh": 445.28,
+      "utilization_pct": 50.69,
+      "page": 127
+    },
+    "锡泰": {
+      "mw": 10000,
+      "energy_yi_kwh": 442.12,
+      "utilization_pct": 50.33,
+      "page": 127
+    },
+    "昭沂": {
+      "mw": 10000,
+      "energy_yi_kwh": 448.25,
+      "utilization_pct": 51.03,
+      "page": 127
+    },
+    "吉泉": {
+      "mw": 12000,
+      "energy_yi_kwh": 683.73,
+      "utilization_pct": 64.86,
+      "page": 127
+    },
+    "青豫": {
+      "mw": 8000,
+      "energy_yi_kwh": 190.36,
+      "utilization_pct": 27.09,
+      "page": 127
+    },
+    "雅湖": {
+      "mw": 8000,
+      "energy_yi_kwh": 177.63,
+      "utilization_pct": 25.28,
+      "page": 127
+    },
+    "陕武": {
+      "mw": 8000,
+      "energy_yi_kwh": 335.89,
+      "utilization_pct": 47.8,
+      "page": 128
+    },
+    "建苏": {
+      "mw": 8000,
+      "energy_yi_kwh": 254.12,
+      "utilization_pct": 36.16,
+      "page": 128
+    },
+    "金塘": {
+      "mw": 8000,
+      "energy_yi_kwh": 243.85,
+      "utilization_pct": 34.7,
+      "page": 128
+    }
+  }
+}

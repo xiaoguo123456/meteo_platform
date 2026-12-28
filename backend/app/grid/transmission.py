@@ -56,7 +56,31 @@ def read_constraints(root: Path, now: datetime) -> tuple[str, dict[tuple[str, da
     """同一通道同一小时采用最新已发布整行，空字段恢复估值。缺文件时仍可离线推演。"""
     if now.tzinfo is None:
         raise ValueError("推演时间必须含时区")
-    path = root / "grid_limits.csv"
+    from ..config import get_settings
+
+    version, manual = _read_path(root / "grid_limits.csv", now)
+    url = get_settings().grid_limits_url
+    if not url:
+        return version, manual
+    try:
+        fetched_version, fetched = _read_path(feed_path(root, url), now)
+    except (OSError, ValueError):
+        # 更换工程基准后旧文件可能不兼容。保留人工表，不让远端缓存阻塞求解。
+        return version, manual
+    if not fetched_version:
+        return version, manual
+    merged = dict(fetched)
+    for key, row in manual.items():
+        if key not in merged or row.published >= merged[key].published:
+            merged[key] = row
+    return version + "/" + fetched_version, merged
+
+
+def feed_path(root: Path, url: str) -> Path:
+    return root / "grid_sources" / ("limits-" + hashlib.sha256(url.encode()).hexdigest()[:16] + ".csv")
+
+
+def _read_path(path: Path, now: datetime) -> tuple[str, dict]:
     try:
         stat = path.stat()
     except FileNotFoundError:
@@ -71,9 +95,12 @@ def read_constraints(root: Path, now: datetime) -> tuple[str, dict[tuple[str, da
     return now.astimezone(CST).strftime("%Y%m%d-") + version, latest
 
 
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=2)
 def _read_file(key: tuple):
-    data = key[0].read_bytes()
+    return parse_constraints(key[0].read_bytes())
+
+
+def parse_constraints(data: bytes):
     batches = {}
     rows = csv.DictReader(io.StringIO(data.decode("utf-8-sig")))
     fields = ["corridor_id", "hour", "published_at", "forward_mw", "reverse_mw", "plan_mw", "source"]

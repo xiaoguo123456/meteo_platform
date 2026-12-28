@@ -189,6 +189,9 @@ export default function EnergyPanoramaDrawer({ grid, rows, flows, assets, model,
                   '分时资料 · ' + shortTime(at.op.published_at) : c.pending ? '投运待核' : '基准 × 模型可用率'],
             ]}/>
             <p>{c.basis_note}</p>
+            {c.annual && <a href={c.annual.url} target="_blank" rel="noopener noreferrer">
+              {c.annual.year} 年输送电量 · {fmt(c.annual.twh, 3)} TWh <Icon name="upRight" size={13}/>
+            </a>}
             {sources.map(s => s && <a key={s.url} href={s.url} target="_blank" rel="noopener noreferrer">
               {s.title} · {s.date} <Icon name="upRight" size={13}/>
             </a>)}

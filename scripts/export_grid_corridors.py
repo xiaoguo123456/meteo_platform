@@ -6,7 +6,7 @@ from datetime import date
 from pathlib import Path
 from urllib.parse import urlparse
 
-from app.grid import topology
+from app.grid import annual, topology
 from app.grid.dispatch import DispatchParams
 from app.grid.transmission import baseline
 
@@ -36,6 +36,9 @@ def export(dest: Path) -> None:
         "| 序号 | 通道 | 容量依据 | 旧值 | 基准 | 正向限额 | 反向限额 | 核查及估算说明 | 资料 |",
         "|---:|---|---|---:|---:|---:|---:|---|---|",
     ]
+    report = annual.read_report(annual.DEFAULT)
+    refs = annual.references(report)
+    annual_rows = []
     benchmarks = []
     dest.mkdir(exist_ok=True, parents=True)
     with (dest / "grid-corridors.csv").open("w", newline="", encoding="utf-8-sig") as f:
@@ -43,17 +46,26 @@ def export(dest: Path) -> None:
         writer.writerow(["编号", "通道标识", "通道", "正向起点", "正向终点", "类别", "容量依据", "投运待核",
                          "旧正向基准MW", "正向基准MW", "反向基准MW", "正向模型限额MW", "反向模型限额MW",
                          "模型线损率%", "最低送电比例", "爬坡比例", "核查说明", "核查日期", "历史参数依据",
-                         "能源局检索词", "生态环境部检索词", "参考资料及链接"])
+                         "能源局检索词", "生态环境部检索词", "参考资料及链接", "公告监测词", "年报系统", "年报年份", "年输送电量TWh", "年报PDF页码"])
         for i, edge in enumerate(topology.GRID_CORRIDORS, 1):
             raw = book["corridors"][edge.corridor_id]
             fwd, rev = baseline(edge, params)
             start, end = (topology.GRID_NODE_BY_ID[n] for n in (edge.from_node, edge.to_node))
             kind = "省内断面" if start.province == end.province else "省间通道"
-            refs = [f"{k} {sources[k]['date']} {sources[k]['title']} {sources[k]['url']}" for k in edge.sources]
+            citations = [f"{k} {sources[k]['date']} {sources[k]['title']} {sources[k]['url']}" for k in edge.sources]
+            systems = raw.get("annual_systems", [])
+            names = "、".join(systems)
+            ref = refs.get(edge.corridor_id)
+            pages = sorted({report["systems"][s]["page"] for s in systems})
+            if ref:
+                links = " ".join(f"[{p}]({report['pdf']}#page={p})" for p in pages)
+                annual_rows.append(f"| {edge.name} | {names} | {ref['mw']} | {ref['twh']:.3f} | {links} |")
             writer.writerow([i, edge.corridor_id, edge.name, start.name, end.name, kind, edge.basis,
                              "是" if edge.pending else "否", edge.previous_mw, edge.cap_mw, edge.rev_cap_mw,
                              round(fwd, 2), round(rev, 2), round(edge.loss_rate * 100, 3), edge.min_flow_ratio,
-                             edge.ramp_ratio_per_h, edge.note, book["reviewed"], book["legacy"], *raw["search"], " ｜ ".join(refs)])
+                             edge.ramp_ratio_per_h, edge.note, book["reviewed"], book["legacy"], *raw["search"], " ｜ ".join(citations),
+                             "、".join(raw.get("watch", [])), names, report["year"] if ref else "",
+                             ref["twh"] if ref else "", "、".join(map(str, pages))])
             links = " ".join(f"[{k}]({sources[k]['url']})" for k in edge.sources)
             label = edge.basis + (" · 投运待核" if edge.pending else "")
             lines.append(f"| {i} | {edge.name} | {label} | {edge.previous_mw:g} | {edge.cap_mw:g} | "
@@ -63,7 +75,12 @@ def export(dest: Path) -> None:
                 avg = ref["twh"] * 1e6 / hours
                 benchmarks.append(f"| {edge.name} | {ref['start']} 至 {ref['end']} | {ref['twh']} | {avg:.0f} | "
                                   f"{fwd:g} | [{ref['source']}]({sources[ref['source']]['url']}) |")
-    lines.extend(["", "## 输送电量交叉核查", "",
+    lines.extend(["", f"## {report['year']} 年直流系统核对", "",
+                  f"[国家能源局和中电联年报]({report['url']})中的总输送电量按亿千瓦时除以 10 转成 TWh。"
+                  "两项工程按系统相加，双向工程不把总量折作净送出。页码按 PDF 文件顺序。",
+                  "", "| 通道 | 年报系统 | 额定容量 MW | 总输送电量 TWh | 原文页码 |",
+                  "|---|---|---:|---:|---|", *annual_rows,
+                  "", "## 输送电量交叉核查", "",
                   "以整段外送电量除以自然小时数，检查默认限额能否容纳历史平均外送。该均值不能代替小时限额或预测误差。",
                   "", "| 通道 | 统计区间 | 外送电量 TWh | 平均功率 MW | 默认正向限额 MW | 资料 |",
                   "|---|---|---:|---:|---:|---|", *benchmarks,

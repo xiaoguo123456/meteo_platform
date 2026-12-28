@@ -25,6 +25,9 @@ from .open_api import store as open_api_store
 from .open_api.service import close_http_client, open_api_warmup_loop
 from .open_api.warnings import warnings_sync_loop
 from .stations.pipeline import station_sync_loop
+from .grid.annual import with_annual_references
+from .grid.source_loop import source_loop
+from .grid.limit_feed import limit_loop
 from .grid.forecast import grid_dispatch_forecast, grid_dispatch_loop
 from .grid.briefing import briefing_loop
 from .vpp import auth as vpp_auth
@@ -44,6 +47,8 @@ async def lifespan(app):
     stations_task = asyncio.create_task(station_sync_loop())
     outlook_task = asyncio.create_task(power_outlook_loop())
     grid_dispatch_task = asyncio.create_task(grid_dispatch_loop())
+    limit_task = asyncio.create_task(limit_loop(settings))
+    source_task = asyncio.create_task(source_loop(settings.data_dir)) if settings.grid_sources_enabled else None
     briefing_task = asyncio.create_task(briefing_loop())
     yield
     STOP.set()
@@ -58,6 +63,9 @@ async def lifespan(app):
     stations_task.cancel()
     outlook_task.cancel()
     grid_dispatch_task.cancel()
+    limit_task.cancel()
+    if source_task:
+        source_task.cancel()
     briefing_task.cancel()
     with suppress(asyncio.CancelledError):
         await satellite_task
@@ -81,6 +89,11 @@ async def lifespan(app):
         await outlook_task
     with suppress(asyncio.CancelledError):
         await grid_dispatch_task
+    with suppress(asyncio.CancelledError):
+        await limit_task
+    if source_task:
+        with suppress(asyncio.CancelledError):
+            await source_task
     with suppress(asyncio.CancelledError):
         await briefing_task
     await close_http_client()
@@ -301,7 +314,7 @@ async def grid_dispatch_data(
     try:
         payload = await grid_dispatch_forecast(hours=hours, model=model)
         return JSONResponse(
-            payload,
+            with_annual_references(payload, settings.data_dir),
             headers={
                 "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=300",
                 "CDN-Cache-Control": "max-age=300, stale-while-revalidate=300",

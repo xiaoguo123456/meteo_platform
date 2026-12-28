@@ -115,6 +115,7 @@ export type DispatchCorridor = {
   hourly_loading_pct?: (number | null)[];
   basis?: string;
   basis_note?: string;
+  annual?: { year: number; published: string; url: string; mw: number; twh: number };
   pending?: boolean;
   source_ids?: string[];
   loss_pct?: number;
