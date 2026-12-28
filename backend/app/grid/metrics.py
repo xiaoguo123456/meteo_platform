@@ -118,30 +118,38 @@ def corridor_metrics(
         edge = _CORRIDORS.get(base["corridor_id"])
         if not edge and np.any(flows_gw < -1e-6):
             raise ValueError(f"通道 {base['corridor_id']} 缺少反向限额")
-        rev = fwd * edge.rev_cap_mw / edge.cap_mw if edge else 0.0
+        rev = fwd * edge.rev_cap_mw / (edge.previous_mw or edge.cap_mw) if edge else 0.0
     rev = float(rev)
-    if fwd <= 0 or (rev <= 0 and np.any(flows_gw < -1e-6)):
+    if fwd < 0 or rev < 0:
         raise ValueError(f"通道 {base['corridor_id']} 的潮流与限额方向不符")
     capacities = np.where(flows_gw < -1e-6, rev, fwd)
+    for item in base.get("operations", []):
+        i = item["index"]
+        key = "reverse_gw" if flows_gw[i] < -1e-6 else "forward_gw"
+        if item.get(key) is not None:
+            capacities[i] = item[key]
+    if np.any(capacities < 0) or np.any((capacities == 0) & (np.abs(flows_gw) > 1e-6)):
+        raise ValueError(f"通道 {base['corridor_id']} 潮流与逐时方向限额不符")
     # v5 快照的潮流四舍五入到 0.01 GW，只有半个末位以内的舍入超限可以归到限额。
     if base.get("eff_rev_cap_gw") is None:
         over = np.abs(flows_gw) - capacities
         flows_gw = np.where((over > 0) & (over <= 0.00500001), np.sign(flows_gw) * capacities, flows_gw)
-    ratios = np.round(np.abs(flows_gw) / capacities * 100, 2)
-    peak = int(np.argmax(ratios))
+    active = capacities > 0
+    ratios = np.round(np.divide(np.abs(flows_gw), capacities, out=np.zeros_like(flows_gw), where=active) * 100, 2)
+    peak = int(np.argmax(np.where(active, ratios, -1)))
     return {
         **base,
         "eff_cap_gw": round(fwd, 4),
         "eff_rev_cap_gw": round(rev, 4),
         "net_gwh": _r1(np.sum(flows_gw)),
         "peak_gw": _r2(np.max(np.abs(flows_gw))),
-        "avg_loading_pct": _r1(np.mean(ratios)),
-        "peak_loading_pct": float(ratios[peak]),
-        "peak_time": times[peak],
+        "avg_loading_pct": _r1(np.mean(ratios[active])) if active.any() else None,
+        "peak_loading_pct": float(ratios[peak]) if active.any() else None,
+        "peak_time": times[peak] if active.any() else None,
         "peak_index": peak,
         "congested_hours": int(np.sum(ratios >= HIGH_LOADING_PCT)),
         "hourly_gw": np.round(flows_gw, 4).tolist(),
-        "hourly_loading_pct": ratios.tolist(),
+        "hourly_loading_pct": [float(v) if enabled else None for v, enabled in zip(ratios, active)],
     }
 
 
@@ -210,3 +218,27 @@ def dispatch_alerts(
         )
     alerts.sort(key=lambda a: (0 if a["severity"] == "high" else 1, -(a.get("curtail_gwh") or 0.0), -(a.get("congested_hours") or 0)))
     return alerts[:12]
+
+
+def boundary_exchange(ids, corridors: list[dict], hours: int) -> np.ndarray:
+    """按边界汇总，外送取送端功率，受入取扣损后功率，内部线路不参与。"""
+    net = np.zeros(hours)
+    members = set(ids)
+    for c in corridors:
+        start, end = c["from_node"] in members, c["to_node"] in members
+        if start == end:
+            continue
+        power = np.asarray(c["hourly_gw"], dtype=float)
+        if end:
+            power = -power
+        net += power - np.minimum(0, power) * (c["loss_pct"] / 100)
+    return net
+
+
+def province_exchange(nodes: list[dict], corridors: list[dict], hours: int) -> dict[str, list[float]]:
+    if not corridors or any("loss_pct" not in c for c in corridors):
+        return {}
+    groups = {}
+    for n in nodes:
+        groups.setdefault(n["province"], []).append(n["node_id"])
+    return {p: boundary_exchange(ids, corridors, hours).round(5).tolist() for p, ids in groups.items()}

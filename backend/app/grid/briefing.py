@@ -473,7 +473,7 @@ async def build_daily_briefing(
             "peak_gw": c["peak_gw"],
         }
         for c in (disp_data.get("corridors") or [])[:5]
-        if c.get("peak_loading_pct", 0.0) >= 75.0
+        if (c.get("peak_loading_pct") or 0) >= 75.0
     ]
 
     hn = disp_data.get("hydro_nuclear") or {}

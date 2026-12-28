@@ -85,6 +85,16 @@ def initialize(data_dir: Path | None = None) -> None:
         c.execute("PRAGMA journal_mode=WAL")
         c.executescript(
             """
+            CREATE TABLE IF NOT EXISTS d1_transmission (
+              target_date TEXT NOT NULL,
+              model TEXT NOT NULL,
+              engine_version TEXT NOT NULL,
+              issued_at TEXT NOT NULL,
+              limit_version TEXT NOT NULL,
+              hours_json TEXT NOT NULL,
+              PRIMARY KEY (target_date, model, engine_version)
+            );
+
             CREATE TABLE IF NOT EXISTS d1_snapshots (
               target_date TEXT NOT NULL,
               model TEXT NOT NULL,
@@ -180,13 +190,40 @@ def _arb_capture_ratio(net_load: np.ndarray, prices: np.ndarray, k: int = 2) -> 
     return round(ratio, 2), round(oracle_spread, 2)
 
 
+def _archive_transmission(c, payload: dict, model: str, engine: str, now: datetime) -> None:
+    """只接受前一日 08:00 及之前归档的完整 24 小时，通道和省间曲线使用同一批次。"""
+    start = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    if start - now < timedelta(hours=16) or not payload.get("province_net_gw") or not payload.get("corridors"):
+        return
+    from .transmission import hour
+
+    times = [hour(t) for t in payload["times"]]
+    positions = {t: i for i, t in enumerate(times)}
+    target = [start + timedelta(hours=h) for h in range(24)]
+    if len(positions) != len(times) or not all(t in positions for t in target):
+        return
+    idx = [positions[t] for t in target]
+    day = {
+        "province": {p: [[series[i], None] for i in idx] for p, series in payload["province_net_gw"].items()},
+        "corridor": {edge["corridor_id"]: [[edge["hourly_gw"][i], edge["hourly_loading_pct"][i]] for i in idx]
+                     for edge in payload["corridors"]},
+    }
+    c.execute("""
+        INSERT INTO d1_transmission VALUES(?,?,?,?,?,?)
+        ON CONFLICT(target_date,model,engine_version) DO UPDATE SET
+          issued_at=excluded.issued_at, limit_version=excluded.limit_version, hours_json=excluded.hours_json
+        WHERE excluded.issued_at > d1_transmission.issued_at
+    """, (start.date().isoformat(), model, engine, now.isoformat(timespec="microseconds"),
+          payload.get("limit_version", ""), json.dumps(day, ensure_ascii=False, allow_nan=False)))
+
+
 def archive_dispatch_payload(
     payload: dict[str, Any], *, data_dir: Path | None = None, archived_at: datetime | None = None,
 ) -> int:
     """以实际归档时刻锁定晨报版本。其他时次可留档，但不进入次日评分或训练。"""
     initialize(data_dir)
     spot_signals = payload.get("spot_signals") or {}
-    if not isinstance(spot_signals, dict) or not spot_signals:
+    if not isinstance(spot_signals, dict):
         return 0
     model = str(payload.get("model") or "ifs").lower()
     if model not in _MODELS_ORDER:
@@ -201,6 +238,7 @@ def archive_dispatch_payload(
     written = 0
     with _db(data_dir) as c:
         c.execute("BEGIN IMMEDIATE")
+        _archive_transmission(c, payload, model, engine_version, now_cst)
         for area_code, sig in spot_signals.items():
             by_date = sig.get("by_date") or {}
             if not isinstance(by_date, dict):

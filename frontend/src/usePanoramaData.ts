@@ -11,6 +11,7 @@ function sameEntries<T>(a: Record<string, T> = {}, b: Record<string, T> = {}) {
 /** 以实际参与推演的批次比较。两次请求都回退到同一模式时仍可对照。 */
 export function matchesDispatch(grid: GridDispatchPayload, price: SpotForecastResponse) {
   if (grid.model !== price.model || grid.generated_at !== price.dispatch_generated_at ||
+    (grid.limit_version || '') !== (price.dispatch_limit_version || '') ||
     (grid.engine_version ?? null) !== (price.dispatch_engine_version ?? null) ||
     (grid.catalog_version ?? null) !== (price.dispatch_catalog_version ?? null)) return false;
   const a = grid.ensemble_meta, b = price.ensemble_meta;
@@ -101,6 +102,7 @@ export function validateGrid(data: GridDispatchPayload) {
   if (data.nodes.some(n => !n?.node_id || !Number.isFinite(n.load_lat) || !Number.isFinite(n.load_lon))) return '节点标识或坐标缺失';
   if (data.nodes.some(n => !n.hourly || ![n.hourly.load_gw, n.hourly.net_export_gw, n.hourly.wind_actual_gw,
     n.hourly.solar_actual_gw, n.hourly.re_curtail_gw, n.hourly.re_actual_gw, n.hourly.re_avail_gw].every(valid))) return '节点时序不完整';
+  if (data.province_net_gw && Object.values(data.province_net_gw).some(v => !valid(v))) return '省间送受时序不完整';
   const nodes = new Set(data.nodes.map(n => n.node_id));
   if (nodes.size !== data.nodes.length || new Set(data.corridors.map(c => c?.corridor_id)).size !== data.corridors.length) return '节点或通道重复';
   if (data.corridors.some(c => !c?.corridor_id || !nodes.has(c.from_node) || !nodes.has(c.to_node) || !valid(c.hourly_gw))) return '通道时序或端点不完整';

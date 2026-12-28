@@ -313,6 +313,11 @@
 .ep-facts dt { color: var(--ep-secondary); flex: none; }
 .ep-facts dd { text-align: right; overflow-wrap: anywhere; }
 .ep-facts + .ep-link, .ep-facts + .ep-row { margin-top: 12px; }
+.ep-evidence { margin-top: 14px; font-size: 13px; line-height: 1.55; }
+.ep-evidence summary { color: var(--brand); cursor: pointer; font-weight: 550; }
+.ep-evidence p { margin: 10px 0; color: var(--ep-secondary); }
+.ep-evidence a { display: block; padding-block: 5px; color: var(--brand); overflow-wrap: anywhere; }
+.ep-evidence a:hover { text-decoration: underline; }
 .ep-range { margin-top: 10px; font-size: 13px; }
 .ep-mini { position: relative; margin-top: 12px; height: 76px; }
 .ep-mini svg { display: block; width: 100%; height: 100%; overflow: visible; }

@@ -318,7 +318,7 @@ export default function EnergyPanoramaMap({
           <PowerLines routes={routes} zoom={k} corridor={view === 'corridor'}
             active={active?.kind === 'corridor' && !selectedFlow ? active.corridor.corridor_id : undefined}
             events={f => events(f.entity, flowName(f), fmt(Math.abs(f.flow), 2) + ' GW · ' +
-              (f.loading == null ? '负载未知' : fmt(f.loading) + '%'), f.c.name)}/>
+              (f.inactive ? f.limitLabel : f.loading == null ? '负载未知' : fmt(f.loading) + '%'), f.c.name)}/>
           {labels && <AtlasLabels labels={labels} small={small} events={e => provinceEvents(rowByCode.get(e.code), e)}/>}
         </g>
       </svg>

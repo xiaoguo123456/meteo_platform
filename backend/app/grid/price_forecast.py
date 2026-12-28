@@ -20,7 +20,7 @@ from ..price import store as price_store
 from ..vpp import forecast as vpp_forecast
 from ..vpp import optimize as vpp_optimize
 from .dispatch import compute_price_stress_index
-from .metrics import complete_physical_day, corridor_metrics, dispatch_alerts, risk_from_util, summarize_rows
+from .metrics import boundary_exchange, complete_physical_day, corridor_metrics, dispatch_alerts, province_exchange, risk_from_util, summarize_rows
 from . import verification
 
 CST = timezone(timedelta(hours=8))
@@ -84,7 +84,7 @@ def blend_dispatch_payloads(
     # 热更新期间不跨引擎或台账版本混合，也不把未标明版本的数据并入新批次。
     avail = [
         m for m in avail
-        if all(actual[m].get(key) == anchor.get(key) for key in ("catalog_version", "engine_version"))
+        if all(actual[m].get(key) == anchor.get(key) for key in ("catalog_version", "engine_version", "limit_version"))
     ]
     weights = {m: w_avail[m] / sum(w_avail[k] for k in avail) for m in avail}
     times: list[str] = list(anchor.get("times") or [])
@@ -353,7 +353,18 @@ def blend_dispatch_payloads(
         c_entry = corridor_metrics(base_c, fl_arr, times)
         corridors_out.append(c_entry)
         corridor_map[cid] = c_entry
-    corridors_out.sort(key=lambda c: (-c["peak_loading_pct"], -abs(c["net_gwh"])))
+    corridors_out.sort(key=lambda c: (-(c["peak_loading_pct"] or 0), -abs(c["net_gwh"])))
+
+    # 各模式方向可能相反，需在合成后的净潮流上重新计算到端损耗。
+    province_net = province_exchange(nodes_out, corridors_out, T)
+    if province_net:
+        for node in nodes_out:
+            net = boundary_exchange([node["node_id"]], corridors_out, T)
+            node["hourly"]["net_export_gw"] = net.round(4).tolist()
+        for region in regions_out:
+            net = boundary_exchange(region["node_ids"], corridors_out, T)
+            for row, value in zip(region["series"], net):
+                row["net_export_gw"] = _r2(value)
 
     # 5. 29 省 spot_signals 融合 + 逐时四模式分歧度计算
     today_str = times[0][:10]
@@ -361,7 +372,9 @@ def blend_dispatch_payloads(
     spot_signals_out: dict[str, dict[str, Any]] = {}
     anchor_signals = anchor.get("spot_signals") or {}
 
+    index_by_hour = {t[:13]: i for i, t in enumerate(times)}
     for area_code, base_sig in anchor_signals.items():
+        area_net = boundary_exchange(base_sig["node_ids"], corridors_out, T) if province_net and base_sig.get("node_ids") else None
         all_dates: set[str] = set()
         for m in avail:
             msig = (payloads_by_model[m].get("spot_signals") or {}).get(area_code)
@@ -414,7 +427,10 @@ def blend_dispatch_payloads(
                 ra_v[idx_h], re_sp_v[idx_h], _ = _wavg("re_avail_gw")
                 ract_v[idx_h], _, _ = _wavg("re_actual_gw")
                 cu_v[idx_h], _, _ = _wavg("re_curtail_gw")
-                ne_v[idx_h], _, _ = _wavg("net_export_gw")
+                if area_net is not None:
+                    ne_v[idx_h] = area_net[index_by_hour[f"{d_str}T{h:02d}"]]
+                else:
+                    ne_v[idx_h], _, _ = _wavg("net_export_gw")
                 st_v[idx_h], _, _ = _wavg("storage_net_gw")
                 if all(it[2].get("price_stress") is not None for it in items):
                     ps_blend_v[idx_h], _, ps_std_v[idx_h] = _wavg("price_stress")
@@ -569,6 +585,8 @@ def blend_dispatch_payloads(
             "by_model": {m: actual[m].get("weather_quality", {}) for m in avail}
         },
         "engine_version": anchor.get("engine_version", "phase_f_v5"),
+        "limit_version": anchor.get("limit_version", ""),
+        "corridor_sources": anchor.get("corridor_sources", {}),
         "load_model": anchor.get("load_model", "apparent_temp_sunset_lon_sector_v4"),
         "hours": T,
         "model": "ensemble",
@@ -599,6 +617,7 @@ def blend_dispatch_payloads(
         "national": {"summary": nat_summary, "series": nat_series},
         "regions": regions_out,
         "nodes": nodes_out,
+        "province_net_gw": province_net,
         "corridors": corridors_out,
         "intra_bottlenecks": intra_out,
         "alerts": alerts_out[:14],
@@ -1371,6 +1390,7 @@ async def get_spot_price_forecast(
         model_norm,
         dispatch_payload.get("model"),
         dispatch_payload.get("engine_version"),
+        dispatch_payload.get("limit_version"),
         tuple(dispatch_payload.get("times") or ()),
         area_code or "__all__",
         ref_date,
@@ -1517,6 +1537,7 @@ async def get_spot_price_forecast(
         "target_date": ref_date,
         "dispatch_generated_at": gen_at,
         "dispatch_engine_version": dispatch_payload.get("engine_version"),
+        "dispatch_limit_version": dispatch_payload.get("limit_version", ""),
         "dispatch_catalog_version": dispatch_payload.get("catalog_version"),
         "model": dispatch_payload.get("model", model_norm),
         "ensemble_meta": dispatch_payload.get("ensemble_meta"),

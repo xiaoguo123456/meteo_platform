@@ -41,6 +41,22 @@ assert.equal(corridorAt(channel, 1).high, true, '达到九成按高载处理');
 assert.equal(corridorAt(channel, 2).loading, 0);
 assert.equal(corridorAt({ ...channel, eff_rev_cap_gw: undefined }, 0).loading, null, '旧版反向容量缺失时保留未知');
 
+const limited = {
+  ...channel, loss_pct: 5,
+  operations: [
+    { index: 0, published_at: cst, forward_gw: 4, reverse_gw: 3, plan_gw: -2 },
+    { index: 1, published_at: cst, forward_gw: 6, reverse_gw: null, plan_gw: null, forward_samples: 9 },
+    { index: 2, published_at: cst, forward_gw: 0, reverse_gw: 0, plan_gw: null },
+  ],
+};
+assert.equal(corridorAt(limited, 0).cap, 3);
+assert.equal(corridorAt(limited, 0).received, 2.72 * .95);
+assert.equal(corridorAt(limited, 1).limitLabel, '历史估算');
+assert.ok(Math.abs(corridorAt(limited, 1).remaining! - .15) < 1e-8);
+assert.equal(corridorAt(limited, 2).loading, null);
+assert.equal(corridorAt(limited, 2).inactive, true);
+assert.equal(corridorAt({ ...channel, pending: true, eff_cap_gw: 0 }, 2).limitLabel, '投运待核');
+
 const market = {
   area_code: '150000000000', name: '蒙西', target_date: '2026-12-27',
   train_price_days: 31, calibration_mode: 'cold_start_physics', summary: {},
@@ -99,6 +115,8 @@ const dispatch = { ...grid, model_requested: 'ensemble', model: 'ifs', catalog_v
 const response = { dispatch_generated_at: midnight, model: 'ifs', dispatch_catalog_version: 'A' } as SpotForecastResponse;
 assert.equal(matchesDispatch(dispatch, response), true, '两者回退到同一实际模式可以对照');
 assert.equal(matchesDispatch(dispatch, { ...response, model: 'ensemble' }), false);
+assert.equal(matchesDispatch({ ...dispatch, limit_version: 'B' }, { ...response, dispatch_limit_version: 'A' }), false);
+assert.equal(matchesDispatch({ ...dispatch, limit_version: 'B' }, { ...response, dispatch_limit_version: 'B' }), true);
 assert.equal(matchesDispatch(dispatch, { ...response, dispatch_catalog_version: 'B' }), false);
 assert.equal(matchesDispatch(dispatch, { ...response, dispatch_engine_version: '新版' }), false);
 assert.equal(matchesDispatch(dispatch, { ...response, dispatch_generated_at: undefined }), false);
@@ -133,6 +151,7 @@ assert.equal(panoramaUrl('/api/a?model=ifs', 15, 23), '/api/a?model=ifs&_refresh
 const [row] = provinceRows(grid, 0, [market, { ...market, area_code: '150000000001', name: '蒙东' }]);
 assert.equal(row.net, 0, '省内送受相抵');
 assert.equal(row.markets.length, 2);
+assert.equal(provinceRows({ ...grid, province_net_gw: { 内蒙古自治区: [-1.25] } }, 0, [])[0].net, -1.25);
 assert.equal(provinceFill(row, 'price', cst, 'hour'), noData, '蒙东、蒙西不合成全省单一电价');
 for (const n of [-30, -7, 0, 7, 30]) {
   assert.equal(exchangeScale[n + 30], provinceFill({ ...row, net: n }, 'exchange', cst, 'hour'), '图例与省域的送受色阶相同');
@@ -231,6 +250,10 @@ function lineBetween(id: string, from: typeof row, to: typeof row, gw: number) {
 const routes = [lineBetween('云粤甲', yn, gd, 5), lineBetween('云粤乙', yn, gd, .74),
   lineBetween('黔粤', gz, gd, 4.26), lineBetween('粤黔', gd, gz, 2), lineBetween('粤内', gd, gd, 8)];
 assert.deepEqual(provinceLinks(gd, regions, routes).map(s => s.value), [5.74, 4.26]);
+const lossy = [{ ...routes[0], received: 4.75 }];
+assert.equal(provinceLinks(gd, regions, lossy)[0].value, 4.75);
+assert.equal(provinceLinks(yn, regions, lossy)[0].value, 5);
+assert.equal(loadByProvince(regions, [{ ...routes[0], high: false, inactive: true, loading: null }]).get(gd.code), 0);
 assert.equal(briefTitle('exchange', series[0], regions, routes, 'hour'), '广东受入电力的 57.4% 来自云南',
   '合并同省来源，用总受入做分母，排除外送和省内断面');
 assert.equal(loadByProvince(regions, routes).get(gd.code), 5, '省内断面只计一次');

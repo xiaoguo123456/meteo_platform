@@ -106,14 +106,14 @@ export default function EnergyPanoramaPage(actions: Actions) {
     return [...counts].filter(([key, count]) => count === 24 && key > today).map(([key]) => key);
   }, [grid, today]);
   const canPrice = days.includes(clock.dayKey);
-  const needPrice = view === 'price' || (selected?.kind === 'province' && (view !== 'exchange' || expanded));
+  const needPrice = view === 'price' || selected?.kind === 'corridor' || (selected?.kind === 'province' && (view !== 'exchange' || expanded));
   const price = usePanoramaPrice(grid, request.replace, model, needPrice && canPrice ? clock.dayKey : null, revision, !!replay);
   const rows = useMemo(() => grid ? provinceRows(grid, index, price.data?.provinces ?? []) : [],
     [grid, index, price.data]);
   const flows = useMemo(() => grid ? rankedFlows(grid, index) : [], [grid, index]);
   const high = useMemo(() => grid?.times.map((_, i) => {
     const at = grid.corridors.map(c => corridorAt(c, i));
-    return at.some(f => f.loading == null) ? null : at.filter(f => f.high).length;
+    return at.some(f => !f.inactive && f.loading == null) ? null : at.filter(f => f.high).length;
   }) || [], [grid]);
   const needWeather = view === 'weather' && field !== 'basin' && !!time;
   const weather = usePanoramaData<PanoramaWeatherPayload>(needWeather ?
@@ -349,7 +349,7 @@ export default function EnergyPanoramaPage(actions: Actions) {
           </button>
         </div>
       </header>
-      {grid && <NationalMetrics point={grid.national.series[index]} count={high[index]} total={grid.corridors.length} onTrend={setTrend}/>}
+      {grid && <NationalMetrics point={grid.national.series[index]} count={high[index]} total={flows.filter(f => !f.inactive).length} onTrend={setTrend}/>}
     </>}
     {status && <div className="ep-status" role="status"><Icon name="alert" size={15}/>{status}{!replay && <button onClick={reload}>刷新</button>}</div>}
     {!grid ? <div className="ep-loading">

@@ -35,7 +35,7 @@ type DirectoryItem = SearchCandidate & { value?: string };
 function directory(view: MapView, rows: ProvinceRow[], flows: FlowRow[], time: string): DirectoryItem[] {
   if (view === 'corridor') return flows.map(f => ({
     entity: f.entity, badge: '通道', subtitle: flowName(f),
-    value: numberText(Math.abs(f.flow), 2) + ' GW　' + (f.loading == null ? '负载未知' : numberText(f.loading) + '%'),
+    value: numberText(Math.abs(f.flow), 2) + ' GW　' + (f.inactive ? f.limitLabel : f.loading == null ? '负载未知' : numberText(f.loading) + '%'),
   }));
   if (view === 'price') {
     const ranked = priceRanking(rows, time).map(({ entity, value, market }) => ({

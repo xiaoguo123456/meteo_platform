@@ -110,7 +110,9 @@ export default function EnergyPanoramaDrawer({ grid, rows, flows, assets, model,
       if (!nodes.length) return <StateMessage>未接入调度数据</StateMessage>;
       const ids = new Set(nodes.map(n => n.node_id));
       const linked = flows.filter(f => ids.has(f.sender) !== ids.has(f.receiver));
-      const data = grid.times.map((_, i) => nodeSummary(nodes, i));
+      const data = grid.times.map((_, i) => nodeSummary(nodes, i, row ? grid.province_net_gw?.[row.name] : undefined));
+      const sent = linked.reduce((v, f) => v + (ids.has(f.sender) ? Math.abs(f.flow) : 0), 0);
+      const received = linked.reduce((v, f) => v + (ids.has(f.receiver) ? f.received : 0), 0);
       const now = data[index];
       const [start, end] = timelineRange(grid.times, view === 'price' ? formatCstClock(time).dayKey : undefined);
       const options = { net: '净送出', load: '负荷', output: '风光', curtail: '弃电' };
@@ -124,6 +126,7 @@ export default function EnergyPanoramaDrawer({ grid, rows, flows, assets, model,
             <div><span>风光消纳率</span><strong>{fmt(now.util)} <small>%</small></strong></div>
           </div>
           <Facts items={[
+            ['送出 / 受入', fmt(sent, 2) + ' / ' + fmt(received, 2) + ' GW'],
             ['负荷', fmt(now.load, 2) + ' GW'], ['风电 / 光伏', fmt(now.wind, 2) + ' / ' + fmt(now.solar, 2) + ' GW'],
             ['弃风弃光', fmt(now.curtail, 2) + ' GW'],
           ]}/>
@@ -139,31 +142,81 @@ export default function EnergyPanoramaDrawer({ grid, rows, flows, assets, model,
           <Item key={node.node_id} entity={{ kind: 'node', node }} {...actions}>
             <span>{node.name}</span><b>{signed(node.hourly.net_export_gw[index], 2)} GW</b>
           </Item>)}</div></section>}
-        <section><h3>关联通道</h3><FlowList flows={linked} {...actions}/></section>
+        <section><div className="ep-row"><h3>{row ? '省间通道' : '关联通道'}</h3>
+          <span>{linked.some(f => !f.inactive && f.loading == null) ? '部分限额缺失' : '高载 ' + linked.filter(f => f.high).length + ' 条'}</span>
+        </div><FlowList flows={linked} {...actions}/></section>
       </>;
     }
     if (entity.kind === 'corridor') {
       const c = entity.corridor;
       const at = corridorAt(c, index);
       const peak = corridorAt(c, c.peak_index);
-      const load = c.hourly_gw.map((_, i) => corridorAt(c, i).loading);
+      const hours = c.hourly_gw.map((_, i) => corridorAt(c, i));
+      const load = hours.map(h => h.loading);
+      const endpoints = [at.sender, at.receiver].map(id => rows.find(r => r.nodes.some(n => n.node_id === id)));
+      const provinces = endpoints.filter((r, i): r is ProvinceRow => !!r && endpoints.indexOf(r) === i);
+      const schedule = at.op?.plan_gw;
+      const remaining = hours.map(h => h.inactive ? null : h.remaining);
+      const scarce = remaining.reduce<number>((j, v, i) => v != null && (j < 0 || v < remaining[j]!) ? i : j, -1);
+      const sources = (c.source_ids ?? []).map(id => grid.corridor_sources?.[id])
+        .filter(s => s && /^https?:\/\//.test(s.url));
       return <>
         <section>
           <p>{FLOW_TYPES[c.kind]} · {at.from} {at.flow ? '→' : '—'} {at.to}</p>
           <div className="ep-pair">
             <div><span>潮流功率</span><strong>{fmt(Math.abs(at.flow), 2)} <small>GW</small></strong></div>
-            <div><span>负载率</span><strong className={at.high ? 'ep-warn' : 'ep-mint'}>{fmt(at.loading)} <small>%</small></strong></div>
+            <div><span>负载率</span><strong className={at.high ? 'ep-warn' : at.inactive ? '' : 'ep-mint'}>
+              {at.inactive ? at.limitLabel : <>{fmt(at.loading)} <small>%</small></>}
+            </strong></div>
           </div>
           <Facts items={[
-            ['方向限额', at.cap != null ? fmt(at.cap, 2) + ' GW' : '缺少反向限额'],
-            ['高载时长', load.includes(null) ? '—' : load.filter(v => v != null && v >= 90).length + ' 小时'],
+            [at.inactive ? '方向限额' : at.limitLabel, at.cap != null ? fmt(at.cap, 2) + ' GW' : '缺少方向限额'],
+            ['同向余量', at.remaining == null || at.inactive ? '—' : fmt(at.remaining, 2) + ' GW'],
+            ['高载时长', hours.some(h => !h.inactive && h.loading == null) ? '—' : hours.filter(h => h.high).length + ' 小时'],
           ]}/>
+          {schedule != null && <Facts items={[
+            ['计划方向', !schedule ? '无送电计划' : schedule < 0 ? c.to_name + ' → ' + c.from_name : c.from_name + ' → ' + c.to_name],
+            ['计划功率', fmt(Math.abs(schedule), 2) + ' GW'],
+            ['计划偏差绝对值', fmt(Math.abs(at.flow - schedule), 2) + ' GW'],
+          ]}/>}
+          {c.basis && <details className="ep-evidence">
+            <summary>容量依据 · {c.basis}</summary>
+            <Facts items={[
+              ['正向基准', fmt(c.cap_gw, 2) + ' GW'],
+              ['模型线损率', fmt(c.loss_pct, 2) + '%'],
+              ['限额来源', at.samples ? '近 28 天同小时 · ' + at.samples + ' 个样本' :
+                at.op && (at.flow < 0 ? at.op.reverse_gw : at.op.forward_gw) != null ?
+                  '分时资料 · ' + shortTime(at.op.published_at) : c.pending ? '投运待核' : '基准 × 模型可用率'],
+            ]}/>
+            <p>{c.basis_note}</p>
+            {sources.map(s => s && <a key={s.url} href={s.url} target="_blank" rel="noopener noreferrer">
+              {s.title} · {s.date} <Icon name="upRight" size={13}/>
+            </a>)}
+          </details>}
         </section>
-        {trend('负载率', load, '%', 'var(--ep-amber)')}
-        {peak.loading != null && <section>
+        {peak.loading != null && trend('负载率', load, '%', 'var(--ep-amber)')}
+        {peak.loading != null && c.peak_time && <section>
           <button className="ep-link" onClick={() => onTime(c.peak_index)}>负载峰值 · {shortTime(c.peak_time)}<Icon name="arrow" size={16}/></button>
           <Facts items={[[fmt(peak.loading) + '%', fmt(Math.abs(peak.flow), 2) + ' GW']]}/>
         </section>}
+        {scarce >= 0 && <section>
+          <button className="ep-link" onClick={() => onTime(scarce)}>余量最低 · {shortTime(grid.times[scarce])}<Icon name="arrow" size={16}/></button>
+          <MiniCurve values={remaining} index={index} onTime={onTime} color="var(--ep-teal)"/>
+        </section>}
+        {provinces.map((row, i) => <section key={row.code}>
+          <button className="ep-link" onClick={() => onSelect(row.entity)}>
+            {provinces.length > 1 && !!at.flow && (i ? '受端 · ' : '送端 · ')}{row.short}<Icon name="next" size={15}/>
+          </button>
+          <Facts items={[
+            ['负荷 / 风光', fmt(row.load, 2) + ' / ' + fmt(row.output, 2) + ' GW'],
+            ['弃风弃光', fmt(row.curtail, 2) + ' GW'],
+            ...row.markets.flatMap(m => {
+              const p = priceAt(m, time);
+              return p ? [[m.name + ' P50', fmt(p.p50) + ' 元/MWh'] as [string, ReactNode]] : [];
+            }),
+          ]}/>
+        </section>)}
+        {priceFailure}
         <section><h3>关联节点</h3><div className="ep-list">{[at.sender, at.receiver].map((nid, i) => {
           const node = grid.nodes.find(n => n.node_id === nid);
           return node && <Item key={nid} entity={{ kind: 'node', node }} {...actions}>

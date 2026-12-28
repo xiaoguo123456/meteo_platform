@@ -247,7 +247,7 @@ class TimeAndWeatherTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, patch.dict(forecast._CLUSTER_CACHE, stamp="新"):
             path = Path(temp) / "cache.json"
             now = time.time()
-            payload = {"national": {}, "catalog_version": "新"}
+            payload = {"national": {}, "catalog_version": "新", "limit_version": forecast.CORRIDOR_VERSION + "/"}
             def load(age):
                 payload["generated_at"] = datetime.fromtimestamp(now - age, CST).isoformat()
                 path.write_text(json.dumps({

@@ -1,0 +1,2099 @@
+{
+  "reviewed": "2026-12-28",
+  "sources": {
+    "S01": {
+      "title": "关于750千伏乌鲁木齐北~吐鲁番~哈密输变电工程环境影响报告书的批复",
+      "date": "2009-08-11",
+      "url": "https://www.mee.gov.cn/gkml/sthjbgw/qt/200910/t20091023_179457.htm"
+    },
+    "S02": {
+      "title": "甘肃酒泉弃风弃光率大幅下降 将打造多能互补示范基地",
+      "date": "2019-12-31",
+      "url": "https://www.nea.gov.cn/2019-12/31/c_138669357.htm"
+    },
+    "S03": {
+      "title": "对十三届全国人大四次会议第6501号建议的答复",
+      "date": "2021-08-09",
+      "url": "http://zfxxgk.nea.gov.cn/2021-08/09/c_1310375769.htm"
+    },
+    "S04": {
+      "title": "特高压“入地”穿越长江 输电通道首次采用GIL技术",
+      "date": "2018-08-30",
+      "url": "https://www.nea.gov.cn/2018-08/30/c_137430627.htm"
+    },
+    "S05": {
+      "title": "对十三届全国人大三次会议第2677号建议的答复复文摘要",
+      "date": "2020-09-22",
+      "url": "http://zfxxgk.nea.gov.cn/2020-09/22/c_139573229.htm"
+    },
+    "S06": {
+      "title": "对十三届全国人大四次会议第8065号建议的答复",
+      "date": "2021-08-02",
+      "url": "http://zfxxgk.nea.gov.cn/2021-08/02/c_1310375759.htm"
+    },
+    "S07": {
+      "title": "对十三届全国人大三次会议第2601号建议的答复",
+      "date": "2020-09-07",
+      "url": "http://zfxxgk.nea.gov.cn/2020-09/07/c_139420066.htm"
+    },
+    "S08": {
+      "title": "对十三届全国人大五次会议第0367号建议的答复 国能建电力〔2022〕26号",
+      "date": "2022-06-28",
+      "url": "http://zfxxgk.nea.gov.cn/2022-06/28/c_1310687222.htm"
+    },
+    "S09": {
+      "title": "国家电网：哈密-重庆±800千伏特高压 直流输电工程投产送电",
+      "date": "2025-06-13",
+      "url": "https://www.nea.gov.cn/20250615/feb7d39fcfb446d698031ac7b41023e9/c.html"
+    },
+    "S10": {
+      "title": "关于哈密～重庆±800千伏特高压直流输电工程环境影响报告书的批复",
+      "date": "2023-10-16",
+      "url": "https://www.mee.gov.cn/xxgk2018/xxgk/xxgk11/202310/t20231017_1043318.html"
+    },
+    "S11": {
+      "title": "关于政协第十三届全国委员会第四次会议第1472号（工交邮电类227号）提案答复的函",
+      "date": "2021-08-10",
+      "url": "http://zfxxgk.nea.gov.cn/2021-08/10/c_1310376616.htm"
+    },
+    "S12": {
+      "title": "湖南能源监管办积极应对弃电严峻形势 督促落实国家可再生能源消纳政策",
+      "date": "2020-04-29",
+      "url": "https://www.nea.gov.cn/2020-04/29/c_139017274.htm"
+    },
+    "S13": {
+      "title": "甘肃能源监管办有效监管推动 “陇电入鲁”工程实现“满功率”运行",
+      "date": "2026-02-06",
+      "url": "https://www.nea.gov.cn/20260206/db982c437f3d40ed9ab274fe9b18a389/c.html"
+    },
+    "S14": {
+      "title": "对十三届全国人大四次会议第4310号建议的答复",
+      "date": "2021-08-09",
+      "url": "http://zfxxgk.nea.gov.cn/2021-08/09/c_1310375770.htm"
+    },
+    "S15": {
+      "title": "检修外电入鲁“大动脉” 确保电网迎峰度夏",
+      "date": "2014-04-18",
+      "url": "https://www.nea.gov.cn/2014-04/18/c_133271847.htm"
+    },
+    "S16": {
+      "title": "外电入鲁最大输送电力首次突破2000万千瓦",
+      "date": "2019-07-11",
+      "url": "https://www.nea.gov.cn/2019-07/11/c_138218117.htm"
+    },
+    "S17": {
+      "title": "对十三届全国人大四次会议第1790号建议的答复复文摘要",
+      "date": "2021-07-15",
+      "url": "http://zfxxgk.nea.gov.cn/2021-07/15/c_1310375755.htm"
+    },
+    "S18": {
+      "title": "对十三届全国人大四次会议第6834号建议的答复",
+      "date": "2021-08-09",
+      "url": "http://zfxxgk.nea.gov.cn/2021-08/09/c_1310375771.htm"
+    },
+    "S19": {
+      "title": "宁夏—湖南±800千伏特高压直流输电工程投产送电",
+      "date": "2025-08-20",
+      "url": "https://www.gov.cn/yaowen/tupian/202508/content_7037276.htm"
+    },
+    "S20": {
+      "title": "关于宁夏～湖南±800千伏特高压直流输电工程环境影响报告书的批复",
+      "date": "2023-10-18",
+      "url": "https://www.mee.gov.cn/xxgk2018/xxgk/xxgk11/202310/t20231018_1043469.html"
+    },
+    "S21": {
+      "title": "对十三届全国人大四次会议第3490号建议的答复",
+      "date": "2021-07-13",
+      "url": "http://zfxxgk.nea.gov.cn/2021-07/13/c_1310375910.htm"
+    },
+    "S22": {
+      "title": "陕北—安徽特高压工程、岳西抽蓄电站开工",
+      "date": "2024-03-15",
+      "url": "https://www.gov.cn/lianbo/difang/202403/content_6939593.htm"
+    },
+    "S23": {
+      "title": "关于陕北～安徽±800千伏特高压直流输电工程环境影响报告书的批复",
+      "date": "2024-06-12",
+      "url": "https://www.mee.gov.cn/xxgk2018/xxgk/xxgk11/202406/t20240624_1078790.html"
+    },
+    "S24": {
+      "title": "元旦期间国家电网12万人坚守岗位电亮万家",
+      "date": "2026-01-09",
+      "url": "https://www.nea.gov.cn/20260109/4146a7fda38444b0be9635f0d96aeb8f/c.html"
+    },
+    "S25": {
+      "title": "关于上海庙～山东±800千伏特高压直流输电工程环境影响报告书的批复",
+      "date": "2015-06-11",
+      "url": "https://www.mee.gov.cn/gkml/sthjbgw/spwj1/201506/t20150616_303745.htm"
+    },
+    "S26": {
+      "title": "山东累计接纳省外来电4千亿千瓦时 减少煤炭消费近2亿吨",
+      "date": "2018-04-28",
+      "url": "https://www.nea.gov.cn/2018-04/28/c_137143325.htm"
+    },
+    "S27": {
+      "title": "对十四届全国人大一次会议第7322号建议的答复 国能建电力〔2023〕73号",
+      "date": "2023-07-20",
+      "url": "http://zfxxgk.nea.gov.cn/2023-07/20/c_1310762234.htm"
+    },
+    "S28": {
+      "title": "关于锡盟～江苏泰州±800千伏特高压直流输电工程环境影响报告书的批复",
+      "date": "2015-06-16",
+      "url": "https://www.mee.gov.cn/gkml/sthjbgw/spwj1/201506/t20150618_304023.htm"
+    },
+    "S29": {
+      "title": "关于蒙西～天津南1000千伏交流输变电工程环境影响报告书的批复",
+      "date": "2014-10-31",
+      "url": "https://www.mee.gov.cn/gkml/sthjbgw/spwj1/201411/t20141103_291053.htm"
+    },
+    "S30": {
+      "title": "华北能源监管局召开能源电力保供专题会议",
+      "date": "2022-07-13",
+      "url": "https://www.nea.gov.cn/2022-07/13/c_1310640952.htm"
+    },
+    "S31": {
+      "title": "关于蒙西～晋中特高压交流工程环境影响报告书的批复",
+      "date": "2018-07-31",
+      "url": "https://www.mee.gov.cn/xxgk2018/xxgk/xxgk11/201808/t20180803_630038.html"
+    },
+    "S32": {
+      "title": "对十三届全国人大三次会议第3512号建议的答复",
+      "date": "2020-09-07",
+      "url": "http://zfxxgk.nea.gov.cn/2020-09/07/c_139419855.htm"
+    },
+    "S33": {
+      "title": "对十三届全国人大四次会议第1109号建议的答复",
+      "date": "2021-08-09",
+      "url": "http://zfxxgk.nea.gov.cn/2021-08/09/c_1310371904.htm"
+    },
+    "S34": {
+      "title": "关于呼伦贝尔～辽宁直流输电工程环境影响报告书的批复",
+      "date": "2006-08-21",
+      "url": "https://www.mee.gov.cn/gkml/sthjbgw/qt/200910/t20091023_178467.htm"
+    },
+    "S35": {
+      "title": "关于呼伦贝尔—辽宁直流输电工程环境影响补充报告书的批复",
+      "date": "2010-06-25",
+      "url": "https://www.mee.gov.cn/gkml/sthjbgw/qt/201007/t20100705_191704.htm"
+    },
+    "S36": {
+      "title": "关于东北华北联网高岭背靠背换流站扩建工程环境影响报告书的批复",
+      "date": "2012-05-23",
+      "url": "https://www.mee.gov.cn/gkml/sthjbgw/qt/201205/t20120529_230520.htm"
+    },
+    "S37": {
+      "title": "“晋电送苏”：跨省合作新样板",
+      "date": "2021-04-16",
+      "url": "https://www.nea.gov.cn/2021-04/16/c_139885198.htm"
+    },
+    "S38": {
+      "title": "对十三届全国人大三次会议第7619号建议的答复",
+      "date": "2020-09-11",
+      "url": "http://zfxxgk.nea.gov.cn/2020-09/11/c_139419788.htm"
+    },
+    "S39": {
+      "title": "关于南阳～荆门～长沙1000千伏特高压交流输变电工程环境影响报告书的批复",
+      "date": "2020-09-04",
+      "url": "https://www.mee.gov.cn/xxgk2018/xxgk/xxgk11/202009/t20200907_797090.html"
+    },
+    "S40": {
+      "title": "二○○七年十一月份拟批准的建设项目环境影响报告书(表)",
+      "date": "2007-12-11",
+      "url": "https://www.mee.gov.cn/ywgz/hjyxpj/jsxmhjyxpj/nscxmgs/201605/t20160522_339281.shtml"
+    },
+    "S41": {
+      "title": "关于政协第十三届全国委员会第四次会议第1102号（工交邮电类128号）提案答复的函",
+      "date": "2021-08-10",
+      "url": "http://zfxxgk.nea.gov.cn/2021-08/10/c_1310376613.htm"
+    },
+    "S42": {
+      "title": "国家电网：金上—湖北±800千伏特高压 直流输电工程建成投运",
+      "date": "2025-12-22",
+      "url": "https://www.nea.gov.cn/20251222/8e7f9557093443a9b695b6f1e0e8340a/c.html"
+    },
+    "S43": {
+      "title": "关于金上～湖北±800千伏特高压直流输电工程环境影响报告书的批复",
+      "date": "2022-11-29",
+      "url": "https://www.mee.gov.cn/xxgk2018/xxgk/xxgk11/202212/t20221202_1006752.html"
+    },
+    "S44": {
+      "title": "四川能源监管办赴宜宾督查G20保电和汛期电力安全生产工作",
+      "date": "2016-08-12",
+      "url": "https://www.nea.gov.cn/2016-08/12/c_135589239.htm"
+    },
+    "S45": {
+      "title": "关于白鹤滩－江苏±800千伏特高压直流输电工程环境影响报告书的批复",
+      "date": "2020-11-02",
+      "url": "https://www.mee.gov.cn/xxgk2018/xxgk/xxgk11/202011/t20201106_806878.html"
+    },
+    "S46": {
+      "title": "白鹤滩至浙江特高压输电工程完成首次年度检修",
+      "date": "2024-11-29",
+      "url": "https://www.nea.gov.cn/2024-11/29/c_1310787382.htm"
+    },
+    "S47": {
+      "title": "白鹤滩“西电东送”大动脉全部竣工投产",
+      "date": "2022-12-30",
+      "url": "http://www.gov.cn/xinwen/2022-12/30/content_5734232.htm"
+    },
+    "S48": {
+      "title": "两大世界级电网创新工程投运",
+      "date": "2019-10-11",
+      "url": "https://www.nea.gov.cn/2019-10/11/c_138464003.htm"
+    },
+    "S49": {
+      "title": "关于雅中～江西±800kV特高压直流输电工程环境影响报告书的批复",
+      "date": "2019-07-08",
+      "url": "https://www.mee.gov.cn/xxgk2018/xxgk/xxgk11/201907/t20190711_709149.html"
+    },
+    "S50": {
+      "title": "对十三届全国人大五次会议第2221号建议的答复 国能建电力〔2022〕21号",
+      "date": "2022-06-28",
+      "url": "http://zfxxgk.nea.gov.cn/2022-06/28/c_1310687216.htm"
+    },
+    "S51": {
+      "title": "对十三届全国人大四次会议第3265号建议的答复",
+      "date": "2021-07-13",
+      "url": "http://zfxxgk.nea.gov.cn/2021-07/13/c_1310375906.htm"
+    },
+    "S52": {
+      "title": "葛洲坝，中国二十世纪的水电丰碑——写在“万里长江第一坝”运行30周年之际",
+      "date": "2011-07-30",
+      "url": "https://www.nea.gov.cn/2011-07/30/c_131085635.htm"
+    },
+    "S53": {
+      "title": "华东能源监管局与三峡集团公司交流有关工作",
+      "date": "2016-03-11",
+      "url": "https://www.nea.gov.cn/2016-03/11/c_135179585.htm"
+    },
+    "S54": {
+      "title": "国家能源局发布一季度能源经济形势及二季度展望",
+      "date": "2010-04-23",
+      "url": "https://www.nea.gov.cn/2010-04/23/c_131081130.htm"
+    },
+    "S55": {
+      "title": "对十四届全国人大二次会议第BH0170号建议的答复",
+      "date": "2024-07-31",
+      "url": "http://zfxxgk.nea.gov.cn/2024-07/31/c_1310784366.htm"
+    },
+    "S56": {
+      "title": "南方电网提前投产世界首个±800千伏特高压多端柔性直流工程",
+      "date": "2020-07-31",
+      "url": "http://www.sasac.gov.cn/n2588025/n2588124/c15259262/content.html"
+    },
+    "S57": {
+      "title": "关于核定昆柳龙直流工程及配套交流工程临时输电价格的通知",
+      "date": "2020-12-31",
+      "url": "https://www.ndrc.gov.cn/xwdt/tzgg/202012/t20201231_1261310.html"
+    },
+    "S58": {
+      "title": "关于乌东德电站送电广东广西（昆柳龙直流）输电工程（特高压多端直流示范工程）环境影响报告书的批复",
+      "date": "2018-06-28",
+      "url": "https://www.mee.gov.cn/xxgk2018/xxgk/xxgk11/201807/t20180704_630023.html"
+    },
+    "S59": {
+      "title": "广东新增500万千瓦清洁电能 年减排二氧化碳653万吨",
+      "date": "2014-03-11",
+      "url": "https://www.nea.gov.cn/2014-03/11/c_133176052.htm"
+    },
+    "S60": {
+      "title": "2019年重点专项监管报告",
+      "date": "2020-07-31",
+      "url": "https://www.nea.gov.cn/2020-07/31/c_139254469.htm"
+    },
+    "S61": {
+      "title": "关于贵州至广东第二回±500千伏直流输电工程环境影响报告书的批复",
+      "date": "2006-10-19",
+      "url": "https://www.mee.gov.cn/gkml/sthjbgw/qt/200910/t20091023_178500.htm"
+    },
+    "S62": {
+      "title": "2020年二季度事故分析报告",
+      "date": "2020-09-23",
+      "url": "https://www.nea.gov.cn/2020-09/23/c_139389667.htm"
+    },
+    "S63": {
+      "title": "南方电网西电东送年度电量首破2000亿千瓦时",
+      "date": "2018-01-02",
+      "url": "https://www.nea.gov.cn/2018-01/02/c_136866779.htm"
+    },
+    "S64": {
+      "title": "海南联网二回工程海底电缆完成敷设 预计4月建成投运",
+      "date": "2019-03-08",
+      "url": "https://www.nea.gov.cn/2019-03/08/c_137877874.htm"
+    },
+    "S65": {
+      "title": "新疆能源监管办认真履行监管职责 推动“疆电外送”第三条交流通道如期开工",
+      "date": "2025-10-17",
+      "url": "https://www.nea.gov.cn/20251017/9cbbbb0566b24a5eadc2040bf47b96c7/c.html"
+    },
+    "S66": {
+      "title": "关于哈密~敦煌第三回750千伏线路工程环境影响报告书的批复",
+      "date": "2026-04-07",
+      "url": "https://www.mee.gov.cn/xxgk2018/xxgk/xxgk11/202604/t20260407_1148339.html"
+    },
+    "S67": {
+      "title": "关于青海郭隆至甘肃武胜第三回750千伏线路工程环境影响报告书的批复",
+      "date": "2021-06-22",
+      "url": "https://www.mee.gov.cn/xxgk2018/xxgk/xxgk11/202106/t20210624_841540.html"
+    },
+    "S68": {
+      "title": "关于政协十三届全国委员会第五次会议第00453号（工交邮电类051号）提案答复的函 国能提电力〔2022〕67号",
+      "date": "2022-08-12",
+      "url": "https://www.nea.gov.cn/2022-08/12/c_1310687270.htm"
+    },
+    "S69": {
+      "title": "关于西北电网有限公司750千伏拉西瓦～官亭、拉西瓦～西宁输变电工程、750千伏兰州东～平凉～乾县输变电工程环境影响报告书的批复",
+      "date": "2006-11-08",
+      "url": "https://www.mee.gov.cn/gkml/sthjbgw/qt/200910/t20091023_178521.htm"
+    },
+    "S70": {
+      "title": "川藏联网工程开工建设 西藏再添“电力天路”",
+      "date": "2014-03-19",
+      "url": "https://www.nea.gov.cn/2014-03/19/c_133196858.htm"
+    },
+    "S71": {
+      "title": "关于政协第十四届全国委员会第三次会议第03303号（工交邮电类496号）提案答复的函",
+      "date": "2025-06-30",
+      "url": "https://www.nea.gov.cn/20250805/a15597154d2942ab856b162f48a40dc1/c.html"
+    },
+    "S72": {
+      "title": "“电力天路”向西藏输电超52亿千瓦时",
+      "date": "2018-06-01",
+      "url": "https://www.nea.gov.cn/2018-06/01/c_137222446.htm"
+    },
+    "S73": {
+      "title": "关于政协十四届全国委员会第一次会议第02440号（经济发展类170号）提案答复的函",
+      "date": "2024-06-11",
+      "url": "http://zfxxgk.nea.gov.cn/2024-06/11/c_1310784368.htm"
+    },
+    "S74": {
+      "title": "川渝特高压交流工程为成渝 “双城记”增添新动能",
+      "date": "2025-01-09",
+      "url": "https://www.gov.cn/yaowen/tupian/202501/content_6997518.htm"
+    },
+    "S75": {
+      "title": "关于川渝特高压交流工程（甘孜～天府南～成都东、天府南～铜梁1000千伏交流工程）环境影响报告书的批复",
+      "date": "2023-01-10",
+      "url": "https://www.mee.gov.cn/xxgk2018/xxgk/xxgk11/202301/t20230113_1012732.html"
+    },
+    "S76": {
+      "title": "对十三届全国人大三次会议第7292号建议的答复",
+      "date": "2020-09-07",
+      "url": "http://zfxxgk.nea.gov.cn/2020-09/07/c_139420073.htm"
+    },
+    "S77": {
+      "title": "华中能源监管局高度关注渝鄂直流背靠背工程相关情况",
+      "date": "2018-10-12",
+      "url": "https://www.nea.gov.cn/2018-10/12/c_137528097.htm"
+    },
+    "S78": {
+      "title": "北京冬奥会将实现100%清洁能源供电",
+      "date": "2021-05-08",
+      "url": "https://www.nea.gov.cn/2021-05/08/c_139932554.htm"
+    },
+    "S79": {
+      "title": "关于张北可再生能源柔性直流电网示范工程环境影响报告书的批复",
+      "date": "2017-08-28",
+      "url": "https://www.mee.gov.cn/gkml/sthjbgw/spwj1/201708/t20170831_420705.htm"
+    },
+    "S80": {
+      "title": "华北能源监管局组织召开华北电网2017年迎峰度夏暨厂网联席会议",
+      "date": "2017-06-22",
+      "url": "https://www.nea.gov.cn/2017-06/22/c_136383707.htm"
+    },
+    "S81": {
+      "title": "对十三届全国人大四次会议第9064号建议的答复",
+      "date": "2021-07-10",
+      "url": "http://zfxxgk.nea.gov.cn/2021-07/10/c_1310376586.htm"
+    },
+    "S82": {
+      "title": "山东发改委：“外电入鲁”后电价不会上涨",
+      "date": "2014-07-09",
+      "url": "https://www.nea.gov.cn/2014-07/09/c_133471109.htm"
+    },
+    "S83": {
+      "title": "关于林海~平安第二回500千伏交流线路工程生态环境影响报告书的批复",
+      "date": "2026-10-26",
+      "url": "https://www.mee.gov.cn/xxgk2018/xxgk/xxgk11/202610/t20261026_1184648.html"
+    },
+    "S84": {
+      "title": "对十三届全国人大四次会议第10101号建议的答复",
+      "date": "2021-08-04",
+      "url": "http://zfxxgk.nea.gov.cn/2021-08/04/c_1310376597.htm"
+    },
+    "S85": {
+      "title": "关于东北电网有限公司吉辽省间第四回500千伏输变电工程、500千伏霍林河~通辽~沙岭输变电工程和500千伏本溪徐家变电所二期工程环境影响报告书的批复",
+      "date": "2006-09-07",
+      "url": "https://www.mee.gov.cn/gkml/sthjbgw/qt/200910/t20091023_178476.htm"
+    },
+    "S86": {
+      "title": "对十三届全国人大四次会议第9740号建议的答复",
+      "date": "2021-07-21",
+      "url": "http://zfxxgk.nea.gov.cn/2021-07/21/c_1310376589.htm"
+    },
+    "S87": {
+      "title": "关于淮南～南京～上海1000千伏交流输变电工程变动环境影响报告书的批复",
+      "date": "2017-02-23",
+      "url": "https://www.mee.gov.cn/gkml/sthjbgw/spwj1/201702/t20170228_397926.htm"
+    },
+    "S88": {
+      "title": "关于皖电东送淮南~上海输变电工程环境影响报告书的批复",
+      "date": "2006-12-20",
+      "url": "https://www.mee.gov.cn/gkml/sthjbgw/qt/200910/t20091023_178579.htm"
+    },
+    "S89": {
+      "title": "对十三届全国人大四次会议第2118号建议的答复 复文摘要",
+      "date": "2021-08-04",
+      "url": "http://zfxxgk.nea.gov.cn/2021-08/04/c_1310486072.htm"
+    },
+    "S90": {
+      "title": "水下78米，世界最大特高压GIL管廊越过水压峰值",
+      "date": "2018-02-09",
+      "url": "https://www.nea.gov.cn/2018-02/09/c_136962288.htm"
+    },
+    "S91": {
+      "title": "浙北—福州特高压交流输变电工程加紧建设",
+      "date": "2014-03-28",
+      "url": "https://www.nea.gov.cn/2014-03/28/c_133219877.htm"
+    },
+    "S92": {
+      "title": "关于浙北～福州特高压交流工程环境影响报告书的批复",
+      "date": "2012-12-31",
+      "url": "https://www.mee.gov.cn/gkml/sthjbgw/qt/201212/t20121231_244477.htm"
+    },
+    "S93": {
+      "title": "关于闽粤联网工程环境影响报告书的批复",
+      "date": "2021-04-22",
+      "url": "https://www.mee.gov.cn/xxgk2018/xxgk/xxgk11/202104/t20210423_830098.html"
+    },
+    "S94": {
+      "title": "闽粤联网工程首次“满负荷”向广东送电",
+      "date": "2024-05-11",
+      "url": "https://www.gov.cn/lianbo/difang/202405/content_6950535.htm"
+    },
+    "S95": {
+      "title": "华中特高压交流环网建成",
+      "date": "2024-11-08",
+      "url": "https://www.nea.gov.cn/2024-11/08/c_1310787164.htm"
+    },
+    "S96": {
+      "title": "关于武汉～南昌1000千伏特高压交流输变电工程环境影响报告书的批复",
+      "date": "2022-08-04",
+      "url": "https://www.mee.gov.cn/xxgk2018/xxgk/xxgk11/202208/t20220805_991063.html"
+    },
+    "S97": {
+      "title": "前三季度新疆外送电量超1300亿千瓦时",
+      "date": "2026-10-30",
+      "url": "https://www.nea.gov.cn/20261030/27016975d9ce4ca4917f4a95f1390458/c.html"
+    },
+    "S98": {
+      "title": "2015年7月全国电力安全生产情况",
+      "date": "2015-08-11",
+      "url": "https://www.nea.gov.cn/2015-08/11/c_134504784.htm"
+    },
+    "S99": {
+      "title": "对十三届全国人大四次会议第7550号建议的答复",
+      "date": "2021-07-30",
+      "url": "http://zfxxgk.nea.gov.cn/2021-07/30/c_1310375758.htm"
+    }
+  },
+  "corridors": {
+    "sec_xj": {
+      "name": "新疆东/南疆↔乌昌/准东750kV断面",
+      "from_node": "xj_base",
+      "to_node": "xj_load",
+      "kind": "intra_section",
+      "previous_mw": 17500,
+      "reverse_mw": 10500,
+      "loss_rate": 0.025,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "乌北至吐鲁番至哈密工程仅覆盖区内网架的一部分，保留多回线合并估值。 基准沿用原模型。",
+      "sources": [
+        "S01"
+      ],
+      "search": [
+        "新疆750千伏",
+        "哈密乌鲁木齐750千伏"
+      ],
+      "base_mw": 17500
+    },
+    "sec_gs": {
+      "name": "甘肃河西走廊→兰白750kV断面",
+      "from_node": "gs_hexi",
+      "to_node": "gs_east",
+      "kind": "intra_section",
+      "previous_mw": 15000,
+      "reverse_mw": 5000,
+      "loss_rate": 0.025,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "河西第三回加强工程可核，河西至兰白的同时送出限额未披露。 基准沿用原模型。",
+      "sources": [
+        "S02"
+      ],
+      "search": [
+        "河西断面",
+        "河西走廊750千伏"
+      ],
+      "base_mw": 15000
+    },
+    "sec_mx": {
+      "name": "蒙西西部基地→呼包负荷断面",
+      "from_node": "mx_west",
+      "to_node": "mx_core",
+      "kind": "intra_section",
+      "previous_mw": 18000,
+      "reverse_mw": 8000,
+      "loss_rate": 0.02,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "阿拉善汇集和蒙西主网加强有记录，基地至呼包按省内等值断面处理。 基准沿用原模型。",
+      "sources": [
+        "S03"
+      ],
+      "search": [
+        "蒙西电网",
+        "蒙西电网"
+      ],
+      "base_mw": 18000
+    },
+    "sec_js": {
+      "name": "江苏苏北→苏南过江500kV断面",
+      "from_node": "js_north",
+      "to_node": "js_south",
+      "kind": "intra_section",
+      "previous_mw": 19000,
+      "reverse_mw": 12000,
+      "loss_rate": 0.018,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "苏通过江工程只是跨江网架的一部分，不以全华东受电增量替代过江限额。 基准沿用原模型。",
+      "sources": [
+        "S04"
+      ],
+      "search": [
+        "苏通GIL",
+        "过江输变电"
+      ],
+      "base_mw": 19000
+    },
+    "sec_gd": {
+      "name": "广东东西两翼海风→珠三角断面",
+      "from_node": "gd_wing",
+      "to_node": "gd_prd",
+      "kind": "intra_section",
+      "previous_mw": 20000,
+      "reverse_mw": 10000,
+      "loss_rate": 0.018,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "东西两翼为模型划分，海上风电基地规划容量不能直接作为珠三角受电限额。 基准沿用原模型。",
+      "sources": [
+        "S05"
+      ],
+      "search": [
+        "广东沿海",
+        "珠三角输变电"
+      ],
+      "base_mw": 20000
+    },
+    "dc_jiquan": {
+      "name": "昌吉—古泉 ±1100kV 特高压直流",
+      "from_node": "xj_load",
+      "to_node": "ah",
+      "kind": "uhvdc",
+      "previous_mw": 11200,
+      "reverse_mw": 0,
+      "loss_rate": 0.055,
+      "ramp_ratio": 0.35,
+      "minimum_ratio": 0.28,
+      "basis": "公开容量",
+      "note": "准东至皖南工程额定输送容量，采用昌吉和古泉换流站口径。",
+      "sources": [
+        "S06",
+        "S97"
+      ],
+      "search": [
+        "昌吉—古泉",
+        "昌吉古泉"
+      ],
+      "base_mw": 12000,
+      "energy_reference": {
+        "start": "2026-01-01",
+        "end": "2026-09-30",
+        "twh": 53.89,
+        "source": "S97"
+      }
+    },
+    "dc_hazheng": {
+      "name": "哈密南—郑州 ±800kV 特高压直流",
+      "from_node": "xj_base",
+      "to_node": "ha",
+      "kind": "uhvdc",
+      "previous_mw": 7600,
+      "reverse_mw": 0,
+      "loss_rate": 0.05,
+      "ramp_ratio": 0.35,
+      "minimum_ratio": 0.28,
+      "basis": "公开容量",
+      "note": "哈密南至郑州单项输电容量，与青豫合计 16000 MW 交叉核对。",
+      "sources": [
+        "S07",
+        "S08",
+        "S97"
+      ],
+      "search": [
+        "哈密南—郑州",
+        "哈密南郑州"
+      ],
+      "base_mw": 8000,
+      "energy_reference": {
+        "start": "2026-01-01",
+        "end": "2026-09-30",
+        "twh": 35.33,
+        "source": "S97"
+      }
+    },
+    "dc_hayu": {
+      "name": "哈密—重庆 ±800kV 特高压直流",
+      "from_node": "xj_base",
+      "to_node": "cq",
+      "kind": "uhvdc",
+      "previous_mw": 7600,
+      "reverse_mw": 0,
+      "loss_rate": 0.05,
+      "ramp_ratio": 0.35,
+      "minimum_ratio": 0.25,
+      "basis": "公开容量",
+      "note": "采用哈密至重庆投产额定容量，送端巴里坤、受端渝北。",
+      "sources": [
+        "S09",
+        "S10",
+        "S97"
+      ],
+      "search": [
+        "哈密—重庆",
+        "哈密重庆"
+      ],
+      "base_mw": 8000,
+      "energy_reference": {
+        "start": "2026-01-01",
+        "end": "2026-09-30",
+        "twh": 27.67,
+        "source": "S97"
+      }
+    },
+    "dc_qishao": {
+      "name": "酒泉—湖南 ±800kV 祁韶特高压直流",
+      "from_node": "gs_hexi",
+      "to_node": "hn_c",
+      "kind": "uhvdc",
+      "previous_mw": 6800,
+      "reverse_mw": 0,
+      "loss_rate": 0.05,
+      "ramp_ratio": 0.35,
+      "minimum_ratio": 0.25,
+      "basis": "公开容量",
+      "note": "酒泉至湖南设计容量。2021 年披露的当时最大运行功率约 5500 MW，另有历史调减至 3000 MW 的记录，均不外推至当前时点。",
+      "sources": [
+        "S11",
+        "S12"
+      ],
+      "search": [
+        "祁韶直流",
+        "酒泉湖南"
+      ],
+      "base_mw": 8000
+    },
+    "dc_longlu": {
+      "name": "陇东—山东 ±800kV 特高压直流（2025投运）",
+      "from_node": "gs_east",
+      "to_node": "sd",
+      "kind": "uhvdc",
+      "previous_mw": 7200,
+      "reverse_mw": 0,
+      "loss_rate": 0.045,
+      "ramp_ratio": 0.35,
+      "minimum_ratio": 0.22,
+      "basis": "公开容量",
+      "note": "甘肃能源监管办公布的陇电入鲁工程额定容量。",
+      "sources": [
+        "S13"
+      ],
+      "search": [
+        "陇东—山东",
+        "陇东山东"
+      ],
+      "base_mw": 8000
+    },
+    "dc_qingyu": {
+      "name": "青海—河南 ±800kV 绿电特高压直流",
+      "from_node": "qh",
+      "to_node": "ha",
+      "kind": "uhvdc",
+      "previous_mw": 6500,
+      "reverse_mw": 0,
+      "loss_rate": 0.048,
+      "ramp_ratio": 0.38,
+      "minimum_ratio": 0.14,
+      "basis": "公开容量",
+      "note": "青豫直流额定容量，搭送甘肃电力不重复增加容量。",
+      "sources": [
+        "S14",
+        "S08"
+      ],
+      "search": [
+        "青海—河南",
+        "青海河南"
+      ],
+      "base_mw": 8000
+    },
+    "dc_yindong": {
+      "name": "宁东—山东 ±660kV 直流",
+      "from_node": "nx",
+      "to_node": "sd",
+      "kind": "uhvdc",
+      "previous_mw": 3800,
+      "reverse_mw": 0,
+      "loss_rate": 0.045,
+      "ramp_ratio": 0.4,
+      "minimum_ratio": 0.25,
+      "basis": "公开容量",
+      "note": "银东直流工程容量，另有达到 4000 MW 的历史送电记录。",
+      "sources": [
+        "S15",
+        "S16"
+      ],
+      "search": [
+        "宁东—山东",
+        "宁东山东"
+      ],
+      "base_mw": 4000
+    },
+    "dc_lingshao": {
+      "name": "灵州—绍兴 ±800kV 特高压直流",
+      "from_node": "nx",
+      "to_node": "zj",
+      "kind": "uhvdc",
+      "previous_mw": 7200,
+      "reverse_mw": 0,
+      "loss_rate": 0.048,
+      "ramp_ratio": 0.35,
+      "minimum_ratio": 0.25,
+      "basis": "公开容量",
+      "note": "灵州至绍兴输电容量，与银东合计 12000 MW。",
+      "sources": [
+        "S17",
+        "S18"
+      ],
+      "search": [
+        "灵州—绍兴",
+        "灵州绍兴"
+      ],
+      "base_mw": 8000
+    },
+    "dc_ningxiang": {
+      "name": "宁夏—湖南 ±800kV 沙戈荒特高压直流（2025投运）",
+      "from_node": "nx",
+      "to_node": "hn_c",
+      "kind": "uhvdc",
+      "previous_mw": 7200,
+      "reverse_mw": 0,
+      "loss_rate": 0.048,
+      "ramp_ratio": 0.38,
+      "minimum_ratio": 0.2,
+      "basis": "公开容量",
+      "note": "采用宁电入湘投产双极额定容量，区别于分阶段投运时的送电能力。",
+      "sources": [
+        "S19",
+        "S20"
+      ],
+      "search": [
+        "宁夏—湖南",
+        "宁夏湖南"
+      ],
+      "base_mw": 8000
+    },
+    "dc_shanwu": {
+      "name": "陕北—湖北 ±800kV 特高压直流",
+      "from_node": "sn",
+      "to_node": "hb_c",
+      "kind": "uhvdc",
+      "previous_mw": 7200,
+      "reverse_mw": 0,
+      "loss_rate": 0.042,
+      "ramp_ratio": 0.38,
+      "minimum_ratio": 0.22,
+      "basis": "参考估算",
+      "note": "按陕北至湖北项目预计新增外送能力估算，缺当前运行限额。",
+      "sources": [
+        "S21"
+      ],
+      "search": [
+        "陕北—武汉",
+        "陕北武汉"
+      ],
+      "base_mw": 8000
+    },
+    "dc_shanwan": {
+      "name": "陕北—安徽 ±800kV 特高压直流",
+      "from_node": "sn",
+      "to_node": "ah",
+      "kind": "uhvdc",
+      "previous_mw": 7200,
+      "reverse_mw": 0,
+      "loss_rate": 0.045,
+      "ramp_ratio": 0.38,
+      "minimum_ratio": 0.2,
+      "basis": "公开容量",
+      "note": "工程设计 8000 MW。开工批复不能证明可用，待确认投运后用逐时限额启用。",
+      "sources": [
+        "S22",
+        "S23",
+        "S24"
+      ],
+      "search": [
+        "陕北—安徽",
+        "陕北安徽"
+      ],
+      "base_mw": 8000,
+      "pending": true
+    },
+    "dc_zhaoyi": {
+      "name": "上海庙—山东 ±800kV 特高压直流",
+      "from_node": "mx_west",
+      "to_node": "sd",
+      "kind": "uhvdc",
+      "previous_mw": 9000,
+      "reverse_mw": 0,
+      "loss_rate": 0.045,
+      "ramp_ratio": 0.35,
+      "minimum_ratio": 0.25,
+      "basis": "参考估算",
+      "note": "工程批复和入鲁通道投运记录可核。以同类锡泰工程为参考，未核实双极同时可用容量。",
+      "sources": [
+        "S25",
+        "S26",
+        "S27"
+      ],
+      "search": [
+        "上海庙—山东",
+        "上海庙山东"
+      ],
+      "base_mw": 10000
+    },
+    "dc_xitai": {
+      "name": "锡盟—泰州 ±800kV 特高压直流",
+      "from_node": "mx_core",
+      "to_node": "js_north",
+      "kind": "uhvdc",
+      "previous_mw": 9000,
+      "reverse_mw": 0,
+      "loss_rate": 0.045,
+      "ramp_ratio": 0.35,
+      "minimum_ratio": 0.25,
+      "basis": "公开容量",
+      "note": "锡盟至泰州设计能力。送端锡林郭勒盟按模型原等值节点归集。",
+      "sources": [
+        "S27",
+        "S28"
+      ],
+      "search": [
+        "锡盟—泰州",
+        "锡盟泰州"
+      ],
+      "base_mw": 10000
+    },
+    "ac_mx_hb": {
+      "name": "蒙西—冀北/京津唐 1000kV/500kV 东送通道",
+      "from_node": "mx_core",
+      "to_node": "hb_north",
+      "kind": "ac_tie",
+      "previous_mw": 13000,
+      "reverse_mw": 4000,
+      "loss_rate": 0.03,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "蒙西至天津南和京津唐交流交换合并，落点为华北等值节点。 基准沿用原模型。",
+      "sources": [
+        "S29",
+        "S30"
+      ],
+      "search": [
+        "蒙西送华北",
+        "蒙西天津南"
+      ],
+      "base_mw": 13000
+    },
+    "ac_mx_sx": {
+      "name": "蒙西—晋中 1000kV 交流联络",
+      "from_node": "mx_west",
+      "to_node": "sx",
+      "kind": "ac_tie",
+      "previous_mw": 7500,
+      "reverse_mw": 3500,
+      "loss_rate": 0.025,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "蒙西至晋中交流工程，原晋北名称更正。未将变压器容量直接换算为有功限额。 基准沿用原模型。",
+      "sources": [
+        "S31"
+      ],
+      "search": [
+        "蒙西—晋北",
+        "蒙西晋北"
+      ],
+      "base_mw": 7500
+    },
+    "dc_zhaqing": {
+      "name": "扎鲁特—青州 ±800kV 特高压直流",
+      "from_node": "md",
+      "to_node": "sd",
+      "kind": "uhvdc",
+      "previous_mw": 8800,
+      "reverse_mw": 0,
+      "loss_rate": 0.045,
+      "ramp_ratio": 0.35,
+      "minimum_ratio": 0.22,
+      "basis": "公开容量",
+      "note": "扎鲁特至青州输电能力。鲁固直流只计入本条。",
+      "sources": [
+        "S32",
+        "S33"
+      ],
+      "search": [
+        "扎鲁特—青州",
+        "扎鲁特青州"
+      ],
+      "base_mw": 10000
+    },
+    "dc_lugu": {
+      "name": "呼伦贝尔—辽宁直流及联络断面",
+      "from_node": "md",
+      "to_node": "ln",
+      "kind": "ac_tie",
+      "previous_mw": 6500,
+      "reverse_mw": 2000,
+      "loss_rate": 0.03,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "通道估算",
+      "note": "仅代表呼伦贝尔至辽宁联网，移除原名称中混入的鲁固直流。保留双向互济估值待核。 基准沿用原模型。",
+      "sources": [
+        "S34",
+        "S35"
+      ],
+      "search": [
+        "伊敏—穆家",
+        "呼伦贝尔辽宁"
+      ],
+      "base_mw": 6500
+    },
+    "dc_gaoling": {
+      "name": "东北—华北 高岭背靠背/绥中联网通道",
+      "from_node": "ln",
+      "to_node": "hb_north",
+      "kind": "ac_tie",
+      "previous_mw": 4800,
+      "reverse_mw": 2500,
+      "loss_rate": 0.03,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "通道估算",
+      "note": "高岭扩建后东北向华北 3000 MW，另含绥中等值联络，合并限额未核。 基准沿用原模型。",
+      "sources": [
+        "S32",
+        "S36"
+      ],
+      "search": [
+        "高岭背靠背",
+        "高岭背靠背"
+      ],
+      "base_mw": 4800
+    },
+    "dc_yanhuai": {
+      "name": "晋北—江苏 ±800kV 雁淮直流",
+      "from_node": "sx",
+      "to_node": "js_north",
+      "kind": "uhvdc",
+      "previous_mw": 7200,
+      "reverse_mw": 0,
+      "loss_rate": 0.042,
+      "ramp_ratio": 0.38,
+      "minimum_ratio": 0.22,
+      "basis": "公开容量",
+      "note": "雁淮直流设计能力，历史曾送 6850 MW，不能将设计能力视作每小时限额。",
+      "sources": [
+        "S27",
+        "S37"
+      ],
+      "search": [
+        "雁门关—淮安",
+        "晋北江苏"
+      ],
+      "base_mw": 8000
+    },
+    "ac_sx_ha": {
+      "name": "晋东南—南阳 1000kV 交流断面",
+      "from_node": "sx",
+      "to_node": "ha",
+      "kind": "ac_tie",
+      "previous_mw": 5500,
+      "reverse_mw": 3000,
+      "loss_rate": 0.025,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "按晋东南至南阳一段计入豫晋交换，南阳至荆门另计。 基准沿用原模型。",
+      "sources": [
+        "S38",
+        "S39"
+      ],
+      "search": [
+        "晋东南—南阳",
+        "晋东南南阳"
+      ],
+      "base_mw": 5500
+    },
+    "ac_sx_hbs": {
+      "name": "山西—河北南网 1000kV/500kV 外送通道",
+      "from_node": "sx",
+      "to_node": "hb_south",
+      "kind": "ac_tie",
+      "previous_mw": 11000,
+      "reverse_mw": 4000,
+      "loss_rate": 0.022,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "晋电外送含多方向，不能将山西全省外送能力归给河北南网。 基准沿用原模型。",
+      "sources": [
+        "S38"
+      ],
+      "search": [
+        "晋电外送",
+        "山西河北500千伏"
+      ],
+      "base_mw": 11000
+    },
+    "ac_sx_bj": {
+      "name": "山西—冀北/京津 500kV 通道",
+      "from_node": "sx",
+      "to_node": "hb_north",
+      "kind": "ac_tie",
+      "previous_mw": 6500,
+      "reverse_mw": 3000,
+      "loss_rate": 0.022,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "大同至房山等进京路径归并，华北环网断面切换时限额待核。 基准沿用原模型。",
+      "sources": [
+        "S40",
+        "S41"
+      ],
+      "search": [
+        "大同—房山",
+        "山西北京500千伏"
+      ],
+      "base_mw": 6500
+    },
+    "dc_jinshang": {
+      "name": "金上—湖北 ±800kV 特高压直流",
+      "from_node": "sc",
+      "to_node": "hb_c",
+      "kind": "uhvdc",
+      "previous_mw": 7200,
+      "reverse_mw": 0,
+      "loss_rate": 0.048,
+      "ramp_ratio": 0.38,
+      "minimum_ratio": 0.12,
+      "basis": "公开容量",
+      "note": "金上送湖北双极额定容量。卡麦和帮果共用受端，现有模型合并送端，不能解释为全部来自四川。",
+      "sources": [
+        "S42",
+        "S43"
+      ],
+      "search": [
+        "金上—湖北",
+        "金上湖北"
+      ],
+      "base_mw": 8000
+    },
+    "dc_sc_js": {
+      "name": "锦屏/白鹤滩—江苏 ±800kV 特高压直流群",
+      "from_node": "sc",
+      "to_node": "js_south",
+      "kind": "uhvdc",
+      "previous_mw": 14200,
+      "reverse_mw": 0,
+      "loss_rate": 0.05,
+      "ramp_ratio": 0.38,
+      "minimum_ratio": 0.15,
+      "basis": "参考估算",
+      "note": "三直满功率合计 21600 MW 减宾金 8000 和复奉约 6400，锦苏估计 7200 MW。攀西四直中扣除宾金与白浙，白苏与雅中各分 8000 MW。",
+      "sources": [
+        "S44",
+        "S17",
+        "S45",
+        "S46",
+        "S47",
+        "S98",
+        "S99"
+      ],
+      "search": [
+        "白鹤滩—江苏",
+        "白鹤滩江苏"
+      ],
+      "base_mw": 15200
+    },
+    "dc_sc_zj": {
+      "name": "溪洛渡/白鹤滩—浙江 ±800kV 特高压直流群",
+      "from_node": "sc",
+      "to_node": "zj",
+      "kind": "uhvdc",
+      "previous_mw": 14200,
+      "reverse_mw": 0,
+      "loss_rate": 0.05,
+      "ramp_ratio": 0.38,
+      "minimum_ratio": 0.15,
+      "basis": "工程合计",
+      "note": "宾金、白浙两条工程各 8000 MW，按铭牌求和，未核实同时可用能力。",
+      "sources": [
+        "S17",
+        "S46",
+        "S99"
+      ],
+      "search": [
+        "白鹤滩—浙江",
+        "白鹤滩浙江"
+      ],
+      "base_mw": 16000
+    },
+    "dc_sc_sh": {
+      "name": "向家坝—上海 ±800kV 复奉特高压直流",
+      "from_node": "sc",
+      "to_node": "sh",
+      "kind": "uhvdc",
+      "previous_mw": 6000,
+      "reverse_mw": 0,
+      "loss_rate": 0.05,
+      "ramp_ratio": 0.38,
+      "minimum_ratio": 0.15,
+      "basis": "参考估算",
+      "note": "参考国家能源局对复奉约 6400 MW 满功率运行的记录，与锦苏和宾金合计 21600 MW 校核。",
+      "sources": [
+        "S44",
+        "S48",
+        "S98"
+      ],
+      "search": [
+        "向家坝—上海",
+        "向家坝上海"
+      ],
+      "base_mw": 6400
+    },
+    "dc_sc_jx": {
+      "name": "雅中—江西 ±800kV 特高压直流",
+      "from_node": "sc",
+      "to_node": "jx",
+      "kind": "uhvdc",
+      "previous_mw": 7200,
+      "reverse_mw": 0,
+      "loss_rate": 0.048,
+      "ramp_ratio": 0.38,
+      "minimum_ratio": 0.12,
+      "basis": "参考估算",
+      "note": "攀西四直外送规划合计 32000 MW，扣除宾金与白浙各 8000 MW，雅中与白苏暂按等分估计，各 8000 MW。",
+      "sources": [
+        "S49",
+        "S50",
+        "S46",
+        "S99",
+        "S17"
+      ],
+      "search": [
+        "雅中—江西",
+        "雅中江西"
+      ],
+      "base_mw": 8000
+    },
+    "dc_debao": {
+      "name": "德阳—宝鸡 ±500kV 直流（川陕互济）",
+      "from_node": "sc",
+      "to_node": "sn",
+      "kind": "ac_tie",
+      "previous_mw": 2800,
+      "reverse_mw": 2800,
+      "loss_rate": 0.035,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "公开容量",
+      "note": "川陕互济工程公开容量，反向沿用原方向假设，不以互济总量作双向同时可送量。",
+      "sources": [
+        "S51"
+      ],
+      "search": [
+        "德宝直流",
+        "德阳宝鸡"
+      ],
+      "base_mw": 3000
+    },
+    "dc_hb_sh": {
+      "name": "葛洲坝、林枫等至上海等值直流群",
+      "from_node": "hb_c",
+      "to_node": "sh",
+      "kind": "uhvdc",
+      "previous_mw": 6000,
+      "reverse_mw": 0,
+      "loss_rate": 0.04,
+      "ramp_ratio": 0.42,
+      "minimum_ratio": 0.12,
+      "basis": "通道估算",
+      "note": "仅对葛南、林枫等沪端送电估计，剔除另列的龙政名称。合组基准不可解读为上海实收。 基准沿用原模型。",
+      "sources": [
+        "S52",
+        "S53"
+      ],
+      "search": [
+        "葛洲坝—南桥",
+        "葛洲坝南桥"
+      ],
+      "base_mw": 6000
+    },
+    "dc_hb_js": {
+      "name": "龙泉—政平 ±500kV 直流",
+      "from_node": "hb_c",
+      "to_node": "js_south",
+      "kind": "uhvdc",
+      "previous_mw": 3000,
+      "reverse_mw": 0,
+      "loss_rate": 0.038,
+      "ramp_ratio": 0.42,
+      "minimum_ratio": 0.12,
+      "basis": "通道估算",
+      "note": "龙政直流单独列账，未取得现行方向限额。 基准沿用原模型。",
+      "sources": [
+        "S53"
+      ],
+      "search": [
+        "龙泉—政平",
+        "龙泉政平"
+      ],
+      "base_mw": 3000
+    },
+    "dc_hb_gd": {
+      "name": "三峡—广东 ±500kV 江城直流",
+      "from_node": "hb_c",
+      "to_node": "gd_prd",
+      "kind": "uhvdc",
+      "previous_mw": 2800,
+      "reverse_mw": 0,
+      "loss_rate": 0.042,
+      "ramp_ratio": 0.42,
+      "minimum_ratio": 0.12,
+      "basis": "通道估算",
+      "note": "三峡送粤的江城直流，历史支援计划不等于工程容量。 基准沿用原模型。",
+      "sources": [
+        "S54",
+        "S55"
+      ],
+      "search": [
+        "三峡—广东",
+        "三峡广东"
+      ],
+      "base_mw": 2800
+    },
+    "dc_yn_gd": {
+      "name": "云南—广东 特高压直流群（楚穗/普侨/新东/昆柳龙等）",
+      "from_node": "yn",
+      "to_node": "gd_prd",
+      "kind": "uhvdc",
+      "previous_mw": 29500,
+      "reverse_mw": 0,
+      "loss_rate": 0.048,
+      "ramp_ratio": 0.14,
+      "minimum_ratio": 0.22,
+      "basis": "通道估算",
+      "note": "昆柳龙广东端仅计 5000 MW，余量为其他云电送粤工程合并估计。送粤核价线损只适用于昆柳龙。 基准沿用原模型。",
+      "sources": [
+        "S56",
+        "S57",
+        "S58",
+        "S59",
+        "S60"
+      ],
+      "search": [
+        "云电送粤",
+        "云南广东特高压"
+      ],
+      "kunliulong_mw": 5000,
+      "base_mw": 29500
+    },
+    "dc_yn_gx": {
+      "name": "云南—广西 昆柳龙/鲁西交直流通道",
+      "from_node": "yn",
+      "to_node": "gx",
+      "kind": "ac_tie",
+      "previous_mw": 5500,
+      "reverse_mw": 2500,
+      "loss_rate": 0.032,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "通道估算",
+      "note": "昆柳龙广西端仅计 3000 MW，余量为鲁西等效估计。反向只代表可逆联络，不含昆柳龙。 基准沿用原模型。",
+      "sources": [
+        "S56",
+        "S57",
+        "S58"
+      ],
+      "search": [
+        "昆柳龙",
+        "昆柳龙"
+      ],
+      "kunliulong_mw": 3000,
+      "base_mw": 5500
+    },
+    "dc_gz_gd": {
+      "name": "贵州—广东 ±500kV 高肇/兴安及交流西电东送通道",
+      "from_node": "gz",
+      "to_node": "gd_prd",
+      "kind": "uhvdc",
+      "previous_mw": 12500,
+      "reverse_mw": 0,
+      "loss_rate": 0.04,
+      "ramp_ratio": 0.16,
+      "minimum_ratio": 0.18,
+      "basis": "通道估算",
+      "note": "贵广直流与交流合并估计，兴安直流事故损失功率不作为通道额定值。 基准沿用原模型。",
+      "sources": [
+        "S61",
+        "S62"
+      ],
+      "search": [
+        "黔电送粤",
+        "贵州广东直流"
+      ],
+      "base_mw": 12500
+    },
+    "ac_gz_gx": {
+      "name": "贵州—广西 500kV 联络断面",
+      "from_node": "gz",
+      "to_node": "gx",
+      "kind": "ac_tie",
+      "previous_mw": 3800,
+      "reverse_mw": 2500,
+      "loss_rate": 0.025,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "黔桂省际交流联络，南网西电东送总量不能拆作单一省对限额。 基准沿用原模型。",
+      "sources": [
+        "S63"
+      ],
+      "search": [
+        "黔桂联网",
+        "黔桂联网"
+      ],
+      "base_mw": 3800
+    },
+    "ac_gx_gd": {
+      "name": "广西—广东 500kV 东送断面",
+      "from_node": "gx",
+      "to_node": "gd_wing",
+      "kind": "ac_tie",
+      "previous_mw": 9500,
+      "reverse_mw": 4000,
+      "loss_rate": 0.025,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "仅归并桂粤交流东送，昆柳龙直送广东不重复计入。 基准沿用原模型。",
+      "sources": [
+        "S63"
+      ],
+      "search": [
+        "广西送广东",
+        "广西广东联网"
+      ],
+      "base_mw": 9500
+    },
+    "ac_gd_hi": {
+      "name": "广东—海南 500kV 海底电缆联网通道",
+      "from_node": "gd_wing",
+      "to_node": "hi",
+      "kind": "ac_tie",
+      "previous_mw": 1200,
+      "reverse_mw": 600,
+      "loss_rate": 0.03,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "按两回跨海联网等值处理，停运一回时应使用分时限额。 基准沿用原模型。",
+      "sources": [
+        "S64"
+      ],
+      "search": [
+        "海南联网",
+        "海南联网"
+      ],
+      "base_mw": 1200
+    },
+    "ac_xj_gs": {
+      "name": "新疆—甘肃 750kV 交流联络",
+      "from_node": "xj_base",
+      "to_node": "gs_hexi",
+      "kind": "ac_tie",
+      "previous_mw": 6800,
+      "reverse_mw": 4500,
+      "loss_rate": 0.03,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "新疆与西北主网交流外送分阶段提升，缺分配至甘肃的最新双向限额。 基准沿用原模型。",
+      "sources": [
+        "S65",
+        "S66"
+      ],
+      "search": [
+        "新疆与西北联网",
+        "哈密敦煌"
+      ],
+      "base_mw": 6800
+    },
+    "ac_qh_gs": {
+      "name": "青海—甘肃 750kV 省间交流断面",
+      "from_node": "qh",
+      "to_node": "gs_east",
+      "kind": "ac_tie",
+      "previous_mw": 7200,
+      "reverse_mw": 5500,
+      "loss_rate": 0.025,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "郭隆至武胜第三回为青甘联络的一部分，多回线同时交换按估值。 基准沿用原模型。",
+      "sources": [
+        "S67",
+        "S68"
+      ],
+      "search": [
+        "青海甘肃联网",
+        "青海甘肃750千伏"
+      ],
+      "base_mw": 7200
+    },
+    "ac_gs_nx": {
+      "name": "甘肃—宁夏 750kV 省间交流断面",
+      "from_node": "gs_east",
+      "to_node": "nx",
+      "kind": "ac_tie",
+      "previous_mw": 5500,
+      "reverse_mw": 5500,
+      "loss_rate": 0.022,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "宁夏接入西北主网有记录，不能从宁夏全网外送能力拆得甘宁限额。 基准沿用原模型。",
+      "sources": [
+        "S18"
+      ],
+      "search": [
+        "甘宁断面",
+        "甘肃宁夏750千伏"
+      ],
+      "base_mw": 5500
+    },
+    "ac_gs_sn": {
+      "name": "甘肃—陕西 750kV 省间交流断面",
+      "from_node": "gs_east",
+      "to_node": "sn",
+      "kind": "ac_tie",
+      "previous_mw": 6500,
+      "reverse_mw": 5000,
+      "loss_rate": 0.025,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "参考兰州东至平凉至乾县工程，按甘陕等值边处理，缺同口径断面限额，沿用历史双向估值。 基准沿用原模型。",
+      "sources": [
+        "S69"
+      ],
+      "search": [
+        "甘陕断面",
+        "甘肃陕西750千伏"
+      ],
+      "base_mw": 6500
+    },
+    "ac_nx_sn": {
+      "name": "宁夏—陕西 750kV 省间交流断面",
+      "from_node": "nx",
+      "to_node": "sn",
+      "kind": "ac_tie",
+      "previous_mw": 5500,
+      "reverse_mw": 4500,
+      "loss_rate": 0.022,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "宁陕双向互济按等值估计，不含单列的宁东直流。 基准沿用原模型。",
+      "sources": [
+        "S18"
+      ],
+      "search": [
+        "宁陕断面",
+        "宁夏陕西750千伏"
+      ],
+      "base_mw": 5500
+    },
+    "ac_xz_sc": {
+      "name": "西藏—四川 500kV 川藏联网通道",
+      "from_node": "xz",
+      "to_node": "sc",
+      "kind": "ac_tie",
+      "previous_mw": 650,
+      "reverse_mw": 1100,
+      "loss_rate": 0.04,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "川藏联网双向交换，金上直送湖北通道单列。 基准沿用原模型。",
+      "sources": [
+        "S70",
+        "S71"
+      ],
+      "search": [
+        "川藏联网",
+        "川藏联网"
+      ],
+      "base_mw": 650
+    },
+    "ac_xz_qh": {
+      "name": "西藏—青海 ±400kV 青藏直流（丰水外送/枯水受电）",
+      "from_node": "xz",
+      "to_node": "qh",
+      "kind": "ac_tie",
+      "previous_mw": 550,
+      "reverse_mw": 1000,
+      "loss_rate": 0.045,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "按青藏直流原双向假设。扩建规划未直接作为已运行容量。 基准沿用原模型。",
+      "sources": [
+        "S72",
+        "S73"
+      ],
+      "search": [
+        "青藏联网",
+        "青藏联网"
+      ],
+      "base_mw": 550
+    },
+    "ac_sc_cq": {
+      "name": "四川—重庆 1000kV/500kV 特高压交流环网",
+      "from_node": "sc",
+      "to_node": "cq",
+      "kind": "ac_tie",
+      "previous_mw": 11500,
+      "reverse_mw": 5000,
+      "loss_rate": 0.02,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "川渝交流网架已有扩建，早期约 6000 MW 不能覆盖后续工程。 基准沿用原模型。",
+      "sources": [
+        "S74",
+        "S75",
+        "S76"
+      ],
+      "search": [
+        "川渝特高压",
+        "川渝特高压"
+      ],
+      "base_mw": 11500
+    },
+    "ac_cq_hb": {
+      "name": "重庆—湖北 500kV 渝鄂背靠背柔直通道",
+      "from_node": "cq",
+      "to_node": "hb_c",
+      "kind": "ac_tie",
+      "previous_mw": 4500,
+      "reverse_mw": 4500,
+      "loss_rate": 0.025,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "公开容量",
+      "note": "渝鄂背靠背总输送容量，双向互斥。反向可送比例仍待核。",
+      "sources": [
+        "S77"
+      ],
+      "search": [
+        "渝鄂背靠背",
+        "渝鄂直流"
+      ],
+      "base_mw": 5000
+    },
+    "ac_hbn_bj": {
+      "name": "冀北—北京 500kV/张北柔直进京通道",
+      "from_node": "hb_north",
+      "to_node": "bj",
+      "kind": "ac_tie",
+      "previous_mw": 12500,
+      "reverse_mw": 4000,
+      "loss_rate": 0.018,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "张北柔直额定输电能力 4500 MW，另含冀北进京交流网，禁止把换流站容量相加。 基准沿用原模型。",
+      "sources": [
+        "S78",
+        "S79"
+      ],
+      "search": [
+        "张北柔直",
+        "张北柔性直流"
+      ],
+      "base_mw": 12500
+    },
+    "ac_tj_bj": {
+      "name": "天津—北京 500kV/1000kV 进京联络断面",
+      "from_node": "tj",
+      "to_node": "bj",
+      "kind": "ac_tie",
+      "previous_mw": 6500,
+      "reverse_mw": 4500,
+      "loss_rate": 0.015,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "京津唐网内交换的等值边，未查到津京单独双向可用容量。 基准沿用原模型。",
+      "sources": [
+        "S80"
+      ],
+      "search": [
+        "京津唐",
+        "天津北京500千伏"
+      ],
+      "base_mw": 6500
+    },
+    "ac_hbs_bj": {
+      "name": "河北南网—北京 1000kV/500kV 进京通道",
+      "from_node": "hb_south",
+      "to_node": "bj",
+      "kind": "ac_tie",
+      "previous_mw": 8000,
+      "reverse_mw": 4000,
+      "loss_rate": 0.018,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "河北南网进京为模型等值路径，雄安受电能力不直接用于反推。 基准沿用原模型。",
+      "sources": [
+        "S81"
+      ],
+      "search": [
+        "南网送北京",
+        "河北北京500千伏"
+      ],
+      "base_mw": 8000
+    },
+    "ac_hbn_tj": {
+      "name": "冀北—天津 500kV 通道",
+      "from_node": "hb_north",
+      "to_node": "tj",
+      "kind": "ac_tie",
+      "previous_mw": 7500,
+      "reverse_mw": 4000,
+      "loss_rate": 0.018,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "冀北至天津交流联络与蒙西送天津南路径可能共用网架，按等值估计。 基准沿用原模型。",
+      "sources": [
+        "S29"
+      ],
+      "search": [
+        "冀北天津",
+        "冀北天津500千伏"
+      ],
+      "base_mw": 7500
+    },
+    "ac_hbn_hbs": {
+      "name": "冀北—河北南网 1000kV/500kV 省内联络",
+      "from_node": "hb_north",
+      "to_node": "hb_south",
+      "kind": "ac_tie",
+      "previous_mw": 6500,
+      "reverse_mw": 5000,
+      "loss_rate": 0.02,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "张北至雄安线路有记录，冀北与河北南网全部交换限额仍需核实。 基准沿用原模型。",
+      "sources": [
+        "S81"
+      ],
+      "search": [
+        "冀北南网",
+        "河北南网500千伏"
+      ],
+      "base_mw": 6500
+    },
+    "ac_hbs_sd": {
+      "name": "河北南网—山东 1000kV 特高压交流双环网",
+      "from_node": "hb_south",
+      "to_node": "sd",
+      "kind": "ac_tie",
+      "previous_mw": 10500,
+      "reverse_mw": 9500,
+      "loss_rate": 0.02,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "参考华北入鲁交流网架，未查到冀南至山东独立限额。 基准沿用原模型。",
+      "sources": [
+        "S26"
+      ],
+      "search": [
+        "河北南网山东",
+        "石家庄济南"
+      ],
+      "base_mw": 10500
+    },
+    "ac_tj_sd": {
+      "name": "天津—山东 1000kV 特高压交流通道",
+      "from_node": "tj",
+      "to_node": "sd",
+      "kind": "ac_tie",
+      "previous_mw": 6500,
+      "reverse_mw": 6500,
+      "loss_rate": 0.02,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "锡盟至山东交流工程只作网架参考，天津南至山东段单独等值。 基准沿用原模型。",
+      "sources": [
+        "S82",
+        "S26"
+      ],
+      "search": [
+        "山东河北特高压",
+        "天津南济南"
+      ],
+      "base_mw": 6500
+    },
+    "ac_hl_jl": {
+      "name": "黑龙江—吉林 500kV 断面",
+      "from_node": "hl",
+      "to_node": "jl",
+      "kind": "ac_tie",
+      "previous_mw": 7500,
+      "reverse_mw": 4000,
+      "loss_rate": 0.022,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "林海至平安等省间联络。黑龙江全省外送能力还含蒙东方向，不能全部归给吉林。 基准沿用原模型。",
+      "sources": [
+        "S83",
+        "S84"
+      ],
+      "search": [
+        "黑吉断面",
+        "黑龙江吉林500千伏"
+      ],
+      "base_mw": 7500
+    },
+    "ac_jl_ln": {
+      "name": "吉林—辽宁 500kV 断面",
+      "from_node": "jl",
+      "to_node": "ln",
+      "kind": "ac_tie",
+      "previous_mw": 7000,
+      "reverse_mw": 4500,
+      "loss_rate": 0.022,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "吉辽省间第四回工程可核，吉辽交流断面，缺少同口径的逐向限额，按负荷侧在辽宁的历史方向估值。 基准沿用原模型。",
+      "sources": [
+        "S85"
+      ],
+      "search": [
+        "吉辽断面",
+        "吉林辽宁500千伏"
+      ],
+      "base_mw": 7000
+    },
+    "ac_md_jl": {
+      "name": "蒙东—吉林 500kV 联络断面",
+      "from_node": "md",
+      "to_node": "jl",
+      "kind": "ac_tie",
+      "previous_mw": 4000,
+      "reverse_mw": 3000,
+      "loss_rate": 0.022,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "蒙东与吉林汇集电力存在共享路径，不能用鲁固直流容量替代。 基准沿用原模型。",
+      "sources": [
+        "S86"
+      ],
+      "search": [
+        "蒙东吉林",
+        "蒙东吉林500千伏"
+      ],
+      "base_mw": 4000
+    },
+    "ac_ah_jss": {
+      "name": "安徽—江苏(苏南) 1000kV/500kV 皖电东送通道",
+      "from_node": "ah",
+      "to_node": "js_south",
+      "kind": "ac_tie",
+      "previous_mw": 13000,
+      "reverse_mw": 9000,
+      "loss_rate": 0.018,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "皖电东送多条交流路径，淮南至南京段按省界等值。 基准沿用原模型。",
+      "sources": [
+        "S87",
+        "S88"
+      ],
+      "search": [
+        "皖电东送",
+        "皖电东送"
+      ],
+      "base_mw": 13000
+    },
+    "ac_ah_zj": {
+      "name": "安徽—浙江 1000kV 特高压交流通道",
+      "from_node": "ah",
+      "to_node": "zj",
+      "kind": "ac_tie",
+      "previous_mw": 11000,
+      "reverse_mw": 8000,
+      "loss_rate": 0.018,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "皖南至浙北段单独计入，不能把整条皖电东送工程再计一次。 基准沿用原模型。",
+      "sources": [
+        "S88"
+      ],
+      "search": [
+        "皖南—浙北",
+        "皖南浙北"
+      ],
+      "base_mw": 11000
+    },
+    "ac_jss_sh": {
+      "name": "江苏(苏南)—上海 1000kV/500kV 通道",
+      "from_node": "js_south",
+      "to_node": "sh",
+      "kind": "ac_tie",
+      "previous_mw": 15000,
+      "reverse_mw": 6000,
+      "loss_rate": 0.015,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "淮南至南京至上海通道的苏沪段及其他联络线合并。 基准沿用原模型。",
+      "sources": [
+        "S87"
+      ],
+      "search": [
+        "淮南—南京",
+        "淮南南京上海"
+      ],
+      "base_mw": 15000
+    },
+    "ac_zj_sh": {
+      "name": "浙江—上海 1000kV/500kV 通道",
+      "from_node": "zj",
+      "to_node": "sh",
+      "kind": "ac_tie",
+      "previous_mw": 9500,
+      "reverse_mw": 7000,
+      "loss_rate": 0.015,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "浙北至上海为交流环网组成部分，独立限额待核。 基准沿用原模型。",
+      "sources": [
+        "S88"
+      ],
+      "search": [
+        "浙北—上海",
+        "浙北上海"
+      ],
+      "base_mw": 9500
+    },
+    "ac_jss_zj": {
+      "name": "江苏(苏南)—浙江 1000kV/500kV 通道",
+      "from_node": "js_south",
+      "to_node": "zj",
+      "kind": "ac_tie",
+      "previous_mw": 10500,
+      "reverse_mw": 9500,
+      "loss_rate": 0.015,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "参考华东环网资料，苏浙联络为等值边，双向能力受华东环网约束，缺乏独立限额。 基准沿用原模型。",
+      "sources": [
+        "S89",
+        "S90"
+      ],
+      "search": [
+        "苏浙断面",
+        "苏州浙江500千伏"
+      ],
+      "base_mw": 10500
+    },
+    "ac_fj_zj": {
+      "name": "福建—浙江 1000kV 榕浙特高压交流通道",
+      "from_node": "fj",
+      "to_node": "zj",
+      "kind": "ac_tie",
+      "previous_mw": 8000,
+      "reverse_mw": 6000,
+      "loss_rate": 0.02,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "参考估算",
+      "note": "采用浙福工程早期近期输电能力估值。远期规划 10500 MW 以上未作为已投运上限。",
+      "sources": [
+        "S91",
+        "S92"
+      ],
+      "search": [
+        "浙福特高压",
+        "浙北福州"
+      ],
+      "base_mw": 6800
+    },
+    "ac_fj_gd": {
+      "name": "福建—广东 闽粤联网背靠背直流",
+      "from_node": "fj",
+      "to_node": "gd_wing",
+      "kind": "ac_tie",
+      "previous_mw": 2000,
+      "reverse_mw": 2000,
+      "loss_rate": 0.025,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "公开容量",
+      "note": "闽粤背靠背两个 1000 MW 单元，双向互斥。",
+      "sources": [
+        "S93",
+        "S94"
+      ],
+      "search": [
+        "闽粤联网",
+        "闽粤联网"
+      ],
+      "base_mw": 2000
+    },
+    "ac_ha_hb": {
+      "name": "河南—湖北 1000kV/500kV 联络断面",
+      "from_node": "ha",
+      "to_node": "hb_c",
+      "kind": "ac_tie",
+      "previous_mw": 8500,
+      "reverse_mw": 8500,
+      "loss_rate": 0.02,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "南阳至荆门段，四省受电能力增量不可作为独立豫鄂限额。 基准沿用原模型。",
+      "sources": [
+        "S39",
+        "S95"
+      ],
+      "search": [
+        "豫鄂断面",
+        "南阳荆门"
+      ],
+      "base_mw": 8500
+    },
+    "ac_hb_hn": {
+      "name": "湖北—湖南 1000kV/500kV 联络断面",
+      "from_node": "hb_c",
+      "to_node": "hn_c",
+      "kind": "ac_tie",
+      "previous_mw": 9500,
+      "reverse_mw": 7500,
+      "loss_rate": 0.02,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "荆门至长沙段及其他交流联络，不能以华中环网增容替代。 基准沿用原模型。",
+      "sources": [
+        "S39",
+        "S95"
+      ],
+      "search": [
+        "荆门—长沙",
+        "荆门长沙"
+      ],
+      "base_mw": 9500
+    },
+    "ac_hb_jx": {
+      "name": "湖北—江西 1000kV/500kV 联络断面",
+      "from_node": "hb_c",
+      "to_node": "jx",
+      "kind": "ac_tie",
+      "previous_mw": 8000,
+      "reverse_mw": 6500,
+      "loss_rate": 0.02,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "武汉至南昌工程可核，鄂赣同时送受限额待核。 基准沿用原模型。",
+      "sources": [
+        "S96",
+        "S95"
+      ],
+      "search": [
+        "武汉—南昌",
+        "武汉南昌"
+      ],
+      "base_mw": 8000
+    },
+    "ac_hn_jx": {
+      "name": "长沙—南昌 1000kV 交流联络",
+      "from_node": "hn_c",
+      "to_node": "jx",
+      "kind": "ac_tie",
+      "previous_mw": 6500,
+      "reverse_mw": 6500,
+      "loss_rate": 0.02,
+      "ramp_ratio": 1.0,
+      "minimum_ratio": 0,
+      "basis": "断面估算",
+      "note": "按湘赣环网段等值，华中四省受电增量未拆分计入。 基准沿用原模型。",
+      "sources": [
+        "S95",
+        "S50"
+      ],
+      "search": [
+        "长沙—南昌",
+        "长沙南昌"
+      ],
+      "base_mw": 6500
+    }
+  },
+  "legacy": "07024bc 中的 GridCorridor 情景参数。未单独核实的反向容量、线损、爬坡和最低比例沿用该版。"
+}

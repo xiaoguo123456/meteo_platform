@@ -18,6 +18,7 @@ from typing import Any
 import numpy as np
 
 from app.grid.dispatch import DispatchParams, compute_conventional_bounds_mw, solve_dispatch_window
+from app.grid.transmission import Constraint, at, baseline, instant
 from app.grid.metrics import HIGH_LOADING_PCT, corridor_metrics
 from app.grid.topology import GRID_CORRIDORS, GRID_NODES
 from app.grid.verification import _PRIOR_MODEL_WEIGHTS
@@ -34,9 +35,13 @@ def audit_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
     for c in payload["corridors"]:
         flows = np.array(c["hourly_gw"])
         metrics = corridor_metrics(c, flows, payload["times"])
-        forward_only = np.abs(flows) / c["eff_cap_gw"] * 100
+        forward = np.full(len(flows), c["eff_cap_gw"], dtype=float)
+        for op in c.get("operations", []):
+            if op.get("forward_gw") is not None:
+                forward[op["index"]] = op["forward_gw"]
+        forward_only = np.divide(np.abs(flows) * 100, forward, out=np.full_like(forward, np.nan), where=forward > 0)
         missed += int(np.count_nonzero(
-            (forward_only < HIGH_LOADING_PCT) & (np.asarray(metrics["hourly_loading_pct"]) >= HIGH_LOADING_PCT)
+            (forward_only < HIGH_LOADING_PCT) & (np.asarray(metrics["hourly_loading_pct"], dtype=float) >= HIGH_LOADING_PCT)
         ))
     return {
         "模型": payload["model"],
@@ -58,12 +63,22 @@ def stress_case(payload: dict[str, Any], scale: float, *, window: slice = slice(
     corridors = [
         replace(c, cap_mw=c.cap_mw * (1 + extra), rev_cap_mw=c.rev_cap_mw * (1 + extra),
                 min_flow_ratio=c.min_flow_ratio / (1 + extra), ramp_ratio_per_h=c.ramp_ratio_per_h / (1 + extra))
-        if c.kind in changes else c for c in GRID_CORRIDORS
+        if c.kind in changes or c.corridor_id in changes else c for c in GRID_CORRIDORS
     ]
 
     def get(field: str, factor: float = 1.0) -> dict[str, np.ndarray]:
         return {n.node_id: np.asarray(hourly[n.node_id][field])[window] * (1000.0 * factor) for n in GRID_NODES}
 
+    limits = {}
+    positions = {original: i for i, original in enumerate(range(len(payload["times"]))[window])}
+    for edge in payload["corridors"]:
+        for row in edge.get("operations", []):
+            if row["index"] not in positions:
+                continue
+            fwd, rev, plan = [row[k] * 1000 if row.get(k) is not None else None
+                              for k in ("forward_gw", "reverse_gw", "plan_gw")]
+            limits.setdefault(edge["corridor_id"], {})[positions[row["index"]]] = Constraint(
+                fwd, rev, plan, instant(row["published_at"]), "快照")
     load = get("load_gw")
     solar = get("solar_avail_gw", scale)
     exact_dpv = all("dpv_avail_gw" in h for h in hourly.values())
@@ -76,7 +91,7 @@ def stress_case(payload: dict[str, Any], scale: float, *, window: slice = slice(
         solar_cent_avail_mw=central, solar_dpv_avail_mw=dpv,
         must_run_mw=must, conv_max_mw=capacity,
         dpv_red_share={n["node_id"]: n.get("dpv_red_share_pct", 0) / 100 for n in payload["nodes"]},
-        params=params, corridors=corridors, initial_soc_mwh=initial,
+        params=params, corridors=corridors, initial_soc_mwh=initial, constraints=limits,
     )
     error = 0.0
     overlap = 0
@@ -107,14 +122,22 @@ def stress_case(payload: dict[str, Any], scale: float, *, window: slice = slice(
     for c in corridors:
         f = sol["corridors"][c.corridor_id]
         losses += np.abs(f) * c.loss_rate
-        avail = {"uhvdc": params.corridor_avail_uhvdc, "intra_section": params.corridor_avail_intra, "ac_tie": params.corridor_avail_ac}[c.kind]
-        if np.max(f) > c.cap_mw * avail + 1e-4 or np.min(f) < -c.rev_cap_mw * avail - 1e-4:
+        base = baseline(c, params)
+        series = limits.get(c.corridor_id, {})
+        fwd, rev = np.array([at(base, series.get(i)) for i in range(len(f))]).T
+        if (f > fwd + 1e-4).any() or (-f > rev + 1e-4).any():
             raise ValueError(f"{c.name} 越限")
         if c.kind == "uhvdc":
-            if min(f) < c.cap_mw * avail * c.min_flow_ratio - 1e-4:
+            floor = np.minimum(fwd, base[0]) * c.min_flow_ratio
+            ramp = (base[0] or c.cap_mw) * min(1.0, c.ramp_ratio_per_h * params.uhvdc_ramp_scale)
+            for i, record in series.items():
+                if record.plan is not None:
+                    floor[i] = min(floor[i], max(0, record.plan))
+            for i in range(1, len(f)):
+                floor[i] = min(floor[i], floor[i-1] + ramp)
+            if (f < floor - 1e-4).any():
                 raise ValueError(f"{c.name} 未满足最低送电要求")
-            ramp = c.cap_mw * avail * min(1.0, c.ramp_ratio_per_h * params.uhvdc_ramp_scale)
-            if len(f) > 1 and np.max(np.abs(np.diff(f))) > ramp + 1e-4:
+            if (np.diff(f) > ramp + 1e-4).any() or (-np.diff(f) > np.maximum(ramp, -np.diff(fwd)) + 1e-4).any():
                 raise ValueError(f"{c.name} 爬坡越限")
     loss_error = float(np.max(np.abs(net - losses)))
     if error > 1e-4 or loss_error > 1e-4 or overlap:
@@ -135,13 +158,15 @@ def stress_case(payload: dict[str, Any], scale: float, *, window: slice = slice(
     return result
 
 
-def sensitivity(payloads: list[dict[str, Any]]) -> dict[str, Any]:
+def sensitivity(payloads: list[dict[str, Any]], *, estimates: bool = False) -> dict[str, Any]:
     """同窗、同权重、同初始电量，只改变一组约束，最后另做联合情景。"""
     by_model = {p["model"]: p for p in payloads}
     if len(by_model) != len(payloads) or by_model.keys() != _PRIOR_MODEL_WEIGHTS.keys():
         raise ValueError("敏感性比较需要四份不同实际来源的单模型快照")
-    if len({(p.get("catalog_version"), p.get("engine_version")) for p in payloads}) > 1:
+    if len({(p.get("catalog_version"), p.get("engine_version"), p.get("limit_version")) for p in payloads}) > 1:
         raise ValueError("请使用相同台账和引擎版本的快照")
+    if any(c.get("operations") for p in payloads for c in p["corridors"]):
+        raise ValueError("敏感性重算仅适用无分时运行资料的基线快照")
     times = {m: [datetime.fromisoformat(t) for t in p["times"]] for m, p in by_model.items()}
     start = max(t[0] for t in times.values())
     target = [start + timedelta(hours=i) for i in range(48)]
@@ -158,10 +183,14 @@ def sensitivity(payloads: list[dict[str, Any]]) -> dict[str, Any]:
         return sum(weight * reports[m][key] for m, weight in _PRIOR_MODEL_WEIGHTS.items())
 
     base = run()
-    kinds = {"省内断面": {"intra_section"}, "省间交流": {"ac_tie"}, "特高压直流": {"uhvdc"}, "储能": {"storage"}}
-    kinds["四项同时"] = set.union(*kinds.values())
+    if estimates:
+        kinds = {c.corridor_id: {c.corridor_id} for c in GRID_CORRIDORS if c.basis.endswith("估算")}
+        kinds["所有估值"] = set.union(*kinds.values())
+    else:
+        kinds = {"省内断面": {"intra_section"}, "省间联络": {"ac_tie"}, "直流送电": {"uhvdc"}, "储能": {"storage"}}
+        kinds["四项同时"] = set.union(*kinds.values())
     rows = []
-    for pct in (5, 10, 15):
+    for pct in ((-15, 15) if estimates else (5, 10, 15)):
         for name, kinds_changed in kinds.items():
             res = run(frozenset(kinds_changed), pct / 100)
             diffs = {m: round(base[m]["弃电GWh"] - res[m]["弃电GWh"], 3) for m in base}
@@ -193,9 +222,11 @@ if __name__ == "__main__":
     parser.add_argument("paths", nargs="+", type=Path, help="调度接口的本地 JSON 快照")
     parser.add_argument("--scales", type=float, nargs="+", default=[1, 1.4, 2], help="风光出力倍率")
     parser.add_argument("--sensitivity", action="store_true", help="共同 48 小时内分组提高可用能力 5%、10%、15%")
+    parser.add_argument("--estimate-risk", action="store_true", help="共同 48 小时内逐条扰动估算通道能力 ±15%")
     args = parser.parse_args()
-    if args.sensitivity:
-        print(json.dumps(sensitivity([json.loads(p.read_text(encoding="utf-8")) for p in args.paths]), ensure_ascii=False))
+    if args.sensitivity or args.estimate_risk:
+        inputs = [json.loads(p.read_text(encoding="utf-8")) for p in args.paths]
+        print(json.dumps(sensitivity(inputs, estimates=args.estimate_risk), ensure_ascii=False))
         raise SystemExit(0)
     for path in args.paths:
         data = json.loads(path.read_text(encoding="utf-8"))

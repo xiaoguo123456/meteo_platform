@@ -26,7 +26,7 @@ export const ASSET_COLORS = {
 };
 export type FlowFilter = 'high' | 'uhvdc' | 'ac_tie' | 'intra_section' | 'all';
 export const FLOW_TYPES = {
-  high: '高负载', uhvdc: '特高压直流', ac_tie: '省间交流', intra_section: '省内断面', all: '全部',
+  high: '高负载', uhvdc: '直流送电', ac_tie: '省间联络', intra_section: '省内断面', all: '全部',
 };
 
 
@@ -301,12 +301,12 @@ export function priceAt(p: ProvinceForecastItem | undefined, iso: string) {
   return p.hourly.find(h => h.hour === t.hourOfDay && Number.isFinite(h.p50));
 }
 
-export function nodeSummary(nodes: DispatchNode[], i: number) {
+export function nodeSummary(nodes: DispatchNode[], i: number, provinceNet?: number[]) {
   const sum = (key: keyof DispatchNode['hourly']) => nodes.reduce((n, row) => n + row.hourly[key][i], 0);
   const available = sum('re_avail_gw');
   const output = sum('re_actual_gw');
   return {
-    net: Math.round(sum('net_export_gw') * 100) / 100,
+    net: Math.round((provinceNet?.[i] ?? sum('net_export_gw')) * 100) / 100,
     load: sum('load_gw'), available, output, curtail: sum('re_curtail_gw'),
     wind: sum('wind_actual_gw'), solar: sum('solar_actual_gw'),
     util: available > 0 ? Math.min(100, output / available * 100) : null,
@@ -319,7 +319,7 @@ export function provinceRows(dispatch: GridDispatchPayload, i: number, prices: P
     const areas = PROV_CODE_TO_SPOT_AREAS[code] ?? [];
     const markets = prices.filter(p => areas.includes(p.area_code));
     const entity = { kind: 'province' as const, code, name };
-    return { code, name, short: PROVINCE_LABELS[code].short, entity, nodes, markets, ...nodeSummary(nodes, i) };
+    return { code, name, short: PROVINCE_LABELS[code].short, entity, nodes, markets, ...nodeSummary(nodes, i, dispatch.province_net_gw?.[name]) };
   }).filter(r => r.nodes.length);
 }
 

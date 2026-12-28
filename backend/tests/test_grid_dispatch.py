@@ -245,7 +245,7 @@ class GridDispatchTestCase(unittest.TestCase):
                 self.assertEqual(r1.status_code, 200, r1.text)
                 body = r1.json()
                 self.assertEqual(body["hours"], 48)
-                self.assertEqual(body["engine_version"], "grid_v6")
+                self.assertEqual(body["engine_version"], "grid_v7")
                 self.assertEqual(body["load_model"], "apparent_temp_sunset_lon_sector_v4")
                 self.assertEqual(body["region_count"], 8)
                 self.assertEqual(body["node_count"], 38)
@@ -289,6 +289,25 @@ class GridDispatchTestCase(unittest.TestCase):
                 self.assertIn("peak_stress_hour", js_sig)
                 first_day_rows = next(iter(js_sig["by_date"].values()))
                 self.assertIn("price_stress", first_day_rows[0])
+
+                # 新批次发布后，两个缓存均须失效。明确为零的限额覆盖默认直流下限。
+                (Path(td) / "grid_limits.csv").write_text(
+                    "corridor_id,hour,published_at,forward_mw,reverse_mw,plan_mw,source\n"
+                    f"dc_qingyu,{body['times'][1]},{now_cst.isoformat()},0,,3000,内部检修样例\n",
+                    encoding="utf-8",
+                )
+                self.assertIsNone(grid_fc.cached_grid_dispatch(48, "ifs"))
+                updated = client.get("/api/grid/dispatch?hours=48&model=ifs")
+                self.assertEqual(updated.status_code, 200, updated.text)
+                payload = updated.json()
+                self.assertNotEqual(payload["limit_version"], body["limit_version"])
+                self.assertNotIn("内部检修样例", updated.text)
+                edge = next(c for c in payload["corridors"] if c["corridor_id"] == "dc_qingyu")
+                self.assertEqual(edge["operations"][0]["plan_gw"], 3)
+                self.assertEqual(edge["hourly_gw"][1], 0)
+                self.assertIsNone(edge["hourly_loading_pct"][1])
+                self.assertTrue(payload["corridor_sources"][edge["source_ids"][0]]["title"])
+                self.assertEqual(len(payload["province_net_gw"]), 31)
             grid_fc.invalidate_grid_dispatch_cache()
 
     def test_phase_c_calibration_invariants(self) -> None:
@@ -500,7 +519,7 @@ class GridDispatchTestCase(unittest.TestCase):
                 sm = dash["summary"]
                 self.assertEqual(sm["evaluated_dates"], 1)
                 current = client.get("/api/grid/verification?days=30&engine_version=current").json()
-                self.assertEqual(current["summary"]["engine_version"], "grid_v6")
+                self.assertEqual(current["summary"]["engine_version"], "grid_v7")
                 self.assertEqual(current["summary"]["evaluated_dates"], 0)
                 self.assertEqual(current["archived_upcoming"], [])
                 historic = client.get("/api/grid/verification?days=30&engine_version=phase_d_v3").json()

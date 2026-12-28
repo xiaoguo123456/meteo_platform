@@ -230,6 +230,14 @@ def _make_sample_dispatch(model: str, re_shift: float = 0.0, load_shift: float =
 
 
 class PhaseGHForecastCommercialTestCase(unittest.TestCase):
+    def test_no_mixed_transmission_versions(self) -> None:
+        a = _make_sample_dispatch("ifs", re_shift=0.0, load_shift=0.0)
+        b = _make_sample_dispatch("gfs", re_shift=0.0, load_shift=0.0)
+        a["limit_version"], b["limit_version"] = "早批", "晚批"
+        blended = price_forecast.blend_dispatch_payloads({"ifs": a, "gfs": b})
+        self.assertEqual(blended["ensemble_meta"]["available_models"], ["ifs"])
+        self.assertEqual(blended["limit_version"], "早批")
+
     def test_ensemble_blend_conservation_and_causal_weights(self) -> None:
         # 1. 验证四模式融合功率守恒、加权输出与分歧度检测
         p_ifs = _make_sample_dispatch("ifs", re_shift=0.0, load_shift=0.0)

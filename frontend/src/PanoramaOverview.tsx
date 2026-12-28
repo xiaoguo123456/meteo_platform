@@ -28,7 +28,7 @@ export function FlowList({ flows, onSelect, onHover }: {
   if (!flows.length) return <StateMessage>该时刻无匹配通道</StateMessage>;
   return <div className="ep-list">{flows.map(f => <Item entity={f.entity} key={f.c.corridor_id} onSelect={onSelect} onHover={onHover}>
     <div className="ep-list-name"><b>{flowName(f)}</b><span>{f.c.name}</span></div>
-    <div className="ep-list-val"><b className={f.high ? 'ep-warn' : ''}>{f.loading == null ? '—' : fmt(f.loading) + '%'}</b><span>{fmt(Math.abs(f.flow), 2)} GW</span></div>
+    <div className="ep-list-val"><b className={f.high ? 'ep-warn' : ''}>{f.inactive ? f.limitLabel : f.loading == null ? '—' : fmt(f.loading) + '%'}</b><span>{fmt(Math.abs(f.flow), 2)} GW</span></div>
   </Item>)}</div>;
 }
 
@@ -129,6 +129,8 @@ export default function PanoramaOverview({ grid, index, rows, flows, view, prese
     if (!r) return <StateMessage>暂无省间送受数据</StateMessage>;
     const incoming = r.net < 0;
     const sources = provinceLinks(r, rows, flows);
+    const total = sources.reduce((sum, item) => sum + item.value, 0);
+    const main = sources[0];
     const items = sources.map(({ row, value }) => ({ name: row.short, value, entity: row.entity }));
     const direction = r.net === 0 ? '送受平衡' : incoming ? '净受入' : '净送出';
     if (presenting && !province && incoming && sender.net > 0) return <>
@@ -144,11 +146,11 @@ export default function PanoramaOverview({ grid, index, rows, flows, view, prese
       {bars(r.short + '受入来源', items, '#5189f2')}
       <Foot label="全国风光消纳率" value={util} unit="%"/>
     </>;
-    const ratio = province ? <>{incoming ? '负荷' : '风光出力'} <b>{numberText(incoming ? r.load : r.output)} GW</b></> :
+    const ratio = province && main && total > 0 ? <>{main.row.short}占{incoming ? '受入' : '送出'} <b>{numberText(main.value / total * 100)}%</b></> : province ? <>{incoming ? '负荷' : '风光出力'} <b>{numberText(incoming ? r.load : r.output)} GW</b></> :
       r.load > 0 && <>占本省负荷 <b>{numberText(Math.abs(r.net) / r.load * 100)}%</b></>;
     let tail;
     if (province) {
-      const net = grid.times.map((_, i) => nodeSummary(r.nodes, i).net);
+      const net = grid.times.map((_, i) => nodeSummary(r.nodes, i, grid.province_net_gw?.[r.name]).net);
       const at = peakIndex(net.map(Math.abs));
       tail = outlook(net.length + ' 小时峰值', at, net[at] < 0 ? '净受入' : '净送出', Math.abs(net[at]), 'GW', () => onTime(at));
     } else tail = peak();
@@ -177,6 +179,7 @@ export default function PanoramaOverview({ grid, index, rows, flows, view, prese
     const intra = busy.filter(f => f.origin.province === f.destination.province).length;
     const at = peakIndex(high, index, index + 24);
     const unknown = high[index] == null;
+    const active = flows.filter(f => !f.inactive).length;
     const names = new Map(rows.map(row => [row.name, row.short]));
     const items = busy.map(f => {
       const a = names.get(f.origin.province), b = names.get(f.destination.province);
@@ -186,7 +189,7 @@ export default function PanoramaOverview({ grid, index, rows, flows, view, prese
       {headline('通道负载', '全国高载通道', high[index], '条', unknown ? '部分方向限额缺失' :
         '省间 ' + (busy.length - intra) + ' 条　省内 ' + intra + ' 条', 'var(--ep-amber)', '全部通道')}
       {bars('高载通道输电功率', items, '#ee974b', unknown ? '当前无法确定高载条数' : '该时刻没有高载通道')}
-      {presenting ? <Foot label="高载通道占比" value={unknown ? null : busy.length / flows.length * 100} unit="%"/> :
+      {presenting ? <Foot label="高载通道占比" value={unknown || !active ? null : busy.length / active * 100} unit="%"/> :
         !expired && !high.slice(index, index + 24).includes(null) &&
           outlook(period, at, '全国高载通道最多', high[at], '条', () => onTime(at))}
     </>;

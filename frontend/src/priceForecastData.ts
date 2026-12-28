@@ -103,6 +103,7 @@ export type ForecastFocus = {
 export type SpotForecastResponse = {
   dispatch_generated_at?: string;
   dispatch_engine_version?: string;
+  dispatch_limit_version?: string;
   dispatch_catalog_version?: string;
   generated_at: string;
   target_date: string;

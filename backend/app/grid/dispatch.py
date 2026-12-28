@@ -25,6 +25,7 @@ from scipy.optimize import linprog
 
 from .hydro_nuclear import compute_node_hydro_nuclear_bounds_mw
 from .load_model import synthesize_node_loads_mw as _synthesize_refined_loads_mw
+from . import transmission
 from .topology import (
     GRID_CORRIDORS,
     GRID_NODE_BY_ID,
@@ -52,10 +53,11 @@ class DispatchParams:
     # 常规水电出力上下限（按月度来水曲线缩放）
     hydro_wet_max_cf: float = 0.82
     hydro_dry_max_cf: float = 0.44
-    # 电网通道实际运行有效可用率（扣除 N-1 稳定裕度、中长期固定送电曲线刚性与跨省市场壁垒）
+    # 无逐时资料时的情景假设，不能视作实测可用率。
     corridor_avail_uhvdc: float = 0.76
     corridor_avail_ac: float = 0.68
     corridor_avail_intra: float = 0.70
+    schedule_penalty: float = 6.0  # 计划偏差的双向软惩罚，低于缺供和必开代价
     # 特高压直流小时最大爬坡率缩放（反映直流按时段阶梯调功约束）
     uhvdc_ramp_scale: float = 0.85
     # 电网可统一调用的储能有效调节比例（扣除未参与统一调度的配建储能空置率，对齐 NEA 2026 新型储能等效利用 915h）与往返效率
@@ -281,6 +283,7 @@ def solve_dispatch_window(
     node_hydro_wetness: dict[str, np.ndarray] | None = None,
     initial_soc_mwh: dict[str, float] | None = None,
     initial_dc_flow_mw: dict[str, float] | None = None,
+    constraints: dict[str, dict[int, transmission.Constraint]] | None = None,
     nodes: Sequence[GridNode] = GRID_NODES,
     corridors: Sequence[GridCorridor] = GRID_CORRIDORS,
     params: DispatchParams | None = None,
@@ -317,13 +320,13 @@ def solve_dispatch_window(
 
     # 有效通道上限（乘以安全/检修可用系数）
     eff_corridors: list[tuple[int, GridCorridor, float, float]] = []
+    constraints = constraints or {}
+    plans = []
     for ci, cor in enumerate(corridors):
-        avail = (
-            p.corridor_avail_uhvdc
-            if cor.kind == "uhvdc"
-            else (p.corridor_avail_intra if cor.kind == "intra_section" else p.corridor_avail_ac)
-        )
-        eff_corridors.append((ci, cor, cor.cap_mw * avail, cor.rev_cap_mw * avail))
+        eff_corridors.append((ci, cor, *transmission.baseline(cor, p)))
+        for t, record in constraints.get(cor.corridor_id, {}).items():
+            if record.plan is not None:
+                plans.append((ci, t, record.plan))
 
     bidir_edges = [(ci, cor, fwd, rev) for ci, cor, fwd, rev in eff_corridors if rev > 0.0]
     bidir_pos = {ci: bi for bi, (ci, _, _, _) in enumerate(bidir_edges)}
@@ -366,7 +369,8 @@ def solve_dispatch_window(
     vps = off_soc + n_st
     # 逐时变量之后，每个储能节点另设一个期末储备缺额变量。
     off_reserve = vps * n_t
-    n_vars = off_reserve + n_st
+    off_plan = off_reserve + n_st
+    n_vars = off_plan + len(plans)
 
     c = np.zeros(n_vars, dtype=float)
     lb = np.zeros(n_vars, dtype=float)
@@ -415,12 +419,18 @@ def solve_dispatch_window(
             idx = base + off_fwd + ci
             wheel = p.dc_wheel_cost if cor.kind == "uhvdc" else p.ac_wheel_cost
             c[idx] = wheel + loss_cost * cor.loss_rate
-            lb[idx] = fwd_cap * cor.min_flow_ratio
-            ub[idx] = fwd_cap
+            record = constraints.get(cor.corridor_id, {}).get(t)
+            limit, _ = transmission.at((fwd_cap, _rev_cap), record)
+            # 明确的停运或低送电计划优先于缺省基荷。
+            floor = min(limit, fwd_cap) * cor.min_flow_ratio
+            if record and record.plan is not None:
+                floor = min(floor, max(0.0, record.plan))
+            lb[idx] = floor
+            ub[idx] = limit
         for bi, (_ci, cor, _fwd_cap, rev_cap) in enumerate(bidir_edges):
             idx = base + off_rev + bi
             c[idx] = p.ac_wheel_cost + loss_cost * cor.loss_rate
-            ub[idx] = rev_cap
+            _, ub[idx] = transmission.at((_fwd_cap, rev_cap), constraints.get(cor.corridor_id, {}).get(t))
 
         for si, ni in enumerate(st_nodes):
             c[base + off_chg + si] = p.storage_cycle_cost + loss_cost * (1.0 - eta * eta)
@@ -536,17 +546,35 @@ def solve_dispatch_window(
         ub_vals.extend((-1.0, -1.0))
         b_ub_list.append(-reserve[si])
         ub_cursor += 1
+    # d >= |正送 - 反送 - 计划|，使网络安全限额优先于交易计划。
+    for j, (ci, t, target) in enumerate(plans):
+        c[off_plan + j] = p.schedule_penalty
+        for sign in (1, -1):
+            ub_rows.extend((ub_cursor, ub_cursor))
+            ub_cols.extend((t * vps + off_fwd + ci, off_plan + j))
+            ub_vals.extend((sign, -1.0))
+            if ci in bidir_pos:
+                ub_rows.append(ub_cursor)
+                ub_cols.append(t * vps + off_rev + bidir_pos[ci])
+                ub_vals.append(-sign)
+            b_ub_list.append(sign * target)
+            ub_cursor += 1
     dc_edges = [
-        (ci, cor, fwd_cap, fwd_cap * min(1.0, cor.ramp_ratio_per_h * p.uhvdc_ramp_scale))
+        (ci, cor, fwd_cap, (fwd_cap or cor.cap_mw) * min(1.0, cor.ramp_ratio_per_h * p.uhvdc_ramp_scale))
         for ci, cor, fwd_cap, _ in eff_corridors
         if cor.kind == "uhvdc" and cor.ramp_ratio_per_h * p.uhvdc_ramp_scale < 0.99
     ]
     for ci, cor, _fwd_cap, ramp_mw in dc_edges:
+        # 检修前后允许降至零。只有限额强制骤降时放宽下坡，复运仍按正常速率爬升。
+        indices = np.arange(n_t) * vps + off_fwd + ci
+        for prev, cur in zip(indices, indices[1:]):
+            lb[cur] = min(lb[cur], lb[prev] + ramp_mw)
         for t in range(n_t):
             col_cur = t * vps + off_fwd + ci
             if t == 0:
                 if initial_dc_flow_mw and cor.corridor_id in initial_dc_flow_mw:
-                    prev_f = max(_fwd_cap * cor.min_flow_ratio, min(_fwd_cap, float(initial_dc_flow_mw[cor.corridor_id])))
+                    prev_f = max(0.0, min(cor.cap_mw, float(initial_dc_flow_mw[cor.corridor_id])))
+                    lb[col_cur] = min(lb[col_cur], prev_f + ramp_mw)
                     ub_rows.append(ub_cursor)
                     ub_cols.append(col_cur)
                     ub_vals.append(1.0)
@@ -555,7 +583,7 @@ def solve_dispatch_window(
                     ub_rows.append(ub_cursor)
                     ub_cols.append(col_cur)
                     ub_vals.append(-1.0)
-                    b_ub_list.append(-prev_f + ramp_mw)
+                    b_ub_list.append(-min(prev_f - ramp_mw, ub[col_cur]))
                     ub_cursor += 1
             else:
                 col_prev = (t - 1) * vps + off_fwd + ci
@@ -567,7 +595,7 @@ def solve_dispatch_window(
                 ub_rows.extend((ub_cursor, ub_cursor))
                 ub_cols.extend((col_cur, col_prev))
                 ub_vals.extend((-1.0, 1.0))
-                b_ub_list.append(ramp_mw)
+                b_ub_list.append(max(ramp_mw, ub[col_prev] - ub[col_cur]))
                 ub_cursor += 1
 
     a_ub = sparse.csc_matrix((ub_vals, (ub_rows, ub_cols)), shape=(ub_cursor, n_vars)) if ub_cursor > 0 else None
@@ -686,6 +714,8 @@ def solve_dispatch_window(
         "end_dc_flow_mw": end_dc_flow,
         "direction_resolves": pass_no,
         "diagnostics": {
+            "schedule_hours": len(plans),
+            "schedule_deviation_gwh": round(float(res.x[off_plan:].sum()) / 1000, 4),
             "line_loss_gwh": round(float(net_export.sum()) / 1000.0, 3),
             "storage_loss_gwh": round(float(chg_mat.sum() * (1 - eta) + dis_mat.sum() * (inv_eta - 1)) / 1000.0, 3),
             "start_soc_gwh": round(float(init_soc_arr.sum()) / 1000.0, 3),
@@ -796,6 +826,10 @@ def aggregate_region_summary(
         ld = sum(dispatch_result["nodes"][nid]["load_mw"][mask] for nid in nids)
         cv = sum(dispatch_result["nodes"][nid]["conv_mw"][mask] for nid in nids)
         exp = sum(dispatch_result["nodes"][nid]["net_export_mw"][mask] for nid in nids)
+        # 节点平衡包含所有线损，汇总区域时剔除区域内部线路的损耗。
+        for edge in GRID_CORRIDORS:
+            if edge.from_node in nids and edge.to_node in nids:
+                exp -= np.abs(dispatch_result["corridors"][edge.corridor_id][mask]) * edge.loss_rate
         chg = sum(dispatch_result["nodes"][nid]["storage_chg_mw"][mask] for nid in nids)
         dis = sum(dispatch_result["nodes"][nid]["storage_dis_mw"][mask] for nid in nids)
 
@@ -939,4 +973,3 @@ def compute_price_stress_index(
         tight = np.zeros(n_t, dtype=float)
 
     return level + ramp_scarcity + tight - curt_dep
-

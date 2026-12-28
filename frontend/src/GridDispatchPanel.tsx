@@ -112,12 +112,26 @@ export type DispatchCorridor = {
   cap_gw: number;
   eff_cap_gw: number;
   eff_rev_cap_gw?: number;
-  hourly_loading_pct?: number[];
+  hourly_loading_pct?: (number | null)[];
+  basis?: string;
+  basis_note?: string;
+  pending?: boolean;
+  source_ids?: string[];
+  loss_pct?: number;
+  operations?: {
+    index: number;
+    published_at: string;
+    forward_gw: number | null;
+    reverse_gw: number | null;
+    forward_samples?: number;
+    reverse_samples?: number;
+    plan_gw: number | null;
+  }[];
   net_gwh: number;
   peak_gw: number;
-  avg_loading_pct: number;
-  peak_loading_pct: number;
-  peak_time: string;
+  avg_loading_pct: number | null;
+  peak_loading_pct: number | null;
+  peak_time: string | null;
   peak_index: number;
   congested_hours: number;
   hourly_gw: number[];
@@ -137,7 +151,7 @@ export type DispatchIntraBottleneck = {
   corridor_id: string;
   corridor_name: string;
   corridor_net_gwh: number;
-  corridor_peak_loading_pct: number;
+  corridor_peak_loading_pct: number | null;
   corridor_congested_hours: number;
 };
 
@@ -244,6 +258,9 @@ type DispatchDiagnostics = {
 };
 
 export type GridDispatchPayload = {
+  limit_version?: string;
+  province_net_gw?: Record<string, number[]>;
+  corridor_sources?: Record<string, { title: string; url: string; date: string }>;
   ensemble_meta?: {
     available_models: string[];
     model_count: number;
@@ -300,8 +317,8 @@ const MODELS: readonly [ModelId, string][] = [
 const HORIZONS: readonly number[] = [24, 48, 72];
 
 const KIND_LABELS: Record<DispatchCorridor['kind'], string> = {
-  uhvdc: '特高压直流',
-  ac_tie: '省间交流',
+  uhvdc: '直流送电',
+  ac_tie: '省间联络',
   intra_section: '省内断面',
 };
 
@@ -626,11 +643,11 @@ export default function GridDispatchPanel({
         if (scopeNodeIds && !scopeNodeIds.has(c.from_node) && !scopeNodeIds.has(c.to_node)) {
           return false;
         }
-        if (corridorFilter === 'congested') return c.peak_loading_pct >= HIGH_LOADING_PCT || c.at.high;
+        if (corridorFilter === 'congested') return (c.peak_loading_pct ?? -1) >= HIGH_LOADING_PCT || c.at.high;
         if (corridorFilter !== 'all') return c.kind === corridorFilter;
         return true;
       })
-      .sort((a, b) => b.nowLoadPct - a.nowLoadPct || b.peak_loading_pct - a.peak_loading_pct);
+      .sort((a, b) => b.nowLoadPct - a.nowLoadPct || (b.peak_loading_pct ?? -1) - (a.peak_loading_pct ?? -1));
   }, [data, selectedNodeId, selectedRegion, corridorFilter, activeHourIdx]);
 
   const handlePlotPointer = (e: ReactPointerEvent<HTMLDivElement>, lock = false) => {
@@ -1120,8 +1137,8 @@ export default function GridDispatchPanel({
               <div key={pair.corridor_id} className="gd-intra-item">
                 <div className="gd-intra-head">
                   <strong>{pair.label}</strong>
-                  <span className={pair.corridor_peak_loading_pct >= 90 ? 'hot' : ''}>
-                    断面峰载 {pair.corridor_peak_loading_pct.toFixed(0)}% · 净送 {fmtGwh(pair.corridor_net_gwh)}
+                  <span className={(pair.corridor_peak_loading_pct ?? 0) >= 90 ? 'hot' : ''}>
+                    断面峰载 {pair.corridor_peak_loading_pct == null ? "—" : pair.corridor_peak_loading_pct.toFixed(0) + "%"} · 净送 {fmtGwh(pair.corridor_net_gwh)}
                   </span>
                 </div>
                 <div className="gd-intra-pair">
@@ -1369,7 +1386,7 @@ export default function GridDispatchPanel({
               <span className="outlook-card-kicker">
                 {data.corridor_count} CORRIDORS LIVE FLOW · 时刻 {fmtShortDayHour(currentPt?.time)}
               </span>
-              <h3>跨区特高压直流 & 省间/省内断面潮流（{filteredCorridors.length}）</h3>
+              <h3>输电通道潮流（{filteredCorridors.length}）</h3>
             </div>
           </div>
           <div className="gd-corridor-filters" role="tablist" aria-label="通道类型筛选">
@@ -1377,8 +1394,8 @@ export default function GridDispatchPanel({
               [
                 ['all', '全部通道'],
                 ['congested', '高负载 (≥90%)'],
-                ['uhvdc', '特高压直流'],
-                ['ac_tie', '省间交流'],
+                ['uhvdc', '直流送电'],
+                ['ac_tie', '省间联络'],
                 ['intra_section', '省内断面'],
               ] as const
             ).map(([k, label]) => (
@@ -1413,7 +1430,7 @@ export default function GridDispatchPanel({
                     <tr
                       key={c.corridor_id}
                       onClick={() => selectNodeDrill(c.at.sender, c.at.region)}
-                      title={`额定 ${c.cap_gw} GW / 有效运行限额 ${c.at.cap ?? "未知"} GW · 点击查看送端节点`}
+                      title={`基准 ${c.cap_gw} GW / 方向限额 ${c.at.cap ?? "未知"} GW · 点击查看送端节点`}
                     >
                       <td>
                         <div className="gd-corr-name">

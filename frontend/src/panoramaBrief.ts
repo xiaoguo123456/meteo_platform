@@ -39,7 +39,7 @@ export function briefTitle(view: MapView, point: DispatchSeriesPoint, rows: Prov
     return top.short + '弃电最多，' + (share > 100 ? '弃电功率 ' + numberText(top.curtail, 2) + ' GW' : '占全国 ' + numberText(share) + '%');
   }
   if (view === 'corridor') {
-    if (flows.some(f => f.loading == null)) return '部分通道缺少方向限额';
+    if (flows.some(f => !f.inactive && f.loading == null)) return '部分通道缺少方向限额';
     const high = flows.filter(f => f.high);
     const inter = high.filter(f => f.origin.province !== f.destination.province).length;
     return high.length ? high.length + ' 条通道高载，其中省间 ' + inter + ' 条' : '各通道负载率均低于 90%';

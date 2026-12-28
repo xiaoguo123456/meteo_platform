@@ -19,12 +19,13 @@ import numpy as np
 from .. import site_forecast
 from ..config import get_settings
 from .catalog import load_grid_catalog
+from . import transmission
 from .calibration import (
     PhysicsCalibration,
     build_node_clusters,
     compute_node_available_series,
 )
-from .metrics import corridor_metrics, dispatch_alerts, risk_from_util, summarize_rows
+from .metrics import corridor_metrics, dispatch_alerts, province_exchange, risk_from_util, summarize_rows
 from .dispatch import (
     DispatchParams,
     compute_conventional_bounds_mw,
@@ -39,6 +40,8 @@ from .hydro_nuclear import (
 )
 from .topology import (
     GRID_CORRIDORS,
+    CORRIDOR_SOURCES,
+    CORRIDOR_VERSION,
     GRID_NODE_BY_ID,
     GRID_NODES,
     GRID_REGION_META,
@@ -52,7 +55,7 @@ from .watershed_model import (
 CST = timezone(timedelta(hours=8))
 log = logging.getLogger(__name__)
 
-_ENGINE_VERSION = "grid_v6"
+_ENGINE_VERSION = "grid_v7"
 _FORECAST_CHUNK_SIZE = 72
 _FORECAST_MAX_CONCURRENCY = 6
 _DISPATCH_SOFT_TTL = 900.0
@@ -354,7 +357,11 @@ def _solve_and_format_dispatch(
         hydro_nuclear_bounds=hn_bounds,
     )
 
+    issued = datetime.now(CST)
+    limit_version, records = transmission.read_constraints(get_settings().data_dir, issued)
+    limits = transmission.window(records, [_iso_cst(t) for t in times], as_of=issued)
     sol = solve_dispatch_window(
+        constraints=limits,
         timestamps=times,
         loads_mw=loads_mw,
         wind_avail_mw=avail["wind_avail_mw"],
@@ -452,10 +459,8 @@ def _solve_and_format_dispatch(
                 if (u in idx_set) == (v in idx_set):
                     continue
                 fl_gw = F[c_i] / 1000.0
-                if u in idx_set:
-                    ext_s += fl_gw
-                else:
-                    ext_s -= fl_gw
+                outward = fl_gw if u in idx_set else -fl_gw
+                ext_s += outward - np.minimum(outward, 0) * cor.loss_rate
 
         rows_out: list[dict[str, Any]] = []
         for t in range(T):
@@ -560,17 +565,13 @@ def _solve_and_format_dispatch(
     corridor_map: dict[str, dict[str, Any]] = {}
     for c_i, cor in enumerate(GRID_CORRIDORS):
         fl_gw = F[c_i] / 1000.0
-        avail_scale = (
-            params.corridor_avail_uhvdc
-            if cor.kind == "uhvdc"
-            else (params.corridor_avail_intra if cor.kind == "intra_section" else params.corridor_avail_ac)
-        )
+        fwd, rev = transmission.baseline(cor, params)
         u_node = GRID_NODE_BY_ID[cor.from_node]
         v_node = GRID_NODE_BY_ID[cor.to_node]
         c_entry = {
             "corridor_id": cor.corridor_id,
             "name": cor.name,
-            "kind": cor.kind,
+            "kind": "intra_section" if u_node.province == v_node.province else cor.kind,
             "from_node": cor.from_node,
             "from_name": u_node.name,
             "from_region": u_node.grid_region,
@@ -578,14 +579,28 @@ def _solve_and_format_dispatch(
             "to_name": v_node.name,
             "to_region": v_node.grid_region,
             "cap_gw": _r2(cor.cap_mw / 1000.0),
-            "eff_cap_gw": cor.cap_mw * avail_scale / 1000.0,
-            "eff_rev_cap_gw": cor.rev_cap_mw * avail_scale / 1000.0,
+            "eff_cap_gw": fwd / 1000,
+            "eff_rev_cap_gw": rev / 1000,
+            "basis": cor.basis,
+            "pending": cor.pending,
+            "basis_note": cor.note,
+            "source_ids": list(cor.sources),
+            "loss_pct": round(cor.loss_rate * 100, 3),
         }
+        if cor.corridor_id in limits:
+            c_entry["operations"] = [
+                {"index": i, "published_at": r.published.isoformat(),
+                 "forward_samples": r.forward_samples, "reverse_samples": r.reverse_samples,
+                 "forward_gw": r.forward / 1000 if r.forward is not None else None,
+                 "reverse_gw": r.reverse / 1000 if r.reverse is not None else None,
+                 "plan_gw": r.plan / 1000 if r.plan is not None else None}
+                for i, r in sorted(limits[cor.corridor_id].items())
+            ]
         c_entry = corridor_metrics(c_entry, fl_gw, times)
         corridors_out.append(c_entry)
         corridor_map[cor.corridor_id] = c_entry
 
-    corridors_out.sort(key=lambda c: (-c["peak_loading_pct"], -abs(c["net_gwh"])))
+    corridors_out.sort(key=lambda c: (-(c["peak_loading_pct"] or 0), -abs(c["net_gwh"])))
 
     # 5. 自动生成动态弃电与断面拥堵预警（Top 12）
     alerts = dispatch_alerts(nodes_out, corridors_out, T)
@@ -720,6 +735,8 @@ def _solve_and_format_dispatch(
     return {
         "generated_at": datetime.now(CST).isoformat(timespec="seconds"),
         "engine_version": _ENGINE_VERSION,
+        "limit_version": CORRIDOR_VERSION + "/" + limit_version,
+        "corridor_sources": CORRIDOR_SOURCES,
         "load_model": "apparent_temp_sunset_lon_sector_v4",
         "hours": T,
         "model": model_used,
@@ -745,6 +762,7 @@ def _solve_and_format_dispatch(
         },
         "regions": regions_out,
         "nodes": nodes_out,
+        "province_net_gw": province_exchange(nodes_out, corridors_out, T),
         "corridors": corridors_out,
         "intra_bottlenecks": intra_pairs_out,
         "alerts": alerts,
@@ -786,6 +804,11 @@ def _source_age(payload: dict[str, Any]) -> float:
     return max(0.0, age) if age >= -60.0 else math.inf
 
 
+def _current_limits(payload: dict[str, Any]) -> bool:
+    version, _ = transmission.read_constraints(get_settings().data_dir, datetime.now(CST))
+    return payload.get("limit_version") == CORRIDOR_VERSION + "/" + version
+
+
 def _load_disk_cache(hours: int, model: str) -> dict[str, Any] | None:
     path = _disk_cache_path(hours, model)
     if not path.exists():
@@ -802,7 +825,7 @@ def _load_disk_cache(hours: int, model: str) -> dict[str, Any] | None:
         payload = raw.get("payload")
         if not isinstance(payload, dict) or not isinstance(payload.get("national"), dict):
             return None
-        if _source_age(payload) >= _DISPATCH_DISK_MAX_AGE:
+        if not _current_limits(payload) or _source_age(payload) >= _DISPATCH_DISK_MAX_AGE:
             return None
         # 重启后尚未建聚类时，也必须检查磁盘快照与本地最新台账是否一致。
         if not _CLUSTER_CACHE["stamp"]:
@@ -846,7 +869,7 @@ async def _compute_grid_dispatch(hours: int, model: str) -> dict[str, Any]:
         hydrology=hydrology,
         watershed_meteo=watershed_meteo,
     )
-    if epoch != _INVALIDATED_AT or clusters.get("catalog_version") != _CLUSTER_CACHE["stamp"]:
+    if not _current_limits(payload) or epoch != _INVALIDATED_AT or clusters.get("catalog_version") != _CLUSTER_CACHE["stamp"]:
         raise RuntimeError("推演期间台账已更新，请重新加载")
     key = (hours, model)
     _DISPATCH_CACHE[key] = (time.monotonic(), payload)
@@ -900,7 +923,7 @@ def cached_grid_dispatch(hours: int = 72, model: str = "ifs") -> dict[str, Any] 
     key = (hours, model)
     entry = _DISPATCH_CACHE.get(key)
     if entry and (time.monotonic() - entry[0]) < _DISPATCH_DISK_MAX_AGE and _source_age(entry[1]) < _DISPATCH_DISK_MAX_AGE:
-        if not _CLUSTER_CACHE["stamp"] or entry[1].get("catalog_version") == _CLUSTER_CACHE["stamp"]:
+        if _current_limits(entry[1]) and (not _CLUSTER_CACHE["stamp"] or entry[1].get("catalog_version") == _CLUSTER_CACHE["stamp"]):
             return entry[1]
     disk = _load_disk_cache(hours, model)
     if disk:
@@ -955,7 +978,7 @@ async def grid_dispatch_forecast(hours: int = 72, model: str = "ifs") -> dict[st
     key = (hours, model)
 
     cached = _DISPATCH_CACHE.get(key)
-    if cached and (not _CLUSTER_CACHE["stamp"] or cached[1].get("catalog_version") == _CLUSTER_CACHE["stamp"]):
+    if cached and _current_limits(cached[1]) and (not _CLUSTER_CACHE["stamp"] or cached[1].get("catalog_version") == _CLUSTER_CACHE["stamp"]):
         age = max(time.monotonic() - cached[0], _source_age(cached[1]))
         if age < _DISPATCH_SOFT_TTL:
             return cached[1]

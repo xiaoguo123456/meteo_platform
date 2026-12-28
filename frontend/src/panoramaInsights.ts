@@ -18,14 +18,14 @@ export function byNet(rows: ProvinceRow[]) {
   return [...rows].sort((a, b) => b.net - a.net);
 }
 
-/** 单向来源和去向按送端功率归并。排除省内通道，不能把净受入作为来源占比的分母。 */
+/** 受入按到端、送出按送端归并，旧快照缺少线损时沿用送端值。排除省内通道，不能把净受入作为来源占比的分母。 */
 export function provinceLinks(row: ProvinceRow, rows: ProvinceRow[], flows: FlowRow[], incoming = row.net < 0) {
   const totals = new Map<string, number>();
   for (const f of flows) {
     const from = f.origin.province, to = f.destination.province;
     if ((incoming ? to : from) !== row.name || from === to || !f.flow) continue;
     const key = incoming ? from : to;
-    totals.set(key, (totals.get(key) || 0) + Math.abs(f.flow));
+    totals.set(key, (totals.get(key) || 0) + (incoming ? f.received : Math.abs(f.flow)));
   }
   return rows.filter(r => totals.has(r.name)).map(r => ({ row: r, value: totals.get(r.name)! }))
     .sort((a, b) => b.value - a.value);
@@ -41,7 +41,7 @@ export function relatedFlow(f: FlowRow, entity: SelectedEntity) {
 export function loadByProvince(rows: ProvinceRow[], flows: FlowRow[]) {
   return new Map(rows.map(row => {
     const linked = flows.filter(f => relatedFlow(f, row.entity));
-    return [row.code, linked.some(f => f.loading == null) ? null : linked.filter(f => f.high).length] as const;
+    return [row.code, linked.some(f => !f.inactive && f.loading == null) ? null : linked.filter(f => f.high).length] as const;
   }));
 }
 
@@ -53,7 +53,7 @@ export function filteredFlows(flows: FlowRow[], filter: FlowFilter) {
 export function mapRoutes(view: MapView, flows: FlowRow[], filter: FlowFilter, selected: SelectedEntity | null, province?: ProvinceRow) {
   if (selected?.kind === 'corridor') return flows.filter(f => f.c.corridor_id === selected.corridor.corridor_id);
   if (view !== 'exchange' && view !== 'corridor') return [];
-  const ordered = byPower(flows);
+  const ordered = byPower(flows.filter(f => !f.inactive));
   if (view === 'exchange' && province) {
     return ordered.filter(f => f.origin.province !== f.destination.province && f.flow !== 0 &&
       (province.net === 0 ? relatedFlow(f, province.entity) :

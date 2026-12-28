@@ -535,7 +535,7 @@ async def _build_live_grid_vpp_plan(
             'congested_hours': c['congested_hours'],
         }
         for c in (disp_resp.get('corridors') or [])
-        if c.get('from_node') in node_ids or c.get('to_node') in node_ids
+        if c.get('peak_loading_pct') is not None and (c.get('from_node') in node_ids or c.get('to_node') in node_ids)
     ][:3]
 
     return {
@@ -608,4 +608,3 @@ async def demo_live_grid_plan(
     response.headers['Cache-Control'] = 'public, max-age=120'
     params = _demo_params(preset, policy)
     return await _build_live_grid_vpp_plan(params, area_code=area_code, model=model)
-
