@@ -6,9 +6,9 @@ from datetime import date
 from pathlib import Path
 from urllib.parse import urlparse
 
-from app.grid import annual, topology
+from app.grid import annual, corridor_history, topology
 from app.grid.dispatch import DispatchParams
-from app.grid.transmission import baseline
+from app.grid.transmission import baseline, normal_capacity
 
 
 def export(dest: Path) -> None:
@@ -25,6 +25,7 @@ def export(dest: Path) -> None:
         "所有功率均为 MW。旧值和基准均按表内正向。正反向限额是没有分时资料时的推演值。"
         "工程额定容量不代表当小时可用能力。点击资料编号可查看原文，发布日期和标题见文末。",
         "",
+        "- **正向调节段**仅对已有同方向功率记录的通道开放。表中正向模型限额含调节段，常态限额、调节上限及来源见核查说明。",
         "- **公开容量与工程合计**取公开设计、额定或输送能力。合计值未验证能否同时送满。投运待核项目按零限额起算。",
         "- **参考估算**采用同组容量差额、近似满功率记录、同类工程或建设期目标。具体推算见每行。",
         "- **断面估算与通道估算**沿用可追溯的历史模型基准。来源只证明相关工程、区域网架或背景，不能证明表中估值。"
@@ -41,6 +42,24 @@ def export(dest: Path) -> None:
     annual_rows = []
     benchmarks = []
     dest.mkdir(exist_ok=True, parents=True)
+    history = corridor_history.public_references(date.fromisoformat(book["reviewed"]))
+    with (dest / "grid-corridor-history.csv").open("w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(["通道标识", "通道", "校准方式", "统计期", "对应系统", "历史平均功率MW", "电量来源", "容量依据"])
+        for edge in topology.GRID_CORRIDORS:
+            cid = edge.corridor_id
+            ref = history.get(cid)
+            if ref:
+                period = str(ref.year)
+                if ref.end:
+                    period = book["corridors"][cid]["energy_reference"]["start"] + " 至 " + ref.end
+                evidence = [ref.kind, period, ref.systems, round(ref.mw, 2), ref.source]
+            else:
+                status = "投运待核" if edge.pending else "无同口径实绩"
+                if cid == "ac_fj_gd":
+                    status = "正文与附表冲突，待核"
+                evidence = [status, "", "", "", ""]
+            writer.writerow([cid, edge.name, *evidence, edge.basis])
     with (dest / "grid-corridors.csv").open("w", newline="", encoding="utf-8-sig") as f:
         writer = csv.writer(f, lineterminator="\n")
         writer.writerow(["编号", "通道标识", "通道", "正向起点", "正向终点", "类别", "容量依据", "投运待核",
@@ -50,6 +69,9 @@ def export(dest: Path) -> None:
         for i, edge in enumerate(topology.GRID_CORRIDORS, 1):
             raw = book["corridors"][edge.corridor_id]
             fwd, rev = baseline(edge, params)
+            note = edge.note
+            if edge.observed_forward_mw:
+                note += f" 正向常态 {normal_capacity(edge, params)[0]:g} MW，历史记录支持的调节上限 {fwd:g} MW。"
             start, end = (topology.GRID_NODE_BY_ID[n] for n in (edge.from_node, edge.to_node))
             kind = "省内断面" if start.province == end.province else "省间通道"
             citations = [f"{k} {sources[k]['date']} {sources[k]['title']} {sources[k]['url']}" for k in edge.sources]
@@ -63,13 +85,13 @@ def export(dest: Path) -> None:
             writer.writerow([i, edge.corridor_id, edge.name, start.name, end.name, kind, edge.basis,
                              "是" if edge.pending else "否", edge.previous_mw, edge.cap_mw, edge.rev_cap_mw,
                              round(fwd, 2), round(rev, 2), round(edge.loss_rate * 100, 3), edge.min_flow_ratio,
-                             edge.ramp_ratio_per_h, edge.note, book["reviewed"], book["legacy"], *raw["search"], " ｜ ".join(citations),
+                             edge.ramp_ratio_per_h, note, book["reviewed"], book["legacy"], *raw["search"], " ｜ ".join(citations),
                              "、".join(raw.get("watch", [])), names, report["year"] if ref else "",
                              ref["twh"] if ref else "", "、".join(map(str, pages))])
             links = " ".join(f"[{k}]({sources[k]['url']})" for k in edge.sources)
             label = edge.basis + (" · 投运待核" if edge.pending else "")
             lines.append(f"| {i} | {edge.name} | {label} | {edge.previous_mw:g} | {edge.cap_mw:g} | "
-                         f"{fwd:g} | {rev:g} | {edge.note} | {links} |")
+                         f"{fwd:g} | {rev:g} | {note} | {links} |")
             if ref := raw.get("energy_reference"):
                 hours = ((date.fromisoformat(ref["end"]) - date.fromisoformat(ref["start"])).days + 1) * 24
                 avg = ref["twh"] * 1e6 / hours

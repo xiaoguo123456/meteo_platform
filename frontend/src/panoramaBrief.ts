@@ -1,7 +1,7 @@
 import type { DispatchSeriesPoint } from './GridDispatchPanel';
-import { HIGH_LOADING_PCT } from './gridFlow';
+import { flowName } from './panoramaMapData';
 import { fmt, formatCstClock, FLOW_TYPES, type FlowFilter, type FlowRow, type MapView, type PriceMode, type ProvinceRow } from './energyPanoramaUtils';
-import { byNet, filteredFlows, nationalPeak, numberText, priceRanking, provinceLinks, renewableRanking } from './panoramaInsights';
+import { byNet, filteredFlows, hasImpacts, impactText, nationalPeak, numberText, priceRanking, provinceLinks, renewableRanking } from './panoramaInsights';
 
 export const briefSteps: MapView[] = ['exchange', 'renewable', 'price'];
 
@@ -21,12 +21,20 @@ export function briefIndex(view: MapView, series: DispatchSeriesPoint[], base: n
 /** 讲解内容随时刻重算。仅比较同时、同口径的指标，不将同现的高载与弃电写成因果。 */
 export function briefTitle(view: MapView, point: DispatchSeriesPoint, rows: ProvinceRow[], flows: FlowRow[], mode: PriceMode, filter: FlowFilter = 'main') {
   if (view === 'exchange') {
-    if ((point.unserved_gw ?? 0) > 0) return '预计缺供 ' + fmt(point.unserved_gw, 2) + ' GW';
+    if (filter !== 'high' && (point.unserved_gw ?? 0) > 0) return '预计缺供 ' + fmt(point.unserved_gw, 2) + ' GW';
     if (filter !== 'main') {
       const scope = filter === 'high' ? flows : filteredFlows(flows, filter);
       if (scope.some(f => !f.inactive && f.loading == null)) return '部分通道缺少方向限额';
       const busy = scope.filter(f => f.high).length;
-      if (filter === 'high') return busy ? '全国有 ' + busy + ' 条通道负载率达到 ' + HIGH_LOADING_PCT + '%' : '当前无高载通道';
+      if (filter === 'high') {
+        if (!hasImpacts(scope)) return '暂无瓶颈评估，当前高载 ' + busy + ' 条';
+        const first = filteredFlows(scope, 'high')[0];
+        if (!first?.impact) return '当前未识别出输电瓶颈';
+        const verb = first.impact.kind === 'supply' ? '可减少缺供' : '可减少弃电';
+        return flowName(first) + (first.impact.energy != null ?
+          ' 限额提高 10%，本批 ' + first.c.hourly_gw.length + ' 小时' + verb + ' ' + impactText(first) + ' GWh' :
+          first.impact.kind === 'cost' ? ' 对当前调度成本影响较大' : ' 存在约束，整窗影响待复算');
+      }
       return (filter === 'all' ? '全国' : FLOW_TYPES[filter]) + '共 ' + scope.length + ' 条通道，' + busy + ' 条高载';
     }
     const order = byNet(rows);

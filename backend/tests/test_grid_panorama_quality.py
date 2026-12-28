@@ -247,7 +247,9 @@ class TimeAndWeatherTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, patch.dict(forecast._CLUSTER_CACHE, stamp="新"):
             path = Path(temp) / "cache.json"
             now = time.time()
-            payload = {"national": {}, "catalog_version": "新", "limit_version": forecast.CORRIDOR_VERSION + "/"}
+            refs = forecast._history_for([], datetime.now(CST))
+            payload = {"national": {}, "catalog_version": "新",
+                       "limit_version": forecast.CORRIDOR_VERSION + "//" + forecast.corridor_history.version(refs)}
             def load(age):
                 payload["generated_at"] = datetime.fromtimestamp(now - age, CST).isoformat()
                 path.write_text(json.dumps({
@@ -273,6 +275,7 @@ class PriceAndVerificationTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        self.enterContext(patch.object(verification, "get_settings", return_value=Mock(data_dir=self.root)))
         self.enterContext(patch.object(price_store, "ROOT", self.root / "price"))
         self.enterContext(patch.dict(price_forecast._FORECAST_CACHE, clear=True))
         self.disp = _make_sample_dispatch("ifs")

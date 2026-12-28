@@ -61,8 +61,15 @@ export function provinceFill(row: ProvinceRow | undefined, view: MapView, time: 
 export function flowName(f: FlowRow) {
   const abbrev = (n: DispatchNode) => n.name.replace(/珠三角负荷区|呼包负荷区|苏北风光区|苏南负荷区|东西两翼海风区|哈密\/南疆基地|乌昌\/北疆中心|西部基地|兰白\/陇东中心|河西走廊基地/g, '');
   const same = f.origin.province === f.destination.province;
-  const name = (n: DispatchNode) => same ? n.name.replace(/负荷区|基地|中心|风光区|海风区/g, '') : abbrev(n);
+  const name = (n: DispatchNode) => same ? n.name.replace(/负荷区|基地|中心|风光区|海风区/g, '')
+    .replace(/^江苏(?=苏北|苏南)|^广东(?=东西两翼|珠三角)/, '') : abbrev(n);
   return name(f.origin) + (f.flow === 0 ? ' — ' : ' → ') + name(f.destination);
+}
+
+export function shortFlowName(f: FlowRow, from: string, to: string) {
+  if (f.origin.province !== f.destination.province) return from + ' → ' + to;
+  const label = flowName(f);
+  return label.length > 9 ? from + '省内' : label;
 }
 
 export function flowCurve(f: FlowRow, frame: MapFrame, proj: GeoProjection) {

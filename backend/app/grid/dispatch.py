@@ -25,7 +25,7 @@ from scipy.optimize import linprog
 
 from .hydro_nuclear import compute_node_hydro_nuclear_bounds_mw
 from .load_model import synthesize_node_loads_mw as _synthesize_refined_loads_mw
-from . import transmission
+from . import bottlenecks, corridor_history, transmission
 from .topology import (
     GRID_CORRIDORS,
     GRID_NODE_BY_ID,
@@ -69,8 +69,11 @@ class DispatchParams:
     # 全部为模型相对权重，避免把优先级分数与线损、过网费混作不同量级。
     dpv_curtail_penalty: float = 5.4
     cent_curtail_penalty: float = 4.0
-    # 常规电源调峰基准边际成本（节点侧按 GridNode.conv_marginal_cost 展开）与发改委实盘过网费（省间交流 ~3.5 分/度，特高压直流 ~8.5 分/度）
+    # 调峰成本与过网权重沿用相对量纲，未接入分时市场成交报价。
     conv_cost: float = 4.0
+    # 情景参数。三段报价围绕原节点成本展开，跨时调节按净变动量计费。
+    merit_spread: float = 0.15
+    redispatch_cost: float = 0.05
     ac_wheel_cost: float = 0.35
     dc_wheel_cost: float = 0.85
     storage_cycle_cost: float = 0.45
@@ -283,7 +286,9 @@ def solve_dispatch_window(
     node_hydro_wetness: dict[str, np.ndarray] | None = None,
     initial_soc_mwh: dict[str, float] | None = None,
     initial_dc_flow_mw: dict[str, float] | None = None,
+    analyze_limits: bool = False,
     constraints: dict[str, dict[int, transmission.Constraint]] | None = None,
+    history: dict[str, corridor_history.Reference] | None = None,
     nodes: Sequence[GridNode] = GRID_NODES,
     corridors: Sequence[GridCorridor] = GRID_CORRIDORS,
     params: DispatchParams | None = None,
@@ -322,9 +327,18 @@ def solve_dispatch_window(
     eff_corridors: list[tuple[int, GridCorridor, float, float]] = []
     constraints = constraints or {}
     plans = []
+    energy_bands = []
     for ci, cor in enumerate(corridors):
         eff_corridors.append((ci, cor, *transmission.baseline(cor, p)))
-        for t, record in constraints.get(cor.corridor_id, {}).items():
+        records = constraints.get(cor.corridor_id, {})
+        ref = (history or {}).get(cor.corridor_id)
+        if ref and (ref.end < dts[0].date().isoformat() if ref.end else ref.year < dts[0].year):
+            source = nodes[node_idx[cor.from_node]]
+            share = source.hydro_gw / max(1., source.hydro_gw + source.coal_gw + source.gas_gw)
+            wet = (node_hydro_wetness or {}).get(cor.from_node, wet_t)
+            energy_bands.extend((ci, *band) for band in corridor_history.blocks(
+                cor, ref, dts, records, loads_mw[cor.to_node], wet, share))
+        for t, record in records.items():
             if record.plan is not None:
                 plans.append((ci, t, record.plan))
 
@@ -366,11 +380,21 @@ def solve_dispatch_window(
     off_chg = off_rev + n_rev
     off_dis = off_chg + n_st
     off_soc = off_dis + n_st
-    vps = off_soc + n_st
+    # 追加常规中段、峰段和相邻小时出力变化量。保留前面所有索引。
+    off_mid = off_soc + n_st
+    off_peak = off_mid + n_nodes
+    off_change = off_peak + n_nodes
+    vps = off_change + n_nodes
+    normal = [transmission.normal_capacity(edge, p)[0] for edge in corridors]
+    # 历史峰值只作为额外调节能力。分时限额或计划已有更直接的依据。
+    extra = [(i, t) for i, edge, fwd, _ in eff_corridors if fwd > normal[i]
+             for t in range(n_t) if t not in constraints.get(edge.corridor_id, {})]
     # 逐时变量之后，每个储能节点另设一个期末储备缺额变量。
     off_reserve = vps * n_t
     off_plan = off_reserve + n_st
-    n_vars = off_plan + len(plans)
+    off_extra = off_plan + len(plans)
+    off_history = off_extra + len(extra)
+    n_vars = off_history + len(energy_bands)
 
     c = np.zeros(n_vars, dtype=float)
     lb = np.zeros(n_vars, dtype=float)
@@ -385,6 +409,10 @@ def solve_dispatch_window(
     MR = np.vstack([must_run_mw[n.node_id] for n in nodes])
     CM = np.vstack([conv_max_mw[n.node_id] for n in nodes])
     CFLEX = np.maximum(0.0, CM - MR)
+
+    # 低成本段和峰段等宽，气电调峰空间大的节点峰段更宽，满出力总报价不变。
+    gas = np.array([n.gas_gw for n in nodes])[:, None] * 1000 * (p.gas_max_cf - p.gas_min_cf)
+    block = np.minimum(CFLEX * .4, np.maximum(CFLEX * .25, gas))
 
     # 红区分布式光伏配网反向过载硬约束：仅限制红区县的极端配网反送上限，非红区不设额外上限
     dpv_cap = DPV_av.copy()
@@ -410,8 +438,14 @@ def solve_dispatch_window(
         c[base + off_cbase : base + off_cbase + n_nodes] = -600.0
         ub[base + off_cbase : base + off_cbase + n_nodes] = MR[:, t]
 
-        c[base + off_cflex : base + off_cflex + n_nodes] = node_conv_cost[:, t]
-        ub[base + off_cflex : base + off_cflex + n_nodes] = CFLEX[:, t]
+        for off, multiplier, width in (
+            (off_cflex, 1 - p.merit_spread, block[:, t]),
+            (off_mid, 1., CFLEX[:, t] - 2 * block[:, t]),
+            (off_peak, 1 + p.merit_spread, block[:, t]),
+        ):
+            c[base + off:base + off + n_nodes] = node_conv_cost[:, t] * multiplier
+            ub[base + off:base + off + n_nodes] = width
+        c[base + off_change:base + off_change + n_nodes] = p.redispatch_cost
 
         c[base + off_uns : base + off_uns + n_nodes] = p.unserved_penalty
 
@@ -422,7 +456,7 @@ def solve_dispatch_window(
             record = constraints.get(cor.corridor_id, {}).get(t)
             limit, _ = transmission.at((fwd_cap, _rev_cap), record)
             # 明确的停运或低送电计划优先于缺省基荷。
-            floor = min(limit, fwd_cap) * cor.min_flow_ratio
+            floor = min(limit, normal[ci]) * cor.min_flow_ratio
             if record and record.plan is not None:
                 floor = min(floor, max(0.0, record.plan))
             lb[idx] = floor
@@ -487,6 +521,10 @@ def solve_dispatch_window(
                 base + off_uns + i,
             ))
             eq_vals.extend((1.0, 1.0, 1.0, 1.0, 1.0))
+            for off in (off_mid, off_peak):
+                eq_rows.append(r)
+                eq_cols.append(base + off + i)
+                eq_vals.append(1.)
             if i in st_pos:
                 si = st_pos[i]
                 eq_rows.extend((r, r))
@@ -559,8 +597,52 @@ def solve_dispatch_window(
                 ub_vals.append(-sign)
             b_ub_list.append(sign * target)
             ub_cursor += 1
+    # 超过常态容量的调节段按额外一档输送权重计价，不改变物理线损。
+    for j, (ci, t) in enumerate(extra):
+        c[off_extra + j] = c[t * vps + off_fwd + ci]
+        ub_rows.extend((ub_cursor, ub_cursor))
+        ub_cols.extend((t * vps + off_fwd + ci, off_extra + j))
+        ub_vals.extend((1., -1.))
+        b_ub_list.append(normal[ci])
+        ub_cursor += 1
+
+    # 历史偏差按时段累计，允许段内自由调节。双向合计只设置上界，绝不强制周转。
+    for j, (ci, indices, low, high, weight) in enumerate(energy_bands):
+        slack = off_history + j
+        c[slack] = weight
+        for sign, bound in ((-1, low), (1, high)):
+            if bound is None:
+                continue
+            cols = [t * vps + off_fwd + ci for t in indices]
+            if ci in bidir_pos:
+                cols.extend(t * vps + off_rev + bidir_pos[ci] for t in indices)
+            ub_rows.extend([ub_cursor] * (len(cols) + 1))
+            ub_cols.extend([*cols, slack])
+            ub_vals.extend([sign] * len(indices))
+            if ci in bidir_pos:
+                # 分向逐时实绩按净潮流，年报只有双向总量时按周转量。
+                ub_vals.extend([sign if low is None else -sign] * len(indices))
+            ub_vals.append(-1.)
+            b_ub_list.append(sign * bound)
+            ub_cursor += 1
+
+    # 同一节点常规总出力变动的绝对值。软约束避免用硬爬坡制造缺供。
+    if p.redispatch_cost > 0:
+        for t in range(1, n_t):
+            for i in range(n_nodes):
+                for sign in (1, -1):
+                    for off in (off_cbase, off_cflex, off_mid, off_peak):
+                        col = t * vps + off + i
+                        ub_rows.extend((ub_cursor, ub_cursor))
+                        ub_cols.extend((col, col - vps))
+                        ub_vals.extend((sign, -sign))
+                    ub_rows.append(ub_cursor)
+                    ub_cols.append(t * vps + off_change + i)
+                    ub_vals.append(-1.)
+                    b_ub_list.append(0.)
+                    ub_cursor += 1
     dc_edges = [
-        (ci, cor, fwd_cap, (fwd_cap or cor.cap_mw) * min(1.0, cor.ramp_ratio_per_h * p.uhvdc_ramp_scale))
+        (ci, cor, fwd_cap, (normal[ci] or cor.cap_mw) * min(1.0, cor.ramp_ratio_per_h * p.uhvdc_ramp_scale))
         for ci, cor, fwd_cap, _ in eff_corridors
         if cor.kind == "uhvdc" and cor.ramp_ratio_per_h * p.uhvdc_ramp_scale < 0.99
     ]
@@ -610,18 +692,32 @@ def solve_dispatch_window(
     discharge = np.arange(n_st) + off_dis
     upper = ub[:off_reserve].reshape(n_t, vps)
     lower = lb[:off_reserve].reshape(n_t, vps)
+    lp = None
+    if analyze_limits:
+        try:
+            lp = bottlenecks.DispatchLP(c, lb, ub, a_eq, b_eq, a_ub, b_ub)
+        except (ImportError, RuntimeError):
+            bottlenecks.log.warning("无法初始化通道试算，仅运行基础调度", exc_info=True)
+    pairs = [(charge, discharge, eta * eta), (reverse_fwd, reverse_rev, 1.0)]
     for pass_no in range(7):
-        res = linprog(
-            c, A_ub=a_ub, b_ub=b_ub, A_eq=a_eq, b_eq=b_eq,
-            bounds=np.column_stack((lb, ub)), method="highs",
-        )
-        if not res.success or res.x is None:
-            raise RuntimeError(f"全网联合调度求解失败，{res.message}")
-        x = res.x[:off_reserve].reshape(n_t, vps)
+        if lp:
+            try:
+                solution = lp.solve(ub)
+                values = np.asarray(solution.col_value)
+            except RuntimeError:
+                bottlenecks.log.warning("通道试算求解器不可用，切换到基础调度", exc_info=True)
+                lp = None
+        if lp is None:
+            res = linprog(
+                c, A_ub=a_ub, b_ub=b_ub, A_eq=a_eq, b_eq=b_eq,
+                bounds=np.column_stack((lb, ub)), method="highs",
+            )
+            if not res.success or res.x is None:
+                raise RuntimeError(f"全网联合调度求解失败，{res.message}")
+            values = res.x
+        x = values[:off_reserve].reshape(n_t, vps)
         conflicts = False
-        for forward, reverse, factor in (
-            (charge, discharge, eta * eta), (reverse_fwd, reverse_rev, 1.0),
-        ):
+        for forward, reverse, factor in pairs:
             fwd, rev = x[:, forward], x[:, reverse]
             overlap = (fwd > 1e-6) & (rev > 1e-6)
             conflicts = conflicts or bool(overlap.any())
@@ -641,7 +737,7 @@ def solve_dispatch_window(
         raise RuntimeError("储能或通道互斥校验未通过")
     p_re_mat = np.clip(x[:, off_re : off_re + n_nodes].T, 0.0, RE_av)
     p_dpv_mat = np.clip(x[:, off_dpv : off_dpv + n_nodes].T, 0.0, DPV_av)
-    p_conv_mat = np.maximum(0.0, x[:, off_cbase : off_cbase + n_nodes].T + x[:, off_cflex : off_cflex + n_nodes].T)
+    p_conv_mat = np.maximum(0.0, sum(x[:, off:off + n_nodes].T for off in (off_cbase, off_cflex, off_mid, off_peak)))
     p_uns_mat = np.maximum(0.0, x[:, off_uns : off_uns + n_nodes].T)
     f_fwd_mat = np.maximum(0.0, x[:, off_fwd : off_fwd + n_cor].T)
     f_rev_mat = np.maximum(0.0, x[:, off_rev : off_rev + n_rev].T)
@@ -710,17 +806,23 @@ def solve_dispatch_window(
     return {
         "nodes": node_results,
         "corridors": corridor_net,
+        "impacts": bottlenecks.evaluate(
+            lp, x=x, dual=solution.col_dual, upper=ub, pairs=pairs, corridors=corridors,
+            reverse=bidir_pos, offsets=(off_re, off_dpv, off_uns, off_fwd, off_rev), n_nodes=n_nodes,
+        ) if lp else {},
         "end_soc_mwh": end_soc,
         "end_dc_flow_mw": end_dc_flow,
         "direction_resolves": pass_no,
         "diagnostics": {
             "schedule_hours": len(plans),
-            "schedule_deviation_gwh": round(float(res.x[off_plan:].sum()) / 1000, 4),
+            "history_blocks": len(energy_bands),
+            "history_deviation_gwh": round(float(values[off_history:].sum()) / 1000, 4),
+            "schedule_deviation_gwh": round(float(values[off_plan:off_extra].sum()) / 1000, 4),
             "line_loss_gwh": round(float(net_export.sum()) / 1000.0, 3),
             "storage_loss_gwh": round(float(chg_mat.sum() * (1 - eta) + dis_mat.sum() * (inv_eta - 1)) / 1000.0, 3),
             "start_soc_gwh": round(float(init_soc_arr.sum()) / 1000.0, 3),
             "end_soc_gwh": round(sum(end_soc.values()) / 1000.0, 3),
-            "reserve_shortfall_gwh": round(float(np.maximum(0.0, reserve - x[-1, off_soc:]).sum()) / 1000.0, 3),
+            "reserve_shortfall_gwh": round(float(np.maximum(0.0, reserve - x[-1, off_soc:off_mid]).sum()) / 1000.0, 3),
             "must_run_reduction_gwh": round(float(np.maximum(0.0, MR - p_conv_mat).sum()) / 1000.0, 3),
         },
     }
@@ -738,6 +840,7 @@ def run_rolling_dispatch(
     dpv_red_share: dict[str, float] | None = None,
     node_hydro_wetness: dict[str, np.ndarray] | None = None,
     window_hours: int = 72,
+    history: dict[str, corridor_history.Reference] | None = None,
     nodes: Sequence[GridNode] = GRID_NODES,
     corridors: Sequence[GridCorridor] = GRID_CORRIDORS,
     params: DispatchParams | None = None,
@@ -779,6 +882,7 @@ def run_rolling_dispatch(
             ),
             initial_soc_mwh=soc_state,
             initial_dc_flow_mw=dc_state,
+            history=history,
             nodes=nodes,
             corridors=corridors,
             params=params,

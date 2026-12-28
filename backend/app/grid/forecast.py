@@ -19,7 +19,7 @@ import numpy as np
 from .. import site_forecast
 from ..config import get_settings
 from .catalog import load_grid_catalog
-from . import transmission
+from . import corridor_history, transmission
 from .calibration import (
     PhysicsCalibration,
     build_node_clusters,
@@ -55,7 +55,7 @@ from .watershed_model import (
 CST = timezone(timedelta(hours=8))
 log = logging.getLogger(__name__)
 
-_ENGINE_VERSION = "grid_v7"
+_ENGINE_VERSION = "grid_v9"
 _FORECAST_CHUNK_SIZE = 72
 _FORECAST_MAX_CONCURRENCY = 6
 _DISPATCH_SOFT_TTL = 900.0
@@ -358,10 +358,11 @@ def _solve_and_format_dispatch(
     )
 
     issued = datetime.now(CST)
+    history = _history_for(times, issued)
     limit_version, records = transmission.read_constraints(get_settings().data_dir, issued)
     limits = transmission.window(records, [_iso_cst(t) for t in times], as_of=issued)
     sol = solve_dispatch_window(
-        constraints=limits,
+        analyze_limits=True, constraints=limits, history=history,
         timestamps=times,
         loads_mw=loads_mw,
         wind_avail_mw=avail["wind_avail_mw"],
@@ -587,6 +588,13 @@ def _solve_and_format_dispatch(
             "source_ids": list(cor.sources),
             "loss_pct": round(cor.loss_rate * 100, 3),
         }
+        if ref := history.get(cor.corridor_id):
+            c_entry["history"] = {"year": ref.year, "kind": ref.kind, "end": ref.end,
+                                  "systems": ref.systems, "url": ref.source}
+        if cor.corridor_id in sol.get("impacts", {}):
+            c_entry["impact"] = sol["impacts"][cor.corridor_id]
+        c_entry["rev_cap_gw"] = cor.rev_cap_mw / 1000
+        c_entry["normal_cap_gw"] = transmission.normal_capacity(cor, params)[0] / 1000
         if cor.corridor_id in limits:
             c_entry["operations"] = [
                 {"index": i, "published_at": r.published.isoformat(),
@@ -735,7 +743,7 @@ def _solve_and_format_dispatch(
     return {
         "generated_at": datetime.now(CST).isoformat(timespec="seconds"),
         "engine_version": _ENGINE_VERSION,
-        "limit_version": CORRIDOR_VERSION + "/" + limit_version,
+        "limit_version": CORRIDOR_VERSION + "/" + limit_version + "/" + corridor_history.version(history),
         "corridor_sources": CORRIDOR_SOURCES,
         "load_model": "apparent_temp_sunset_lon_sector_v4",
         "hours": T,
@@ -804,9 +812,16 @@ def _source_age(payload: dict[str, Any]) -> float:
     return max(0.0, age) if age >= -60.0 else math.inf
 
 
+def _history_for(times: list[str], issued: datetime):
+    first = datetime.fromisoformat(_iso_cst(times[0])).date() if times else issued.date()
+    return corridor_history.live(get_settings().data_dir, min(first, issued.date()))
+
+
 def _current_limits(payload: dict[str, Any]) -> bool:
-    version, _ = transmission.read_constraints(get_settings().data_dir, datetime.now(CST))
-    return payload.get("limit_version") == CORRIDOR_VERSION + "/" + version
+    now = datetime.now(CST)
+    version, _ = transmission.read_constraints(get_settings().data_dir, now)
+    history = _history_for(payload.get("times") or [], now)
+    return payload.get("limit_version") == CORRIDOR_VERSION + "/" + version + "/" + corridor_history.version(history)
 
 
 def _load_disk_cache(hours: int, model: str) -> dict[str, Any] | None:

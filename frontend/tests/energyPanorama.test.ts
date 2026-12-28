@@ -5,7 +5,7 @@ import type { DispatchCorridor, GridDispatchPayload } from '../src/GridDispatchP
 import { corridorAt, loadColor, LOAD_COLORS } from '../src/gridFlow';
 import { matchesDispatch, panoramaUrl, validateGrid, validatePriceBatch } from '../src/usePanoramaData';
 import { briefIndex, briefTitle, briefSteps } from '../src/panoramaBrief';
-import { loadByProvince, mapRoutes, nationalPeak, numberText, peakIndex, priceSpread, provinceLinks, timelineRange } from '../src/panoramaInsights';
+import { filteredFlows, loadByProvince, mapRoutes, nationalPeak, numberText, peakIndex, priceSpread, provinceLinks, timelineRange } from '../src/panoramaInsights';
 import { overviewLabels } from '../src/panoramaLabels';
 import { hasPriceHistory, planForMode, rankPlans, storagePlan, validateForecast, type ProvinceForecastItem, type SpotForecastResponse } from '../src/priceForecastData';
 import {
@@ -261,16 +261,31 @@ assert.equal(loadByProvince(regions, routes).get(gd.code), 5, '省内断面只�
 assert.equal(loadByProvince(regions, [{ ...routes[0], loading: null }]).get(gd.code), null, '方向限额缺失不能当作零高载');
 assert.deepEqual(mapRoutes('exchange', routes, 'main', null).map(f => f.c.corridor_id), ['云粤甲'],
   '全国主图优先保留功率最大的跨省路径，不重复描绘同一端点');
-assert.equal(mapRoutes('exchange', routes, 'high', null).length, 5, '高载筛选包含省内断面');
+assert.equal(mapRoutes('exchange', routes, 'high', null).length, 4, '旧快照主图同样限制四条');
 assert.equal(mapRoutes('exchange', routes, 'main', gd.entity, gd).length, 5, '选省同时保留受入、外送及省内断面');
 assert.equal(mapRoutes('exchange', routes, 'all', yn.entity, yn).length, 2);
 assert.equal(mapRoutes('exchange', routes, 'main', routes[4].entity)[0], routes[4], '可单独查看全国图未标注的省内断面');
 const mixed = routes.map((f, i) => i === 0 ? { ...f, high: false, loading: 50 } : f);
 assert.equal(mapRoutes('exchange', mixed, 'high', null).length, 4);
-assert.equal(briefTitle('exchange', series[0], regions, mixed, 'hour', 'high'), '全国有 4 条通道负载率达到 90%');
+assert.equal(briefTitle('exchange', series[0], regions, mixed, 'hour', 'high'), '暂无瓶颈评估，当前高载 4 条');
 assert.equal(briefTitle('exchange', series[0], regions, mixed, 'hour', 'all'), '全国共 5 条通道，4 条高载');
-assert.equal(briefTitle('exchange', series[0], regions, [mixed[0]], 'hour', 'high'), '当前无高载通道');
+assert.equal(briefTitle('exchange', series[0], regions, [mixed[0]], 'hour', 'high'), '暂无瓶颈评估，当前高载 0 条');
 assert.equal(briefTitle('exchange', series[0], regions, [{ ...mixed[0], loading: null }], 'hour', 'high'), '部分通道缺少方向限额');
+const assessed = routes.map((route, i) => {
+  const c = { ...route.c, impact: {
+    hourly_shadow: [i === 0 ? 0 : 1], hourly_support: [i === 1 ? .4 : 1],
+    curtail_saved_mwh: [10000, 9000, 8000, 0, 0][i], unserved_saved_mwh: i === 4 ? 10 : 0, objective_gain: 1,
+  } };
+  return { ...route, ...corridorAt(c, 0), c };
+});
+assert.deepEqual(filteredFlows(assessed, 'high').map(f => f.c.corridor_id), ['粤内', '黔粤', '粤黔'],
+  '保供优先于消纳与调度成本，排除无边际影响或模式支持不足的高载通道');
+assert.equal(loadByProvince(regions, assessed, true).get(gd.code), 3);
+assert.match(briefTitle('exchange', series[0], regions, assessed, 'hour', 'high'), /可减少缺供 0.01 GWh/);
+assert.equal(corridorAt({ ...assessed[2].c, hourly_loading_pct: [80] }, 0).impact, null);
+assert.equal(corridorAt({ ...channel, normal_cap_gw: 6.5, operations: [
+  { index: 0, published_at: cst, forward_gw: null, reverse_gw: null, plan_gw: -3 },
+] }, 0).cap, 3, '反向计划修正模型限额');
 assert.ok(mapRoutes('exchange', mixed, 'main', null).includes(mixed[4]), '为高载通道留出位置');
 assert.equal(mapRoutes('renewable', mixed, 'main', null).length, 0);
 assert.equal(mapRoutes('exchange', [{ ...routes[0], inactive: true }], 'all', null).length, 0);

@@ -12,6 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from statistics import median
 
+from .load_model import is_rest_day
 from .topology import GRID_CORRIDORS, GridCorridor
 
 CST = timezone(timedelta(hours=8))
@@ -152,12 +153,17 @@ def window(rows: dict, times: list[str], *, as_of: datetime | None = None) -> di
             if not edge.pending and (not explicit or explicit.forward is None or
                                      (edge.rev_cap_mw and explicit.reverse is None)):
                 end = min(ts, cutoff.replace(hour=ts.hour))
-                history = [r for d in range(1, 29)
-                           if (r := rows.get((cid, end - timedelta(days=d)))) is not None]
+                days = (end - timedelta(days=d) for d in range(1, 29))
+                history = [(day, rows[cid, day]) for day in days if (cid, day) in rows]
                 for field in ("forward", "reverse"):
                     if explicit and getattr(explicit, field) is not None:
                         continue
-                    sample = [r for r in history if (getattr(r, field) or 0) > 0]
+                    sample = [r for _, r in history if (getattr(r, field) or 0) > 0]
+                    # 样本充足时分工作日和休息日估计，避免两类限额相互稀释。
+                    peers = [r for day, r in history if is_rest_day(day.date()) == is_rest_day(ts.date())
+                             and (getattr(r, field) or 0) > 0]
+                    if len(peers) >= 7:
+                        sample = peers
                     if len(sample) < 7:
                         continue
                     if current is None:
@@ -169,7 +175,7 @@ def window(rows: dict, times: list[str], *, as_of: datetime | None = None) -> di
     return by_edge
 
 
-def baseline(edge: GridCorridor, params) -> tuple[float, float]:
+def normal_capacity(edge: GridCorridor, params) -> tuple[float, float]:
     """基准只折算一次。投运未核实的工程仅允许明确的分时资料启用。"""
     if edge.pending:
         return 0.0, 0.0
@@ -178,8 +184,18 @@ def baseline(edge: GridCorridor, params) -> tuple[float, float]:
     return edge.cap_mw * factor, edge.rev_cap_mw * factor
 
 
+def baseline(edge: GridCorridor, params) -> tuple[float, float]:
+    """历史送电记录只扩展有证据的正向调节段，不提高基荷或爬坡速度。"""
+    fwd, rev = normal_capacity(edge, params)
+    if fwd > 0:
+        fwd = max(fwd, min(edge.observed_forward_mw, edge.cap_mw))
+    return fwd, rev
+
+
 def at(base: tuple[float, float], record: Constraint | None) -> tuple[float, float]:
     if not record:
         return base
-    return (base[0] if record.forward is None else record.forward,
-            base[1] if record.reverse is None else record.reverse)
+    # 计划可以修正缺资料时的折减假设，不能覆盖明确限额、停运或启用待核工程。
+    plan = record.plan or 0.0
+    return (record.forward if record.forward is not None else max(base[0], plan) if base[0] else 0.0,
+            record.reverse if record.reverse is not None else max(base[1], -plan) if base[1] else 0.0)

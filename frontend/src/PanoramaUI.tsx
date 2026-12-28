@@ -56,7 +56,7 @@ export function Options<T extends string>({ choices, value, onChange, label }: {
 }
 
 export type Trend = 'load' | 'windSolar' | 'util' | 'high' | 'curtail' | 'spread';
-const trends: Record<Trend, string> = {
+const defaults: Record<Trend, string> = {
   load: '全国负荷', windSolar: '风光出力', util: '风光消纳率', high: '高载通道', curtail: '弃风弃光', spread: '最大价差',
 };
 const colors: Record<Trend, string> = {
@@ -64,9 +64,10 @@ const colors: Record<Trend, string> = {
 };
 const units: Record<Trend, string> = { load: 'GW', windSolar: 'GW', util: '%', high: '条', curtail: 'GW', spread: '元/MWh' };
 
-export function NationalMetrics({ point, count, total, onTrend }: {
-  point: DispatchSeriesPoint; count: number | null; total: number; onTrend: (value: Trend) => void;
+export function NationalMetrics({ impactMode, point, count, total, onTrend }: {
+  impactMode?: boolean; point: DispatchSeriesPoint; count: number | null; total: number; onTrend: (value: Trend) => void;
 }) {
+  const trends = impactMode ? { ...defaults, high: '输电瓶颈' } : defaults;
   const values: [Trend, number | null][] = [
     ['load', point.load_gw], ['windSolar', point.re_actual_gw], ['util', point.re_avail_gw ? point.util_pct : null], ['high', count],
   ];
@@ -108,11 +109,12 @@ function curveSegments(values: (number | null)[]) {
   return { parts, ys, step };
 }
 
-export function Timeline({ series, high, spreads, index, range, playing, trend, onTime, onPlay, onTrend }: {
-  series: DispatchSeriesPoint[]; high: (number | null)[]; spreads?: (number | null)[]; index: number; range: [number, number];
+export function Timeline({ impactMode, series, high, spreads, index, range, playing, trend, onTime, onPlay, onTrend }: {
+  impactMode?: boolean; series: DispatchSeriesPoint[]; high: (number | null)[]; spreads?: (number | null)[]; index: number; range: [number, number];
   playing: boolean; trend: Trend; onTime: (i: number) => void; onPlay: () => void; onTrend: (value: Trend) => void;
 }) {
   const id = useId();
+  const trends = impactMode ? { ...defaults, high: '输电瓶颈' } : defaults;
   const [start, end] = range, at = index - start;
   const window = series.slice(start, end + 1);
   const values = window.map((p, i) => {

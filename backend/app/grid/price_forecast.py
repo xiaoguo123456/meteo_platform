@@ -20,6 +20,7 @@ from ..price import store as price_store
 from ..vpp import forecast as vpp_forecast
 from ..vpp import optimize as vpp_optimize
 from .dispatch import compute_price_stress_index
+from . import bottlenecks
 from .metrics import boundary_exchange, complete_physical_day, corridor_metrics, dispatch_alerts, province_exchange, risk_from_util, summarize_rows
 from . import verification
 
@@ -351,6 +352,10 @@ def blend_dispatch_payloads(
                 den += weights[m]
             fl_arr[t] = num / den if den > 0 else 0.0
         c_entry = corridor_metrics(base_c, fl_arr, times)
+        c_entry.pop("impact", None)
+        impact = bottlenecks.blend({m: corr_maps[m].get(cid) for m in avail}, weights, times, time_maps, fl_arr)
+        if impact is not None:
+            c_entry["impact"] = impact
         corridors_out.append(c_entry)
         corridor_map[cid] = c_entry
     corridors_out.sort(key=lambda c: (-(c["peak_loading_pct"] or 0), -abs(c["net_gwh"])))

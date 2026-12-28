@@ -530,6 +530,11 @@
       "title": "西电东送：雅中至江西800千伏特高压直流输电工程加紧施工",
       "date": "2021-01-18",
       "url": "https://www.huaihua.gov.cn/huaihua/c101116/202101/2f5a4229349649aaa344bd8b2909a80f.shtml"
+    },
+    "S107": {
+      "title": "灵绍直流工程累计外送电量超4000亿千瓦时",
+      "date": "2025-08-08",
+      "url": "https://xbj.nea.gov.cn/dtyw/hyxx/202508/t20250808_285496.html"
     }
   },
   "corridors": {
@@ -792,6 +797,13 @@
       ]
     },
     "dc_longlu": {
+      "energy_reference": {
+        "start": "2025-05-08",
+        "end": "2026-01-20",
+        "twh": 20.21,
+        "source": "S13"
+      },
+      "observed_forward_mw": 8000,
       "name": "陇东—山东 ±800kV 特高压直流（2025投运）",
       "from_node": "gs_east",
       "to_node": "sd",
@@ -839,6 +851,7 @@
       ]
     },
     "dc_yindong": {
+      "observed_forward_mw": 4000,
       "name": "宁东—山东 ±660kV 直流",
       "from_node": "nx",
       "to_node": "sd",
@@ -865,6 +878,7 @@
       ]
     },
     "dc_lingshao": {
+      "observed_forward_mw": 8000,
       "name": "灵州—绍兴 ±800kV 特高压直流",
       "from_node": "nx",
       "to_node": "zj",
@@ -875,8 +889,9 @@
       "ramp_ratio": 0.35,
       "minimum_ratio": 0.25,
       "basis": "公开容量",
-      "note": "灵州至绍兴输电容量，与银东合计 12000 MW。",
+      "note": "宁夏能源监管办公布迎峰度夏多日满功率运行，按额定 8000 MW 开放调节段。",
       "sources": [
+        "S107",
         "S100",
         "S17",
         "S18"
@@ -1161,6 +1176,7 @@
       ]
     },
     "dc_yanhuai": {
+      "observed_forward_mw": 6850,
       "name": "晋北—江苏 ±800kV 雁淮直流",
       "from_node": "sx",
       "to_node": "js_north",
@@ -2333,6 +2349,7 @@
       ]
     },
     "ac_fj_gd": {
+      "observed_forward_mw": 2000,
       "name": "福建—广东 闽粤联网背靠背直流",
       "from_node": "fj",
       "to_node": "gd_wing",

@@ -5,7 +5,7 @@ import {
   MAP_VIEWS, entityKey, entityName, formatCstClock, priceAt, queryPanoramaSearch, type AssetPoint, type FlowRow, type MapView,
   type ProvinceRow, type SearchCandidate,
 } from './energyPanoramaUtils';
-import { byNet, numberText, priceRanking, renewableRanking } from './panoramaInsights';
+import { byNet, impactText, numberText, priceRanking, renewableRanking } from './panoramaInsights';
 import { flowName } from './panoramaMapData';
 import { Icon, StateMessage } from './PanoramaUI';
 
@@ -32,10 +32,11 @@ export function Popup({ title, onClose, children }: {
 
 type DirectoryItem = SearchCandidate & { value?: string };
 
-function directory(view: MapView | 'routes', rows: ProvinceRow[], flows: FlowRow[], time: string): DirectoryItem[] {
+function directory(view: MapView | 'routes', rows: ProvinceRow[], flows: FlowRow[], time: string, impactMode?: boolean): DirectoryItem[] {
   if (view === 'routes') return flows.map(f => ({
     entity: f.entity, badge: '通道', subtitle: flowName(f),
-    value: numberText(Math.abs(f.flow), 2) + ' GW　' + (f.inactive ? f.limitLabel : f.loading == null ? '负载未知' : numberText(f.loading) + '%'),
+    value: impactMode && f.impact ? f.impact.label + (f.impact.energy != null ? '　' + impactText(f) + ' GWh' : '') :
+      numberText(Math.abs(f.flow), 2) + ' GW　' + (f.inactive ? f.limitLabel : f.loading == null ? '负载未知' : numberText(f.loading) + '%'),
   }));
   if (view === 'price') {
     const ranked = priceRanking(rows, time).map(({ entity, value, market }) => ({
@@ -59,8 +60,8 @@ function directory(view: MapView | 'routes', rows: ProvinceRow[], flows: FlowRow
     value: r.net === 0 ? '送受平衡' : (r.net > 0 ? '净送出 ' : '净受入 ') + numberText(Math.abs(r.net), 2) + ' GW' }));
 }
 
-export function PanoramaDirectory({ search, view, grid, time, points, rows, flows, error, retry, onPick, onClose }: {
-  search: boolean; view: MapView | 'routes'; grid: GridDispatchPayload; time: string; points: AssetPoint[];
+export function PanoramaDirectory({ impactMode, search, view, grid, time, points, rows, flows, error, retry, onPick, onClose }: {
+  impactMode?: boolean; search: boolean; view: MapView | 'routes'; grid: GridDispatchPayload; time: string; points: AssetPoint[];
   rows: ProvinceRow[]; flows: FlowRow[]; error: string; retry: () => void;
   onPick: (item: SearchCandidate) => void; onClose: () => void;
 }) {
@@ -70,13 +71,13 @@ export function PanoramaDirectory({ search, view, grid, time, points, rows, flow
   const items = useMemo(() => {
     if (search && query.trim()) return queryPanoramaSearch(query, grid, points, 40) as DirectoryItem[];
     const q = query.trim().toLowerCase();
-    return directory(search ? 'exchange' : view, rows, flows, time)
+    return directory(search ? 'exchange' : view, rows, flows, time, impactMode)
       .filter(item => !q || (item.subtitle + entityName(item.entity)).toLowerCase().includes(q));
-  }, [query, search, grid, points, view, rows, flows, time]);
+  }, [query, search, grid, points, view, rows, flows, time, impactMode]);
   useEffect(() => {
     results.current?.children[cursor]?.scrollIntoView({ block: 'nearest' });
   }, [cursor, items]);
-  const title = search ? '搜索省区、通道、场站' : view === 'price' ? '全部报价' : view === 'routes' ? '通道清单' : '全部省区';
+  const title = search ? '搜索省区、通道、场站' : view === 'price' ? '全部报价' : view === 'routes' ? (impactMode ? '限额提高 10% · 本批 ' + grid.times.length + ' 小时' : '通道清单') : '全部省区';
   const prompt = view === 'routes' ? '搜索通道' : '搜索' + title.slice(2);
   return <Popup title={title} onClose={onClose}>
     <input type="search" value={query} role="combobox" aria-label={search ? '搜索省区、通道、节点、流域或场站' : prompt}

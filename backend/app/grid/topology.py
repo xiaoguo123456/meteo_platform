@@ -262,6 +262,7 @@ class GridCorridor:
     sources: tuple[str, ...] = ()
     pending: bool = False
     previous_mw: float | None = None
+    observed_forward_mw: float = 0.0  # 有公开运行记录的正向功率，仅用于估算调节段
 
 
 def _read_corridors() -> tuple[tuple[GridCorridor, ...], dict[str, Any], str]:
@@ -279,12 +280,13 @@ def _read_corridors() -> tuple[tuple[GridCorridor, ...], dict[str, Any], str]:
                 or not 0 < row["ramp_ratio"] <= 1 or not row["note"] or row["from_node"] == row["to_node"]
                 or row["from_node"] not in GRID_NODE_BY_ID or row["to_node"] not in GRID_NODE_BY_ID
                 or not 0 <= row["loss_rate"] < 1 or not 0 <= row["minimum_ratio"] <= 1
+                or not 0 <= row.get("observed_forward_mw", 0) <= capacity
                 or capacity <= 0 or rev < 0):
             raise ValueError(f"通道 {cid} 台账无效")
         edges.append(GridCorridor(
             cid, row["name"], row["from_node"], row["to_node"], row["kind"], capacity, rev,
             row["loss_rate"], row["ramp_ratio"], row["minimum_ratio"], row["basis"],
-            row["note"], tuple(row["sources"]), row.get("pending", False), row["previous_mw"],
+            row["note"], tuple(row["sources"]), row.get("pending", False), row["previous_mw"], row.get("observed_forward_mw", 0),
         ))
     return tuple(edges), sources, hashlib.sha256(raw).hexdigest()[:16]
 

@@ -7,9 +7,9 @@ import {
   type PriceMode, type ProvinceRow, type SelectedEntity, type WeatherLayer, WEATHER_TYPES,
 } from './energyPanoramaUtils';
 import { loadColor } from './gridFlow';
-import { flowName, marketValue, valueLabel } from './panoramaMapData';
+import { flowName, shortFlowName, marketValue, valueLabel } from './panoramaMapData';
 import { weatherAt } from './EnergyPanoramaCanvas';
-import { byNet, byPower, filteredFlows, relatedFlow, nationalPeak, numberText, peakIndex, priceRanking, provinceLinks, renewableRanking } from './panoramaInsights';
+import { byNet, byPower, filteredFlows, hasImpacts, impactText, relatedFlow, nationalPeak, numberText, peakIndex, priceRanking, provinceLinks, renewableRanking } from './panoramaInsights';
 import { PROVINCE_LABELS } from './chinaMapGeo';
 
 type Action = (e: SelectedEntity) => void;
@@ -72,7 +72,7 @@ export default function PanoramaOverview({ grid, index, rows, flows, view, prese
   const util = point.re_avail_gw > 0 ? point.util_pct : null;
 
   function headline(label: string, text: string, value: number | null, unit: string, context: ReactNode,
-    color = 'var(--ep-sky)', more = '全部省区') {
+    color = 'var(--ep-sky)', more = '全部省区', display?: string) {
     const title = <><Icon name="focus" size={18}/>{label}</>;
     return <section>
       <div className="ep-eyeline">
@@ -81,7 +81,7 @@ export default function PanoramaOverview({ grid, index, rows, flows, view, prese
       </div>
       <h2>{text}</h2>
       <div className="ep-leading">
-        <strong className="ep-amount" style={{ color }}>{numberText(value, unit === '条' ? 0 : 1)}<em>{unit}</em></strong>
+        <strong className="ep-amount" style={{ color }}>{display ?? numberText(value, unit === '条' ? 0 : 1)}<em>{unit}</em></strong>
         {context && <span className="ep-ratio">{context}</span>}
       </div>
     </section>;
@@ -134,8 +134,24 @@ export default function PanoramaOverview({ grid, index, rows, flows, view, prese
     const intra = busy.filter(f => f.origin.province === f.destination.province).length;
     const count = unknown ? '限额不全' : busy.length + ' 条';
     const highOnly = filter === 'high';
+    const evaluated = highOnly && hasImpacts(flows);
     const names = new Map(rows.map(row => [row.name, row.short]));
-    const lines = (list: FlowRow[], title: string) => <section className="ep-flow-rank">
+    const lines = (list: FlowRow[], title: string) => evaluated ? <section className="ep-flow-rank ep-impact">
+      <div className="ep-eyeline"><span>限额提高 10%</span>
+        <button className="ep-all" onClick={onRoutes}>通道清单<Icon name="next" size={15}/></button>
+      </div>
+      <div className="ep-flow-row"><span>输送方向</span><span>影响</span><span>改善量 GWh</span></div>
+      {list.map((f, i) => <button key={f.c.corridor_id} className="ep-flow-row" title={f.c.name}
+        onPointerEnter={e => { if (e.pointerType !== 'touch') onHover(f.entity); }}
+        onPointerLeave={() => onHover(null)} onFocus={() => onHover(f.entity)} onBlur={() => onHover(null)}
+        onClick={() => { onHover(null); onSelect(f.entity); }}>
+        <span><i style={{ color: f.impact?.color }}>{i + 1}</i>{shortFlowName(f,
+          names.get(f.origin.province) ?? f.from, names.get(f.destination.province) ?? f.to)}</span>
+        <span style={{ color: f.impact?.color }}>{f.impact?.label}</span>
+        <b>{impactText(f)}</b>
+      </button>)}
+      {!list.length && <p>当前未识别出输电瓶颈</p>}
+    </section> : <section className="ep-flow-rank">
       <div className="ep-eyeline"><span>{title}</span>
         <button className="ep-all" onClick={onRoutes}>通道清单<Icon name="next" size={15}/></button>
       </div>
@@ -164,16 +180,30 @@ export default function PanoramaOverview({ grid, index, rows, flows, view, prese
       </div>;
       return <>
         {headline('省区详情', province.short + direction, Math.abs(province.net), 'GW',
-          <>高载 <b>{count}</b></>, province.net > 0 ? 'var(--ep-teal)' : 'var(--ep-sky)')}
+          evaluated ? <>瓶颈 <b>{filteredFlows(related, filter).length} 条</b></> : <>高载 <b>{count}</b></>, province.net > 0 ? 'var(--ep-teal)' : 'var(--ep-sky)')}
         <section className="ep-exchanges">{ranking('受入来源', incoming)}{ranking('送出方向', outgoing)}</section>
         {lines(displayedFlows, highOnly ? '高载通道' : '关联通道')}
       </>;
     }
     const at = peakIndex(high, index, index + 24);
+    if (evaluated) {
+      const first = displayedFlows[0];
+      const energy = first?.impact?.energy;
+      const verb = first?.impact?.kind === 'supply' ? '减少缺供' : '减少弃电';
+      return <>
+        {energy != null ? headline('本批 ' + series.length + ' 小时模拟', verb + '最多', energy / 1000, 'GWh',
+          flowName(first), first.impact?.color, '全部省区', impactText(first)) :
+          headline(FLOW_FILTERS.high, '当前约束通道', high[index], '条',
+            first?.impact?.kind === 'marginal' ? '整窗影响待复算' : '高载 ' + count, 'var(--ep-ink)')}
+        {lines(displayedFlows, '')}
+        {!expired && !high.slice(index, index + 24).includes(null) &&
+          outlook(period, at, '全国瓶颈最多', high[at], '条', () => onTime(at))}
+      </>;
+    }
     if (highOnly) return <>
-      {headline(FLOW_FILTERS.high, '全国高载通道', high[index], '条', unknown ? '部分限额缺失' :
+      {headline('暂无瓶颈评估', '全国高载通道', high[index], '条', unknown ? '部分限额缺失' :
         '省间 ' + (busy.length - intra) + ' 条　省内 ' + intra + ' 条', 'var(--ep-ink)')}
-      {lines(busy.slice(0, 4), busy.length > 4 ? '高载通道 · 功率前四' : '高载通道')}
+      {lines(displayedFlows, busy.length > 4 ? '高载通道 · 功率前四' : '高载通道')}
       {!expired && !high.slice(index, index + 24).includes(null) &&
         outlook(period, at, '全国高载通道最多', high[at], '条', () => onTime(at))}
     </>;

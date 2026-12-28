@@ -179,6 +179,13 @@ _TIAOXIU_WORKDAYS: set[date] = {
 }
 
 
+def is_rest_day(day: date) -> bool:
+    """按负荷日历区分休息日与工作日，补班优先于周末。"""
+    return day not in _TIAOXIU_WORKDAYS and (
+        day.weekday() >= 5 or day in _MAJOR_HOLIDAYS or day in _SPRING_FESTIVAL_CORE
+    )
+
+
 def solar_sunset_hour_cst(lat_deg: float, lon_deg: float, doy: int) -> tuple[float, float]:
     """计算指定经纬度与年积日(1..366)的精确天文日落北京时间(小时)与半昼长(小时)。"""
     d = max(1, min(366, int(doy)))

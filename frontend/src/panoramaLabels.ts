@@ -2,7 +2,7 @@ import type { GeoProjection } from 'd3-geo';
 import { PROVINCE_LABELS, type Position } from './chinaMapGeo';
 import type { FlowRow, MapView, ProvinceRow, SelectedEntity } from './energyPanoramaUtils';
 import { byNet, numberText, priceRanking, provinceLinks, renewableRanking } from './panoramaInsights';
-import { MAP_BOX, flowCurve, routeMarks } from './panoramaMapData';
+import { MAP_BOX, flowCurve, shortFlowName, routeMarks } from './panoramaMapData';
 
 export type MappedRoute = { flow: FlowRow; line: ReturnType<typeof flowCurve> };
 type Slot = [x: number, y: number, endX: number, endY: number];
@@ -83,10 +83,10 @@ function avoidControls(slot: Slot, obstacles: MapObstacle[], small: boolean): Sl
 type LabelInput = {
   rows: ProvinceRow[]; flows: FlowRow[]; routes: MappedRoute[];
   selected: ProvinceRow | undefined; view: MapView; projection: GeoProjection;
-  time: string; small: boolean; more: boolean; obstacles?: MapObstacle[];
+  impactMode?: boolean; time: string; small: boolean; more: boolean; obstacles?: MapObstacle[];
 };
 
-export function overviewLabels({ rows, flows, routes, selected, view, projection, time, small, more, obstacles = [] }: LabelInput) {
+export function overviewLabels({ impactMode, rows, flows, routes, selected, view, projection, time, small, more, obstacles = [] }: LabelInput) {
   const ranked = byNet(rows);
   const pins: Pin[] = [];
   const tagged = new Set<string>();
@@ -104,7 +104,19 @@ export function overviewLabels({ rows, flows, routes, selected, view, projection
     pins.push({ slot, ...options, name: options.name || row.short, entity: options.entity || row.entity,
       point: options.point || projectPoint(projection, PROVINCE_LABELS[row.code].coord) });
   }
-  if (view === 'exchange') {
+  if (view === 'exchange' && impactMode) {
+    for (const { flow, line } of routes) {
+      const to = rows.find(r => r.name === flow.destination.province);
+      const from = rows.find(r => r.name === flow.origin.province);
+      if (!to || !from || !flow.impact) continue;
+      const label = { name: shortFlowName(flow, from.short, to.short),
+        value: numberText(Math.abs(flow.flow), 2), unit: 'GW', color: flow.impact.color };
+      const count = pins.length;
+      add(to, { ...label, point: [line.x2, line.y2] });
+      if (pins.length === count && to !== from) add(from, { ...label, point: [line.x1, line.y1] });
+      if (pins.length >= limit) break;
+    }
+  } else if (view === 'exchange') {
     const send = ranked.filter(r => r.net > 0), take = ranked.filter(r => r.net < 0);
     const leaders = selected ? [selected] : [...send.slice(0, small ? 1 : 2), ...take.slice(small ? -1 : -2).reverse()];
     for (const row of leaders) add(row, {

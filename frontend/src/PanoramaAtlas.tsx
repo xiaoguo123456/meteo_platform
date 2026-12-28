@@ -75,8 +75,8 @@ export const Islands = memo(function Islands({ atlas }: { atlas: Atlas }) {
 
 type FeatureEvents = Pick<React.SVGProps<SVGGElement>, 'onClick' | 'onPointerMove' | 'onPointerLeave'>;
 
-export function PowerLines({ routes, active, zoom, events }: {
-  routes: MappedRoute[]; active?: string; zoom: number; events: (f: FlowRow) => FeatureEvents;
+export function PowerLines({ impactMode, routes, active, zoom, events }: {
+  impactMode: boolean; routes: MappedRoute[]; active?: string; zoom: number; events: (f: FlowRow) => FeatureEvents;
 }) {
   const pins = new Map<string, { x: number; y: number; color: string }>();
   const crowded = routes.length > 8 && zoom < 1.6;
@@ -84,7 +84,7 @@ export function PowerLines({ routes, active, zoom, events }: {
     {routes.map(({ flow: f, line }) => {
       const { d, x, y, x1, y1, x2, y2, angle, len } = line;
       const hot = active === f.c.corridor_id;
-      const color = loadColor(f.loading);
+      const color = impactMode && f.impact ? f.impact.color : loadColor(f.loading);
       const weight = Math.min(1, Math.sqrt(Math.abs(f.flow) / 22));
       const width = (hot ? 3.8 : crowded ? .85 + 1.45 * weight : 1.25 + 2.35 * weight) / zoom;
       if (!crowded || hot) {

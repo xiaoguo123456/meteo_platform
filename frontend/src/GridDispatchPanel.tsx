@@ -112,10 +112,20 @@ export type DispatchCorridor = {
   cap_gw: number;
   eff_cap_gw: number;
   eff_rev_cap_gw?: number;
+  rev_cap_gw?: number;
+  normal_cap_gw?: number;
+  impact?: {
+    hourly_shadow: number[];
+    hourly_support?: number[];
+    curtail_saved_mwh?: number;
+    unserved_saved_mwh?: number;
+    objective_gain?: number;
+  };
   hourly_loading_pct?: (number | null)[];
   basis?: string;
   basis_note?: string;
   annual?: { year: number; published: string; url: string; mw: number; twh: number };
+  history?: { year: number; kind: string; end: string; systems: string; url: string };
   pending?: boolean;
   source_ids?: string[];
   loss_pct?: number;

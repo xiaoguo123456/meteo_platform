@@ -245,7 +245,7 @@ class GridDispatchTestCase(unittest.TestCase):
                 self.assertEqual(r1.status_code, 200, r1.text)
                 body = r1.json()
                 self.assertEqual(body["hours"], 48)
-                self.assertEqual(body["engine_version"], "grid_v7")
+                self.assertEqual(body["engine_version"], "grid_v9")
                 self.assertEqual(body["load_model"], "apparent_temp_sunset_lon_sector_v4")
                 self.assertEqual(body["region_count"], 8)
                 self.assertEqual(body["node_count"], 38)
@@ -519,7 +519,7 @@ class GridDispatchTestCase(unittest.TestCase):
                 sm = dash["summary"]
                 self.assertEqual(sm["evaluated_dates"], 1)
                 current = client.get("/api/grid/verification?days=30&engine_version=current").json()
-                self.assertEqual(current["summary"]["engine_version"], "grid_v7")
+                self.assertEqual(current["summary"]["engine_version"], "grid_v9")
                 self.assertEqual(current["summary"]["evaluated_dates"], 0)
                 self.assertEqual(current["archived_upcoming"], [])
                 historic = client.get("/api/grid/verification?days=30&engine_version=phase_d_v3").json()

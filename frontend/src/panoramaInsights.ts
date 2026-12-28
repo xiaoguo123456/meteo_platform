@@ -40,15 +40,29 @@ export function relatedFlow(f: FlowRow, entity: SelectedEntity) {
 }
 
 /** 高载通道两端按省归属，省内断面仅计一次。缺方向限额时不误报为零。 */
-export function loadByProvince(rows: ProvinceRow[], flows: FlowRow[]) {
+export function loadByProvince(rows: ProvinceRow[], flows: FlowRow[], impactMode = false) {
   return new Map(rows.map(row => {
     const linked = flows.filter(f => relatedFlow(f, row.entity));
-    return [row.code, linked.some(f => !f.inactive && f.loading == null) ? null : linked.filter(f => f.high).length] as const;
+    return [row.code, linked.some(f => !f.inactive && f.loading == null) ? null : linked.filter(f => impactMode ? f.impact : f.high).length] as const;
   }));
 }
 
+export function hasImpacts(flows: FlowRow[]) {
+  return flows.some(f => f.c.impact != null);
+}
+
+export function impactText(f: FlowRow) {
+  const mwh = f.impact?.energy;
+  return mwh == null ? '—' : mwh < 10 ? '<0.01' : numberText(mwh / 1000, 2);
+}
+
 export function filteredFlows(flows: FlowRow[], filter: FlowFilter) {
-  return flows.filter(f => filter === 'main' || filter === 'all' || (filter === 'high' ? f.high : f.c.kind === filter));
+  if (filter !== 'high') return flows.filter(f => filter === 'main' || filter === 'all' || f.c.kind === filter);
+  if (!hasImpacts(flows)) return byPower(flows.filter(f => f.high));
+  return flows.filter(f => f.impact).sort((a, b) =>
+    b.impact!.priority - a.impact!.priority || (b.impact!.energy ?? 0) - (a.impact!.energy ?? 0) ||
+    b.impact!.shadow - a.impact!.shadow || b.impact!.support - a.impact!.support ||
+    a.c.corridor_id.localeCompare(b.c.corridor_id));
 }
 
 /** 按送端功率选骨干，优先不同送受省区，给高载通道预留位置。统计始终使用全部通道。 */
@@ -57,6 +71,7 @@ export function mapRoutes(view: MapView, flows: FlowRow[], filter: FlowFilter, s
   if (selected?.kind === 'corridor') return flows.filter(f => f.c.corridor_id === selected.corridor.corridor_id);
   const focus = province?.entity ?? selected;
   const active = byPower(flows.filter(f => !f.inactive && (!focus || relatedFlow(f, focus))));
+  if (filter === 'high') return filteredFlows(active, filter).slice(0, 4);
   if (filter !== 'main') return filteredFlows(active, filter);
   const moving = active.filter(f => f.flow !== 0);
   if (focus) return moving;

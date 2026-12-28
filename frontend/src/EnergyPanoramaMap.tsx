@@ -15,8 +15,8 @@ import {
   provinceFill, ramps, routeMarks, screenRoute, valueLabel,
 } from './panoramaMapData';
 import { buildAtlas, AtlasBase, AtlasLabels, Islands, PowerLines, Terrain } from './PanoramaAtlas';
-import { BUSY_LOADING_PCT, HIGH_LOADING_PCT, LOAD_COLORS } from './gridFlow';
-import { loadByProvince } from './panoramaInsights';
+import { BUSY_LOADING_PCT, HIGH_LOADING_PCT, IMPACTS, LOAD_COLORS } from './gridFlow';
+import { hasImpacts, impactText, loadByProvince } from './panoramaInsights';
 import { overviewLabels, type MapObstacle } from './panoramaLabels';
 
 export type MapLayers = { routes: boolean; terrain: boolean; labels: boolean; nodes: boolean; night: boolean };
@@ -46,9 +46,9 @@ type MapProps = {
 };
 type Tip = { x: number; y: number; title: string; value: string; detail?: string };
 
-function Legend({ view, weather, field, mode, asset, layers, count }: Pick<MapProps,
+function Legend({ impactMode, view, weather, field, mode, asset, layers, count }: Pick<MapProps,
   'view' | 'weather' | 'field' | 'mode' | 'asset' | 'layers'> & {
-  count: number;
+  impactMode: boolean; count: number;
 }) {
   function colorScale(title: string, unit: string, palette: string[], left: string, center: string, right: string) {
     return <>
@@ -78,11 +78,14 @@ function Legend({ view, weather, field, mode, asset, layers, count }: Pick<MapPr
   }
   return <div className="ep-legend">
     {content()}
-    {count > 0 && <div className="ep-load-key">
+    {count > 0 && (impactMode ? <div className="ep-load-key">
+      {[IMPACTS.supply, IMPACTS.renewable, IMPACTS.cost].map(item =>
+        <span key={item.label}><i style={{ background: item.color }}/>{item.label}</span>)}
+    </div> : <div className="ep-load-key">
       <span><i style={{ background: LOAD_COLORS.normal }}/>正常</span>
       <span><i style={{ background: LOAD_COLORS.busy }}/>紧张<small>≥{BUSY_LOADING_PCT}%</small></span>
       <span><i style={{ background: LOAD_COLORS.high }}/>高载<small>≥{HIGH_LOADING_PCT}%</small></span>
-    </div>}
+    </div>)}
   </div>;
 }
 
@@ -180,7 +183,8 @@ export default function EnergyPanoramaMap({
   const time = grid.times[index];
   const rowByCode = useMemo(() => new Map(rows.map(row => [row.code, row])), [rows]);
   const province = selected?.kind === 'province' ? rowByCode.get(selected.code) : undefined;
-  const counts = useMemo(() => view === 'exchange' ? loadByProvince(rows, flows) : new Map<string, number | null>(), [view, rows, flows]);
+  const impactMode = view === 'exchange' && filter === 'high' && hasImpacts(flows);
+  const counts = useMemo(() => view === 'exchange' ? loadByProvince(rows, flows, impactMode) : new Map<string, number | null>(), [view, rows, flows, impactMode]);
   const routes = useMemo(() => {
     if (!layers.routes) return [];
     return displayedFlows.map(flow => ({ flow, line: flowCurve(flow, MAP_FRAME, mainProj) }));
@@ -208,10 +212,10 @@ export default function EnergyPanoramaMap({
       return { left: (b.left - dx) / scale, right: (b.right - dx) / scale,
         top: (b.top - dy) / scale, bottom: (b.bottom - dy) / scale };
     }));
-  }, [host, overview, hasRoutes, left, top, scale, small, presenting]);
+  }, [host, overview, hasRoutes, left, top, scale, small, presenting, impactMode]);
   const labels = useMemo(() => overview ? overviewLabels({
-    rows, flows, routes, selected: province, view, projection: mainProj, time, small, more: layers.labels, obstacles,
-  }) : null, [overview, rows, flows, routes, province, view, mainProj, time, small, layers.labels, obstacles]);
+    rows, flows, routes, impactMode, selected: province, view, projection: mainProj, time, small, more: layers.labels, obstacles,
+  }) : null, [overview, rows, flows, routes, impactMode, province, view, mainProj, time, small, layers.labels, obstacles]);
   const screenLines = useMemo(() => overview ? [] : routes.map(({ line }) => screenRoute(line, frame, scale, left, top)),
     [overview, routes, frame, scale, left, top]);
   const detailLabels = useMemo(() => {
@@ -286,7 +290,7 @@ export default function EnergyPanoramaMap({
       return events(entity!, row.name, s.join(' · ') || '无交易区数据');
     }
     if (view === 'exchange') return events(row.entity, row.name, value, counts.get(row.code) == null ?
-      '部分通道缺少方向限额' : '关联高载通道 ' + counts.get(row.code) + ' 条');
+      '部分通道缺少方向限额' : (impactMode ? '关联瓶颈 ' : '关联高载通道 ') + counts.get(row.code) + ' 条');
     if (view === 'renewable') return events(entity!, row.name,
       '消纳率 ' + fmt(row.util) + '%', '弃风弃光 ' + fmt(row.curtail, 2) + ' GW');
     return events(entity!, row.name, value, hasWeather ? undefined : '负荷 ' + fmt(row.load) + ' GW · 风光 ' + fmt(row.output) + ' GW');
@@ -311,9 +315,10 @@ export default function EnergyPanoramaMap({
           </g>
           <Terrain id={id} visible={layers.terrain && view !== 'weather'} zoom={k}/>
           {province && <use href={'#' + id + 'ad' + province.code} fill="none" stroke="#214ea6" strokeWidth={2.3 / k} pointerEvents="none"/>}
-          <PowerLines routes={routes} zoom={k}
+          <PowerLines impactMode={impactMode} routes={routes} zoom={k}
             active={active?.kind === 'corridor' && !selectedFlow && routes.some(r => r.flow.c.corridor_id === active.corridor.corridor_id) ? active.corridor.corridor_id : undefined}
-            events={f => events(f.entity, flowName(f), fmt(Math.abs(f.flow), 2) + ' GW · ' +
+            events={f => events(f.entity, flowName(f), impactMode && f.impact ?
+              f.impact.label + (f.impact.energy == null ? '' : ' · ' + grid.times.length + ' 小时改善 ' + impactText(f) + ' GWh') : fmt(Math.abs(f.flow), 2) + ' GW · ' +
               (f.inactive ? f.limitLabel : f.loading == null ? '负载未知' : fmt(f.loading) + '%'), f.c.name)}/>
           {labels && <AtlasLabels labels={labels} small={small} events={e => provinceEvents(rowByCode.get(e.code), e)}/>}
         </g>
@@ -393,7 +398,7 @@ export default function EnergyPanoramaMap({
         <button aria-label="回到全国" title="回到全国" onClick={() => { reset(); onSelect(null); }}><Icon name="home"/></button>
       </div>
     </div>}
-    <Legend view={view} weather={weather} asset={asset} field={field} mode={mode} layers={layers}
+    <Legend impactMode={impactMode} view={view} weather={weather} asset={asset} field={field} mode={mode} layers={layers}
       count={routes.length}/>
     <Islands atlas={atlas}/>
   </>;

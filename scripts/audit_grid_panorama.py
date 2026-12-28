@@ -18,7 +18,7 @@ from typing import Any
 import numpy as np
 
 from app.grid.dispatch import DispatchParams, compute_conventional_bounds_mw, solve_dispatch_window
-from app.grid.transmission import Constraint, at, baseline, instant
+from app.grid.transmission import Constraint, at, baseline, instant, normal_capacity
 from app.grid.metrics import HIGH_LOADING_PCT, corridor_metrics
 from app.grid.topology import GRID_CORRIDORS, GRID_NODES
 from app.grid.verification import _PRIOR_MODEL_WEIGHTS
@@ -128,8 +128,9 @@ def stress_case(payload: dict[str, Any], scale: float, *, window: slice = slice(
         if (f > fwd + 1e-4).any() or (-f > rev + 1e-4).any():
             raise ValueError(f"{c.name} 越限")
         if c.kind == "uhvdc":
-            floor = np.minimum(fwd, base[0]) * c.min_flow_ratio
-            ramp = (base[0] or c.cap_mw) * min(1.0, c.ramp_ratio_per_h * params.uhvdc_ramp_scale)
+            normal = normal_capacity(c, params)[0]
+            floor = np.minimum(fwd, normal) * c.min_flow_ratio
+            ramp = (normal or c.cap_mw) * min(1.0, c.ramp_ratio_per_h * params.uhvdc_ramp_scale)
             for i, record in series.items():
                 if record.plan is not None:
                     floor[i] = min(floor[i], max(0, record.plan))

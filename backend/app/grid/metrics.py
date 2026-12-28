@@ -128,6 +128,10 @@ def corridor_metrics(
         key = "reverse_gw" if flows_gw[i] < -1e-6 else "forward_gw"
         if item.get(key) is not None:
             capacities[i] = item[key]
+        elif "normal_cap_gw" in base and capacities[i] > 0:
+            # 与调度求解的缺省限额保持一致，旧快照仍沿用当时的参数。
+            plan = item.get("plan_gw") or 0.
+            capacities[i] = max(capacities[i], -plan if key == "reverse_gw" else plan)
     if np.any(capacities < 0) or np.any((capacities == 0) & (np.abs(flows_gw) > 1e-6)):
         raise ValueError(f"通道 {base['corridor_id']} 潮流与逐时方向限额不符")
     # v5 快照的潮流四舍五入到 0.01 GW，只有半个末位以内的舍入超限可以归到限额。

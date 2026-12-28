@@ -17,7 +17,7 @@ import {
   type PriceMode, type ProvinceRow, type SearchCandidate, type SelectedEntity, type WeatherLayer,
 } from './energyPanoramaUtils';
 import { Layers, PanoramaDirectory, Popup } from './PanoramaControls';
-import { filteredFlows, mapRoutes, relatedFlow, numberText, priceSpread, timelineRange } from './panoramaInsights';
+import { filteredFlows, hasImpacts, mapRoutes, relatedFlow, numberText, priceSpread, timelineRange } from './panoramaInsights';
 import './energy-panorama.css';
 
 const models = { ensemble: '多模型融合', ifs: 'IFS', gfs: 'GFS', aifs: 'AIFS', grapes: 'GRAPES' };
@@ -111,10 +111,11 @@ export default function EnergyPanoramaPage(actions: Actions) {
   const rows = useMemo(() => grid ? provinceRows(grid, index, price.data?.provinces ?? []) : [],
     [grid, index, price.data]);
   const flows = useMemo(() => grid ? rankedFlows(grid, index) : [], [grid, index]);
+  const impactMode = view === 'exchange' && filter === 'high' && hasImpacts(flows);
   const high = useMemo(() => grid?.times.map((_, i) => {
     const at = grid.corridors.map(c => corridorAt(c, i));
-    return at.some(f => !f.inactive && f.loading == null) ? null : at.filter(f => f.high).length;
-  }) || [], [grid]);
+    return at.some(f => !f.inactive && f.loading == null) ? null : at.filter(f => impactMode ? f.impact : f.high).length;
+  }) || [], [grid, impactMode]);
   const needWeather = view === 'weather' && field !== 'basin' && !!time;
   const weather = usePanoramaData<PanoramaWeatherPayload>(needWeather ?
     '/api/grid/panorama-weather?' + new URLSearchParams({ model, field, valid_time: time }) : null, revision, 120);
@@ -376,7 +377,7 @@ export default function EnergyPanoramaPage(actions: Actions) {
           </button>
         </div>
       </header>
-      {grid && <NationalMetrics point={grid.national.series[index]} count={high[index]} total={flows.filter(f => !f.inactive).length} onTrend={setTrend}/>}
+      {grid && <NationalMetrics impactMode={impactMode} point={grid.national.series[index]} count={high[index]} total={flows.filter(f => !f.inactive).length} onTrend={setTrend}/>}
     </>}
     {status && <div className="ep-status" role="status"><Icon name="alert" size={15}/>{status}{!replay && <button onClick={reload}>刷新</button>}</div>}
     {!grid ? <div className="ep-loading">
@@ -422,7 +423,7 @@ export default function EnergyPanoramaPage(actions: Actions) {
               onDetail={() => setExpanded(true)} onMore={() => openPanel('directory')}/>}
         </aside>
       </div>
-      {!presenting && <Timeline series={grid.national.series} high={high} spreads={spreads} range={[start, end]}
+      {!presenting && <Timeline impactMode={impactMode} series={grid.national.series} high={high} spreads={spreads} range={[start, end]}
         index={index} playing={playing} trend={trend} onTime={goTime} onPlay={togglePlay} onTrend={setTrend}/>}
     </>}
     {panel === 'settings' && <Popup title="显示与数据" onClose={closePanel}>
@@ -441,7 +442,7 @@ export default function EnergyPanoramaPage(actions: Actions) {
         </>}
       </div>
     </Popup>}
-    {grid && (panel === 'search' || panel === 'directory' || panel === 'routes') && <PanoramaDirectory search={panel === 'search'}
+    {grid && (panel === 'search' || panel === 'directory' || panel === 'routes') && <PanoramaDirectory impactMode={impactMode} search={panel === 'search'}
       view={panel === 'routes' ? 'routes' : view} time={time} grid={grid} points={points} rows={rows}
       flows={panel === 'routes' ? filteredFlows(province ? flows.filter(f => relatedFlow(f, province.entity)) : flows, filter) : flows} onPick={pick} onClose={closePanel}
       error={assets.error} retry={assets.retry}/>}

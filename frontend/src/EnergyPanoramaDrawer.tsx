@@ -156,6 +156,9 @@ export default function EnergyPanoramaDrawer({ grid, rows, flows, assets, model,
       const endpoints = [at.sender, at.receiver].map(id => rows.find(r => r.nodes.some(n => n.node_id === id)));
       const provinces = endpoints.filter((r, i): r is ProvinceRow => !!r && endpoints.indexOf(r) === i);
       const schedule = at.op?.plan_gw;
+      const rated = at.flow < 0 ? c.rev_cap_gw : c.cap_gw;
+      const peakRange = at.flow >= 0 && c.normal_cap_gw != null && c.normal_cap_gw < c.eff_cap_gw;
+      const trial = c.impact;
       const remaining = hours.map(h => h.inactive ? null : h.remaining);
       const scarce = remaining.reduce<number>((j, v, i) => v != null && (j < 0 || v < remaining[j]!) ? i : j, -1);
       const sources = (c.source_ids ?? []).map(id => grid.corridor_sources?.[id])
@@ -165,15 +168,26 @@ export default function EnergyPanoramaDrawer({ grid, rows, flows, assets, model,
           <p>{FLOW_TYPES[c.kind]} · {at.from} {at.flow ? '→' : '—'} {at.to}</p>
           <div className="ep-pair">
             <div><span>潮流功率</span><strong>{fmt(Math.abs(at.flow), 2)} <small>GW</small></strong></div>
-            <div><span>负载率</span><strong style={{ color: loadColor(at.loading) }}>
+            <div><span>限额占用率</span><strong style={{ color: loadColor(at.loading) }}>
               {at.inactive ? at.limitLabel : <>{fmt(at.loading)} <small>%</small></>}
             </strong></div>
           </div>
           <Facts items={[
             [at.inactive ? '方向限额' : at.limitLabel, at.cap != null ? fmt(at.cap, 2) + ' GW' : '缺少方向限额'],
+            ['占同向基础容量', rated && !at.inactive ? fmt(Math.abs(at.flow) / rated * 100) + '%' : '—'],
             ['同向余量', at.remaining == null || at.inactive ? '—' : fmt(at.remaining, 2) + ' GW'],
             ['高载时长', hours.some(h => !h.inactive && h.loading == null) ? '—' : hours.filter(h => h.high).length + ' 小时'],
           ]}/>
+          {trial && <details open={!!at.impact} className="ep-evidence">
+            <summary>限额提高 10% · 本批 {hours.length} 小时模拟</summary>
+            <Facts items={[
+              ['当前约束', at.impact?.label ?? '未识别'],
+              ['全国缺供减少', trial.unserved_saved_mwh == null ? '待复算' : fmt(trial.unserved_saved_mwh, 1) + ' MWh'],
+              ['全国弃电减少', trial.curtail_saved_mwh == null ? '待复算' : fmt(trial.curtail_saved_mwh, 1) + ' MWh'],
+              ...(trial.hourly_support ? [['同向约束模式权重', fmt(100 * trial.hourly_support[index]) + '%'] as [string, string]] : []),
+            ]}/>
+            <p>逐条独立复算整个预测时段，负值表示增加。各通道结果不可相加。</p>
+          </details>}
           {schedule != null && <Facts items={[
             ['计划方向', !schedule ? '无送电计划' : schedule < 0 ? c.to_name + ' → ' + c.from_name : c.from_name + ' → ' + c.to_name],
             ['计划功率', fmt(Math.abs(schedule), 2) + ' GW'],
@@ -186,11 +200,17 @@ export default function EnergyPanoramaDrawer({ grid, rows, flows, assets, model,
               ['模型线损率', fmt(c.loss_pct, 2) + '%'],
               ['限额来源', at.samples ? '近 28 天同小时 · ' + at.samples + ' 个样本' :
                 at.op && (at.flow < 0 ? at.op.reverse_gw : at.op.forward_gw) != null ?
-                  '分时资料 · ' + shortTime(at.op.published_at) : c.pending ? '投运待核' : '基准 × 模型可用率'],
+                  '分时资料 · ' + shortTime(at.op.published_at) : c.pending ? '投运待核' :
+                  at.limitLabel === '计划推算' ? '计划推算' : peakRange ? '含历史正向调节空间' : '基准 × 模型可用率'],
             ]}/>
             <p>{c.basis_note}</p>
+            {c.history && (c.history.url ?
+              <a href={c.history.url} target="_blank" rel="noopener noreferrer">
+                {c.history.end ? '截至 ' + c.history.end : c.history.year + ' 年'} · {c.history.kind} · {c.history.systems}
+                <Icon name="upRight" size={13}/>
+              </a> : <p>{c.history.kind} · {c.history.systems} · 截至 {c.history.end}</p>)}
             {c.annual && <a href={c.annual.url} target="_blank" rel="noopener noreferrer">
-              {c.annual.year} 年输送电量 · {fmt(c.annual.twh, 3)} TWh <Icon name="upRight" size={13}/>
+              {c.annual.year} 年可靠性年报 · {fmt(c.annual.twh, 3)} TWh <Icon name="upRight" size={13}/>
             </a>}
             {sources.map(s => s && <a key={s.url} href={s.url} target="_blank" rel="noopener noreferrer">
               {s.title} · {s.date} <Icon name="upRight" size={13}/>

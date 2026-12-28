@@ -19,6 +19,9 @@ export default function PanoramaQuality({ grid, index, pricing, onClose, replayN
   const report = usePanoramaData<Verification>('/api/grid/verification?' + new URLSearchParams({
     days: '30', model: grid.model, engine_version: grid.engine_version || 'current',
   }));
+  const operations = grid.corridors.map(c => c.operations?.find(row => row.index === index));
+  const limits = operations.filter((r, i) => grid.corridors[i].hourly_gw[index] < 0 ?
+    r?.reverse_gw != null && !r.reverse_samples : r?.forward_gw != null && !r.forward_samples);
   const meta = grid.ensemble_meta;
   const sample = report.data?.summary;
   const atHour = meta?.hourly_weights?.[index];
@@ -57,11 +60,14 @@ export default function PanoramaQuality({ grid, index, pricing, onClose, replayN
         <div><span>集中式风光场站</span><b>{grid.station_count.toLocaleString('zh-CN')} 座</b></div>
         <div><span>分布式光伏区县</span><b>{grid.county_count.toLocaleString('zh-CN')} 个</b></div>
         <div><span>代表气象点</span><b>{grid.grid_point_count} 个</b></div>
+        <div><span>当前分时限额</span><b>{limits.length} / {grid.corridors.length} 条</b></div>
+        <div><span>当前交易计划</span><b>{operations.filter(r => r?.plan_gw != null).length} / {grid.corridors.length} 条</b></div>
         <div><span>调度网络</span><b>{grid.nodes.length} 节点 · {grid.corridors.length} 通道</b></div>
       </div>
       <p>场站按装机与空间分组，代表点驱动风光功率。负荷按天气和时段估计，跨区交换按输电限额及线损优化。{grid.province_net_gw ? '省间送出按送端计量，受入扣除模型线损。' : '旧版快照按送端计量。'}</p>
       <h3>地图与统计口径</h3>
       <p>箭头指向受端。全国图优先显示送电功率较大的省间通道，每个受端省区选一条。受入来源按跨省流入总量计算，省内通道不参与。</p>
+      <p>输电瓶颈从当前高载通道中筛选，要求该方向的限额具有正边际价值，融合时至少一半模式权重支持。逐条把非零限额提高 10%，重算整个预报时段。优先展示减少缺供、减少弃电的通道，其余按当前约束的边际价值排序。电量是全国模拟变化，不能相加。调度成本使用相对权重。</p>
       <p>省域颜色表示净送受，箭头指向受端，线宽表示输电功率。负载率按当时方向的有效限额计算，达到 70% 标为紧张，达到 90% 计为高载。零限额时不计入可评通道。缺少分时资料时按历史同小时或模型可用率估算限额。省区统计包含以本省为端点的高载通道，省内通道只计一次。灰色表示无可比数据或交易区与省界不一致。</p>
       <p>地形晕渲采用 <a href="https://coastwatch.pfeg.noaa.gov/erddap/griddap/etopo180.html" target="_blank" rel="noreferrer">NOAA ETOPO1</a>（Amante 与 Eakins，2009）。连线示意节点间的电力交换。</p>
       <h3>{meta ? '多模型融合' : '气象来源'} · 该时刻 {active} 个模型</h3>
