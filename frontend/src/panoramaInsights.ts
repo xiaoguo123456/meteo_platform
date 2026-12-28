@@ -1,3 +1,5 @@
+import { createChinaConicProjection } from './chinaMapGeo';
+import { flowCurve, MAP_FRAME, routeMarks, type MapMark } from './panoramaMapData';
 import type { DispatchSeriesPoint } from './GridDispatchPanel';
 import { formatCstClock, priceAt, type FlowFilter, type FlowRow, type MapView, type ProvinceRow, type SelectedEntity } from './energyPanoramaUtils';
 
@@ -46,29 +48,49 @@ export function loadByProvince(rows: ProvinceRow[], flows: FlowRow[]) {
 }
 
 export function filteredFlows(flows: FlowRow[], filter: FlowFilter) {
-  return flows.filter(f => filter === 'all' || (filter === 'high' ? f.high : f.c.kind === filter));
+  return flows.filter(f => filter === 'main' || filter === 'all' || (filter === 'high' ? f.high : f.c.kind === filter));
 }
 
-/** 全国图按输电功率为不同受端各取一条。点省区之后只保留相关通道。 */
+/** 按送端功率选骨干，优先不同送受省区，给高载通道预留位置。统计始终使用全部通道。 */
 export function mapRoutes(view: MapView, flows: FlowRow[], filter: FlowFilter, selected: SelectedEntity | null, province?: ProvinceRow) {
+  if (view !== 'exchange') return [];
   if (selected?.kind === 'corridor') return flows.filter(f => f.c.corridor_id === selected.corridor.corridor_id);
-  if (view !== 'exchange' && view !== 'corridor') return [];
-  const ordered = byPower(flows.filter(f => !f.inactive));
-  if (view === 'exchange' && province) {
-    return ordered.filter(f => f.origin.province !== f.destination.province && f.flow !== 0 &&
-      (province.net === 0 ? relatedFlow(f, province.entity) :
-        (province.net < 0 ? f.destination : f.origin).province === province.name)).slice(0, 6);
+  const focus = province?.entity ?? selected;
+  const active = byPower(flows.filter(f => !f.inactive && (!focus || relatedFlow(f, focus))));
+  if (filter !== 'main') return filteredFlows(active, filter);
+  const moving = active.filter(f => f.flow !== 0);
+  if (focus) return moving;
+  const inter = moving.filter(f => f.origin.province !== f.destination.province);
+  // 以与底图相同的投影采样曲线，优先长距离、大功率的通道，避免交叉和端点堆叠。
+  const { width, height, padX, padY } = MAP_FRAME;
+  const projection = createChinaConicProjection(width, height, padX, padY);
+  const occupied: MapMark[] = [];
+  const chosen: FlowRow[] = [];
+  const ranked = inter.map(flow => {
+    const line = flowCurve(flow, MAP_FRAME, projection);
+    return { flow, line, score: Math.abs(flow.flow) * Math.sqrt(line.len) };
+  }).sort((a, b) => b.score - a.score);
+  function add(f: FlowRow) {
+    chosen.push(f);
+    occupied.push(...routeMarks(flowCurve(f, MAP_FRAME, projection), true));
   }
-  const pool = view === 'exchange' ? ordered.filter(f => f.c.kind === 'uhvdc' && Math.abs(f.flow) > 1)
-    : filteredFlows(ordered, filter);
-  if (selected) return pool.filter(f => relatedFlow(f, selected));
-  if (view === 'corridor' && filter !== 'high') return pool;
-  const seen = new Set<string>();
-  return pool.filter(f => {
-    if (f.origin.province === f.destination.province || seen.has(f.destination.province)) return false;
-    seen.add(f.destination.province);
-    return true;
-  }).slice(0, view === 'exchange' ? 3 : 4);
+  if (inter.length) add(inter[0]);
+  for (const { flow, line } of ranked) {
+    if (chosen.length === 4) break;
+    if (line.len < 60 || Math.abs(flow.flow) < 1 || chosen.some(p =>
+      p.origin.province === flow.origin.province || p.destination.province === flow.destination.province)) continue;
+    const collides = routeMarks(line, true).some(a => occupied.some(b =>
+      (a.x - b.x) ** 2 + (a.y - b.y) ** 2 < 16 ** 2));
+    if (!collides) add(flow);
+  }
+  if (!chosen.some(f => f.high)) {
+    const busy = moving.find(f => f.high);
+    if (busy) {
+      if (chosen.length === 4) chosen.pop();
+      chosen.push(busy);
+    }
+  }
+  return byPower(chosen);
 }
 
 export function priceRanking(rows: ProvinceRow[], time: string) {

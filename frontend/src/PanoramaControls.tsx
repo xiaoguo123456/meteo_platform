@@ -32,8 +32,8 @@ export function Popup({ title, onClose, children }: {
 
 type DirectoryItem = SearchCandidate & { value?: string };
 
-function directory(view: MapView, rows: ProvinceRow[], flows: FlowRow[], time: string): DirectoryItem[] {
-  if (view === 'corridor') return flows.map(f => ({
+function directory(view: MapView | 'routes', rows: ProvinceRow[], flows: FlowRow[], time: string): DirectoryItem[] {
+  if (view === 'routes') return flows.map(f => ({
     entity: f.entity, badge: '通道', subtitle: flowName(f),
     value: numberText(Math.abs(f.flow), 2) + ' GW　' + (f.inactive ? f.limitLabel : f.loading == null ? '负载未知' : numberText(f.loading) + '%'),
   }));
@@ -60,7 +60,7 @@ function directory(view: MapView, rows: ProvinceRow[], flows: FlowRow[], time: s
 }
 
 export function PanoramaDirectory({ search, view, grid, time, points, rows, flows, error, retry, onPick, onClose }: {
-  search: boolean; view: MapView; grid: GridDispatchPayload; time: string; points: AssetPoint[];
+  search: boolean; view: MapView | 'routes'; grid: GridDispatchPayload; time: string; points: AssetPoint[];
   rows: ProvinceRow[]; flows: FlowRow[]; error: string; retry: () => void;
   onPick: (item: SearchCandidate) => void; onClose: () => void;
 }) {
@@ -76,11 +76,12 @@ export function PanoramaDirectory({ search, view, grid, time, points, rows, flow
   useEffect(() => {
     results.current?.children[cursor]?.scrollIntoView({ block: 'nearest' });
   }, [cursor, items]);
-  const title = search ? '搜索省区、通道、场站' : view === 'price' ? '全部报价' : view === 'corridor' ? '全部通道' : '全部省区';
+  const title = search ? '搜索省区、通道、场站' : view === 'price' ? '全部报价' : view === 'routes' ? '通道清单' : '全部省区';
+  const prompt = view === 'routes' ? '搜索通道' : '搜索' + title.slice(2);
   return <Popup title={title} onClose={onClose}>
-    <input type="search" value={query} role="combobox" aria-label={search ? '搜索省区、通道、节点、流域或场站' : '搜索' + title.slice(2)}
+    <input type="search" value={query} role="combobox" aria-label={search ? '搜索省区、通道、节点、流域或场站' : prompt}
       aria-expanded="true" aria-controls="ep-results" aria-autocomplete="list" aria-activedescendant={items[cursor] ? 'ep-result-' + cursor : undefined}
-      autoComplete="off" placeholder={search ? '输入省区、通道、节点、流域或场站名称' : '搜索' + title.slice(2)}
+      autoComplete="off" placeholder={search ? '输入省区、通道、节点、流域或场站名称' : prompt}
       onChange={e => { setQuery(e.target.value); setCursor(0); }}
       onKeyDown={e => {
         if (e.nativeEvent.isComposing) return;
@@ -140,8 +141,8 @@ export function Layers({ view, layers, overview, option, onChange, onView, child
       {view === 'price' && days.length > 0 && <label>交易日<select aria-label="交易日" value={formatCstClock(time).dayKey}
         onChange={e => onDay(e.target.value)}>{days.map(d => <option value={d} key={d}>{d}</option>)}</select></label>}
       {children}
-      {(view === 'exchange' || view === 'corridor') && checkbox('routes', '输电通道')}
-      {view === 'corridor' && checkbox('nodes', '调度节点')}
+      {view === 'exchange' && checkbox('routes', '输电通道')}
+      {view === 'exchange' && checkbox('nodes', '调度节点')}
       {view !== 'weather' && checkbox('terrain', '地形阴影')}
       {overview && checkbox('labels', '更多地名')}
       {view === 'weather' && option !== 'basin' && checkbox('night', '昼夜阴影')}

@@ -2,13 +2,14 @@ import { type ReactNode } from 'react';
 import type { GridDispatchPayload } from './GridDispatchPanel';
 import { Icon, StateMessage } from './PanoramaUI';
 import {
-  ASSET_COLORS, ASSET_TYPES, entityKey, entityName, FLOW_TYPES, fmt, hasPriceHistory, nodeSummary, shortTime, signed,
+  ASSET_COLORS, ASSET_TYPES, entityKey, entityName, FLOW_TYPES, fmt, hasPriceHistory, shortTime, signed,
   type AssetFilter, type AssetPoint, type FlowFilter, type FlowRow, type MapView, type PanoramaWeatherPayload,
   type PriceMode, type ProvinceRow, type SelectedEntity, type WeatherLayer, WEATHER_TYPES,
 } from './energyPanoramaUtils';
+import { loadColor } from './gridFlow';
 import { flowName, marketValue, valueLabel } from './panoramaMapData';
 import { weatherAt } from './EnergyPanoramaCanvas';
-import { byNet, byPower, filteredFlows, nationalPeak, numberText, peakIndex, priceRanking, provinceLinks, renewableRanking } from './panoramaInsights';
+import { byNet, byPower, filteredFlows, relatedFlow, nationalPeak, numberText, peakIndex, priceRanking, provinceLinks, renewableRanking } from './panoramaInsights';
 import { PROVINCE_LABELS } from './chinaMapGeo';
 
 type Action = (e: SelectedEntity) => void;
@@ -28,7 +29,7 @@ export function FlowList({ flows, onSelect, onHover }: {
   if (!flows.length) return <StateMessage>该时刻无匹配通道</StateMessage>;
   return <div className="ep-list">{flows.map(f => <Item entity={f.entity} key={f.c.corridor_id} onSelect={onSelect} onHover={onHover}>
     <div className="ep-list-name"><b>{flowName(f)}</b><span>{f.c.name}</span></div>
-    <div className="ep-list-val"><b className={f.high ? 'ep-warn' : ''}>{f.inactive ? f.limitLabel : f.loading == null ? '—' : fmt(f.loading) + '%'}</b><span>{fmt(Math.abs(f.flow), 2)} GW</span></div>
+    <div className="ep-list-val"><b style={{ color: loadColor(f.loading) }}>{f.inactive ? f.limitLabel : f.loading == null ? '—' : fmt(f.loading) + '%'}</b><span>{fmt(Math.abs(f.flow), 2)} GW</span></div>
   </Item>)}</div>;
 }
 
@@ -46,7 +47,7 @@ export function AssetList({ points, onSelect, onHover }: {
 type Props = {
   grid: GridDispatchPayload; index: number; rows: ProvinceRow[]; flows: FlowRow[];
   view: MapView; presenting: boolean; expired: boolean; high: (number | null)[];
-  province?: ProvinceRow; onMore: () => void; onDetail: () => void;
+  displayedFlows: FlowRow[]; province?: ProvinceRow; filter: FlowFilter; onRoutes: () => void; onMore: () => void; onDetail: () => void;
   onSelect: Action; onHover: (e: SelectedEntity | null) => void;
   onTime: (i: number) => void; onView: (view: MapView) => void;
 };
@@ -63,7 +64,7 @@ function Foot({ label, value, unit }: { label: string; value: number | null; uni
 
 type Bar = { entity: SelectedEntity; name: string; value: number };
 
-export default function PanoramaOverview({ grid, index, rows, flows, view, presenting, expired, high, province,
+export default function PanoramaOverview({ grid, index, rows, flows, view, presenting, expired, high, province, filter, displayedFlows, onRoutes,
   onSelect, onHover, onMore, onDetail, onTime, onView }: Props) {
   const series = grid.national.series, point = series[index];
   const hours = series.length - index;
@@ -125,41 +126,75 @@ export default function PanoramaOverview({ grid, index, rows, flows, view, prese
   }
 
   if (view === 'exchange') {
-    const sorted = byNet(rows), sender = sorted[0], r = province || sorted[sorted.length - 1];
-    if (!r) return <StateMessage>暂无省间送受数据</StateMessage>;
-    const incoming = r.net < 0;
-    const sources = provinceLinks(r, rows, flows);
-    const total = sources.reduce((sum, item) => sum + item.value, 0);
-    const main = sources[0];
-    const items = sources.map(({ row, value }) => ({ name: row.short, value, entity: row.entity }));
-    const direction = r.net === 0 ? '送受平衡' : incoming ? '净受入' : '净送出';
-    if (presenting && !province && incoming && sender.net > 0) return <>
-      <section>
-        <Title>省间送受</Title>
-        <div className="ep-brief-numbers">
-          {[sender, r].map(row => <button key={row.code} onClick={() => onSelect(row.entity)}>
-            <span>{row.short}净{row.net > 0 ? '送出' : '受入'}</span>
-            <strong style={{ color: row.net > 0 ? 'var(--ep-teal)' : 'var(--ep-sky)' }}>{numberText(Math.abs(row.net))} <em>GW</em></strong>
-          </button>)}
-        </div>
-      </section>
-      {bars(r.short + '受入来源', items, '#5189f2')}
-      <Foot label="全国风光消纳率" value={util} unit="%"/>
-    </>;
-    const ratio = province && main && total > 0 ? <>{main.row.short}占{incoming ? '受入' : '送出'} <b>{numberText(main.value / total * 100)}%</b></> : province ? <>{incoming ? '负荷' : '风光出力'} <b>{numberText(incoming ? r.load : r.output)} GW</b></> :
-      r.load > 0 && <>占本省负荷 <b>{numberText(Math.abs(r.net) / r.load * 100)}%</b></>;
-    let tail;
+    const sorted = byNet(rows);
+    if (!sorted.length) return <StateMessage>暂无电力流向数据</StateMessage>;
+    const related = province ? flows.filter(f => relatedFlow(f, province.entity)) : flows;
+    const busy = byPower(related.filter(f => f.high));
+    const unknown = related.some(f => !f.inactive && f.loading == null);
+    const intra = busy.filter(f => f.origin.province === f.destination.province).length;
+    const count = unknown ? '限额不全' : busy.length + ' 条';
+    const highOnly = filter === 'high';
+    const names = new Map(rows.map(row => [row.name, row.short]));
+    const lines = (list: FlowRow[], title: string) => <section className="ep-flow-rank">
+      <div className="ep-eyeline"><span>{title}</span>
+        <button className="ep-all" onClick={onRoutes}>通道清单<Icon name="next" size={15}/></button>
+      </div>
+      <div className="ep-flow-row"><span>方向</span><span>功率 GW</span><span>负载率</span></div>
+      {list.map(f => <button key={f.c.corridor_id} className="ep-flow-row" title={f.c.name}
+        onPointerEnter={e => { if (e.pointerType !== 'touch') onHover(f.entity); }}
+        onPointerLeave={() => onHover(null)} onFocus={() => onHover(f.entity)} onBlur={() => onHover(null)}
+        onClick={() => { onHover(null); onSelect(f.entity); }}>
+        <span>{f.origin.province === f.destination.province ? names.get(f.origin.province) + '省内' :
+          names.get(f.origin.province) + ' → ' + names.get(f.destination.province)}</span>
+        <b>{numberText(Math.abs(f.flow), 2)}</b>
+        <b style={{ color: loadColor(f.loading) }}>{f.loading == null ? '—' : numberText(f.loading, f.loading === 100 ? 0 : 1) + '%'}</b>
+      </button>)}
+      {!list.length && <p>{unknown ? '部分通道限额缺失' : highOnly ? '当前无高载通道' : '当前无输送功率'}</p>}
+    </section>;
     if (province) {
-      const net = grid.times.map((_, i) => nodeSummary(r.nodes, i, grid.province_net_gw?.[r.name]).net);
-      const at = peakIndex(net.map(Math.abs));
-      tail = outlook(net.length + ' 小时峰值', at, net[at] < 0 ? '净受入' : '净送出', Math.abs(net[at]), 'GW', () => onTime(at));
-    } else tail = peak();
+      const incoming = provinceLinks(province, rows, flows, true);
+      const outgoing = provinceLinks(province, rows, flows, false);
+      const total = (list: typeof incoming) => list.reduce((sum, item) => sum + item.value, 0);
+      const direction = province.net < 0 ? '净受入' : province.net > 0 ? '净送出' : '送受平衡';
+      const ranking = (title: string, list: typeof incoming) => <div>
+        <b>{title}</b><strong>{numberText(total(list), 2)} GW</strong>
+        {list.map(({ row, value }) => <button key={row.code} onClick={() => onSelect(row.entity)}>
+          <span>{row.short}</span>{numberText(value, 2)}
+        </button>)}
+      </div>;
+      return <>
+        {headline('省区详情', province.short + direction, Math.abs(province.net), 'GW',
+          <>高载 <b>{count}</b></>, province.net > 0 ? 'var(--ep-teal)' : 'var(--ep-sky)')}
+        <section className="ep-exchanges">{ranking('受入来源', incoming)}{ranking('送出方向', outgoing)}</section>
+        {lines(displayedFlows, highOnly ? '高载通道' : '关联通道')}
+      </>;
+    }
+    const at = peakIndex(high, index, index + 24);
+    if (highOnly) return <>
+      {headline('通道压力', '全国高载通道', high[index], '条', unknown ? '部分限额缺失' :
+        '省间 ' + (busy.length - intra) + ' 条　省内 ' + intra + ' 条', 'var(--ep-ink)')}
+      {lines(busy.slice(0, 4), busy.length > 4 ? '高载通道 · 功率前四' : '高载通道')}
+      {!expired && !high.slice(index, index + 24).includes(null) &&
+        outlook(period, at, '全国高载通道最多', high[at], '条', () => onTime(at))}
+    </>;
+    const leaders = [sorted[0], sorted[sorted.length - 1]].filter((r, i) => i ? r.net < 0 : r.net > 0);
     return <>
-      {headline(province ? '省区详情' : '全国态势', r.short + direction + (province || !incoming ? '' : '居首'),
-        Math.abs(r.net), 'GW', ratio, incoming ? 'var(--ep-sky)' : 'var(--ep-teal)')}
-      {bars((incoming ? '受入来源' : '送出方向') + (items.length > 4 ? ' · 前四位' : ''), items,
-        incoming ? '#598df3' : '#1eb2a2', '该时刻暂无省间输送')}
-      {tail}
+      <section>
+        <div className="ep-eyeline">
+          <span><Icon name="focus" size={18}/>全国送受</span>
+          <button className="ep-all" onClick={onMore}>全部省区<Icon name="next" size={15}/></button>
+        </div>
+        <div className="ep-flow-leaders">{leaders.map(row => <button key={row.code} onClick={() => onSelect(row.entity)}>
+          <span>{row.short}{row.net > 0 ? '净送出' : '净受入'}最多</span>
+          <strong className={row.net > 0 ? 'ep-mint' : 'ep-blue'}>{numberText(Math.abs(row.net))}<em> GW</em></strong>
+        </button>)}</div>
+        {!leaders.length && <p>省间送受平衡</p>}
+      </section>
+      {lines(displayedFlows, '主要通道')}
+      <section className="ep-stress">
+        <Title>高载通道</Title><strong>{count}</strong>
+        {!unknown && <div>省间 {busy.length - intra} 条　省内 {intra} 条</div>}
+      </section>
     </>;
   }
 
@@ -174,26 +209,6 @@ export default function PanoramaOverview({ grid, index, rows, flows, view, prese
     </>;
   }
 
-  if (view === 'corridor') {
-    const busy = byPower(filteredFlows(flows, 'high'));
-    const intra = busy.filter(f => f.origin.province === f.destination.province).length;
-    const at = peakIndex(high, index, index + 24);
-    const unknown = high[index] == null;
-    const active = flows.filter(f => !f.inactive).length;
-    const names = new Map(rows.map(row => [row.name, row.short]));
-    const items = busy.map(f => {
-      const a = names.get(f.origin.province), b = names.get(f.destination.province);
-      return { name: a === b ? a + '省内' : a + ' → ' + b, value: Math.abs(f.flow), entity: f.entity };
-    });
-    return <>
-      {headline('通道负载', '全国高载通道', high[index], '条', unknown ? '部分方向限额缺失' :
-        '省间 ' + (busy.length - intra) + ' 条　省内 ' + intra + ' 条', 'var(--ep-amber)', '全部通道')}
-      {bars('高载通道输电功率', items, '#ee974b', unknown ? '当前无法确定高载条数' : '该时刻没有高载通道')}
-      {presenting ? <Foot label="高载通道占比" value={unknown || !active ? null : busy.length / active * 100} unit="%"/> :
-        !expired && !high.slice(index, index + 24).includes(null) &&
-          outlook(period, at, '全国高载通道最多', high[at], '条', () => onTime(at))}
-    </>;
-  }
 
   const prices = priceRanking(rows, point.time);
   const lowest = prices[prices.length - 1];
@@ -207,17 +222,17 @@ export default function PanoramaOverview({ grid, index, rows, flows, view, prese
 }
 
 /** 专项图层保留全量排行及分析入口，与全国简报分开。 */
-export function LayerOverview({ grid, index, view, filter, asset, mode, field, weather, points, rows,
+export function LayerOverview({ categories, grid, index, view, filter, asset, mode, field, weather, points, rows,
   flows, onSelect, onHover, onPrice }: Pick<Props, 'grid' | 'index' | 'view' | 'rows' | 'flows' | 'onSelect' | 'onHover'> & {
-  filter: FlowFilter; asset: AssetFilter; mode: PriceMode; field: WeatherLayer;
+  categories: ReactNode; filter: FlowFilter; asset: AssetFilter; mode: PriceMode; field: WeatherLayer;
   weather: PanoramaWeatherPayload | null; points: AssetPoint[]; onPrice?: (area: string) => void;
 }) {
   const actions = { onSelect, onHover };
   const time = grid.times[index];
   const name = (text: string, mark?: ReactNode) => <div className="ep-row"><h3>{text}</h3><span>{mark}</span></div>;
-  if (view === 'corridor') {
+  if (view === 'exchange' && filter !== 'main' && filter !== 'high') {
     const eligible = filteredFlows(flows, filter);
-    return <section>{name(FLOW_TYPES[filter] + '通道', eligible.length + ' 条')}<FlowList flows={eligible} {...actions}/></section>;
+    return <section>{name(FLOW_TYPES[filter] + '通道', eligible.length + ' 条')}<div className="ep-kind-switch">{categories}</div><FlowList flows={eligible} {...actions}/></section>;
   }
   if (view === 'price') {
     const markets = rows.flatMap(r => r.markets.map(p => ({

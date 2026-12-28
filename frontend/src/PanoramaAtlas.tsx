@@ -3,6 +3,7 @@ import { geoGraticule, geoPath } from 'd3-geo';
 import { buildChinaMapGeometry, type ChinaShapeCollection } from './chinaMapGeo';
 import type { FlowRow, ProvinceRow } from './energyPanoramaUtils';
 import type { MappedRoute, overviewLabels } from './panoramaLabels';
+import { loadColor } from './gridFlow';
 import { MAP_FRAME } from './panoramaMapData';
 
 // 地形由 ETOPO1 高程数据沿同一圆锥投影生成。仅载入当前页面的静态晕渲图，不存储业务快照。
@@ -74,35 +75,30 @@ export const Islands = memo(function Islands({ atlas }: { atlas: Atlas }) {
 
 type FeatureEvents = Pick<React.SVGProps<SVGGElement>, 'onClick' | 'onPointerMove' | 'onPointerLeave'>;
 
-export function PowerLines({ routes, corridor, active, zoom, events }: {
-  routes: MappedRoute[]; corridor: boolean; active?: string; zoom: number; events: (f: FlowRow) => FeatureEvents;
+export function PowerLines({ routes, active, zoom, events }: {
+  routes: MappedRoute[]; active?: string; zoom: number; events: (f: FlowRow) => FeatureEvents;
 }) {
-  const prefix = useId();
   const pins = new Map<string, { x: number; y: number; color: string }>();
   const crowded = routes.length > 8 && zoom < 1.6;
   return <g className="ep-links">
-    {routes.map(({ flow: f, line }, j) => {
+    {routes.map(({ flow: f, line }) => {
       const { d, x, y, x1, y1, x2, y2, angle, len } = line;
       const hot = active === f.c.corridor_id;
-      const [start, mid, end] = !corridor ? ['#028fa5', '#165cd4', '#0c54eb'] : f.loading == null ?
-        ['#8896a4', '#738296', '#708195'] : f.high ? ['#f5ae45', '#df7215', '#c65508'] : ['#20b797', '#008776', '#007868'];
-      const width = (hot ? 3.6 : crowded ? 1.45 : 1.85 + Math.min(1.45, Math.abs(f.flow) * .07)) / zoom;
-      const id = prefix + 'route' + j;
+      const color = loadColor(f.loading);
+      const weight = Math.min(1, Math.sqrt(Math.abs(f.flow) / 22));
+      const width = (hot ? 3.8 : crowded ? .85 + 1.45 * weight : 1.25 + 2.35 * weight) / zoom;
       if (!crowded || hot) {
-        pins.set(f.sender, { x: x1, y: y1, color: start });
-        pins.set(f.receiver, { x: x2, y: y2, color: end });
+        pins.set(f.sender, { x: x1, y: y1, color });
+        pins.set(f.receiver, { x: x2, y: y2, color });
       }
       return <g key={f.c.corridor_id} data-route={f.c.corridor_id} {...events(f)}
-        opacity={active && !hot ? .35 : crowded && !hot ? .76 : 1}>
-        <defs><linearGradient id={id} x1={x1} y1={y1} x2={x2} y2={y2} gradientUnits="userSpaceOnUse">
-          <stop stopColor={start}/><stop offset=".63" stopColor={mid}/><stop offset="1" stopColor={end}/>
-        </linearGradient></defs>
-        <path d={d} fill="none" stroke="transparent" strokeWidth={16 / zoom} pointerEvents="stroke"/>
+        opacity={active && !hot ? .22 : crowded && !hot ? .67 : 1}>
+        <path d={d} fill="none" stroke="transparent" strokeWidth={(crowded ? 8 : 15) / zoom} pointerEvents="stroke"/>
         <path className="ep-line-halo" d={d} fill="none" stroke="white" opacity=".94" strokeWidth={width + (crowded ? 1 : 3) / zoom}/>
-        <path className="ep-arc" d={d} fill="none" stroke={'url(#' + id + ')'} strokeWidth={width} strokeDasharray={f.flow ? undefined : '2 5'}/>
-        {len * zoom >= 40 && f.flow !== 0 && <path d="M-6 -5L6.3 0 -6 5 -3.2 0Z"
+        <path className="ep-arc" d={d} fill="none" stroke={color} strokeWidth={width} strokeDasharray={f.flow ? undefined : '2 5'}/>
+        {len * zoom >= (crowded ? 65 : 22) && f.flow !== 0 && <path d="M-6 -5L6.3 0 -6 5 -3.2 0Z"
           transform={'translate(' + x + ' ' + y + ') rotate(' + angle + ') scale(' + (crowded ? .72 : 1) / zoom + ')'}
-          fill={mid} stroke={mid} strokeLinejoin="round" strokeWidth="1.4"/>}
+          fill={color} stroke={color} strokeLinejoin="round" strokeWidth="1.4"/>}
       </g>;
     })}
     <g pointerEvents="none">{Array.from(pins, ([id, { x, y, color }]) => <g key={id}>
@@ -122,6 +118,8 @@ export function AtlasLabels({ labels, small, events }: {
         <path className="ep-lead" d={'M' + x + ' ' + y + 'L' + ex + ' ' + ey}/>
         <circle cx={x} cy={y} fill={color} r="3.4" stroke="white" strokeWidth="1.6"/>
         <g transform={'translate(' + a + ' ' + b + ')'}>
+          <rect x={small ? -85 : -50} y={small ? -39 : -23} width={small ? 170 : 100}
+            height={small ? 87 : 56} fill="transparent" pointerEvents="all"/>
           <text y="-5" className="ep-pin-label">{name}{qualifier && <tspan dx="5">{qualifier}</tspan>}</text>
           <text y={small ? 39 : 23} className="ep-pin-value" fill={color}>{value}
             {unit && <tspan dx="4" fontSize="12" letterSpacing="0">{unit}</tspan>}</text>

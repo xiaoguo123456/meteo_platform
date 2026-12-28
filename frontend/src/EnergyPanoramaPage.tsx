@@ -11,13 +11,13 @@ import { corridorAt } from './gridFlow';
 import { briefIndex, briefSteps, briefTitle } from './panoramaBrief';
 import { usePanoramaData, usePanoramaPrice, validateGrid } from './usePanoramaData';
 import {
-  ASSET_TYPES, FLOW_TYPES, MAP_VIEWS, WEATHER_TYPES, assetPoints, entityKey, formatCstClock, validateAssets,
+  ASSET_TYPES, FLOW_FILTERS, FLOW_TYPES, MAP_VIEWS, WEATHER_TYPES, assetPoints, entityKey, formatCstClock, validateAssets,
   provinceRows, rankedFlows, shortTime, type AssetFilter, type AssetPoint, type FlowFilter,
   type MapView, type PanoramaAssetsPayload, type PanoramaModelId, type PanoramaWeatherPayload,
-  type PriceMode, type SearchCandidate, type SelectedEntity, type WeatherLayer,
+  type PriceMode, type ProvinceRow, type SearchCandidate, type SelectedEntity, type WeatherLayer,
 } from './energyPanoramaUtils';
 import { Layers, PanoramaDirectory, Popup } from './PanoramaControls';
-import { numberText, priceSpread, timelineRange } from './panoramaInsights';
+import { filteredFlows, mapRoutes, relatedFlow, numberText, priceSpread, timelineRange } from './panoramaInsights';
 import './energy-panorama.css';
 
 const models = { ensemble: '多模型融合', ifs: 'IFS', gfs: 'GFS', aifs: 'AIFS', grapes: 'GRAPES' };
@@ -30,14 +30,14 @@ type Actions = {
   replay?: { asOf: string; siteId: string; note: string };
 };
 
-const themes: MapView[] = ['exchange', 'corridor', 'renewable', 'price'];
-type Panel = 'search' | 'settings' | 'quality' | 'directory';
+const themes = briefSteps;
+type Panel = 'search' | 'settings' | 'quality' | 'directory' | 'routes';
 
 export default function EnergyPanoramaPage(actions: Actions) {
   const [model, setModel] = useState<PanoramaModelId>('ensemble');
   const [view, setView] = useState<MapView>('exchange');
   const [asset, setAsset] = useState<AssetFilter>('wind');
-  const [filter, setFilter] = useState<FlowFilter>('high');
+  const [filter, setFilter] = useState<FlowFilter>('main');
   const [mode, setMode] = useState<PriceMode>('hour');
   const [field, setField] = useState<WeatherLayer>('wind');
   const [trend, setTrend] = useState<Trend>('windSolar');
@@ -150,13 +150,24 @@ export default function EnergyPanoramaPage(actions: Actions) {
   }, [playing, index, grid, speed, view, needWeather, frame, weather.error, end, canPrice, price.data, price.error]);
 
   const detail = selected != null || !!group;
-  const clear = useCallback(() => { setSelected(null); setHover(null); setGroup(null); setExpanded(false); }, []);
+  const parentProvince = useRef<ProvinceRow['entity'] | null>(null);
+  const clear = useCallback(() => {
+    parentProvince.current = null;
+    setSelected(null); setHover(null); setGroup(null); setExpanded(false);
+  }, []);
+  const closeDetail = useCallback(() => {
+    const parent = parentProvince.current;
+    clear();
+    if (parent) setSelected(parent);
+  }, [clear]);
   const step = briefSteps.indexOf(view);
   const presenting = focus && !!grid && step >= 0;
   const province = selected?.kind === 'province' ? rows.find(r => r.code === selected.code) : undefined;
+  const displayedFlows = useMemo(() => mapRoutes(view, flows, filter, selected, province),
+    [view, flows, filter, selected, province]);
   const compactDetail = !!province && view === 'exchange' && !expanded;
   const extra = view === 'assets' || view === 'weather' || (view === 'price' && mode !== 'hour') ||
-    (view === 'corridor' && filter !== 'high');
+    (view === 'exchange' && filter !== 'main' && filter !== 'high');
   const useSummary = compactDetail || (!extra && !detail);
   function goTime(i: number) {
     if (!times[i]) return;
@@ -176,7 +187,7 @@ export default function EnergyPanoramaPage(actions: Actions) {
   }
   function goView(next: MapView) {
     clear(); setPlaying(false); setView(next);
-    setTrend(next === 'corridor' ? 'high' : next === 'renewable' ? 'curtail' : next === 'price' ? 'spread' : 'windSolar');
+    setTrend(next === 'renewable' ? 'curtail' : next === 'price' ? 'spread' : 'windSolar');
     if (next === 'price' && view !== 'price') {
       priceReturn.current = canPrice ? null : time;
       if (!canPrice) jumpDay(days[0], 13);
@@ -185,21 +196,32 @@ export default function EnergyPanoramaPage(actions: Actions) {
       priceReturn.current = null;
     }
     if (next === 'assets' || next === 'weather') setNeedAssets(true);
-    if (next === 'corridor') setFilter('high');
+    if (next === 'exchange') setFilter('main');
   }
   function choose(e: SelectedEntity | null) {
     clear(); setPlaying(false);
     if (!e || (e.kind === 'province' && selected?.kind === 'province' && e.code === selected.code && e.area === selected.area)) return;
+    if (view === 'exchange' && province && e.kind === 'corridor' &&
+      province.nodes.some(n => n.node_id === e.corridor.from_node || n.node_id === e.corridor.to_node)) {
+      parentProvince.current = province.entity;
+    }
     setSelected(e);
     if (view === 'price' && e.kind !== 'province') priceReturn.current = null;
     if (e.kind === 'corridor' || e.kind === 'node') {
-      setView('corridor');
+      setView('exchange');
       setTrend('high');
       setLayers(v => ({ ...v, routes: true, nodes: v.nodes || e.kind === 'node' }));
-      if (view !== 'corridor') setFilter('high');
+      if (view !== 'exchange') setFilter('main');
     }
     if (e.kind === 'basin') { setView('weather'); setField('basin'); setNeedAssets(true); }
     if (e.kind === 'hydro' || e.kind === 'nuclear') { setView('assets'); setAsset(e.kind); setNeedAssets(true); }
+  }
+  function changeFlow(value: FlowFilter) {
+    if (!province) clear();
+    else { setExpanded(false); setHover(null); }
+    setFilter(value); setPlaying(false);
+    setLayers(prev => ({ ...prev, routes: true }));
+    setTrend(value === 'high' ? 'high' : 'windSolar');
   }
   function updateLayers(next: MapLayers) {
     if ((!next.routes && selected?.kind === 'corridor') || (!next.nodes && selected?.kind === 'node')) clear();
@@ -229,14 +251,16 @@ export default function EnergyPanoramaPage(actions: Actions) {
   function enterReport() {
     if (!grid) return;
     const savedTime = priceReturn.current, scroll = window.scrollY;
+    const savedParent = parentProvince.current;
     restore.current = () => {
       setView(view); setMoment(moment); setTrend(trend); setFilter(filter); setMode(mode);
       setLayers(layers); setSelected(selected); setGroup(group); setExpanded(expanded);
+      parentProvince.current = savedParent;
       priceReturn.current = savedTime;
       requestAnimationFrame(() => { presentButton.current?.focus({ preventScroll: true }); window.scrollTo(0, scroll); });
     };
     anchor.current = time;
-    clear(); setMode('hour'); setFilter('high'); setPlaying(false);
+    clear(); setMode('hour'); setFilter('main'); setPlaying(false);
     setLayers(defaultLayers); setFocus(true); setMoment(time);
     if (step < 0) setView('exchange');
     requestAnimationFrame(() => { window.scrollTo(0, 0); exitButton.current?.focus({ preventScroll: true }); });
@@ -252,7 +276,7 @@ export default function EnergyPanoramaPage(actions: Actions) {
     const initial = times.indexOf(anchor.current);
     const base = initial >= 0 ? initial : currentIndex;
     const at = briefIndex(next, grid.national.series, base, days[0]);
-    clear(); setPlaying(false); setView(next); setFilter('high'); setMode('hour');
+    clear(); setPlaying(false); setView(next); setFilter('main'); setMode('hour');
     goTime(at);
     window.scrollTo(0, 0);
   }
@@ -260,7 +284,7 @@ export default function EnergyPanoramaPage(actions: Actions) {
     function onKey(e: KeyboardEvent) {
       if (panel || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
       if (e.key === 'Escape') {
-        if (detail) clear();
+        if (detail) closeDetail();
         else if (focus) exitReport();
         else setPlaying(false);
       }
@@ -279,12 +303,12 @@ export default function EnergyPanoramaPage(actions: Actions) {
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [panel, focus, detail, clear, grid, index, presenting, exitReport, start, end, times]);
+  }, [panel, focus, detail, closeDetail, grid, index, presenting, exitReport, start, end, times]);
   useEffect(() => { if (rail.current) rail.current.scrollTop = 0; }, [view, selected, group, asset, filter, field, mode, expanded, presenting]);
   useEffect(() => {
     if (!stage.current || !window.matchMedia('(max-width: 1049px)').matches) return;
     if (stage.current.getBoundingClientRect().top < 0) window.scrollTo(0, 0);
-  }, [view, detail]);
+  }, [view, detail, selected?.kind]);
   const meta = grid?.ensemble_meta;
   const actualCount = meta?.hourly_model_count?.[index] ?? meta?.model_count;
   const expired = !!time && now >= Date.parse(times[times.length - 1]) + HOUR;
@@ -296,7 +320,6 @@ export default function EnergyPanoramaPage(actions: Actions) {
     (grid?.national.series[index]?.unserved_gw ?? 0) > 0 ? '预计缺供 ' + numberText(grid?.national.series[index].unserved_gw, 2) + ' GW' :
     actualCount != null && actualCount < 4 ? '该时刻仅 ' + actualCount + ' 个模型可用' : '';
   const mapControls = view === 'assets' ? <Options label="电源种类" choices={ASSET_TYPES} value={asset} onChange={a => { clear(); setAsset(a); }}/> :
-    view === 'corridor' ? <Options label="通道类别" choices={FLOW_TYPES} value={filter} onChange={v => { clear(); setFilter(v); }}/> :
     view === 'weather' ? <Options label="气象水情" choices={WEATHER_TYPES} value={field} onChange={f => { clear(); setField(f); }}/> :
     view === 'price' ? <Options label="电价指标" choices={{ hour: '时点电价', storage: '储能日收益', stress: '压力筛选' }} value={mode} onChange={v => { clear(); setMode(v); }}/> : null;
 
@@ -316,7 +339,10 @@ export default function EnergyPanoramaPage(actions: Actions) {
     return null;
   }
   const key = entityKey(selected) + (selected?.kind === 'province' ? selected.area || '' : '');
-  const caption = view === 'price' && !price.data
+  const caption = view === 'exchange' && selected?.kind === 'corridor' ? selected.corridor.name
+    : view === 'exchange' && province ? province.short + (province.net < 0 ? '净受入 ' : province.net > 0 ? '净送出 ' : '送受平衡') +
+      (province.net ? numberText(Math.abs(province.net), 2) + ' GW' : '')
+    : view === 'price' && !price.data
     ? '日前电价预测'
     : grid && presenting ? briefTitle(view, grid.national.series[index], rows, flows, mode) : '';
   const closePanel = () => setPanel(null);
@@ -361,8 +387,12 @@ export default function EnergyPanoramaPage(actions: Actions) {
           {!presenting && <nav className="ep-tabs" aria-label="地图主题">
             {themes.map(v => <button key={v} aria-pressed={view === v} onClick={() => goView(v)}>{MAP_VIEWS[v]}</button>)}
           </nav>}
+          {!presenting && view === 'exchange' && <div className="ep-flow-switch">
+            <Options label="通道筛选" choices={FLOW_FILTERS} value={filter === 'main' || filter === 'high' ? filter : 'all'}
+              onChange={changeFlow}/>
+          </div>}
           {shapes && <EnergyPanoramaMap key={view + (presenting ? '-report' : '')} shapes={shapes} grid={grid} index={index} view={view} rows={rows} flows={flows}
-            asset={asset} points={filteredPoints} field={field} filter={filter} mode={mode} weather={validWeather}
+            asset={asset} points={filteredPoints} displayedFlows={displayedFlows} field={field} filter={filter} mode={mode} weather={validWeather}
             selected={selected} hover={hover} onSelect={choose} onGroup={g => { clear(); setGroup(g); setPlaying(false); }}
             layers={layers} presenting={presenting} controls={overview => <Layers view={view} layers={layers} onChange={updateLayers}
               overview={overview} option={view === 'weather' ? field : view === 'assets' ? asset : view === 'price' ? mode : filter}
@@ -372,7 +402,7 @@ export default function EnergyPanoramaPage(actions: Actions) {
         <aside className={useSummary ? 'ep-summary-rail' : 'ep-rail'} ref={rail} aria-label={detail ? '所选详情' : '调度概况'}>
           {selected && !compactDetail ? <EnergyPanoramaDrawer {...actions} onOpenPrice={openPrice} key={key} grid={grid} rows={rows} assets={assets.data} flows={flows} index={index}
             priceFailure={view !== 'price' && priceFailure} model={model} view={view} stress={view === 'price' && mode === 'stress'} entity={selected}
-            onClose={clear} onSelect={choose} onHover={setHover} onTime={goTime}/> :
+            onClose={closeDetail} onSelect={choose} onHover={setHover} onTime={goTime}/> :
             group ? <section>
               <div className="ep-row"><h3>{ASSET_TYPES[asset]} · {group.length} 项</h3><button className="ep-icon" onClick={clear} aria-label="关闭详情"><Icon name="close"/></button></div>
               <AssetList points={group} onSelect={choose} onHover={setHover}/>
@@ -382,10 +412,12 @@ export default function EnergyPanoramaPage(actions: Actions) {
               {canPrice && !price.error ? <span className="ep-spinner" aria-hidden="true"/> : '该时段暂无可比报价'}
             </StateMessage> :
             extra ? <LayerOverview grid={grid} index={index} view={view} filter={filter} asset={asset} mode={mode}
+              categories={filter !== 'main' && filter !== 'high' && <Options<keyof typeof FLOW_TYPES>
+                label="通道类别" choices={FLOW_TYPES} value={filter} onChange={changeFlow}/>}
               field={field} weather={validWeather} points={filteredPoints} rows={rows} flows={flows}
               onPrice={openPrice} onSelect={choose} onHover={setHover}/> :
             <PanoramaOverview grid={grid} index={index} rows={rows} flows={flows} view={view} presenting={presenting}
-              high={high} province={province} expired={expired} onView={goView} onTime={goTime} onSelect={choose} onHover={setHover}
+              displayedFlows={displayedFlows} filter={filter} onRoutes={() => openPanel('routes')} high={high} province={province} expired={expired} onView={goView} onTime={goTime} onSelect={choose} onHover={setHover}
               onDetail={() => setExpanded(true)} onMore={() => openPanel('directory')}/>}
         </aside>
       </div>
@@ -408,8 +440,9 @@ export default function EnergyPanoramaPage(actions: Actions) {
         </>}
       </div>
     </Popup>}
-    {grid && (panel === 'search' || panel === 'directory') && <PanoramaDirectory search={panel === 'search'}
-      view={view} time={time} grid={grid} points={points} rows={rows} flows={flows} onPick={pick} onClose={closePanel}
+    {grid && (panel === 'search' || panel === 'directory' || panel === 'routes') && <PanoramaDirectory search={panel === 'search'}
+      view={panel === 'routes' ? 'routes' : view} time={time} grid={grid} points={points} rows={rows}
+      flows={panel === 'routes' ? filteredFlows(province ? flows.filter(f => relatedFlow(f, province.entity)) : flows, filter) : flows} onPick={pick} onClose={closePanel}
       error={assets.error} retry={assets.retry}/>}
     {panel === 'quality' && grid && <PanoramaQuality replayNote={replay?.note} pricing={view === 'price'} grid={grid} index={index} onClose={closePanel}/>}
   </main>;

@@ -2,11 +2,11 @@ import type { DispatchSeriesPoint } from './GridDispatchPanel';
 import { fmt, formatCstClock, type FlowRow, type MapView, type PriceMode, type ProvinceRow } from './energyPanoramaUtils';
 import { byNet, nationalPeak, numberText, priceRanking, provinceLinks, renewableRanking } from './panoramaInsights';
 
-export const briefSteps: MapView[] = ['exchange', 'renewable', 'corridor', 'price'];
+export const briefSteps: MapView[] = ['exchange', 'renewable', 'price'];
 
-/** 从进入演示时的时刻出发，双向翻页定位到同一帧，便于对照消纳与通道压力。 */
+/** 从进入演示时的时刻出发，双向翻页定位到同一帧，保持讲解时刻一致。 */
 export function briefIndex(view: MapView, series: DispatchSeriesPoint[], base: number, tradeDay?: string) {
-  if (view === 'renewable' || view === 'corridor') return nationalPeak(series, base, true).index;
+  if (view === 'renewable') return nationalPeak(series, base, true).index;
   if (view === 'price' && tradeDay) {
     const i = series.findIndex(r => {
       const t = formatCstClock(r.time);
@@ -37,12 +37,6 @@ export function briefTitle(view: MapView, point: DispatchSeriesPoint, rows: Prov
       return point.re_avail_gw > 0 ? '全国风光消纳率 ' + numberText(point.util_pct) + '%' : '当前无可用风光出力';
     const share = top.curtail / point.re_curtail_gw * 100;
     return top.short + '弃电最多，' + (share > 100 ? '弃电功率 ' + numberText(top.curtail, 2) + ' GW' : '占全国 ' + numberText(share) + '%');
-  }
-  if (view === 'corridor') {
-    if (flows.some(f => !f.inactive && f.loading == null)) return '部分通道缺少方向限额';
-    const high = flows.filter(f => f.high);
-    const inter = high.filter(f => f.origin.province !== f.destination.province).length;
-    return high.length ? high.length + ' 条通道高载，其中省间 ' + inter + ' 条' : '各通道负载率均低于 90%';
   }
   if (view === 'price') {
     if (mode !== 'hour') return mode === 'stress' ? '储能压力筛选' : '储能日净收益';

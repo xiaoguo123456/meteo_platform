@@ -3,7 +3,7 @@ import { createChinaConicProjection, interpolateRamp, type ChinaShapeCollection,
 import type { GridDispatchPayload } from './GridDispatchPanel';
 import { Icon } from './PanoramaUI';
 import {
-  ASSET_COLORS, ASSET_TYPES, entityKey, FLOW_TYPES, entityName, fmt, signed, shortTime, WEATHER_TYPES,
+  ASSET_COLORS, ASSET_TYPES, entityKey, entityName, fmt, signed, shortTime, WEATHER_TYPES,
   type AssetFilter, type AssetPoint, type FlowFilter, type FlowRow, type MapView, type PanoramaWeatherPayload,
   type PriceMode, type ProvinceRow, type SelectedEntity, type WeatherLayer,
 } from './energyPanoramaUtils';
@@ -15,7 +15,8 @@ import {
   provinceFill, ramps, routeMarks, screenRoute, valueLabel,
 } from './panoramaMapData';
 import { buildAtlas, AtlasBase, AtlasLabels, Islands, PowerLines, Terrain } from './PanoramaAtlas';
-import { loadByProvince, mapRoutes } from './panoramaInsights';
+import { BUSY_LOADING_PCT, HIGH_LOADING_PCT, LOAD_COLORS } from './gridFlow';
+import { loadByProvince } from './panoramaInsights';
 import { overviewLabels, type MapObstacle } from './panoramaLabels';
 
 export type MapLayers = { routes: boolean; terrain: boolean; labels: boolean; nodes: boolean; night: boolean };
@@ -28,6 +29,7 @@ type MapProps = {
   view: MapView;
   rows: ProvinceRow[];
   flows: FlowRow[];
+  displayedFlows: FlowRow[];
   filter: FlowFilter;
   asset: AssetFilter;
   points: AssetPoint[];
@@ -44,9 +46,9 @@ type MapProps = {
 };
 type Tip = { x: number; y: number; title: string; value: string; detail?: string };
 
-function Legend({ view, weather, field, mode, asset, layers, filter, province, route, count }: Pick<MapProps,
-  'view' | 'weather' | 'field' | 'mode' | 'asset' | 'layers' | 'filter'> & {
-  province?: ProvinceRow; route?: FlowRow; count: number;
+function Legend({ view, weather, field, mode, asset, layers, count }: Pick<MapProps,
+  'view' | 'weather' | 'field' | 'mode' | 'asset' | 'layers'> & {
+  count: number;
 }) {
   function colorScale(title: string, unit: string, palette: string[], left: string, center: string, right: string) {
     return <>
@@ -57,7 +59,6 @@ function Legend({ view, weather, field, mode, asset, layers, filter, province, r
   }
   function content() {
     if (view === 'exchange') return colorScale('省间净送受', 'GW', exchangeScale, '受入 30+', '0', '送出 30+');
-    if (view === 'corridor') return colorScale('省区关联高载通道', '条', ramps.corridor, '0', '3', '6+');
     if (view === 'renewable') return colorScale('风光消纳率', '', ramps.renewable, '≤ 90%', '95%', '100%');
     if (view === 'price') return mode === 'hour' ?
       colorScale('日前电价 P50', '元/MWh', ramps.price, '≤ 0', '350', '700+') :
@@ -75,16 +76,12 @@ function Legend({ view, weather, field, mode, asset, layers, filter, province, r
       <span>{shortTime(weather.valid_time)}{layers.night && ' · 昼夜'}</span>
     </>;
   }
-  const color = view === 'exchange' ? '#1d60da' : route?.loading === null ? '#738296' : route && !route.high ? '#008776' : '#df7215';
   return <div className="ep-legend">
     {content()}
-    {count > 0 && <div className="ep-line-key">
-      <svg width="34" height="13" viewBox="0 0 34 13" aria-hidden="true">
-        <path d="M3 10Q15 -1 30 6" stroke={color} fill="none" strokeWidth="1.65"/>
-        <circle cx="3" cy="10" r="2.4" fill={color}/><path d="M24 1L32 6 23 8 26 5Z" fill={color}/>
-      </svg>
-      {route ? '所选通道' : view === 'exchange' ? province ? '关联通道' : '主要直流通道'
-        : filter === 'high' ? '重点高载通道' : FLOW_TYPES[filter] + ' · 橙色高载'}
+    {count > 0 && <div className="ep-load-key">
+      <span><i style={{ background: LOAD_COLORS.normal }}/>正常</span>
+      <span><i style={{ background: LOAD_COLORS.busy }}/>紧张<small>≥{BUSY_LOADING_PCT}%</small></span>
+      <span><i style={{ background: LOAD_COLORS.high }}/>高载<small>≥{HIGH_LOADING_PCT}%</small></span>
     </div>}
   </div>;
 }
@@ -154,7 +151,7 @@ function useViewport() {
 }
 
 export default function EnergyPanoramaMap({
-  shapes, grid, index, view, rows, flows, filter, asset, points, mode, weather, field,
+  shapes, grid, index, view, rows, flows, displayedFlows, filter, asset, points, mode, weather, field,
   hover, selected, onSelect, onGroup, controls, layers, presenting,
 }: MapProps) {
   const id = useId();
@@ -183,29 +180,28 @@ export default function EnergyPanoramaMap({
   const time = grid.times[index];
   const rowByCode = useMemo(() => new Map(rows.map(row => [row.code, row])), [rows]);
   const province = selected?.kind === 'province' ? rowByCode.get(selected.code) : undefined;
-  const counts = useMemo(() => view === 'corridor' ? loadByProvince(rows, flows) : new Map<string, number | null>(), [view, rows, flows]);
+  const counts = useMemo(() => view === 'exchange' ? loadByProvince(rows, flows) : new Map<string, number | null>(), [view, rows, flows]);
   const routes = useMemo(() => {
     if (!layers.routes) return [];
-    const ordered = mapRoutes(view, flows, filter, selected, province);
-    return ordered.map(flow => ({ flow, line: flowCurve(flow, MAP_FRAME, mainProj) }));
-  }, [view, filter, flows, layers.routes, selected, province, mainProj]);
+    return displayedFlows.map(flow => ({ flow, line: flowCurve(flow, MAP_FRAME, mainProj) }));
+  }, [displayedFlows, layers.routes, mainProj]);
   const focusAreas = new Set(routes.flatMap(({ flow }) => [flow.origin.province, flow.destination.province]));
   const clusters = useMemo(() => view === 'assets' ? clusterAssets(points, proj, frame)
     .map(c => ({ ...c, r: assetRadius(c.mw, frame) })) : [], [view, points, proj, frame]);
-  const nodes = useMemo(() => view === 'corridor' && !selectedFlow && layers.nodes ?
+  const nodes = useMemo(() => view === 'exchange' && !selectedFlow && layers.nodes ?
     grid.nodes.map(node => {
       const [x, y] = project(frame, proj, [node.load_lon, node.load_lat]);
       return { node, x, y, r: 4 };
     }) : [], [grid.nodes, frame, proj, view, layers.nodes, selectedFlow]);
   const overview = k === 1 && !selectedFlow && view !== 'assets' && view !== 'weather' &&
-    (view !== 'price' || mode === 'hour') && (view !== 'corridor' || (filter === 'high' && !nodes.length));
+    (view !== 'price' || mode === 'hour') && !nodes.length;
   const [obstacles, setObstacles] = useState<MapObstacle[]>([]);
   const hasRoutes = routes.length > 0;
   useLayoutEffect(() => {
     const map = host.current;
     if (!overview || !map?.parentElement) return;
     const rect = map.getBoundingClientRect();
-    const blocked = map.parentElement.querySelectorAll('.ep-legend, .ep-isles, .ep-zoom, .ep-layer-trigger, .ep-tabs');
+    const blocked = map.parentElement.querySelectorAll('.ep-legend, .ep-isles, .ep-zoom, .ep-layer-trigger, .ep-tabs, .ep-flow-switch');
     const dx = rect.left + left, dy = rect.top + top;
     setObstacles(Array.from(blocked, el => {
       const b = el.getBoundingClientRect();
@@ -214,8 +210,8 @@ export default function EnergyPanoramaMap({
     }));
   }, [host, overview, hasRoutes, left, top, scale, small, presenting]);
   const labels = useMemo(() => overview ? overviewLabels({
-    rows, flows, counts, routes, selected: province, view, projection: mainProj, time, small, more: layers.labels, obstacles,
-  }) : null, [overview, rows, flows, counts, routes, province, view, mainProj, time, small, layers.labels, obstacles]);
+    rows, flows, routes, selected: province, view, projection: mainProj, time, small, more: layers.labels, obstacles,
+  }) : null, [overview, rows, flows, routes, province, view, mainProj, time, small, layers.labels, obstacles]);
   const screenLines = useMemo(() => overview ? [] : routes.map(({ line }) => screenRoute(line, frame, scale, left, top)),
     [overview, routes, frame, scale, left, top]);
   const detailLabels = useMemo(() => {
@@ -289,7 +285,7 @@ export default function EnergyPanoramaMap({
       });
       return events(entity!, row.name, s.join(' · ') || '无交易区数据');
     }
-    if (view === 'corridor') return events(row.entity, row.name, counts.get(row.code) == null ?
+    if (view === 'exchange') return events(row.entity, row.name, value, counts.get(row.code) == null ?
       '部分通道缺少方向限额' : '关联高载通道 ' + counts.get(row.code) + ' 条');
     if (view === 'renewable') return events(entity!, row.name,
       '消纳率 ' + fmt(row.util) + '%', '弃风弃光 ' + fmt(row.curtail, 2) + ' GW');
@@ -307,16 +303,16 @@ export default function EnergyPanoramaMap({
           <g className="ep-provinces">
             {atlas.mainPaths.map(p => {
               const row = rowByCode.get(p.code);
-              const dim = view === 'exchange' && province && p.code !== province.code && !focusAreas.has(p.name);
+              const dim = view === 'exchange' && (province || selectedFlow) && p.code !== province?.code && !focusAreas.has(p.name);
               return <path key={p.code} id={id + 'ad' + p.code} d={p.d} data-province={p.code} data-code={p.code}
-                fill={provinceFill(row, view, time, mode, counts.get(p.code))} opacity={dim ? .46 : 1}
+                fill={provinceFill(row, view, time, mode)} opacity={dim ? .46 : 1}
                 className={focusKey === 'p' + p.code ? 'is-highlight' : ''} {...provinceEvents(row)}/>;
             })}
           </g>
           <Terrain id={id} visible={layers.terrain && view !== 'weather'} zoom={k}/>
           {province && <use href={'#' + id + 'ad' + province.code} fill="none" stroke="#214ea6" strokeWidth={2.3 / k} pointerEvents="none"/>}
-          <PowerLines routes={routes} zoom={k} corridor={view === 'corridor'}
-            active={active?.kind === 'corridor' && !selectedFlow ? active.corridor.corridor_id : undefined}
+          <PowerLines routes={routes} zoom={k}
+            active={active?.kind === 'corridor' && !selectedFlow && routes.some(r => r.flow.c.corridor_id === active.corridor.corridor_id) ? active.corridor.corridor_id : undefined}
             events={f => events(f.entity, flowName(f), fmt(Math.abs(f.flow), 2) + ' GW · ' +
               (f.inactive ? f.limitLabel : f.loading == null ? '负载未知' : fmt(f.loading) + '%'), f.c.name)}/>
           {labels && <AtlasLabels labels={labels} small={small} events={e => provinceEvents(rowByCode.get(e.code), e)}/>}
@@ -361,7 +357,7 @@ export default function EnergyPanoramaMap({
           {detailLabels.map(l => <g key={l.code} transform={'translate(' + l.x + ',' + l.y + ')'} className={l.big ? 'ep-prominent' : ''}>
             {l.leader && <g stroke="#6783a7" strokeOpacity=".9">
               <line x1={l.leader.x} y1={l.leader.y} x2={l.leader.endX} y2={l.leader.endY} strokeWidth="1"/>
-              {view !== 'corridor' && view !== 'assets' && <circle cx={l.leader.x} cy={l.leader.y} r="2.3" fill="#4c6f9a" stroke="white"/>}
+              {view !== 'assets' && <circle cx={l.leader.x} cy={l.leader.y} r="2.3" fill="#4c6f9a" stroke="white"/>}
             </g>}
             <text dy={l.sub ? (small ? -2 : -4) : 4}>{l.text}</text>
             {l.sub && <text className={'ep-number' + (l.net ? (l.net > 0 ? ' is-send' : ' is-receive') : '')} dy={small ? 10 : l.big ? 16 : 13}>{l.sub}</text>}
@@ -398,7 +394,7 @@ export default function EnergyPanoramaMap({
       </div>
     </div>}
     <Legend view={view} weather={weather} asset={asset} field={field} mode={mode} layers={layers}
-      filter={filter} province={province} route={selectedFlow} count={routes.length}/>
+      count={routes.length}/>
     <Islands atlas={atlas}/>
   </>;
 }

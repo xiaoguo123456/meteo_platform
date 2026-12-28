@@ -62,7 +62,7 @@ export default function PanoramaQuality({ grid, index, pricing, onClose, replayN
       <p>场站按装机与空间分组，代表点驱动风光功率。负荷按天气和时段估计，跨区交换按输电限额及线损优化。{grid.province_net_gw ? '省间送出按送端计量，受入扣除模型线损。' : '旧版快照按送端计量。'}</p>
       <h3>地图与统计口径</h3>
       <p>箭头指向受端。全国图优先显示送电功率较大的省间通道，每个受端省区选一条。受入来源按跨省流入总量计算，省内通道不参与。</p>
-      <p>输电功率达到当前方向限额的 90% 计为高载。零限额时不计入可评通道。缺少分时资料时按历史同小时或模型可用率估算限额。省区统计包含以本省为端点的高载通道，省内通道只计一次。灰色表示无可比数据或交易区与省界不一致。</p>
+      <p>省域颜色表示净送受，箭头指向受端，线宽表示输电功率。负载率按当时方向的有效限额计算，达到 70% 标为紧张，达到 90% 计为高载。零限额时不计入可评通道。缺少分时资料时按历史同小时或模型可用率估算限额。省区统计包含以本省为端点的高载通道，省内通道只计一次。灰色表示无可比数据或交易区与省界不一致。</p>
       <p>地形晕渲采用 <a href="https://coastwatch.pfeg.noaa.gov/erddap/griddap/etopo180.html" target="_blank" rel="noreferrer">NOAA ETOPO1</a>（Amante 与 Eakins，2009）。连线示意节点间的电力交换。</p>
       <h3>{meta ? '多模型融合' : '气象来源'} · 该时刻 {active} 个模型</h3>
       <div className="ep-sources">{models.map(m => <div key={m}>

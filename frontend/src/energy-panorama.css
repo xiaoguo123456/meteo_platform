@@ -182,7 +182,7 @@
 .ep-legend small { margin-left: 5px; font-weight: 400; color: #65718a; font-size: 12px; }
 .ep-gradient { height: 7px; border-radius: 4px; }
 .ep-legend-ticks { display: flex; justify-content: space-between; margin-top: -2px; font-size: 12px; }
-.ep-line-key, .ep-bubble-key { display: flex; align-items: center; gap: 8px; font-size: 12px; margin-top: 7px; }
+.ep-bubble-key { display: flex; align-items: center; gap: 8px; font-size: 12px; margin-top: 7px; }
 .ep-legend i { display: inline-block; height: 10px; width: 10px; border-radius: 2px; border: 1px solid rgb(29 33 41 / 10%); }
 .ep-bubble-key i { background: currentColor; border-radius: 50%; opacity: .87; }
 .ep-bubble-key i:first-child { width: 6px; height: 6px; }
@@ -205,7 +205,7 @@
 .ep-zoom button + button { border-top: 1px solid #edf0f6; }
 .ep-layer-trigger svg:last-child { width: 12px; height: 18px; }
 
-/* 首屏只展示一个结论、排名和时段峰值。 */
+/* 全国概览与省区详情 */
 .ep-summary-rail {
   grid-area: rail; display: flex; flex-direction: column; min-width: 0; padding: 2.1vw;
   container: ep-summary / size; overflow: auto; scrollbar-width: thin; scrollbar-color: #d6dee9 transparent;
@@ -383,11 +383,8 @@
 .ep-talk-buttons b { font: 500 15px var(--ep-numeral); color: var(--ep-body); }
 .is-focus .ep-summary-rail { padding: clamp(22px, 2.1vw, 40px); justify-content: space-between; }
 .is-focus .ep-line-title { font-size: clamp(18px, 1.25vw, 23px); margin-bottom: 20px; }
-.ep-brief-numbers { display: grid; gap: 22px; margin-top: 25px; }
-.ep-brief-numbers button { display: grid; justify-content: start; text-align: left; gap: 3px; }
-.ep-brief-numbers span { font-size: clamp(14px, 1vw, 19px); color: #526984; }
-.ep-brief-numbers strong, .ep-brief-foot strong { font: 500 clamp(36px, 2.5vw, 56px)/1.08 var(--ep-numeral); letter-spacing: -.045em; }
-.ep-brief-numbers em, .ep-brief-foot small { font: 500 16px var(--ep-numeral); letter-spacing: 0; }
+.ep-brief-foot strong { font: 500 clamp(36px, 2.5vw, 56px)/1.08 var(--ep-numeral); letter-spacing: -.045em; }
+.ep-brief-foot small { font: 500 16px var(--ep-numeral); letter-spacing: 0; }
 .is-focus .ep-breakdown { padding-bottom: 0; }
 .is-focus .ep-bar { height: clamp(38px, 5dvh, 68px); font-size: clamp(15px, 1vw, 19px); }
 .is-focus .ep-bar b { font-size: clamp(18px, 1.16vw, 23px); }
@@ -425,7 +422,7 @@
 @container (max-height: 490px) {
   .ep-legend { gap: 6px; }
   .ep-legend b { font-size: 13px; }
-  .ep-line-key { margin-top: 4px; }
+
 }
 @media (min-width: 1050px) and (max-height: 865px) {
   .ep-shell { --ep-mast: 89px; --ep-outer: 12px; --ep-tall: 88px; --ep-gap: 12px; --ep-space: 24px; }
@@ -451,9 +448,7 @@
   .ep-tools .ep-show { padding: 0 12px; }
 }
 @media (min-width: 1050px) and (max-height: 760px) {
-  .ep-brief-numbers { gap: 14px; margin-top: 14px; }
   .is-focus .ep-line-title { margin-bottom: 12px; }
-  .ep-brief-numbers strong { font-size: 30px; }
   .is-focus .ep-summary-rail section + section { margin-top: 15px; padding-top: 15px; }
   .is-focus .ep-bar { height: 35px; }
   .is-focus .ep-summary-rail { padding: 21px 24px; }
@@ -512,7 +507,7 @@
   .ep-pin-value { font-size: 23px; }
   .ep-place { stroke: rgba(255, 255, 255, .55); stroke-width: 2; paint-order: stroke; fill: #385676; }
   .ep-legend { left: 20px; bottom: 16px; width: 146px; }
-  .ep-legend-ticks, .ep-legend small, .ep-line-key { font-size: 11px; }
+  .ep-legend-ticks, .ep-legend small { font-size: 11px; }
   .ep-map-tools { top: 14px; right: 13px; }
   .ep-tabs { gap: 23px; top: 18px; left: 21px; }
   .ep-rail { max-height: 550px; }
@@ -545,8 +540,6 @@
   .ep-talk-buttons .ep-exit { font-size: 0; gap: 0; width: 30px; }
   .ep-talk-buttons { gap: 9px; }
   .ep-brief-foot { display: grid; align-content: start; }
-  .ep-brief-numbers { gap: 14px; margin: 0; }
-  .ep-brief-numbers strong { font-size: 28px; }
   .is-focus .ep-line-title { font-size: 15px; margin-bottom: 9px; }
   .topbar:has(~ .ep-shell) { gap: 22px; padding: 0 18px; }
   .topbar:has(~ .ep-shell) .nav-item { padding: 0 9px; }
@@ -594,9 +587,9 @@
   .ep-legend { left: 13px; bottom: 12px; width: 115px; gap: 4px; }
   .ep-gradient { height: 5px; }
   .ep-legend b { font-size: 11px; }
-  .ep-legend small, .ep-legend-ticks, .ep-line-key { font-size: 10px; gap: 4px; }
-  .ep-line-key { margin-top: 2px; }
-  .ep-line-key svg { width: 24px; }
+  .ep-legend small, .ep-legend-ticks { font-size: 10px; gap: 4px; }
+
+
   .ep-place { font-size: clamp(17px, 6vw, 29px); stroke: none; }
   .ep-pin-label { font-size: 32px; letter-spacing: 0; }
   .ep-pin-value { font-size: 38px; }
@@ -604,8 +597,7 @@
   .ep-pin text { stroke-width: 4; }
   .ep-lead { stroke-width: 2; }
   .ep-map:not(.ep-zoomed) .ep-borders { stroke-width: 2.2; }
-  .ep-map:not(.ep-zoomed) .ep-arc { stroke-width: 5; }
-  .ep-map:not(.ep-zoomed) .ep-line-halo { stroke-width: 9; }
+
   .ep-timeline { gap: 10px; padding: 0 12px; display: grid; grid-template-columns: auto auto minmax(0, 1fr); }
   .ep-player button:not(.ep-play) { display: none; }
   .ep-player .ep-play { width: 30px; height: 30px; }
@@ -654,9 +646,6 @@
   .ep-talk-buttons b { font-size: 12px; }
   .is-focus .ep-map { inset: 0 0 54px; }
   .is-focus .ep-stage { height: clamp(320px, 80vw, 525px); }
-  .ep-brief-numbers { grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px; }
-  .ep-brief-numbers strong { font-size: 26px; }
-  .ep-brief-numbers em, .ep-brief-numbers span { font-size: 12px; }
   .is-focus .ep-summary-rail { padding: 17px; }
   .is-focus .ep-summary-rail > section.ep-breakdown { padding-bottom: 0; }
   .is-focus .ep-line-title { margin-bottom: 6px; }
@@ -692,4 +681,73 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .ep-shell *, .ep-shell ::before, .ep-shell ::after { transition: none; animation: none; }
+}
+
+/* 电力流向。省域色阶表示净送受，线色和线宽分别对应负载率与功率。 */
+@media (min-width: 751px) {
+  .ep-flow-switch ~ .ep-map { top: 46px; }
+}
+.ep-flow-switch { position: absolute; top: 20px; right: 132px; z-index: 3; }
+.ep-flow-switch .ep-options { background: #f0f4fbe8; border-color: #dde6f2; }
+.ep-flow-switch .ep-options button { line-height: 20px; }
+.ep-flow-switch .ep-options button[aria-pressed="true"] { background: white; }
+.ep-kind-switch .ep-options { display: flex; flex-wrap: wrap; margin: 12px 0; }
+.ep-kind-switch button { padding-inline: 6px; }
+.ep-load-key { white-space: nowrap; display: flex; justify-content: space-between; font-size: 12px; margin-top: 6px; }
+.ep-load-key span { display: inline-flex; gap: 4px; align-items: center; }
+.ep-load-key small { margin: 0; font-size: .92em; color: inherit; }
+.ep-load-key { width: max(100%, 193px); }
+.ep-load-key i { width: 10px; height: 3px; border: none; border-radius: 2px; }
+.ep-flow-leaders, .ep-exchanges { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
+.ep-flow-leaders { margin-top: clamp(14px,2vh,27px); }
+.ep-flow-leaders button { display: grid; justify-items: start; gap: 6px; font-size: 13px; color: var(--ep-body); }
+.ep-flow-leaders strong { font: 500 clamp(27px, 10.6cqw, 44px)/1.14 var(--ep-numeral); letter-spacing: -.035em; }
+.ep-flow-leaders em { font: 500 12px var(--ep-numeral); letter-spacing: 0; }
+.ep-flow-row { display: grid; width: 100%; grid-template-columns: 1fr 26% 27%; text-align: right; align-items: center; font-size: 14px; }
+.ep-flow-row > :first-child { text-align: left; }
+div.ep-flow-row { margin: 15px 0 4px; color: var(--ep-secondary); font-size: 12px; }
+button.ep-flow-row { height: clamp(32px,4.4vh,52px); }
+.ep-flow-row b { font: 500 15px var(--ep-numeral); }
+.ep-exchanges > div { display: grid; align-content: start; gap: 7px; }
+.ep-exchanges strong { font: 500 16px var(--ep-numeral); color: var(--ep-sky); }
+.ep-exchanges > div:last-child strong { color: var(--ep-teal); }
+.ep-exchanges button { display: flex; justify-content: space-between; color: var(--ep-body); font-size: 13px; }
+.ep-exchanges button:hover, button.ep-flow-row:hover, .ep-flow-leaders button:hover { color: var(--brand); }
+.ep-stress { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 9px; }
+.ep-stress strong { font: 500 19px var(--ep-numeral); }
+.ep-stress .ep-line-title { margin: 0; }
+.ep-stress > div:last-child:not(:first-child) { grid-column: 1/-1; color: var(--ep-body); font-size: 14px; }
+.ep-summary-rail > section.ep-stress { margin-top: auto; }
+.ep-flow-rank { padding-bottom: 14px; }
+.is-focus .ep-flow-row, .is-focus .ep-flow-row b, .is-focus .ep-flow-leaders span { font-size: clamp(15px, 1.1vw, 21px); }
+.is-focus button.ep-flow-row { height: clamp(38px, 5.75vh, 70px); }
+.is-focus .ep-flow-leaders strong { font-size: clamp(30px, 10cqw, 55px); }
+@container (max-width: 900px) {
+  .ep-flow-switch { right: 123px; top: 14px; }
+  .ep-flow-switch .ep-options button { font-size: 12px; padding: 4px 7px; }
+  .ep-load-key { font-size: 11px; width: 172px; }
+  .ep-load-key i { width: 8px; }
+}
+@container (max-width: 700px) {
+  .ep-flow-switch { right: 12px; top: 56px; }
+  .ep-flow-switch ~ .ep-map { top: 83px; }
+  .ep-flow-switch .ep-options button { padding: 3px 5px; font-size: 11px; }
+  .ep-flow-switch ~ .ep-map-tools .ep-zoom { margin-top: 35px; }
+}
+@media (max-width: 750px) {
+  .ep-stage:has(.ep-flow-switch) { height: clamp(376px, 98vw, 590px); }
+  .ep-stage:has(.ep-flow-switch) .ep-map { inset: 66px 0 54px; }
+  .ep-flow-switch { top: 45px; right: 10px; }
+  .ep-flow-switch .ep-options { padding: 2px; }
+  .ep-flow-switch .ep-options button { font-size: 11px; padding: 2px 8px; }
+  .ep-load-key { font-size: 10px; margin-top: 1px; gap: 5px; width: max-content; }
+  .ep-load-key span { gap: 2px; }
+  .ep-load-key span small { font-size: 9px; }
+
+  .ep-load-key i { width: 6px; }
+  .ep-flow-leaders strong, .is-focus .ep-flow-leaders strong { font-size: 28px; }
+  .ep-summary-rail .ep-stress .ep-line-title { margin: 0; }
+}
+@media (max-width: 360px) {
+  .ep-load-key span small { display: none; }
 }

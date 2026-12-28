@@ -81,12 +81,12 @@ function avoidControls(slot: Slot, obstacles: MapObstacle[], small: boolean): Sl
 }
 
 type LabelInput = {
-  rows: ProvinceRow[]; flows: FlowRow[]; routes: MappedRoute[]; counts: Map<string, number | null>;
+  rows: ProvinceRow[]; flows: FlowRow[]; routes: MappedRoute[];
   selected: ProvinceRow | undefined; view: MapView; projection: GeoProjection;
   time: string; small: boolean; more: boolean; obstacles?: MapObstacle[];
 };
 
-export function overviewLabels({ rows, flows, routes, counts, selected, view, projection, time, small, more, obstacles = [] }: LabelInput) {
+export function overviewLabels({ rows, flows, routes, selected, view, projection, time, small, more, obstacles = [] }: LabelInput) {
   const ranked = byNet(rows);
   const pins: Pin[] = [];
   const tagged = new Set<string>();
@@ -106,7 +106,7 @@ export function overviewLabels({ rows, flows, routes, counts, selected, view, pr
   }
   if (view === 'exchange') {
     const send = ranked.filter(r => r.net > 0), take = ranked.filter(r => r.net < 0);
-    const leaders = selected ? [selected] : [...send.slice(0, small ? 1 : 2), ...take.slice(small ? -1 : -3).reverse()];
+    const leaders = selected ? [selected] : [...send.slice(0, small ? 1 : 2), ...take.slice(small ? -1 : -2).reverse()];
     for (const row of leaders) add(row, {
       point: endpoint(row, routes), value: numberText(Math.abs(row.net)), unit: 'GW',
       qualifier: row.net > 0 ? '净送出' : row.net < 0 ? '净受入' : '平衡',
@@ -117,12 +117,6 @@ export function overviewLabels({ rows, flows, routes, counts, selected, view, pr
         const point = endpoint(row, routes);
         if (point) add(row, { point, value: numberText(value, 2), unit: 'GW', color: selected.net < 0 ? '#00796d' : '#155bc4' });
       }
-    }
-  } else if (view === 'corridor') {
-    const candidates = ranked.filter(r => counts.get(r.code)).sort((a, b) => counts.get(b.code)! - counts.get(a.code)!);
-    for (const row of candidates) {
-      add(row, { value: String(counts.get(row.code)), unit: '条', color: '#ab5010' });
-      if (pins.length === limit) break;
     }
   } else if (view === 'renewable') {
     const cut = ranked.some(r => r.curtail > 0);

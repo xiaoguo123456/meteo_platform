@@ -8,7 +8,7 @@ import { corridorAt } from './gridFlow';
 export type PanoramaModelId = 'ensemble' | 'ifs' | 'gfs' | 'aifs' | 'grapes';
 export type PanoramaWeatherField = 'wind' | 'temperature' | 'cloud' | 'precipitation';
 export const MAP_VIEWS = {
-  exchange: '省间送受', corridor: '通道负载', renewable: '风光消纳',
+  exchange: '电力流向', renewable: '风光消纳',
   price: '现货电价', assets: '电源分布', weather: '气象水情',
 } as const;
 export const ASSET_TYPES = {
@@ -24,9 +24,10 @@ export type PriceMode = 'hour' | 'storage' | 'stress';
 export const ASSET_COLORS = {
   wind: '#008575', solar: '#bd6707', county: '#7351bf', hydro: '#1761de', nuclear: '#ce4a38',
 };
-export type FlowFilter = 'high' | 'uhvdc' | 'ac_tie' | 'intra_section' | 'all';
+export const FLOW_FILTERS = { main: '主要通道', high: '高载通道', all: '全部通道' } as const;
+export type FlowFilter = keyof typeof FLOW_FILTERS | 'uhvdc' | 'ac_tie' | 'intra_section';
 export const FLOW_TYPES = {
-  high: '高负载', uhvdc: '直流送电', ac_tie: '省间联络', intra_section: '省内断面', all: '全部',
+  uhvdc: '直流送电', ac_tie: '省间联络', intra_section: '省内断面', all: '全部',
 };
 
 
@@ -413,7 +414,7 @@ export function queryPanoramaSearch(raw: string, grid: GridDispatchPayload, poin
   const results: SearchCandidate[] = [];
   for (const [code, name] of Object.entries(PROV_CODE_TO_FULL_NAME)) {
     if (matches(name, PROVINCE_LABELS[code].short)) {
-      results.push({ entity: { kind: 'province', code, name }, badge: '省区', subtitle: '省间送受' });
+      results.push({ entity: { kind: 'province', code, name }, badge: '省区', subtitle: '电力流向' });
     }
   }
   for (const n of grid.nodes) {

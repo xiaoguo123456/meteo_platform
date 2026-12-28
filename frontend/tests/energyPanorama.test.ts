@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { geoEquirectangular } from 'd3-geo';
 import { createChinaConicProjection, PROVINCE_LABELS } from '../src/chinaMapGeo';
 import type { DispatchCorridor, GridDispatchPayload } from '../src/GridDispatchPanel';
-import { corridorAt } from '../src/gridFlow';
+import { corridorAt, loadColor, LOAD_COLORS } from '../src/gridFlow';
 import { matchesDispatch, panoramaUrl, validateGrid, validatePriceBatch } from '../src/usePanoramaData';
-import { briefIndex, briefTitle } from '../src/panoramaBrief';
+import { briefIndex, briefTitle, briefSteps } from '../src/panoramaBrief';
 import { loadByProvince, mapRoutes, nationalPeak, numberText, peakIndex, priceSpread, provinceLinks, timelineRange } from '../src/panoramaInsights';
 import { overviewLabels } from '../src/panoramaLabels';
 import { hasPriceHistory, planForMode, rankPlans, storagePlan, validateForecast, type ProvinceForecastItem, type SpotForecastResponse } from '../src/priceForecastData';
@@ -203,16 +203,16 @@ const series = Array.from({ length: 48 }, (_, i) => ({
 assert.equal(briefIndex('exchange', series, 0), 0);
 assert.equal(briefIndex('renewable', series, 0), 13, '只定位接下来 24 个小时内的峰值');
 assert.equal(briefIndex('renewable', series.map(p => ({ ...p, re_curtail_gw: 0 })), 0), 9);
-assert.equal(briefIndex('corridor', series, 0), 13);
+assert.deepEqual(briefSteps, ['exchange', 'renewable', 'price'], '电力流向只讲一页');
 assert.equal(briefIndex('price', series, 0, '2026-12-28'), 37);
 assert.doesNotMatch(briefTitle('price', series[37], [row], [], 'hour'), /相差/, '缺少同一交易日的电价时不能报跨区价差');
 
 // 全国总览使用固定制图位置，局部缩放改用逐点避让。
 const atlasProjection = createChinaConicProjection(1120, 620, 16, 28);
-const baseLabels = { rows: [...exchangeRows.values()], flows: [], routes: [], counts: new Map(),
+const baseLabels = { rows: [...exchangeRows.values()], flows: [], routes: [],
   selected: undefined, view: 'exchange' as const, projection: atlasProjection, time: cst, small: false, more: false };
 const mainLabels = overviewLabels(baseLabels);
-assert.deepEqual(mainLabels.pins.map(p => p.entity.code), ['150000', '530000', '440000', '320000', '330000']);
+assert.deepEqual(mainLabels.pins.map(p => p.entity.code), ['150000', '530000', '440000', '320000']);
 assert.deepEqual(overviewLabels({ ...baseLabels, small: true }).pins.map(p => p.entity.code), ['150000', '440000']);
 assert.ok(overviewLabels({ ...baseLabels, more: true }).places.length > mainLabels.places.length);
 const ne = { ...row, code: '230000', name: '黑龙江省', short: '黑龙江', net: 15, entity: { ...row.entity, code: '230000' } };
@@ -228,7 +228,7 @@ assert.equal(peakIndex([null, 0, 0, 100], 0, 3), 1, '相同峰值取最早的有
 assert.equal(peakIndex([null, null]), -1);
 assert.equal(nationalPeak(series.map((p, i) => ({ ...p, unserved_gw: i === 11 ? 1 : 0 })), 0).index, 11);
 assert.equal(briefIndex('price', series, 4, '2027-01-01'), 4, '没有对应交易日时保留起点');
-assert.equal(briefIndex('corridor', series, 1), briefIndex('renewable', series, 1), '正翻和反翻都对齐消纳峰值');
+assert.equal(briefIndex('exchange', series, 1), 1, '返回流向页恢复进入时刻');
 assert.deepEqual(timelineRange(series.map(p => p.time), '2026-12-28'), [24, 47]);
 assert.deepEqual(timelineRange(series.map(p => p.time)), [0, 47]);
 const quotes = { ...row, markets: [market, { ...market, name: '蒙东', area_code: '150000000001',
@@ -258,11 +258,32 @@ assert.equal(briefTitle('exchange', series[0], regions, routes, 'hour'), '广东
   '合并同省来源，用总受入做分母，排除外送和省内断面');
 assert.equal(loadByProvince(regions, routes).get(gd.code), 5, '省内断面只计一次');
 assert.equal(loadByProvince(regions, [{ ...routes[0], loading: null }]).get(gd.code), null, '方向限额缺失不能当作零高载');
-assert.deepEqual(mapRoutes('exchange', routes, 'high', null).map(f => f.c.corridor_id), ['云粤甲', '粤黔'],
-  '全国图不重复标同一受端，忽略省内线路');
-assert.deepEqual(mapRoutes('exchange', routes, 'high', gd.entity, gd).map(f => f.c.corridor_id), ['云粤甲', '黔粤', '云粤乙']);
-assert.equal(mapRoutes('corridor', routes, 'high', routes[4].entity)[0], routes[4], '可单独查看全国图未标注的省内断面');
-assert.equal(briefTitle('corridor', series[0], regions, routes, 'hour'), '5 条通道高载，其中省间 4 条');
+assert.deepEqual(mapRoutes('exchange', routes, 'main', null).map(f => f.c.corridor_id), ['云粤甲'],
+  '全国主图优先保留功率最大的跨省路径，不重复描绘同一端点');
+assert.equal(mapRoutes('exchange', routes, 'high', null).length, 5, '高载筛选包含省内断面');
+assert.equal(mapRoutes('exchange', routes, 'main', gd.entity, gd).length, 5, '选省同时保留受入、外送及省内断面');
+assert.equal(mapRoutes('exchange', routes, 'all', yn.entity, yn).length, 2);
+assert.equal(mapRoutes('exchange', routes, 'main', routes[4].entity)[0], routes[4], '可单独查看全国图未标注的省内断面');
+const mixed = routes.map((f, i) => i === 0 ? { ...f, high: false, loading: 50 } : f);
+assert.equal(mapRoutes('exchange', mixed, 'high', null).length, 4);
+assert.ok(mapRoutes('exchange', mixed, 'main', null).includes(mixed[4]), '为高载通道留出位置');
+assert.equal(mapRoutes('renewable', mixed, 'main', null).length, 0);
+assert.equal(mapRoutes('exchange', [{ ...routes[0], inactive: true }], 'all', null).length, 0);
+const parallel = [21, 26, 31, 36, 41, 46].map((lat, i) => ({
+  ...routes[0], flow: i + 2, c: { ...routes[0].c, corridor_id: '通道' + i },
+  origin: { ...routes[0].origin, province: '送' + i, load_lat: lat, load_lon: 100 },
+  destination: { ...routes[0].destination, province: '受' + i, load_lat: lat, load_lon: 119 },
+}));
+const primary = mapRoutes('exchange', parallel, 'main', null);
+assert.equal(primary.length, 4, '全国默认最多四条主线');
+assert.equal(primary[0], parallel[5], '最大省间功率始终入选');
+const overlap = { ...parallel[0], origin: { ...parallel[5].origin, province: '相邻送端' },
+  destination: { ...parallel[5].destination, province: '相邻受端' } };
+assert.deepEqual(mapRoutes('exchange', [parallel[5], overlap], 'main', null), [parallel[5]], '重叠路径只显示较大的通道');
+assert.deepEqual([null, 0, 69.99, 70, 89.99, 90, 100].map(loadColor), [
+  LOAD_COLORS.unknown, LOAD_COLORS.normal, LOAD_COLORS.normal, LOAD_COLORS.busy, LOAD_COLORS.busy,
+  LOAD_COLORS.high, LOAD_COLORS.high,
+]);
 
 const assets = {
   counts: { stations: 2, counties: 0, hydro_stations: 0, nuclear_bases: 0 },

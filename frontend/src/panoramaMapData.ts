@@ -14,7 +14,6 @@ export const MAP_BOX = { x: 73, y: 5, width: 974, height: 610 };
 
 export const ramps = {
   exchange: ['#3165e7', '#5d94f4', '#84b1f9', '#b2d2fa', '#d4e5f8', '#e7f0f7', '#d2eeea', '#abe1dc', '#77d1c9', '#35bcae', '#099e94'],
-  corridor: ['#d9e7f6', '#bdd5f8', '#8fc0f5', '#5d9cee', '#2e6def'],
   renewable: ['#f49a69', '#ffce96', '#e1efec', '#a5ddd2', '#79cebf'],
   price: ['#68c9bb', '#a0e0d4', '#ffeed1', '#fbb687', '#eb745e'],
   basin: ['#ea984a', '#ffd699', '#e1eee9', '#7ecfd3', '#3f95d1'],
@@ -46,10 +45,9 @@ export function valueLabel(v: number | null, mode: PriceMode) {
 }
 
 /** 同一色阶覆盖整个时间窗，不按每帧的极差重新拉伸。 */
-export function provinceFill(row: ProvinceRow | undefined, view: MapView, time: string, mode: PriceMode, count?: number | null) {
+export function provinceFill(row: ProvinceRow | undefined, view: MapView, time: string, mode: PriceMode) {
   if (!row) return noData;
   if (view === 'exchange') return transferColor(row.net);
-  if (view === 'corridor') return count == null ? noData : interpolateRamp(count / 6, ramps.corridor).hex;
   if (view === 'renewable') return row.util == null ? noData : interpolateRamp((Math.round(row.util * 10) - 900) / 100, ramps.renewable).hex;
   if (view === 'price') {
     // 蒙东、蒙西和河北南网单独标点，避免在行政区面上暗示全省统一结算。
@@ -153,7 +151,7 @@ export function layoutLabels(anchors: Anchor[], rows: Map<string, ProvinceRow>, 
   const ranked = Array.from(rows.values()).sort((a, b) => b.net - a.net);
   const limit = compact ? 1 : 3;
   const leaders = new Set([...ranked.slice(0, limit), ...ranked.slice(-limit)].map(r => r.code));
-  const dense = view === 'corridor' || view === 'assets';
+  const dense = view === 'assets';
   for (const a of anchors) {
     const r = rows.get(a.code);
     const x = a.x * scale + frame.x, y = a.y * scale + frame.y;

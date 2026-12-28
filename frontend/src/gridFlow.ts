@@ -1,6 +1,13 @@
 import type { DispatchCorridor } from './GridDispatchPanel';
 
 export const HIGH_LOADING_PCT = 90;
+export const BUSY_LOADING_PCT = 70;
+export const LOAD_COLORS = { normal: '#008362', busy: '#d8840b', high: '#dc4946', unknown: '#738296' };
+
+export function loadColor(loading: number | null) {
+  return loading == null ? LOAD_COLORS.unknown : loading >= HIGH_LOADING_PCT ? LOAD_COLORS.high :
+    loading >= BUSY_LOADING_PCT ? LOAD_COLORS.busy : LOAD_COLORS.normal;
+}
 
 /** 按实际送端匹配有效限额。旧快照缺少反向容量时，不拿正向容量代替。 */
 export function corridorAt(c: DispatchCorridor, index: number) {

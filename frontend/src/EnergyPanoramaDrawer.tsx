@@ -6,7 +6,7 @@ import {
   shortTime, signed, storagePlan, type FlowRow, type MapView, type PanoramaAssetsPayload, type PanoramaModelId,
   type ProvinceRow, type SelectedEntity,
 } from './energyPanoramaUtils';
-import { corridorAt } from './gridFlow';
+import { corridorAt, loadColor } from './gridFlow';
 import { timelineRange } from './panoramaInsights';
 import { usePanoramaData } from './usePanoramaData';
 import { Icon, MiniCurve, Options, StateMessage } from './PanoramaUI';
@@ -165,7 +165,7 @@ export default function EnergyPanoramaDrawer({ grid, rows, flows, assets, model,
           <p>{FLOW_TYPES[c.kind]} · {at.from} {at.flow ? '→' : '—'} {at.to}</p>
           <div className="ep-pair">
             <div><span>潮流功率</span><strong>{fmt(Math.abs(at.flow), 2)} <small>GW</small></strong></div>
-            <div><span>负载率</span><strong className={at.high ? 'ep-warn' : at.inactive ? '' : 'ep-mint'}>
+            <div><span>负载率</span><strong style={{ color: loadColor(at.loading) }}>
               {at.inactive ? at.limitLabel : <>{fmt(at.loading)} <small>%</small></>}
             </strong></div>
           </div>
