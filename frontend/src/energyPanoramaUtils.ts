@@ -24,7 +24,7 @@ export type PriceMode = 'hour' | 'storage' | 'stress';
 export const ASSET_COLORS = {
   wind: '#008575', solar: '#bd6707', county: '#7351bf', hydro: '#1761de', nuclear: '#ce4a38',
 };
-export const FLOW_FILTERS = { main: '主要通道', high: '高载通道', all: '全部通道' } as const;
+export const FLOW_FILTERS = { main: '全国概览', high: '输电瓶颈', all: '全部通道' } as const;
 export type FlowFilter = keyof typeof FLOW_FILTERS | 'uhvdc' | 'ac_tie' | 'intra_section';
 export const FLOW_TYPES = {
   uhvdc: '直流送电', ac_tie: '省间联络', intra_section: '省内断面', all: '全部',

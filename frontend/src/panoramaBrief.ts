@@ -1,6 +1,7 @@
 import type { DispatchSeriesPoint } from './GridDispatchPanel';
-import { fmt, formatCstClock, type FlowRow, type MapView, type PriceMode, type ProvinceRow } from './energyPanoramaUtils';
-import { byNet, nationalPeak, numberText, priceRanking, provinceLinks, renewableRanking } from './panoramaInsights';
+import { HIGH_LOADING_PCT } from './gridFlow';
+import { fmt, formatCstClock, FLOW_TYPES, type FlowFilter, type FlowRow, type MapView, type PriceMode, type ProvinceRow } from './energyPanoramaUtils';
+import { byNet, filteredFlows, nationalPeak, numberText, priceRanking, provinceLinks, renewableRanking } from './panoramaInsights';
 
 export const briefSteps: MapView[] = ['exchange', 'renewable', 'price'];
 
@@ -18,9 +19,16 @@ export function briefIndex(view: MapView, series: DispatchSeriesPoint[], base: n
 }
 
 /** 讲解内容随时刻重算。仅比较同时、同口径的指标，不将同现的高载与弃电写成因果。 */
-export function briefTitle(view: MapView, point: DispatchSeriesPoint, rows: ProvinceRow[], flows: FlowRow[], mode: PriceMode) {
+export function briefTitle(view: MapView, point: DispatchSeriesPoint, rows: ProvinceRow[], flows: FlowRow[], mode: PriceMode, filter: FlowFilter = 'main') {
   if (view === 'exchange') {
     if ((point.unserved_gw ?? 0) > 0) return '预计缺供 ' + fmt(point.unserved_gw, 2) + ' GW';
+    if (filter !== 'main') {
+      const scope = filter === 'high' ? flows : filteredFlows(flows, filter);
+      if (scope.some(f => !f.inactive && f.loading == null)) return '部分通道缺少方向限额';
+      const busy = scope.filter(f => f.high).length;
+      if (filter === 'high') return busy ? '全国有 ' + busy + ' 条通道负载率达到 ' + HIGH_LOADING_PCT + '%' : '当前无高载通道';
+      return (filter === 'all' ? '全国' : FLOW_TYPES[filter]) + '共 ' + scope.length + ' 条通道，' + busy + ' 条高载';
+    }
     const order = byNet(rows);
     const send = order[0], take = order[order.length - 1];
     if (take?.net < 0) {

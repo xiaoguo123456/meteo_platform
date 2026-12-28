@@ -260,7 +260,8 @@ export default function EnergyPanoramaPage(actions: Actions) {
       requestAnimationFrame(() => { presentButton.current?.focus({ preventScroll: true }); window.scrollTo(0, scroll); });
     };
     anchor.current = time;
-    clear(); setMode('hour'); setFilter('main'); setPlaying(false);
+    clear(); setMode('hour'); setPlaying(false);
+    if (view !== 'exchange') setFilter('main');
     setLayers(defaultLayers); setFocus(true); setMoment(time);
     if (step < 0) setView('exchange');
     requestAnimationFrame(() => { window.scrollTo(0, 0); exitButton.current?.focus({ preventScroll: true }); });
@@ -276,7 +277,7 @@ export default function EnergyPanoramaPage(actions: Actions) {
     const initial = times.indexOf(anchor.current);
     const base = initial >= 0 ? initial : currentIndex;
     const at = briefIndex(next, grid.national.series, base, days[0]);
-    clear(); setPlaying(false); setView(next); setFilter('main'); setMode('hour');
+    clear(); setPlaying(false); setView(next); setMode('hour');
     goTime(at);
     window.scrollTo(0, 0);
   }
@@ -344,7 +345,7 @@ export default function EnergyPanoramaPage(actions: Actions) {
       (province.net ? numberText(Math.abs(province.net), 2) + ' GW' : '')
     : view === 'price' && !price.data
     ? '日前电价预测'
-    : grid && presenting ? briefTitle(view, grid.national.series[index], rows, flows, mode) : '';
+    : grid && presenting ? briefTitle(view, grid.national.series[index], rows, flows, mode, filter) : '';
   const closePanel = () => setPanel(null);
   const [month, day] = clock.dateLabel.split('/');
   return <main className={'ep-shell' + (presenting ? ' is-focus' : '')}>
@@ -387,7 +388,7 @@ export default function EnergyPanoramaPage(actions: Actions) {
           {!presenting && <nav className="ep-tabs" aria-label="地图主题">
             {themes.map(v => <button key={v} aria-pressed={view === v} onClick={() => goView(v)}>{MAP_VIEWS[v]}</button>)}
           </nav>}
-          {!presenting && view === 'exchange' && <div className="ep-flow-switch">
+          {view === 'exchange' && <div className="ep-flow-switch">
             <Options label="通道筛选" choices={FLOW_FILTERS} value={filter === 'main' || filter === 'high' ? filter : 'all'}
               onChange={changeFlow}/>
           </div>}

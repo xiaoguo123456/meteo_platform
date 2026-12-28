@@ -688,6 +688,8 @@
   .ep-flow-switch ~ .ep-map { top: 46px; }
 }
 .ep-flow-switch { position: absolute; top: 20px; right: 132px; z-index: 3; }
+.is-focus .ep-flow-switch { top: 16px; right: 18px; }
+.is-focus .ep-flow-switch ~ .ep-map { top: 42px; }
 .ep-flow-switch .ep-options { background: #f0f4fbe8; border-color: #dde6f2; }
 .ep-flow-switch .ep-options button { line-height: 20px; }
 .ep-flow-switch .ep-options button[aria-pressed="true"] { background: white; }
@@ -738,6 +740,8 @@ button.ep-flow-row { height: clamp(32px,4.4vh,52px); }
   .ep-stage:has(.ep-flow-switch) { height: clamp(376px, 98vw, 590px); }
   .ep-stage:has(.ep-flow-switch) .ep-map { inset: 66px 0 54px; }
   .ep-flow-switch { top: 45px; right: 10px; }
+  .is-focus .ep-flow-switch { top: 10px; right: 10px; }
+  .is-focus .ep-stage:has(.ep-flow-switch) .ep-map { top: 40px; }
   .ep-flow-switch .ep-options { padding: 2px; }
   .ep-flow-switch .ep-options button { font-size: 11px; padding: 2px 8px; }
   .ep-load-key { font-size: 10px; margin-top: 1px; gap: 5px; width: max-content; }

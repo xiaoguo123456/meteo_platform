@@ -9,7 +9,7 @@ import { loadByProvince, mapRoutes, nationalPeak, numberText, peakIndex, priceSp
 import { overviewLabels } from '../src/panoramaLabels';
 import { hasPriceHistory, planForMode, rankPlans, storagePlan, validateForecast, type ProvinceForecastItem, type SpotForecastResponse } from '../src/priceForecastData';
 import {
-  alignHourly, assetPoints, fmt, formatCstClock, priceAt, provinceRows, queryPanoramaSearch, rankedFlows, validateAssets,
+  FLOW_FILTERS, alignHourly, assetPoints, fmt, formatCstClock, priceAt, provinceRows, queryPanoramaSearch, rankedFlows, validateAssets,
   type PanoramaAssetsPayload, type PanoramaWeatherPayload,
 } from '../src/energyPanoramaUtils';
 import { assetRadius, clusterAssets, weatherAt } from '../src/EnergyPanoramaCanvas';
@@ -203,6 +203,7 @@ const series = Array.from({ length: 48 }, (_, i) => ({
 assert.equal(briefIndex('exchange', series, 0), 0);
 assert.equal(briefIndex('renewable', series, 0), 13, '只定位接下来 24 个小时内的峰值');
 assert.equal(briefIndex('renewable', series.map(p => ({ ...p, re_curtail_gw: 0 })), 0), 9);
+assert.deepEqual(Object.values(FLOW_FILTERS), ['全国概览', '输电瓶颈', '全部通道']);
 assert.deepEqual(briefSteps, ['exchange', 'renewable', 'price'], '电力流向只讲一页');
 assert.equal(briefIndex('price', series, 0, '2026-12-28'), 37);
 assert.doesNotMatch(briefTitle('price', series[37], [row], [], 'hour'), /相差/, '缺少同一交易日的电价时不能报跨区价差');
@@ -266,6 +267,10 @@ assert.equal(mapRoutes('exchange', routes, 'all', yn.entity, yn).length, 2);
 assert.equal(mapRoutes('exchange', routes, 'main', routes[4].entity)[0], routes[4], '可单独查看全国图未标注的省内断面');
 const mixed = routes.map((f, i) => i === 0 ? { ...f, high: false, loading: 50 } : f);
 assert.equal(mapRoutes('exchange', mixed, 'high', null).length, 4);
+assert.equal(briefTitle('exchange', series[0], regions, mixed, 'hour', 'high'), '全国有 4 条通道负载率达到 90%');
+assert.equal(briefTitle('exchange', series[0], regions, mixed, 'hour', 'all'), '全国共 5 条通道，4 条高载');
+assert.equal(briefTitle('exchange', series[0], regions, [mixed[0]], 'hour', 'high'), '当前无高载通道');
+assert.equal(briefTitle('exchange', series[0], regions, [{ ...mixed[0], loading: null }], 'hour', 'high'), '部分通道缺少方向限额');
 assert.ok(mapRoutes('exchange', mixed, 'main', null).includes(mixed[4]), '为高载通道留出位置');
 assert.equal(mapRoutes('renewable', mixed, 'main', null).length, 0);
 assert.equal(mapRoutes('exchange', [{ ...routes[0], inactive: true }], 'all', null).length, 0);

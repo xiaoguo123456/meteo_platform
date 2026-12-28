@@ -2,7 +2,7 @@ import { type ReactNode } from 'react';
 import type { GridDispatchPayload } from './GridDispatchPanel';
 import { Icon, StateMessage } from './PanoramaUI';
 import {
-  ASSET_COLORS, ASSET_TYPES, entityKey, entityName, FLOW_TYPES, fmt, hasPriceHistory, shortTime, signed,
+  ASSET_COLORS, ASSET_TYPES, entityKey, entityName, FLOW_FILTERS, FLOW_TYPES, fmt, hasPriceHistory, shortTime, signed,
   type AssetFilter, type AssetPoint, type FlowFilter, type FlowRow, type MapView, type PanoramaWeatherPayload,
   type PriceMode, type ProvinceRow, type SelectedEntity, type WeatherLayer, WEATHER_TYPES,
 } from './energyPanoramaUtils';
@@ -171,7 +171,7 @@ export default function PanoramaOverview({ grid, index, rows, flows, view, prese
     }
     const at = peakIndex(high, index, index + 24);
     if (highOnly) return <>
-      {headline('通道压力', '全国高载通道', high[index], '条', unknown ? '部分限额缺失' :
+      {headline(FLOW_FILTERS.high, '全国高载通道', high[index], '条', unknown ? '部分限额缺失' :
         '省间 ' + (busy.length - intra) + ' 条　省内 ' + intra + ' 条', 'var(--ep-ink)')}
       {lines(busy.slice(0, 4), busy.length > 4 ? '高载通道 · 功率前四' : '高载通道')}
       {!expired && !high.slice(index, index + 24).includes(null) &&
@@ -181,7 +181,7 @@ export default function PanoramaOverview({ grid, index, rows, flows, view, prese
     return <>
       <section>
         <div className="ep-eyeline">
-          <span><Icon name="focus" size={18}/>全国送受</span>
+          <span><Icon name="focus" size={18}/>{FLOW_FILTERS.main}</span>
           <button className="ep-all" onClick={onMore}>全部省区<Icon name="next" size={15}/></button>
         </div>
         <div className="ep-flow-leaders">{leaders.map(row => <button key={row.code} onClick={() => onSelect(row.entity)}>
@@ -190,7 +190,7 @@ export default function PanoramaOverview({ grid, index, rows, flows, view, prese
         </button>)}</div>
         {!leaders.length && <p>省间送受平衡</p>}
       </section>
-      {lines(displayedFlows, '主要通道')}
+      {lines(displayedFlows, '重点流向')}
       <section className="ep-stress">
         <Title>高载通道</Title><strong>{count}</strong>
         {!unknown && <div>省间 {busy.length - intra} 条　省内 {intra} 条</div>}
@@ -232,7 +232,7 @@ export function LayerOverview({ categories, grid, index, view, filter, asset, mo
   const name = (text: string, mark?: ReactNode) => <div className="ep-row"><h3>{text}</h3><span>{mark}</span></div>;
   if (view === 'exchange' && filter !== 'main' && filter !== 'high') {
     const eligible = filteredFlows(flows, filter);
-    return <section>{name(FLOW_TYPES[filter] + '通道', eligible.length + ' 条')}<div className="ep-kind-switch">{categories}</div><FlowList flows={eligible} {...actions}/></section>;
+    return <section>{name(filter === 'all' ? FLOW_FILTERS.all : FLOW_TYPES[filter] + '通道', eligible.length + ' 条')}<div className="ep-kind-switch">{categories}</div><FlowList flows={eligible} {...actions}/></section>;
   }
   if (view === 'price') {
     const markets = rows.flatMap(r => r.markets.map(p => ({
