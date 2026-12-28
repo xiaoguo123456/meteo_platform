@@ -227,6 +227,12 @@ def reload_station_catalog() -> None:
         invalidate_grid_dispatch_cache()
     except Exception:
         pass
+    try:
+        from .stations import dataset_export
+
+        dataset_export.invalidate_cache()
+    except Exception:
+        pass
 
 
 def _all_stations() -> list[dict[str, Any]]:

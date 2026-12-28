@@ -110,7 +110,7 @@ export default function AuthModal({
             </svg>
             <div>
               <strong>{isRegister ? '注册晴川观象账号' : '登录晴川观象'}</strong>
-              <small>登录后可获取专属气象 API Token，并使用虚拟电厂等个人工作台功能</small>
+              <small>登录后可免费下载全量新能源场站数据集、获取专属气象 API Token 及使用虚拟电厂功能</small>
             </div>
           </div>
           <button type="button" className="auth-modal-close" aria-label="关闭登录弹窗" onClick={onClose}>

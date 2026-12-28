@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import AdminDownloadsTab, { type DownloadStatsData } from './AdminDownloadsTab';
 import AdminStationsTab from './AdminStationsTab';
 import AdminBriefingWebhooksCard from './AdminBriefingWebhooksCard';
 import { fetchJson, mutateJson } from './net';
 import './admin.css';
 
-type AdminTab = 'overview' | 'users' | 'api' | 'stations' | 'system';
+type AdminTab = 'overview' | 'users' | 'api' | 'stations' | 'downloads' | 'system';
 type MetricKey = 'pv' | 'uv' | 'signups' | 'api_calls';
 
 type OverviewData = {
@@ -319,6 +320,7 @@ export default function AdminPage({
   const [userQuery, setUserQuery] = useState('');
   const [userSort, setUserSort] = useState<'recent' | 'api' | 'active'>('recent');
   const [apiStats, setApiStats] = useState<ApiStatsData | null>(null);
+  const [downloadStats, setDownloadStats] = useState<DownloadStatsData | null>(null);
   const [errorsOnly, setErrorsOnly] = useState(false);
   const [system, setSystem] = useState<SystemData | null>(null);
   const [busyUserId, setBusyUserId] = useState<number | null>(null);
@@ -348,6 +350,12 @@ export default function AdminPage({
           { cache: 'no-store' },
         );
         setApiStats(res);
+      } else if (tab === 'downloads') {
+        const res = await fetchJson<DownloadStatsData>(
+          `/api/admin/stations/dataset-downloads?days=${days}&limit=80`,
+          { cache: 'no-store' },
+        );
+        setDownloadStats(res);
       } else if (tab === 'system') {
         const res = await fetchJson<SystemData>('/api/admin/system', { cache: 'no-store' });
         setSystem(res);
@@ -518,6 +526,7 @@ export default function AdminPage({
                   ['users', '用户管理'],
                   ['api', 'API 与 AI 调用'],
                   ['stations', '场站多源同步'],
+                  ['downloads', '数据集下载'],
                   ['system', '数据与系统健康'],
                 ] as [AdminTab, string][]
               ).map(([id, label]) => (
@@ -535,7 +544,7 @@ export default function AdminPage({
           </div>
 
           <div className="admin-head-right">
-            {(tab === 'overview' || tab === 'api') && (
+            {(tab === 'overview' || tab === 'api' || tab === 'downloads') && (
               <div className="admin-range">
                 {[7, 14, 30].map((d) => (
                   <button key={d} className={days === d ? 'active' : ''} onClick={() => setDays(d)}>
@@ -1313,6 +1322,7 @@ export default function AdminPage({
         )}
 
         {tab === 'stations' && <AdminStationsTab refreshNonce={stationRefreshNonce} />}
+        {tab === 'downloads' && downloadStats && <AdminDownloadsTab data={downloadStats} />}
       </div>
     </div>
   );

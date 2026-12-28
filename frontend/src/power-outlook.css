@@ -273,6 +273,13 @@
   text-decoration: none;
   font-weight: 500;
 }
+button.dpv-source-link {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  font-family: inherit;
+}
 .dpv-source-link:hover { text-decoration: underline; }
 .dpv-desc {
   margin: 10px 0 16px;

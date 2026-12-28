@@ -6,6 +6,7 @@ import DistributedPvPanel, { type DistributedPvPayload } from './DistributedPvPa
 import GridDispatchPanel, { gridDispatchClientCache, type GridDispatchPayload } from './GridDispatchPanel';
 import NewStationsFeed, { type NewStationsFeedResponse } from './NewStationsFeed';
 import PowerOutlookMap, { type OutlookCatalogPoint, type ProvinceForecast } from './PowerOutlookMap';
+import StationDatasetModal, { type DatasetScopeId } from './StationDatasetModal';
 import {
   buildRegionWindSolarMap,
   RegionalTrendPanel,
@@ -410,7 +411,17 @@ const summarizeRegions = (
   return items.sort((a, b) => b.p50 - a.p50);
 };
 
-export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stationId: string) => void } = {}) {
+export default function PowerOutlook({
+  onOpenStation,
+  email,
+  onRequireLogin,
+  onAuthExpired,
+}: {
+  onOpenStation?: (stationId: string) => void;
+  email?: string | null;
+  onRequireLogin?: () => void;
+  onAuthExpired?: () => void;
+} = {}) {
   const [data, setData] = useState<Outlook | null>(null);
   const [catalogPoints, setCatalogPoints] = useState<OutlookCatalogPoint[]>([]);
   const [loading, setLoading] = useState(true);
@@ -423,6 +434,8 @@ export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stati
   const [trendTab, setTrendTab] = useState<TrendTab>('regional');
   const [alertsExpanded, setAlertsExpanded] = useState(false);
   const [alertFlash, setAlertFlash] = useState(false);
+  const [datasetModalOpen, setDatasetModalOpen] = useState(false);
+  const [datasetInitialScope, setDatasetInitialScope] = useState<DatasetScopeId>('all');
   const [feedData, setFeedData] = useState<NewStationsFeedResponse | null>(null);
   const [feedLoading, setFeedLoading] = useState(true);
   const [dispatchData, setDispatchData] = useState<GridDispatchPayload | null>(
@@ -653,8 +666,31 @@ export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stati
               仅分布式光伏
             </button>
           </div>
-          <div className="outlook-source">
-            更新时间　<span>{data ? timeLabel(data.generated_at) : '—'}</span>
+          <div className="outlook-heading-meta-row">
+            <button
+              type="button"
+              className="outlook-dataset-btn"
+              onClick={() => {
+                setDatasetInitialScope(
+                  scope === 'distributed' ? 'distributed_counties' : scope === 'centralized' ? 'centralized' : 'all',
+                );
+                setDatasetModalOpen(true);
+              }}
+            >
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M8 2.2v7.6m0 0L5.2 7m2.8 2.8L10.8 7M2.6 11.4v1.4a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1v-1.4"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <span>下载场站数据集</span>
+            </button>
+            <div className="outlook-source">
+              更新时间　<span>{data ? timeLabel(data.generated_at) : '—'}</span>
+            </div>
           </div>
         </div>
       </section>
@@ -1185,6 +1221,10 @@ export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stati
                 distributed={dpv}
                 timeIndex={timeIndex}
                 timeLabelText={timeLabel(selectedDistPoint?.time ?? selectedPoint?.time)}
+                onOpenDownload={(preset) => {
+                  setDatasetInitialScope(preset);
+                  setDatasetModalOpen(true);
+                }}
               />
             </div>
           )}
@@ -1206,6 +1246,15 @@ export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stati
           )}
         </>
       )}
+
+      <StationDatasetModal
+        open={datasetModalOpen}
+        onClose={() => setDatasetModalOpen(false)}
+        email={email}
+        onRequireLogin={onRequireLogin}
+        onAuthExpired={onAuthExpired}
+        initialDataset={datasetInitialScope}
+      />
     </main>
   );
 }

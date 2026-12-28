@@ -3,15 +3,17 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any, Literal, Optional
+from urllib.parse import quote
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from .. import site_forecast
+from ..open_api import store as open_api_store
 from ..vpp import auth as vpp_auth
-from . import distributed_pv, llm_client, pipeline, store
+from . import dataset_export, distributed_pv, llm_client, pipeline, store
 
 router = APIRouter(prefix="/api/admin/stations", tags=["admin-stations"])
 public_router = APIRouter(tags=["stations-public"])
@@ -39,6 +41,149 @@ def public_new_stations_feed(
             "CDN-Cache-Control": "max-age=120, stale-while-revalidate=60",
         },
     )
+
+
+@public_router.get("/api/stations/dataset/meta")
+def public_stations_dataset_meta() -> JSONResponse:
+    """公开新能源场站数据集概况接口：返回实时体量统计、可选格式、字段口径与样例预览（免登录可查看）。"""
+    payload = dataset_export.get_dataset_metadata()
+    return JSONResponse(
+        payload,
+        headers={
+            "Cache-Control": "public, max-age=120, s-maxage=300, stale-while-revalidate=60",
+            "CDN-Cache-Control": "max-age=300, stale-while-revalidate=60",
+        },
+    )
+
+
+@public_router.get("/api/stations/dataset/readme")
+def public_stations_dataset_readme(
+    dataset: str = Query(default="all", pattern="^(all|centralized|distributed_projects|distributed_counties)$"),
+    format: str = Query(default="csv", pattern="^(csv|geojson|json|jsonl)$"),
+    province: str = Query(default="", max_length=32),
+    type: str = Query(default="", pattern="^(|wind|solar)$"),
+    download: bool = Query(default=False),
+) -> PlainTextResponse:
+    """公开返回与所选数据包完全一致的 README.md 说明文档，支持弹窗内联预览或单独下载。"""
+    norm_prov = site_forecast._normalize_province(province) if province.strip() else ""
+    md = dataset_export.render_readme_markdown(
+        dataset=dataset,
+        fmt=format,
+        province=norm_prov,
+        station_type=type if dataset == "centralized" else "",
+    )
+    headers = {
+        "Cache-Control": "public, max-age=120, s-maxage=300, stale-while-revalidate=60",
+    }
+    if download:
+        headers["Content-Disposition"] = 'attachment; filename="README.md"; filename*=UTF-8\'\'README.md'
+    return PlainTextResponse(md, media_type="text/markdown; charset=utf-8", headers=headers)
+
+
+def _require_dataset_download_auth(request: Request, apikey: Optional[str] = None) -> dict[str, Any]:
+    """全量数据集下载鉴权：支持网页登录态 Cookie（vpp_session）或个人 API Token（qc_live_）。"""
+    try:
+        user = vpp_auth.current_user(request)
+        return {
+            "user_id": int(user["id"]),
+            "email": str(user["email"]),
+            "is_admin": bool(user.get("is_admin")),
+            "auth_via": "cookie",
+        }
+    except HTTPException:
+        pass
+
+    auth_header = request.headers.get("authorization") or ""
+    token = (
+        auth_header[7:].strip()
+        if auth_header.lower().startswith("bearer ")
+        else (apikey or request.headers.get("x-api-key") or "").strip()
+    )
+    if token:
+        key_info, err_msg, status, rate_headers = open_api_store.verify_and_consume_token(token)
+        if key_info:
+            email = str(key_info.get("email") or "")
+            return {
+                "user_id": int(key_info["user_id"]),
+                "email": email,
+                "is_admin": vpp_auth.is_admin_email(email),
+                "auth_via": "token",
+            }
+        raise HTTPException(
+            status_code=status,
+            detail=err_msg or "API Token 无效，请先登录或检查 Token",
+            headers={"Cache-Control": "no-store", **rate_headers},
+        )
+
+    raise HTTPException(
+        status_code=401,
+        detail="请先登录后下载全量新能源场站数据集",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@public_router.get("/api/stations/dataset/download")
+def download_stations_dataset(
+    request: Request,
+    dataset: str = Query(default="all", pattern="^(all|centralized|distributed_projects|distributed_counties)$"),
+    format: str = Query(default="csv", pattern="^(csv|geojson|json|jsonl)$"),
+    province: str = Query(default="", max_length=32),
+    type: str = Query(default="", pattern="^(|wind|solar)$"),
+    apikey: Optional[str] = Query(default=None),
+) -> Response:
+    """登录用户专属：下载全量（或按条件筛选）新能源场站数据集 ZIP 包（内置所选格式数据 + README.md + metadata.json）。"""
+    actor = _require_dataset_download_auth(request, apikey=apikey)
+    allowed, used_today, daily_limit = dataset_export.check_user_download_quota(
+        actor["user_id"], is_admin=actor["is_admin"]
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=f"今日全量数据集下载次数已达上限（{used_today}/{daily_limit} 次/天），请明天 00:00 后再试",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    try:
+        bundle = dataset_export.build_or_get_download_bundle(
+            dataset=dataset,
+            fmt=format,
+            province=province,
+            station_type=type,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    dataset_export.record_download_log(
+        user_id=actor["user_id"],
+        user_email=actor["email"],
+        auth_via=actor["auth_via"],
+        dataset=dataset,
+        fmt=format,
+        province=site_forecast._normalize_province(province) if province.strip() else "",
+        station_type=type if dataset == "centralized" else "",
+        row_count=int(bundle["row_count"]),
+        bytes_sent=int(bundle["size_bytes"]),
+        ip=vpp_auth.client_ip(request),
+    )
+
+    disp = (
+        f'attachment; filename="{bundle["ascii_filename"]}"; '
+        f"filename*=UTF-8''{quote(bundle['filename'])}"
+    )
+    headers = {
+        "Cache-Control": "no-store",
+        "CDN-Cache-Control": "no-store",
+        "Content-Encoding": "identity",
+        "Content-Disposition": disp,
+        "X-Dataset-Version": str(bundle["version"]),
+        "X-Dataset-Rows": str(bundle["row_count"]),
+        "X-Dataset-Cache": "HIT" if bundle["cache_hit"] else "MISS",
+        "Access-Control-Expose-Headers": "Content-Disposition, X-Dataset-Version, X-Dataset-Rows, X-Dataset-Cache",
+    }
+
+    if bundle.get("path") is not None:
+        return FileResponse(bundle["path"], media_type="application/zip", headers=headers)
+    return Response(content=bundle["bytes"], media_type="application/zip", headers=headers)
 
 
 @public_router.get("/api/distributed-pv/overview")
@@ -129,6 +274,18 @@ def admin_stations_overview(
 ) -> dict[str, Any]:
     vpp_auth.private(response)
     return pipeline.sync_overview()
+
+
+@router.get("/dataset-downloads")
+def admin_dataset_downloads(
+    response: Response,
+    days: int = Query(default=14, ge=1, le=90),
+    limit: int = Query(default=80, ge=1, le=200),
+    _admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    """管理员运营看板：返回新能源场站数据集累计/今日/近 N 天下载人数、次数、分布与明细流水。"""
+    vpp_auth.private(response)
+    return dataset_export.get_download_stats(days=days, limit=limit)
 
 
 @router.get("/catalog")

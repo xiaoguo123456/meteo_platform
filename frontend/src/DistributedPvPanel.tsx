@@ -207,10 +207,12 @@ export default function DistributedPvPanel({
   distributed,
   timeIndex,
   timeLabelText,
+  onOpenDownload,
 }: {
   distributed: DistributedPvPayload;
   timeIndex: number;
   timeLabelText: string;
+  onOpenDownload?: (dataset: 'distributed_counties' | 'distributed_projects' | 'all') => void;
 }) {
   const [regionFilter, setRegionFilter] = useState('全部');
   const [showAll, setShowAll] = useState(false);
@@ -373,6 +375,15 @@ export default function DistributedPvPanel({
             {totalCalibratedCounties > 0 && ` · AI 对齐 ${totalCalibratedCounties} 县承载力`}
             {totalNamedProjects > 0 && ` · 有名精确坐标 ${totalNamedProjects.toLocaleString('zh-CN')} 座`}
           </span>
+          {onOpenDownload && (
+            <button
+              type="button"
+              className="dpv-source-link"
+              onClick={() => onOpenDownload('distributed_counties')}
+            >
+              下载分布式台账 ↓
+            </button>
+          )}
           {distributed.source_url && (
             <a
               className="dpv-source-link"
