@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
+import { gwFromKw, gwFromMw } from './outlookPower';
 import { fetchJson } from './net';
 
 export type DistributedPvPoint = {
@@ -174,8 +175,6 @@ type CountyResponse = {
 
 const REGION_TABS = ['全部', '华东', '华北', '华中', '华南', '西南', '东北', '西北'];
 
-const fmtMw = (kw: number | undefined) => (kw == null ? '—' : (kw / 1000).toFixed(1));
-const fmtRawMw = (mwVal: number | null | undefined, d = 1) => (mwVal == null ? '—' : mwVal.toFixed(d));
 const fmtGw = (gw: number | undefined, d = 2) => (gw == null ? '—' : gw.toFixed(d));
 const shortProv = (name: string) => name.replace(/省|市|自治区|壮族|回族|维吾尔/g, '');
 
@@ -343,7 +342,7 @@ export default function DistributedPvPanel({
   const totalCalibratedCounties =
     (distributed.measured_county_count ?? 0) + (distributed.calibrated_county_count ?? 0);
   const totalNamedProjects = distributed.named_project_count ?? 0;
-  const totalNamedGw = ((distributed.named_project_mw ?? 0) / 1000).toFixed(2);
+  const totalNamedGw = gwFromMw(distributed.named_project_mw ?? 0);
 
   const openProvinceDrill = (provName: string) => {
     if (drillProvince === provName) {
@@ -423,10 +422,10 @@ export default function DistributedPvPanel({
         <div className="dpv-kpi dpv-kpi-accent">
           <span>{timeLabelText} 分布式预测出力</span>
           <strong>
-            {fmtMw(selectedPt?.p50_kw ?? distributed.current_kw)} <small>MW</small>
+            {gwFromKw(selectedPt?.p50_kw ?? distributed.current_kw)} <small>GW</small>
           </strong>
           <em>
-            24h 峰值 {fmtMw(distributed.peak_kw)} MW · 精确场站 + {totalCounties.toLocaleString('zh-CN')} 县其余户用/未建档汇总
+            24h 峰值 {gwFromKw(distributed.peak_kw)} GW · 精确场站 + {totalCounties.toLocaleString('zh-CN')} 县其余户用/未建档汇总
           </em>
         </div>
       </div>
@@ -506,7 +505,7 @@ export default function DistributedPvPanel({
                     {provNamed > 0 && (
                       <span
                         className="dpv-prov-named-tag"
-                        title={`已归档 ${provNamed} 座有名有坐标分布式光伏项目（共 ${(p.named_project_mw ?? 0).toFixed(1)} MW）`}
+                        title={`已归档 ${provNamed} 座有名有坐标分布式光伏项目（共 ${gwFromMw(p.named_project_mw ?? 0)} GW）`}
                       >
                         有名站 {provNamed}
                       </span>
@@ -533,10 +532,10 @@ export default function DistributedPvPanel({
                     <span className="dpv-ytd">+{fmtGw(p.ytd_new_distributed_gw, 2)} GW</span>
                   </td>
                   <td>
-                    <b className="outlook-table-number dpv-mw">{fmtMw(curKw)} MW</b>
+                    <b className="outlook-table-number dpv-mw">{gwFromKw(curKw)} GW</b>
                   </td>
                   <td>
-                    <span className="outlook-table-muted">{fmtMw(p.peak_kw)} MW</span>
+                    <span className="outlook-table-muted">{gwFromKw(p.peak_kw)} GW</span>
                   </td>
                   <td>
                     <button
@@ -649,7 +648,7 @@ export default function DistributedPvPanel({
                       }}
                     >
                       {ct.city.replace(/市|地区|自治州|盟/g, '')}{' '}
-                      <small>{(ct.distributed_mw / 1000).toFixed(2)}GW</small>
+                      <small>{gwFromMw(ct.distributed_mw)} GW</small>
                     </button>
                   ))}
                 </div>
@@ -696,7 +695,7 @@ export default function DistributedPvPanel({
                                         onClick={() => toggleCountyProjects(c.adcode)}
                                         title={`点击展开查看本县已归档的 ${namedCnt} 座有名有坐标工商业分布式光伏项目`}
                                       >
-                                        {namedCnt} 座有名站 ({(c.named_project_mw ?? 0).toFixed(1)} MW) {isExpanded ? '▴' : '▾'}
+                                        {namedCnt} 座有名站 ({gwFromMw(c.named_project_mw ?? 0)} GW) {isExpanded ? '▴' : '▾'}
                                       </button>
                                     )}
                                   </div>
@@ -706,18 +705,18 @@ export default function DistributedPvPanel({
                                   </small>
                                 </td>
                                 <td>
-                                  <b className="outlook-table-number">{c.distributed_mw.toFixed(1)} MW</b>
+                                  <b className="outlook-table-number">{gwFromMw(c.distributed_mw)} GW</b>
                                 </td>
                                 <td>
                                   <small className="dpv-sub-split">
-                                    工商 {c.commercial_mw.toFixed(1)} / 户用 {c.household_mw.toFixed(1)} MW
+                                    工商 {gwFromMw(c.commercial_mw)} / 户用 {gwFromMw(c.household_mw)} GW
                                   </small>
                                 </td>
                                 <td>
-                                  <b className="outlook-table-number dpv-mw">{fmtRawMw(c.current_mw)} MW</b>
+                                  <b className="outlook-table-number dpv-mw">{gwFromMw(c.current_mw)} GW</b>
                                 </td>
                                 <td>
-                                  <span className="outlook-table-muted">{fmtRawMw(c.peak_mw)} MW</span>
+                                  <span className="outlook-table-muted">{gwFromMw(c.peak_mw)} GW</span>
                                 </td>
                                 <td>
                                   <div className="dpv-badge-stack">
@@ -727,7 +726,7 @@ export default function DistributedPvPanel({
                                     )}
                                     {c.open_capacity_mw != null && (
                                       <span className="dpv-open-cap-tag">
-                                        可开放 {c.open_capacity_mw >= 100 ? c.open_capacity_mw.toFixed(0) : c.open_capacity_mw.toFixed(1)} MW
+                                        可开放 {gwFromMw(c.open_capacity_mw)} GW
                                       </span>
                                     )}
                                     {(isMeasured || isCalibrated) && c.source_url && (
@@ -751,9 +750,9 @@ export default function DistributedPvPanel({
                                       <div className="dpv-subprojects-head">
                                         <strong>
                                           {c.county} · 有名有坐标分布式光伏项目（独立于集中式主库，按自身坐标算出力，其余未建档/户用按县中心计算：{' '}
-                                          {(c.residual_mw ?? Math.max(0, c.distributed_mw - (c.exact_coord_mw ?? 0))).toFixed(1)} MW）
+                                          {gwFromMw(c.residual_mw ?? Math.max(0, c.distributed_mw - (c.exact_coord_mw ?? 0)))} GW）
                                         </strong>
-                                        <span>共 {subResp?.count ?? namedCnt} 座 · 合计 {(subResp?.total_mw ?? c.named_project_mw ?? 0).toFixed(1)} MW</span>
+                                        <span>共 {subResp?.count ?? namedCnt} 座 · 合计 {gwFromMw(subResp?.total_mw ?? c.named_project_mw ?? 0)} GW</span>
                                       </div>
                                       {countyProjectsLoading === c.adcode && !subResp ? (
                                         <div className="dpv-drill-state">正在加载本县有名分布式项目列表…</div>
@@ -766,7 +765,7 @@ export default function DistributedPvPanel({
                                                 <strong title={proj.name}>{proj.name}</strong>
                                               </div>
                                               <div className="dpv-subproject-meta">
-                                                <b>{proj.capacity_mw.toFixed(2)} MW</b>
+                                                <b>{gwFromMw(proj.capacity_mw)} GW</b>
                                                 <span className="dpv-coord-inline">
                                                   {proj.latitude.toFixed(4)}°N, {proj.longitude.toFixed(4)}°E
                                                 </span>
@@ -854,7 +853,7 @@ export default function DistributedPvPanel({
                               </span>
                             </td>
                             <td>
-                              <b className="outlook-table-number">{proj.capacity_mw.toFixed(2)} MW</b>
+                              <b className="outlook-table-number">{gwFromMw(proj.capacity_mw)} GW</b>
                             </td>
                             <td>
                               <span className="dpv-coord-inline">

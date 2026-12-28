@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { gwFromMw } from './outlookPower';
 import { fetchJson } from './net';
 import './new-stations-feed.css';
 
@@ -62,6 +63,7 @@ export type NewStationsFeedResponse = {
 
 type Props = {
   variant?: 'full' | 'compact';
+  capacityUnit?: 'GW' | 'MW';
   onOpenStation?: (stationId: string) => void;
   initialData?: NewStationsFeedResponse | null;
   initialLoading?: boolean;
@@ -163,8 +165,9 @@ function fmtDayHeading(day: string, today: string): string {
   }
 }
 
-function fmtCapacity(mw: number): string {
+function fmtCapacity(mw: number, unit: 'GW' | 'MW'): string {
   if (!Number.isFinite(mw)) return '—';
+  if (unit === 'GW') return `${gwFromMw(mw)} GW`;
   return mw >= 100 ? `${mw.toFixed(0)} MW` : `${mw.toFixed(1)} MW`;
 }
 
@@ -179,10 +182,12 @@ function fmtRegion(item: Pick<NewStationItem, 'province' | 'city' | 'district'>)
 
 function StationDetailModal({
   station,
+  capacityUnit,
   onClose,
   onOpenStation,
 }: {
   station: NewStationItem;
+  capacityUnit: 'GW' | 'MW';
   onClose: () => void;
   onOpenStation?: (stationId: string) => void;
 }) {
@@ -217,7 +222,7 @@ function StationDetailModal({
               <span className={`nsf-type-pill ${station.type}`}>
                 {station.type === 'wind' ? '风电' : '光伏'}
               </span>
-              <span className="nsf-cap-pill">{fmtCapacity(station.capacity_mw)}</span>
+              <span className="nsf-cap-pill">{fmtCapacity(station.capacity_mw, capacityUnit)}</span>
               <span className={`nsf-src-pill ${tone}`}>{station.source_label}</span>
             </div>
             <h3 id="nsf-modal-title">{station.name}</h3>
@@ -242,9 +247,9 @@ function StationDetailModal({
               <div className="nsf-param-box">
                 <span>装机容量</span>
                 <strong>
-                  {station.capacity_mw.toFixed(1)} <small>MW</small>
+                  {capacityUnit === 'GW' ? gwFromMw(station.capacity_mw) : station.capacity_mw.toFixed(1)} <small>{capacityUnit}</small>
                 </strong>
-                <em>{Math.round(station.capacity_kw).toLocaleString('zh-CN')} kW</em>
+                {capacityUnit === 'MW' && <em>{Math.round(station.capacity_kw).toLocaleString('zh-CN')} kW</em>}
               </div>
               <div className="nsf-param-box">
                 <span>所属区域</span>
@@ -352,6 +357,7 @@ function StationDetailModal({
 
 export default function NewStationsFeed({
   variant = 'full',
+  capacityUnit = 'MW',
   onOpenStation,
   initialData,
   initialLoading,
@@ -478,7 +484,7 @@ export default function NewStationsFeed({
                   新增 <b>+{grp.count}</b> 座
                   {grp.wind_count > 0 && ` · 风电 ${grp.wind_count}`}
                   {grp.solar_count > 0 && ` · 光伏 ${grp.solar_count}`}
-                  {` · ${grp.capacity_mw.toFixed(1)} MW`}
+                  {` · ${capacityUnit === 'GW' ? gwFromMw(grp.capacity_mw) : grp.capacity_mw.toFixed(1)} ${capacityUnit}`}
                 </span>
               </div>
               <div className="nsf-list">
@@ -500,7 +506,7 @@ export default function NewStationsFeed({
                         {item.source_title ? ` · 《${item.source_title}》` : ''}
                       </small>
                     </span>
-                    <span className="nsf-row-cap">{fmtCapacity(item.capacity_mw)}</span>
+                    <span className="nsf-row-cap">{fmtCapacity(item.capacity_mw, capacityUnit)}</span>
                     <span className={`nsf-src-pill ${sourceTone(item.source)}`}>
                       {item.source_label}
                     </span>
@@ -553,7 +559,7 @@ export default function NewStationsFeed({
                 >
                   <i className={latestItem.type} />
                   <span>
-                    最新：{latestItem.name}（{fmtCapacity(latestItem.capacity_mw)} ·{' '}
+                    最新：{latestItem.name}（{fmtCapacity(latestItem.capacity_mw, capacityUnit)} ·{' '}
                     {latestItem.province || '中国'}）
                   </span>
                   <em>查看出处 ›</em>
@@ -600,6 +606,7 @@ export default function NewStationsFeed({
 
         {activeStation && (
           <StationDetailModal
+            capacityUnit={capacityUnit}
             station={activeStation}
             onClose={() => setActiveStation(null)}
             onOpenStation={onOpenStation}
@@ -630,21 +637,21 @@ export default function NewStationsFeed({
                 <strong>
                   +{summary?.today_count ?? 0} <small>座</small>
                 </strong>
-                <em>{(summary?.today_capacity_mw ?? 0).toFixed(1)} MW</em>
+                <em>{fmtCapacity(summary?.today_capacity_mw ?? 0, capacityUnit)}</em>
               </div>
               <div>
                 <span>近 7 日新增</span>
                 <strong>
                   +{summary?.week_count ?? 0} <small>座</small>
                 </strong>
-                <em>{(summary?.week_capacity_mw ?? 0).toFixed(1)} MW</em>
+                <em>{fmtCapacity(summary?.week_capacity_mw ?? 0, capacityUnit)}</em>
               </div>
               <div>
                 <span>累计自动收录</span>
                 <strong>
                   +{summary?.total_synced_count ?? 0} <small>座</small>
                 </strong>
-                <em>{(summary?.total_synced_capacity_mw ?? 0).toFixed(1)} MW</em>
+                <em>{fmtCapacity(summary?.total_synced_capacity_mw ?? 0, capacityUnit)}</em>
               </div>
             </div>
           </div>
@@ -676,6 +683,7 @@ export default function NewStationsFeed({
 
       {activeStation && (
         <StationDetailModal
+          capacityUnit={capacityUnit}
           station={activeStation}
           onClose={() => setActiveStation(null)}
           onOpenStation={onOpenStation}

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { gwFromKw, gwFromMw, powerLabel } from './outlookPower';
 import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from 'react';
 import './china-map-base.css';
 import {
@@ -71,18 +72,6 @@ const LOGICAL_W = 760;
 const LOGICAL_H = 500;
 const SCS_INSET = { x: 642, y: 348, w: 106, h: 138 };
 
-const mw = (value: number | undefined | null, d = 1) => (value == null ? '—' : (value / 1000).toFixed(d));
-const gwOrMw = (kw: number | undefined | null) => {
-  if (kw == null) return '—';
-  const m = kw / 1000;
-  if (Math.abs(m) >= 1000) return `${(m / 1000).toFixed(2)} GW`;
-  return `${m.toFixed(1)} MW`;
-};
-const signedGwOrMw = (kw: number | undefined | null) => {
-  if (kw == null) return '—';
-  const prefix = kw >= 0 ? '+' : '-';
-  return `${prefix}${gwOrMw(Math.abs(kw))}`;
-};
 const timeLabel = (value: string | undefined) =>
   value
     ? new Intl.DateTimeFormat('zh-CN', {
@@ -196,9 +185,9 @@ function StationDetailChart({
     <div className="outlook-site-detail-chart">
       <div className="outlook-site-detail-chart-body">
         <div className="outlook-site-detail-axis">
-          <span>{mw(max)} MW</span>
-          <span>{mw((max + min) / 2)} MW</span>
-          <span>{mw(min)} MW</span>
+          <span>{gwFromKw(max)} GW</span>
+          <span>{gwFromKw((max + min) / 2)} GW</span>
+          <span>{gwFromKw(min)} GW</span>
         </div>
         <div className="outlook-site-detail-plot">
           <svg
@@ -251,7 +240,7 @@ function StationDetailChart({
           {hover && (
             <div className="outlook-site-detail-tooltip" style={{ left: `clamp(0px,${hoverX}%,calc(100% - 88px))` }}>
               <strong>{timeLabel(hover.time)}</strong>
-              <span>{mw(hover.power_kw)} MW</span>
+              <span>{gwFromKw(hover.power_kw)} GW</span>
             </div>
           )}
         </div>
@@ -504,18 +493,18 @@ export default function PowerOutlookMap({
     return map;
   }, [provinces, nameToCode, timeIndex, siteType, layerMode, catalogStatsByCode, geo]);
 
-  const { minVal, maxVal, palette, unitLabel } = useMemo(() => {
+  const { minVal, maxVal, palette } = useMemo(() => {
     const vals = [...provinceMetricMap.values()]
       .map((item) => item.metricValue)
       .filter((v): v is number => v != null && Number.isFinite(v));
     const pal: ChinaPaletteKey = siteType === 'solar' ? 'amber' : siteType === 'wind' ? 'cyan' : 'blue';
     if (layerMode === 'cf') {
       const hi = Math.max(50, vals.length ? Math.ceil(Math.max(...vals) / 10) * 10 : 80);
-      return { minVal: 0, maxVal: Math.min(100, hi), palette: pal, unitLabel: '%' };
+      return { minVal: 0, maxVal: Math.min(100, hi), palette: pal };
     }
     const lo = vals.length ? Math.min(...vals) : 0;
     const hi = vals.length ? Math.max(...vals) : 100;
-    return { minVal: lo, maxVal: Math.max(hi, lo + 1), palette: pal, unitLabel: 'MW' };
+    return { minVal: lo, maxVal: Math.max(hi, lo + 1), palette: pal };
   }, [provinceMetricMap, siteType, layerMode]);
 
   // 计算 SVG preserveAspectRatio="xMidYMid meet" 对应的真实像素映射参数
@@ -998,7 +987,7 @@ export default function PowerOutlookMap({
               {hoverStation.city ? ` · ${hoverStation.city}` : ''}
             </span>
             <span className="outlook-atlas-seg">
-              装机 <b>{hoverStation.capMw.toFixed(1)} MW</b>
+              装机 <b>{gwFromMw(hoverStation.capMw)} GW</b>
             </span>
             <span className="outlook-atlas-hint">点击查看该站 24h / 7天 / 14天 功率预测</span>
           </>
@@ -1007,16 +996,16 @@ export default function PowerOutlookMap({
             <span className="outlook-atlas-badge region">{activeProvMetric.region}</span>
             <strong className="outlook-atlas-primary">{activeProvMetric.name}</strong>
             <span className="outlook-atlas-seg">
-              当前出力 <b>{gwOrMw(activeProvMetric.outputKw)}</b>
+              当前出力 <b>{powerLabel(activeProvMetric.outputKw)}</b>
             </span>
             <span className="outlook-atlas-seg">
               利用率 <b>{activeProvMetric.cfPct.toFixed(1)}%</b>
             </span>
             <span className="outlook-atlas-seg">
-              1h变化 <b className={activeProvMetric.rampKw < 0 ? 'down' : 'up'}>{signedGwOrMw(activeProvMetric.rampKw)}</b>
+              1h变化 <b className={activeProvMetric.rampKw < 0 ? 'down' : 'up'}>{powerLabel(activeProvMetric.rampKw, true)}</b>
             </span>
             <span className="outlook-atlas-seg">
-              <b>{activeProvMetric.stationCount.toLocaleString('zh-CN')}</b> 站 · {gwOrMw(activeProvMetric.capacityKw)}
+              <b>{activeProvMetric.stationCount.toLocaleString('zh-CN')}</b> 站 · {powerLabel(activeProvMetric.capacityKw)}
             </span>
           </>
         ) : activeProvShape ? (
@@ -1233,17 +1222,13 @@ export default function PowerOutlookMap({
               <span>
                 {layerMode === 'cf'
                   ? '0%'
-                  : minVal >= 1000
-                    ? `${(minVal / 1000).toFixed(1)} GW`
-                    : `${minVal.toFixed(0)} ${unitLabel}`}
+                  : `${gwFromMw(minVal)} GW`}
               </span>
               <i className="ramp" style={{ background: rampCss }} />
               <span>
                 {layerMode === 'cf'
                   ? `${maxVal.toFixed(0)}%`
-                  : maxVal >= 1000
-                    ? `${(maxVal / 1000).toFixed(1)} GW`
-                    : `${maxVal.toFixed(0)} ${unitLabel}`}
+                  : `${gwFromMw(maxVal)} GW`}
               </span>
             </>
           )}
@@ -1279,7 +1264,7 @@ export default function PowerOutlookMap({
               <span>类型</span>
               <b>{sitePopup.type === 'solar' ? '光伏' : '风电'}</b>
               <span>容量</span>
-              <b>{sitePopup.capacity_mw.toLocaleString('zh-CN', { maximumFractionDigits: 1 })} MW</b>
+              <b>{gwFromMw(sitePopup.capacity_mw)} GW</b>
             </div>
             {detailLoading ? (
               <em>正在读取单站功率预测…</em>
@@ -1287,7 +1272,7 @@ export default function PowerOutlookMap({
               <>
                 <div className="outlook-site-meta">
                   <span>当前出力</span>
-                  <b>{siteDetail.current?.power_kw == null ? '—' : `${(siteDetail.current.power_kw / 1000).toFixed(1)} MW`}</b>
+                  <b>{powerLabel(siteDetail.current?.power_kw)}</b>
                 </div>
                 <div className="outlook-site-warning">
                   <span>预警</span>
@@ -1303,7 +1288,7 @@ export default function PowerOutlookMap({
                       const ramps = rows.slice(1).map((value, index) => value - rows[index]);
                       const peak = ramps.reduce((best, value) => (Math.abs(value) > Math.abs(best) ? value : best), 0);
                       return Math.abs(peak) >= Math.max(1000, cap * 0.08)
-                        ? `${peak >= 0 ? '上升' : '下降'} ${Math.abs(peak / 1000).toFixed(1)} MW`
+                        ? `${peak >= 0 ? '上升' : '下降'} ${gwFromKw(Math.abs(peak))} GW`
                         : '无显著爬坡';
                     })()}
                   </b>
@@ -1375,13 +1360,13 @@ export default function PowerOutlookMap({
                   <button
                     key={st.id}
                     type="button"
-                    title={`${st.short_name}（${st.province} · ${st.capMw.toFixed(1)} MW）`}
+                    title={`${st.short_name}（${st.province} · ${gwFromMw(st.capMw)} GW）`}
                     className={sitePopup?.id === st.id ? 'active' : ''}
                     onClick={() => openStationPopup(st)}
                   >
                     <i className={st.type} />
                     <span className="quickbar-name">{st.short_name}</span>
-                    <small>{st.capMw.toFixed(0)}MW</small>
+                    <small>{gwFromMw(st.capMw)} GW</small>
                   </button>
                 ))
               ) : (

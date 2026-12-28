@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { gwFromKw, gwFromMw, powerLabel } from './outlookPower';
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import { fetchJson } from './net';
 import DistributedPvPanel, { type DistributedPvPayload } from './DistributedPvPanel';
@@ -107,9 +108,6 @@ const models: [string, string][] = [
   ['aifs', 'AIFS'],
 ];
 
-const mw = (value: number | undefined, d = 1) => (value == null ? '—' : (value / 1000).toFixed(d));
-const gw = (value: number | undefined, d = 2) => (value == null ? '—' : (value / 1000000).toFixed(d));
-const signedMw = (value: number | undefined) => (value == null ? '—' : `${value >= 0 ? '+' : ''}${mw(value)} MW`);
 
 const timeLabel = (value: string | undefined) =>
   value
@@ -718,12 +716,12 @@ export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stati
                     : '集中式场站容量'}
               </span>
               <strong>
-                {gw(activeCapacityKw)} <small>GW</small>
+                {gwFromKw(activeCapacityKw)} <small>GW</small>
               </strong>
               {dpv && (
                 <em className="outlook-kpi-sub">
                   {scope === 'all'
-                    ? `集中 ${gw(totals?.capacity_kw, 1)} + 分布 ${dpv.total_distributed_gw.toFixed(1)} GW`
+                    ? `集中 ${gwFromKw(totals?.capacity_kw, 1)} + 分布 ${dpv.total_distributed_gw.toFixed(1)} GW`
                     : scope === 'distributed'
                       ? `工商业 ${dpv.commercial_gw.toFixed(1)} / 户用 ${dpv.household_gw.toFixed(1)} GW`
                       : `独立分布式另计 ${dpv.total_distributed_gw.toFixed(1)} GW`}
@@ -733,15 +731,17 @@ export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stati
             <div>
               <span>当前预测出力</span>
               <strong>
-                {mw(selectedPoint?.p50_kw ?? totals?.current_kw)} <small>MW</small>
+                {gwFromKw(selectedPoint?.p50_kw ?? totals?.current_kw)} <small>GW</small>
               </strong>
               {scope === 'all' && selectedDistPoint && (
-                <em className="outlook-kpi-sub">含独立分布式 {mw(selectedDistPoint.p50_kw)} MW</em>
+                <em className="outlook-kpi-sub">含独立分布式 {gwFromKw(selectedDistPoint.p50_kw)} GW</em>
               )}
             </div>
             <div className={Math.abs(selectedRamp) > 0 ? 'accent' : ''}>
               <span>{isLastHour ? '当小时变化' : '下一小时爬坡'}</span>
-              <strong>{signedMw(selectedRamp)}</strong>
+              <strong>
+                {selectedRamp >= 0 ? '+' : ''}{gwFromKw(selectedRamp)} <small>GW</small>
+              </strong>
             </div>
             <div>
               <span>集合一致性</span>
@@ -919,6 +919,7 @@ export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stati
 
               <div className="outlook-compact-feed-wrap">
                 <NewStationsFeed
+                  capacityUnit="GW"
                   variant="compact"
                   initialData={feedData}
                   initialLoading={feedLoading}
@@ -1008,7 +1009,7 @@ export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stati
                                 </span>
                                 <b>
                                   {alert.ramp_mw > 0 ? '+' : ''}
-                                  {alert.ramp_mw.toFixed(1)} MW
+                                  {gwFromMw(alert.ramp_mw)} GW
                                 </b>
                               </button>
                             );
@@ -1095,18 +1096,18 @@ export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stati
                         <div>
                           <span>P50 中心预测</span>
                           <strong>
-                            {mw(selectedPoint?.p50_kw)} <small>MW</small>
+                            {gwFromKw(selectedPoint?.p50_kw)} <small>GW</small>
                           </strong>
                         </div>
                         <div>
                           <span>P10—P90 区间</span>
                           <strong>
-                            {mw(selectedPoint?.p10_kw)}—{mw(selectedPoint?.p90_kw)} <small>MW</small>
+                            {gwFromKw(selectedPoint?.p10_kw)}—{gwFromKw(selectedPoint?.p90_kw)} <small>GW</small>
                           </strong>
                         </div>
                         <div>
                           <span>{isLastHour ? '当小时变化' : '未来 1 小时变化'}</span>
-                          <strong>{signedMw(selectedRamp)}</strong>
+                          <strong>{powerLabel(selectedRamp, true)}</strong>
                         </div>
                       </div>
                       <div className="outlook-models">
@@ -1122,7 +1123,7 @@ export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stati
                             虚线：独立分布式光伏
                           </span>
                         )}
-                        <span className="outlook-model-note">最大小时爬坡 {mw(maxRamp)} MW</span>
+                        <span className="outlook-model-note">最大小时爬坡 {gwFromKw(maxRamp)} GW</span>
                       </div>
                     </>
                   )}
@@ -1154,18 +1155,18 @@ export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stati
                     <div>
                       <span>分布式 P50 中心预测</span>
                       <strong>
-                        {mw(selectedDistPoint?.p50_kw)} <small>MW</small>
+                        {gwFromKw(selectedDistPoint?.p50_kw)} <small>GW</small>
                       </strong>
                     </div>
                     <div>
                       <span>P10—P90 区间</span>
                       <strong>
-                        {mw(selectedDistPoint?.p10_kw)}—{mw(selectedDistPoint?.p90_kw)} <small>MW</small>
+                        {gwFromKw(selectedDistPoint?.p10_kw)}—{gwFromKw(selectedDistPoint?.p90_kw)} <small>GW</small>
                       </strong>
                     </div>
                     <div>
                       <span>{isLastHour ? '当小时变化' : '未来 1 小时变化'}</span>
-                      <strong>{signedMw(selectedDistRamp)}</strong>
+                      <strong>{powerLabel(selectedDistRamp, true)}</strong>
                     </div>
                   </div>
                   <div className="outlook-models">
@@ -1175,7 +1176,7 @@ export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stati
                         {label}
                       </span>
                     ))}
-                    <span className="outlook-model-note">分布式最大小时爬坡 {mw(maxDistRamp)} MW</span>
+                    <span className="outlook-model-note">分布式最大小时爬坡 {gwFromKw(maxDistRamp)} GW</span>
                   </div>
                 </article>
               )}
@@ -1191,6 +1192,7 @@ export default function PowerOutlook({ onOpenStation }: { onOpenStation?: (stati
           {activeTab === 'broadcast' && (
             <div className="outlook-tab-panel" role="tabpanel" aria-label="每日新增场站播报模块">
               <NewStationsFeed
+                capacityUnit="GW"
                 variant="full"
                 initialData={feedData}
                 initialLoading={feedLoading}

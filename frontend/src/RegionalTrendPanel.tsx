@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
+import { gwFromKw, powerLabel } from './outlookPower';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import type { OutlookCatalogPoint, ProvinceForecast } from './PowerOutlookMap';
 
@@ -44,25 +45,6 @@ const FALLBACK_COLORS = ['#165dff', '#009a29', '#ff7d00', '#722ed1', '#0ea5e9', 
 export function colorForRegion(region: string, index = 0): string {
   return REGION_PALETTE[region] ?? FALLBACK_COLORS[index % FALLBACK_COLORS.length];
 }
-
-const mwStr = (kw: number | undefined, d = 1) => (kw == null ? '—' : (kw / 1000).toFixed(d));
-const gwStr = (kw: number | undefined, d = 2) => (kw == null ? '—' : (kw / 1_000_000).toFixed(d));
-
-const compactPower = (kw: number | undefined) => {
-  if (kw == null) return '—';
-  const m = kw / 1000;
-  if (Math.abs(m) >= 1000) return `${(m / 1000).toFixed(1)} GW`;
-  return `${m.toFixed(0)} MW`;
-};
-
-const signedCompactPower = (kw: number | undefined) => {
-  if (kw == null) return '—';
-  const prefix = kw >= 0 ? '+' : '-';
-  return `${prefix}${compactPower(Math.abs(kw))}`;
-};
-
-const signedMwStr = (kw: number | undefined) =>
-  kw == null ? '—' : `${kw >= 0 ? '+' : ''}${mwStr(kw)} MW`;
 
 const utilizationOf = (p50Kw: number, capacityKw: number) =>
   capacityKw > 0 ? Math.max(0, Math.min(100, (p50Kw / capacityKw) * 100)) : 0;
@@ -272,7 +254,7 @@ export function SelectedRegionRailCard({
               aria-selected={isCurrent}
               className={`outlook-region-pill ${isCurrent ? 'active' : ''}`}
               onClick={() => onSelectRegion(item.region)}
-              title={`${item.region} · 当前 ${compactPower(item.p50)}`}
+              title={`${item.region} · 当前 ${powerLabel(item.p50)}`}
             >
               <i style={{ background: dotColor }} />
               <span>{item.region}</span>
@@ -284,18 +266,18 @@ export function SelectedRegionRailCard({
       <div className="outlook-rail-metrics">
         <div>
           <span>当前出力</span>
-          <strong>{compactPower(active.p50)}</strong>
+          <strong>{powerLabel(active.p50)}</strong>
           <em>利用率 {cfPct.toFixed(1)}%</em>
         </div>
         <div>
           <span>纳入容量</span>
-          <strong>{gwStr(active.capacity, 1)} GW</strong>
+          <strong>{gwFromKw(active.capacity, 1)} GW</strong>
           <em>一致性 {active.confidence}%</em>
         </div>
         <div className={active.ramp < 0 ? 'down' : 'up'}>
           <span>未来 1h</span>
-          <strong>{signedCompactPower(active.ramp)}</strong>
-          <em>24h 峰 {compactPower(peakKw)}</em>
+          <strong>{powerLabel(active.ramp, true)}</strong>
+          <em>24h 峰 {powerLabel(peakKw)}</em>
         </div>
       </div>
 
@@ -307,10 +289,10 @@ export function SelectedRegionRailCard({
           </div>
           <div className="outlook-rail-mix-labels">
             <span>
-              <i className="wind" />风电 {windShare}% ({compactPower(active.windKw ?? 0)})
+              <i className="wind" />风电 {windShare}% ({powerLabel(active.windKw ?? 0)})
             </span>
             <span>
-              <i className="solar" />光伏 {solarShare}% ({compactPower(active.solarKw ?? 0)})
+              <i className="solar" />光伏 {solarShare}% ({powerLabel(active.solarKw ?? 0)})
             </span>
           </div>
         </div>
@@ -617,7 +599,7 @@ export function RegionalTrendPanel({
 
         <div className="outlook-rt-toolbar-right">
           <span className="outlook-rt-summary">
-            {currentTimeStr} · 集中式合计 <b>{compactPower(totalPowerAtT)}</b>
+            {currentTimeStr} · 集中式合计 <b>{powerLabel(totalPowerAtT)}</b>
           </span>
           <div className="outlook-mini-switch" role="tablist" aria-label="区域排名视图">
             <button
@@ -847,16 +829,16 @@ export function RegionalTrendPanel({
                 </div>
                 <div className="outlook-rt-focus-stats">
                   <span>
-                    P50 <b>{mwStr(focusedItem.p50)} MW</b>
+                    P50 <b>{gwFromKw(focusedItem.p50)} GW</b>
                   </span>
                   <span>
-                    P10—P90 <b>{mwStr(focusedItem.p10, 0)}—{mwStr(focusedItem.p90, 0)} MW</b>
+                    P10—P90 <b>{gwFromKw(focusedItem.p10)}—{gwFromKw(focusedItem.p90)} GW</b>
                   </span>
                   <span>
                     利用率 <b>{utilizationOf(focusedItem.p50, focusedItem.capacity).toFixed(1)}%</b>
                   </span>
                   <span className={focusedItem.ramp < 0 ? 'down' : 'up'}>
-                    1h <b>{signedMwStr(focusedItem.ramp)}</b>
+                    1h <b>{powerLabel(focusedItem.ramp, true)}</b>
                   </span>
                 </div>
               </div>
@@ -903,10 +885,10 @@ export function RegionalTrendPanel({
                       <i style={{ width: `${barWidth.toFixed(1)}%`, background: color }} />
                     </span>
                     <span className="outlook-rt-rank-val">
-                      {mode === 'cf' ? `${cf.toFixed(1)}%` : compactPower(item.p50)}
+                      {mode === 'cf' ? `${cf.toFixed(1)}%` : powerLabel(item.p50)}
                     </span>
                     <span className={`outlook-rt-rank-ramp ${item.ramp < 0 ? 'down' : ''}`}>
-                      {signedCompactPower(item.ramp)}
+                      {powerLabel(item.ramp, true)}
                     </span>
                   </button>
                 );
@@ -964,11 +946,11 @@ export function RegionalTrendPanel({
                       </div>
                     </td>
                     <td>
-                      <b className="outlook-table-number">{mwStr(item.p50)}</b>
-                      <small>MW</small>
+                      <b className="outlook-table-number">{gwFromKw(item.p50)}</b>
+                      <small>GW</small>
                     </td>
                     <td>
-                      <span className="outlook-table-muted">{gwStr(item.capacity, 1)} GW</span>
+                      <span className="outlook-table-muted">{gwFromKw(item.capacity, 1)} GW</span>
                     </td>
                     <td>
                       <b className="outlook-table-number">{cf.toFixed(1)}%</b>
@@ -978,12 +960,12 @@ export function RegionalTrendPanel({
                     </td>
                     <td>
                       <b className={`outlook-table-number ${item.ramp < 0 ? 'down' : 'up'}`}>
-                        {signedMwStr(item.ramp)}
+                        {powerLabel(item.ramp, true)}
                       </b>
                     </td>
                     <td>
                       <span className="outlook-table-muted">
-                        {mwStr(item.p10, 0)}—{mwStr(item.p90, 0)} MW
+                        {gwFromKw(item.p10)}—{gwFromKw(item.p90)} GW
                       </span>
                     </td>
                     <td>
