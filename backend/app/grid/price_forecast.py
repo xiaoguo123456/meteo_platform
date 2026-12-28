@@ -1348,6 +1348,7 @@ async def get_spot_price_forecast(
     round_trip_eff: float = 0.85,
     degradation_cost: float = 50.0,
     data_dir: Path | None = None,
+    include_dispatch: bool = False,
 ) -> dict[str, Any]:
     """获取全国 29 省（或指定单省）明日及未来 72h 定量日前电价预测（P10/P50/P90 元/MWh）、四模式分歧与储能实战计划。"""
     from .forecast import grid_dispatch_forecast
@@ -1357,6 +1358,11 @@ async def get_spot_price_forecast(
         model_norm = "ensemble"
 
     dispatch_payload = await grid_dispatch_forecast(hours=72, model=model_norm)
+
+    def response_for_batch(forecast: dict[str, Any]) -> dict[str, Any]:
+        # 只在全景图需要同步时附带本次计算的调度快照，不把大对象写入电价缓存。
+        return {"dispatch": dispatch_payload, "forecast": forecast} if include_dispatch else forecast
+
     stamp = price_store.db_stamp()
     gen_at = str(dispatch_payload.get("generated_at") or "")
     meta = dispatch_payload.get("ensemble_meta") or {}
@@ -1378,7 +1384,7 @@ async def get_spot_price_forecast(
     )
     cached = _FORECAST_CACHE.get(cache_key)
     if cached and (time.monotonic() - cached[0]) < _FORECAST_CACHE_TTL:
-        return cached[1]
+        return response_for_batch(cached[1])
 
     spot_signals = dispatch_payload.get("spot_signals") or {}
     hist_da = load_historical_hourly_da()
@@ -1538,4 +1544,4 @@ async def get_spot_price_forecast(
     if len(_FORECAST_CACHE) > 48:
         _FORECAST_CACHE.clear()
     _FORECAST_CACHE[cache_key] = (time.monotonic(), result)
-    return result
+    return response_for_batch(result)

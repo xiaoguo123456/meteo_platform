@@ -284,6 +284,58 @@ class PriceAndVerificationTests(unittest.TestCase):
             area_code=AREA, model="ifs", data_dir=self.root, **kwargs,
         ))
 
+    def test_panorama_sync_uses_one_snapshot_and_keeps_price_cache_separate(self):
+        with patch.object(price_forecast, "load_historical_hourly_da", return_value={}) as history:
+            pair = self.predict(include_dispatch=True)
+            self.assertEqual(forecast.grid_dispatch_forecast.await_count, 1)
+            self.assertIs(pair["dispatch"], self.disp)
+            self.assertEqual(pair["forecast"]["dispatch_generated_at"], self.disp["generated_at"])
+            normal = self.predict()
+            self.assertIs(normal, pair["forecast"])
+            self.assertNotIn("dispatch", normal)
+            self.assertIs(self.predict(include_dispatch=True)["forecast"], normal)
+            history.assert_called_once()
+            # 模型预热完成后，电价缓存不可与新一批调度拼接。
+            updated = dict(self.disp, generated_at="2026-12-26T08:01:00+08:00")
+            forecast.grid_dispatch_forecast.return_value = updated
+            next_pair = self.predict(include_dispatch=True)
+            self.assertIs(next_pair["dispatch"], updated)
+            self.assertEqual(next_pair["forecast"]["dispatch_generated_at"], updated["generated_at"])
+            self.assertEqual(history.call_count, 2)
+
+    def test_same_timestamp_does_not_hide_new_ensemble_member(self):
+        members = {m: _make_sample_dispatch(m) for m in ("ifs", "gfs", "aifs")}
+        with patch.object(price_forecast, "load_historical_hourly_da", return_value={}):
+            forecast.grid_dispatch_forecast.return_value = price_forecast.blend_dispatch_payloads(members)
+            first = asyncio.run(price_forecast.get_spot_price_forecast(model="ensemble", data_dir=self.root))
+            members["grapes"] = _make_sample_dispatch("grapes")
+            forecast.grid_dispatch_forecast.return_value = price_forecast.blend_dispatch_payloads(members)
+            pair = asyncio.run(price_forecast.get_spot_price_forecast(
+                model="ensemble", data_dir=self.root, include_dispatch=True,
+            ))
+        self.assertEqual(first["dispatch_generated_at"], pair["dispatch"]["generated_at"])
+        self.assertEqual(first["ensemble_meta"]["model_count"], 3)
+        self.assertEqual(pair["forecast"]["ensemble_meta"]["model_count"], 4)
+        self.assertEqual(pair["forecast"]["ensemble_meta"], pair["dispatch"]["ensemble_meta"])
+
+    def test_forecast_api_only_returns_dispatch_on_demand(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from app.price.api import router
+
+        app = FastAPI()
+        app.include_router(router)
+        url = f"/api/price/forecast?model=ifs&date={DAY}&area_code={AREA}"
+        with TestClient(app) as client, patch.object(price_forecast, "load_historical_hourly_da", return_value={}):
+            normal = client.get(url)
+            sync = client.get(url + "&include_dispatch=true")
+        self.assertEqual(normal.status_code, 200)
+        self.assertEqual(sync.status_code, 200)
+        self.assertEqual(normal.headers["cache-control"], "public, max-age=120")
+        self.assertEqual(sync.headers["cache-control"], "no-store")
+        self.assertEqual(sync.json()["forecast"], normal.json())
+        self.assertEqual(sync.json()["dispatch"]["generated_at"], normal.json()["dispatch_generated_at"])
+
     def test_no_market_history_publishes_neither_prices_nor_revenue(self):
         with (
             patch.object(price_forecast, "load_historical_hourly_da", return_value={

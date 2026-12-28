@@ -256,8 +256,12 @@ async def price_forecast_endpoint(
     capacity_mwh: float = Query(20.0, gt=0.0, le=4000.0),
     round_trip_eff: float = Query(0.85, ge=0.5, le=0.98),
     degradation_cost: float = Query(50.0, ge=0.0, le=1000.0),
+    include_dispatch: bool = False,
 ):
-    """按完整交易日提供电价预测区间、模型分歧度和储能策略测算。无历史价时不发布估价。"""
+    """按完整交易日提供电价预测区间、模型分歧度和储能策略测算。无历史价时不发布估价。
+
+    全景图传入 include_dispatch=true 时，同时返回电价预测及其使用的调度快照。
+    """
     from ..grid.price_forecast import get_spot_price_forecast
 
     try:
@@ -269,11 +273,11 @@ async def price_forecast_endpoint(
             capacity_mwh=capacity_mwh,
             round_trip_eff=round_trip_eff,
             degradation_cost=degradation_cost,
+            include_dispatch=include_dispatch,
         )
     except ValueError as err:
         raise HTTPException(400, str(err)) from err
     except Exception as err:
         raise HTTPException(503, f'定量日前电价预测暂不可用：{err}') from err
-    response.headers['Cache-Control'] = 'public, max-age=120'
+    response.headers['Cache-Control'] = 'no-store' if include_dispatch else 'public, max-age=120'
     return data
-

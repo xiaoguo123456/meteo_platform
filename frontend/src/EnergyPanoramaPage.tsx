@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { GridDispatchPayload } from './GridDispatchPanel';
-import { validateForecast, type ForecastFocus, type SpotForecastResponse } from './priceForecastData';
+import type { ForecastFocus } from './priceForecastData';
 import { getCachedProvinceShapes, loadProvinceShapes } from './chinaMapGeo';
 import EnergyPanoramaDrawer from './EnergyPanoramaDrawer';
 import EnergyPanoramaMap, { defaultLayers, type MapLayers } from './EnergyPanoramaMap';
@@ -9,7 +9,7 @@ import PanoramaQuality from './PanoramaQuality';
 import { Icon, NationalMetrics, Options, StateMessage, Timeline, type Trend } from './PanoramaUI';
 import { corridorAt } from './gridFlow';
 import { briefIndex, briefSteps, briefTitle } from './panoramaBrief';
-import { matchesDispatch, usePanoramaData, validateGrid } from './usePanoramaData';
+import { usePanoramaData, usePanoramaPrice, validateGrid } from './usePanoramaData';
 import {
   ASSET_TYPES, FLOW_TYPES, MAP_VIEWS, WEATHER_TYPES, assetPoints, entityKey, formatCstClock, validateAssets,
   provinceRows, rankedFlows, shortTime, type AssetFilter, type AssetPoint, type FlowFilter,
@@ -44,7 +44,7 @@ export default function EnergyPanoramaPage(actions: Actions) {
   const [moment, setMoment] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
-  const [selected, setSelected] = useState<SelectedEntity | null>(null);
+  const [selection, setSelected] = useState<SelectedEntity | null>(null);
   const [group, setGroup] = useState<AssetPoint[] | null>(null);
   const [hover, setHover] = useState<SelectedEntity | null>(null);
   const [focus, setFocus] = useState(false);
@@ -54,7 +54,7 @@ export default function EnergyPanoramaPage(actions: Actions) {
   const [revision, setRevision] = useState(0);
   const priceReturn = useRef<string | null>(null);
   const restore = useRef<null | (() => void)>(null);
-  const anchor = useRef(0);
+  const anchor = useRef('');
   const presentButton = useRef<HTMLButtonElement>(null);
   const exitButton = useRef<HTMLButtonElement>(null);
   const previousStep = useRef<HTMLButtonElement>(null);
@@ -69,6 +69,23 @@ export default function EnergyPanoramaPage(actions: Actions) {
   const request = usePanoramaData<GridDispatchPayload>('/api/grid/dispatch?hours=72&model=' + model, revision);
   const validation = useMemo(() => request.data ? validateGrid(request.data) : '', [request.data]);
   const grid = validation ? null : request.data;
+  // 演示中可能自动换批，退出时按标识恢复详情，避免沿用旧时序。
+  const selected = useMemo(() => {
+    if (!grid || !selection) return selection;
+    if (selection.kind === 'node') {
+      const node = grid.nodes.find(n => n.node_id === selection.node.node_id);
+      return node ? { ...selection, node } : null;
+    }
+    if (selection.kind === 'corridor') {
+      const corridor = grid.corridors.find(c => c.corridor_id === selection.corridor.corridor_id);
+      return corridor ? { ...selection, corridor } : null;
+    }
+    if (selection.kind === 'basin') {
+      const basin = grid.hydro_nuclear?.basins.find(b => b.basin_id === selection.basin.basin_id);
+      return basin ? { ...selection, basin } : null;
+    }
+    return selection;
+  }, [grid, selection]);
   const assets = usePanoramaData<PanoramaAssetsPayload>(needAssets ? '/api/grid/panorama-assets' : null, revision, 0, validateAssets);
   const mismatchedAssets = grid?.catalog_version && assets.data?.catalog_version && grid.catalog_version !== assets.data.catalog_version;
   const points = useMemo(() => assets.data ? assetPoints(assets.data) : [], [assets.data]);
@@ -90,12 +107,9 @@ export default function EnergyPanoramaPage(actions: Actions) {
   }, [grid, today]);
   const canPrice = days.includes(clock.dayKey);
   const needPrice = view === 'price' || (selected?.kind === 'province' && (view !== 'exchange' || expanded));
-  const price = usePanoramaData<SpotForecastResponse>(needPrice && canPrice ?
-    '/api/price/forecast?model=' + model + '&date=' + clock.dayKey : null, revision, 100, validateForecast);
-  const wrongBatch = !!(price.data && grid && !matchesDispatch(grid, price.data));
-  const priceMatches = !wrongBatch && price.data?.target_date === clock.dayKey;
-  const rows = useMemo(() => grid ? provinceRows(grid, index, priceMatches ? price.data!.provinces : []) : [],
-    [grid, index, price.data, priceMatches]);
+  const price = usePanoramaPrice(grid, request.replace, model, needPrice && canPrice ? clock.dayKey : null, revision, !!replay);
+  const rows = useMemo(() => grid ? provinceRows(grid, index, price.data?.provinces ?? []) : [],
+    [grid, index, price.data]);
   const flows = useMemo(() => grid ? rankedFlows(grid, index) : [], [grid, index]);
   const high = useMemo(() => grid?.times.map((_, i) => {
     const at = grid.corridors.map(c => corridorAt(c, i));
@@ -123,17 +137,17 @@ export default function EnergyPanoramaPage(actions: Actions) {
   const [start, end] = timelineRange(times, view === 'price' && canPrice ? clock.dayKey : undefined);
   const spreads = useMemo(() => {
     if (view !== 'price') return undefined;
-    if (!grid || !priceMatches || !price.data) return [];
+    if (!grid || !price.data) return [];
     const markets = provinceRows(grid, start, price.data.provinces);
     return grid.times.slice(start, end + 1).map(t => priceSpread(markets, t));
-  }, [view, start, end, grid, priceMatches, price.data]);
+  }, [view, start, end, grid, price.data]);
   useEffect(() => {
     if (!playing || !grid) return;
-    if (index >= end || (view === 'price' && (!canPrice || wrongBatch || price.error))) { setPlaying(false); return; }
-    if ((needWeather && !frame && !weather.error) || (view === 'price' && !priceMatches)) return;
+    if (index >= end || (view === 'price' && (!canPrice || price.error))) { setPlaying(false); return; }
+    if ((needWeather && !frame && !weather.error) || (view === 'price' && !price.data)) return;
     const timer = window.setTimeout(() => setMoment(grid.times[index + 1]), 1150 / speed);
     return () => clearTimeout(timer);
-  }, [playing, index, grid, speed, view, needWeather, frame, weather.error, end, canPrice, wrongBatch, priceMatches, price.error]);
+  }, [playing, index, grid, speed, view, needWeather, frame, weather.error, end, canPrice, price.data, price.error]);
 
   const detail = selected != null || !!group;
   const clear = useCallback(() => { setSelected(null); setHover(null); setGroup(null); setExpanded(false); }, []);
@@ -221,7 +235,7 @@ export default function EnergyPanoramaPage(actions: Actions) {
       priceReturn.current = savedTime;
       requestAnimationFrame(() => { presentButton.current?.focus({ preventScroll: true }); window.scrollTo(0, scroll); });
     };
-    anchor.current = index;
+    anchor.current = time;
     clear(); setMode('hour'); setFilter('high'); setPlaying(false);
     setLayers(defaultLayers); setFocus(true); setMoment(time);
     if (step < 0) setView('exchange');
@@ -235,7 +249,8 @@ export default function EnergyPanoramaPage(actions: Actions) {
   function turnPage(delta: number) {
     if (!grid) return;
     const next = briefSteps[(step + delta + briefSteps.length) % briefSteps.length];
-    const base = Math.min(anchor.current, times.length - 1);
+    const initial = times.indexOf(anchor.current);
+    const base = initial >= 0 ? initial : currentIndex;
     const at = briefIndex(next, grid.national.series, base, days[0]);
     clear(); setPlaying(false); setView(next); setFilter('high'); setMode('hour');
     goTime(at);
@@ -285,14 +300,14 @@ export default function EnergyPanoramaPage(actions: Actions) {
     view === 'weather' ? <Options label="气象水情" choices={WEATHER_TYPES} value={field} onChange={f => { clear(); setField(f); }}/> :
     view === 'price' ? <Options label="电价指标" choices={{ hour: '时点电价', storage: '储能日收益', stress: '压力筛选' }} value={mode} onChange={v => { clear(); setMode(v); }}/> : null;
 
+  const priceLoading = price.syncing ? '正在同步电价与调度…' : '正在加载日前电价…';
+  const priceFailure = price.error && <StateMessage retry={price.retry}>{price.error}</StateMessage>;
   function layerMessage() {
     if (shapeError) return <StateMessage retry={reload}>省界加载失败</StateMessage>;
     if (!shapes) return <StateMessage>正在加载地图…</StateMessage>;
     if (view === 'price') {
       if (!canPrice) return <StateMessage>{days.length ? <>该时刻无日前电价<button className="ep-btn" onClick={() => jumpDay()}>跳至 {days[0].slice(5).replace('-', '/')}</button></> : '预报窗内没有完整的未来交易日'}</StateMessage>;
-      if (wrongBatch) return <StateMessage retry={reload}>电价与调度批次不一致</StateMessage>;
-      if (price.error || (price.data && !priceMatches)) return <StateMessage retry={price.retry}>该交易日的电价预测不可用</StateMessage>;
-      if (!price.data) return <StateMessage>正在加载日前电价…</StateMessage>;
+      if (!price.data) return priceFailure || <StateMessage>{priceLoading}</StateMessage>;
     }
     if (view === 'assets' && !assets.data) return assets.error ? <StateMessage retry={assets.retry}>场站台账加载失败</StateMessage> : <StateMessage>正在加载场站…</StateMessage>;
     if (needWeather && !validWeather) return weather.error || frame ? <StateMessage retry={weather.retry}>{frame?.reason || '该时刻无匹配的气象数据'}</StateMessage> : <StateMessage>正在加载气象场…</StateMessage>;
@@ -301,8 +316,8 @@ export default function EnergyPanoramaPage(actions: Actions) {
     return null;
   }
   const key = entityKey(selected) + (selected?.kind === 'province' ? selected.area || '' : '');
-  const caption = view === 'price' && !priceMatches
-    ? (canPrice && !price.error && !price.data ? '正在加载日前电价…' : '暂无可比报价')
+  const caption = view === 'price' && !price.data
+    ? '日前电价预测'
     : grid && presenting ? briefTitle(view, grid.national.series[index], rows, flows, mode) : '';
   const closePanel = () => setPanel(null);
   const [month, day] = clock.dateLabel.split('/');
@@ -356,14 +371,16 @@ export default function EnergyPanoramaPage(actions: Actions) {
         </section>
         <aside className={useSummary ? 'ep-summary-rail' : 'ep-rail'} ref={rail} aria-label={detail ? '所选详情' : '调度概况'}>
           {selected && !compactDetail ? <EnergyPanoramaDrawer {...actions} onOpenPrice={openPrice} key={key} grid={grid} rows={rows} assets={assets.data} flows={flows} index={index}
-            model={model} view={view} stress={view === 'price' && mode === 'stress'} entity={selected}
+            priceFailure={view !== 'price' && priceFailure} model={model} view={view} stress={view === 'price' && mode === 'stress'} entity={selected}
             onClose={clear} onSelect={choose} onHover={setHover} onTime={goTime}/> :
             group ? <section>
               <div className="ep-row"><h3>{ASSET_TYPES[asset]} · {group.length} 项</h3><button className="ep-icon" onClick={clear} aria-label="关闭详情"><Icon name="close"/></button></div>
               <AssetList points={group} onSelect={choose} onHover={setHover}/>
             </section> :
             view === 'assets' && !assets.data ? <StateMessage>{assets.error ? '暂无场站数据' : '正在加载场站…'}</StateMessage> :
-            view === 'price' && !priceMatches ? <StateMessage>{canPrice && !price.error && !price.data ? '正在加载电价…' : '该时段暂无可比报价'}</StateMessage> :
+            view === 'price' && !price.data ? <StateMessage>
+              {canPrice && !price.error ? <span className="ep-spinner" aria-hidden="true"/> : '该时段暂无可比报价'}
+            </StateMessage> :
             extra ? <LayerOverview grid={grid} index={index} view={view} filter={filter} asset={asset} mode={mode}
               field={field} weather={validWeather} points={filteredPoints} rows={rows} flows={flows}
               onPrice={openPrice} onSelect={choose} onHover={setHover}/> :

@@ -20,6 +20,7 @@ type Props = {
   model: PanoramaModelId;
   view: MapView;
   stress: boolean;
+  priceFailure?: ReactNode;
   entity: SelectedEntity;
   index: number;
   onClose: () => void;
@@ -89,7 +90,7 @@ function Market({ markets, stress, selected, time, onOpenPrice, onOpenVpp, onTim
   </section>;
 }
 
-export default function EnergyPanoramaDrawer({ grid, rows, flows, assets, model, view, stress, entity, index, onClose, onTime,
+export default function EnergyPanoramaDrawer({ grid, rows, flows, assets, model, view, stress, priceFailure, entity, index, onClose, onTime,
   onSelect, onHover, onOpenPrice, onOpenVpp, onOpenStation, onOpenOutlook, replay }: Props) {
   const [metric, setMetric] = useState<'net' | 'load' | 'output' | 'curtail'>(view === 'renewable' ? 'curtail' : 'net');
   const id = entity.kind === 'station' ? entity.station[0] : '';
@@ -133,7 +134,7 @@ export default function EnergyPanoramaDrawer({ grid, rows, flows, assets, model,
           <MiniCurve values={data.slice(start, end + 1).map(r => r[metric])} index={index - start}
             onTime={i => onTime(start + i)} color={metric === 'curtail' ? 'var(--ep-amber)' : undefined}/>
         </section>
-        {view !== 'price' && market}
+        {view !== 'price' && (priceFailure || market)}
         {row && <section><h3>调度节点</h3><div className="ep-list">{nodes.map(node =>
           <Item key={node.node_id} entity={{ kind: 'node', node }} {...actions}>
             <span>{node.name}</span><b>{signed(node.hourly.net_export_gw[index], 2)} GW</b>

@@ -3,7 +3,7 @@ import { geoEquirectangular } from 'd3-geo';
 import { createChinaConicProjection, PROVINCE_LABELS } from '../src/chinaMapGeo';
 import type { DispatchCorridor, GridDispatchPayload } from '../src/GridDispatchPanel';
 import { corridorAt } from '../src/gridFlow';
-import { matchesDispatch, panoramaUrl, validateGrid } from '../src/usePanoramaData';
+import { matchesDispatch, panoramaUrl, validateGrid, validatePriceBatch } from '../src/usePanoramaData';
 import { briefIndex, briefTitle } from '../src/panoramaBrief';
 import { loadByProvince, mapRoutes, nationalPeak, numberText, peakIndex, priceSpread, provinceLinks, timelineRange } from '../src/panoramaInsights';
 import { overviewLabels } from '../src/panoramaLabels';
@@ -110,6 +110,23 @@ assert.equal(matchesDispatch(fused, prices), true);
 assert.equal(matchesDispatch(fused, { ...prices, ensemble_meta: { ...meta, source_times: { ...meta.source_times, aifs: midnight } } }), false);
 assert.equal(matchesDispatch(fused, { ...prices, ensemble_meta: { ...meta, weights: { ifs: .5, gfs: .5 } } }), false);
 assert.equal(matchesDispatch(fused, { ...prices, ensemble_meta: { ...meta, hourly_weights: [{ gfs: 1 }] } }), false);
+const dayHours = Array.from({ length: 24 }, (_, h) => new Date(Date.parse(midnight) + h * 3600000).toISOString());
+const dayGrid = {
+  ...dispatch, times: dayHours,
+  national: { ...grid.national, series: dayHours.map(time => ({ ...grid.national.series[0], time })) },
+  nodes: grid.nodes.map(n => ({ ...n, hourly: Object.fromEntries(
+    Object.entries(n.hourly).map(([key, values]) => [key, dayHours.map(() => values[0])]),
+  ) })),
+  corridors: grid.corridors.map(c => ({ ...c, hourly_gw: dayHours.map(() => 2) })),
+} as GridDispatchPayload;
+const pair = { dispatch: dayGrid, forecast: { ...response, target_date: market.target_date, province_count: 1, provinces: [complete] } };
+assert.equal(validatePriceBatch(pair, 'ensemble', market.target_date, grid), '', '同步时允许两者一起回退');
+assert.match(validatePriceBatch(pair, 'gfs', market.target_date, grid), /不一致/);
+assert.match(validatePriceBatch(pair, 'ensemble', '2026-12-28', grid), /交易日/);
+assert.match(validatePriceBatch({ ...pair, dispatch }, 'ensemble', market.target_date, grid), /交易日/);
+assert.match(validatePriceBatch(pair, 'ensemble', market.target_date, { ...grid, generated_at: dayHours[1] }), /早于/);
+assert.match(validatePriceBatch({ ...pair, forecast: { ...pair.forecast, dispatch_generated_at: dayHours[1] } },
+  'ensemble', market.target_date, grid), /不一致/);
 assert.equal(panoramaUrl('/api/a', 0, 0), '/api/a');
 assert.equal(panoramaUrl('/api/a', 15, 0), '/api/a?_refresh=15');
 assert.equal(panoramaUrl('/api/a?model=ifs', 15, 23), '/api/a?model=ifs&_refresh=23');

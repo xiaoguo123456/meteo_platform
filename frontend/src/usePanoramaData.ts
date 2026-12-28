@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { fetchJson } from './net';
 import type { GridDispatchPayload } from './GridDispatchPanel';
-import type { SpotForecastResponse } from './priceForecastData';
+import { validateForecast, type SpotForecastResponse } from './priceForecastData';
+import { formatCstClock, type PanoramaModelId } from './energyPanoramaUtils';
 
 function sameEntries<T>(a: Record<string, T> = {}, b: Record<string, T> = {}) {
   return Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => a[k] === b[k]);
@@ -44,11 +45,47 @@ export function usePanoramaData<T>(url: string | null, revision = 0, delay = 0, 
     }, delay);
     return () => { window.clearTimeout(start); abort.abort(); };
   }, [key, url, delay, revision, retryId, validate]);
+  const replace = useCallback((data: T) => {
+    setState(prev => prev?.key === key ? { key, data, error: '' } : prev);
+  }, [key]);
   return {
+    replace,
     data: state?.key === key ? state.data : null,
     error: state?.key === key ? state.error : '',
     retry: () => setRetryId(Date.now()),
   };
+}
+
+type PriceBatch = { dispatch: GridDispatchPayload; forecast: SpotForecastResponse };
+
+export function validatePriceBatch(pair: PriceBatch, model: PanoramaModelId, day: string, current: GridDispatchPayload) {
+  const { dispatch, forecast } = pair;
+  if (!dispatch || !forecast || validateGrid(dispatch) || validateForecast(forecast)) return '同步数据不完整';
+  if ((dispatch.model_requested || dispatch.model) !== model || !matchesDispatch(dispatch, forecast)) return '电价与调度批次不一致';
+  if (Date.parse(dispatch.generated_at) < Date.parse(current.generated_at)) return '同步数据早于当前调度批次';
+  if (forecast.target_date !== day || dispatch.times.filter(t => formatCstClock(t).dayKey === day).length !== 24)
+    return '同步数据未覆盖所选交易日';
+  return '';
+}
+
+/** 普通请求沿用轻量电价接口。仅在换批时取同源快照，校验通过后在同一次渲染中替换两份数据。 */
+export function usePanoramaPrice(grid: GridDispatchPayload | null, replaceGrid: (grid: GridDispatchPayload) => void,
+  model: PanoramaModelId, day: string | null, revision: number, replay: boolean) {
+  const url = day && grid ? '/api/price/forecast?model=' + model + '&date=' + day : null;
+  const price = usePanoramaData<SpotForecastResponse>(url, revision, 100, validateForecast);
+  const mismatch = !!(grid && price.data && (price.data.target_date !== day || !matchesDispatch(grid, price.data)));
+  const validate = useCallback((pair: PriceBatch) =>
+    grid && day ? validatePriceBatch(pair, model, day, grid) : '缺少调度或交易日', [model, day, grid]);
+  const sync = usePanoramaData<PriceBatch>(mismatch && !replay ? url + '&include_dispatch=true' : null, revision, 0, validate);
+  const { replace: replacePrice } = price;
+  useEffect(() => {
+    if (!sync.data) return;
+    replaceGrid(sync.data.dispatch);
+    replacePrice(sync.data.forecast);
+  }, [sync.data, replaceGrid, replacePrice]);
+  if (!mismatch) return { data: price.data, error: price.error ? '该交易日的电价预测不可用' : '', retry: price.retry, syncing: false };
+  if (replay) return { data: null, error: '快照中的电价与调度批次不一致', retry: price.retry, syncing: false };
+  return { data: null, error: sync.error ? '电价与调度同步失败' : '', retry: sync.retry, syncing: !sync.error };
 }
 
 export function validateGrid(data: GridDispatchPayload) {
