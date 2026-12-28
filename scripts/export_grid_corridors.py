@@ -26,7 +26,7 @@ def export(dest: Path) -> None:
         "工程额定容量不代表当小时可用能力。点击资料编号可查看原文，发布日期和标题见文末。",
         "",
         "- **正向调节段**仅对已有同方向功率记录的通道开放。表中正向模型限额含调节段，常态限额、调节上限及来源见核查说明。",
-        "- **公开容量与工程合计**取公开设计、额定或输送能力。合计值未验证能否同时送满。投运待核项目按零限额起算。",
+        "- **公开容量与工程合计**取公开设计、额定或输送能力。合计值未验证能否同时送满。限额待核项目按零限额起算。",
         "- **参考估算**采用同组容量差额、近似满功率记录、同类工程或建设期目标。具体推算见每行。",
         "- **断面估算与通道估算**沿用可追溯的历史模型基准。来源只证明相关工程、区域网架或背景，不能证明表中估值。"
         "不按电压、变压器容量、全省送电规模或某次支援计划直接换算单条线路限额。",
@@ -55,14 +55,14 @@ def export(dest: Path) -> None:
                     period = book["corridors"][cid]["energy_reference"]["start"] + " 至 " + ref.end
                 evidence = [ref.kind, period, ref.systems, round(ref.mw, 2), ref.source]
             else:
-                status = "投运待核" if edge.pending else "无同口径实绩"
+                status = "限额待核" if edge.pending else "无同口径实绩"
                 if cid == "ac_fj_gd":
                     status = "正文与附表冲突，待核"
                 evidence = [status, "", "", "", ""]
             writer.writerow([cid, edge.name, *evidence, edge.basis])
     with (dest / "grid-corridors.csv").open("w", newline="", encoding="utf-8-sig") as f:
         writer = csv.writer(f, lineterminator="\n")
-        writer.writerow(["编号", "通道标识", "通道", "正向起点", "正向终点", "类别", "容量依据", "投运待核",
+        writer.writerow(["编号", "通道标识", "通道", "正向起点", "正向终点", "类别", "容量依据", "限额待核",
                          "旧正向基准MW", "正向基准MW", "反向基准MW", "正向模型限额MW", "反向模型限额MW",
                          "模型线损率%", "最低送电比例", "爬坡比例", "核查说明", "核查日期", "历史参数依据",
                          "能源局检索词", "生态环境部检索词", "参考资料及链接", "公告监测词", "年报系统", "年报年份", "年输送电量TWh", "年报PDF页码"])
@@ -89,7 +89,7 @@ def export(dest: Path) -> None:
                              "、".join(raw.get("watch", [])), names, report["year"] if ref else "",
                              ref["twh"] if ref else "", "、".join(map(str, pages))])
             links = " ".join(f"[{k}]({sources[k]['url']})" for k in edge.sources)
-            label = edge.basis + (" · 投运待核" if edge.pending else "")
+            label = edge.basis + (" · 限额待核" if edge.pending else "")
             lines.append(f"| {i} | {edge.name} | {label} | {edge.previous_mw:g} | {edge.cap_mw:g} | "
                          f"{fwd:g} | {rev:g} | {note} | {links} |")
             if ref := raw.get("energy_reference"):

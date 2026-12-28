@@ -28,6 +28,12 @@ class Constraint:
     source: str
     forward_samples: int = 0
     reverse_samples: int = 0
+    historical: bool = False
+
+    @property
+    def inferred_only(self) -> bool:
+        return (self.plan is None and (self.forward is None or self.forward_samples > 0)
+                and (self.reverse is None or self.reverse_samples > 0))
 
 
 def instant(value: str) -> datetime:
@@ -57,6 +63,17 @@ def read_constraints(root: Path, now: datetime) -> tuple[str, dict[tuple[str, da
     """同一通道同一小时采用最新已发布整行，空字段恢复估值。缺文件时仍可离线推演。"""
     if now.tzinfo is None:
         raise ValueError("推演时间必须含时区")
+    from .measurements import recent
+
+    version, records = _operations(root, now)
+    history = recent(root, now.astimezone(CST).date())
+    if not history.limits:
+        return version, records
+    # 历史归档只补空缺时段，已发布的运行表整行优先，包括停运、撤回与计划。
+    return version + "/" + history.version, {**history.limits, **records}
+
+
+def _operations(root: Path, now: datetime):
     from ..config import get_settings
 
     version, manual = _read_path(root / "grid_limits.csv", now)
@@ -149,6 +166,8 @@ def window(rows: dict, times: list[str], *, as_of: datetime | None = None) -> di
         edge = _BY_ID[cid]
         for i, ts in enumerate(dates):
             explicit = rows.get((cid, ts))
+            if explicit and explicit.historical:
+                explicit = None
             current = explicit
             if not edge.pending and (not explicit or explicit.forward is None or
                                      (edge.rev_cap_mw and explicit.reverse is None)):
@@ -176,7 +195,7 @@ def window(rows: dict, times: list[str], *, as_of: datetime | None = None) -> di
 
 
 def normal_capacity(edge: GridCorridor, params) -> tuple[float, float]:
-    """基准只折算一次。投运未核实的工程仅允许明确的分时资料启用。"""
+    """基准只折算一次。运行限额待核的工程仅允许明确的分时资料启用。"""
     if edge.pending:
         return 0.0, 0.0
     factor = {"uhvdc": params.corridor_avail_uhvdc, "ac_tie": params.corridor_avail_ac,
@@ -195,7 +214,7 @@ def baseline(edge: GridCorridor, params) -> tuple[float, float]:
 def at(base: tuple[float, float], record: Constraint | None) -> tuple[float, float]:
     if not record:
         return base
-    # 计划可以修正缺资料时的折减假设，不能覆盖明确限额、停运或启用待核工程。
+    # 计划可以修正缺资料时的折减假设，不能覆盖明确限额、停运或启用限额待核工程。
     plan = record.plan or 0.0
     return (record.forward if record.forward is not None else max(base[0], plan) if base[0] else 0.0,
             record.reverse if record.reverse is not None else max(base[1], -plan) if base[1] else 0.0)

@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     open_meteo_satellite_base_url: Optional[str] = None
     open_meteo_satellite_model: str = "jma_jaxa_himawari"
     grid_sources_enabled: bool = True
+    grid_history_url: str = ""
+    grid_history_token: SecretStr = SecretStr("")
     grid_limits_url: str = ""
     grid_limits_token: SecretStr = SecretStr("")
     # 仅复用最后一个气象请求的空余位置。设为 0 可按原有点数做对照。

@@ -103,6 +103,10 @@ def public_references(cutoff: date, root: Path | None = None) -> dict[str, Refer
 
 def live(root: Path, cutoff: date) -> dict[str, Reference]:
     refs = public_references(cutoff, root)
+    from .measurements import recent
+
+    for cid, (profile, end) in recent(root, cutoff).profiles.items():
+        refs[cid] = Reference(end.year, "逐时实绩", sum(profile) / 24, "", "近八周", profile, end.isoformat())
     path = root / "grid_history.csv"
     try:
         stat = path.stat()
@@ -110,7 +114,7 @@ def live(root: Path, cutoff: date) -> dict[str, Reference]:
     except FileNotFoundError:
         return refs
     except (ValueError, OSError) as exc:
-        log.warning("历史潮流文件不可用，保留公开资料校准：%s", exc)
+        log.warning("手工历史潮流文件不可用，保留归档或公开资料校准：%s", exc)
         return refs
     end = cutoff - timedelta(days=1)
     for cid, profile in profiles.items():
@@ -134,7 +138,8 @@ def blocks(edge: GridCorridor, ref: Reference, dates, records, load, wetness, hy
         mean = max(1., np.mean(load[start:end]))
         for first in range(start, end, 6):
             # 有分时资料时完全交还实时模型，不把停运期间少送的电量摊给其他时段。
-            indices = [i for i in range(first, min(end, first + 6)) if i not in records]
+            indices = [i for i in range(first, min(end, first + 6))
+                       if i not in records or (ref.hourly and records[i].inferred_only)]
             if not indices:
                 continue
             if ref.hourly:

@@ -23,7 +23,7 @@ class AnnualTests(unittest.TestCase):
         self.report = annual.current_report(self.root)
 
     def test_coverage_and_units(self):
-        self.assertEqual(len(collector.WATCH), 54)
+        self.assertEqual(len(collector.WATCH), 58)
         self.assertEqual(len(annual.NAMES), 20)
         refs = annual.references(self.report)
         self.assertEqual(len(refs), 18)
@@ -81,6 +81,18 @@ class AnnualTests(unittest.TestCase):
         self.assertEqual(annual.current_report(self.root), self.report)
         review = next(self.folder.glob("review-*.json"))
         self.assertEqual(json.loads(review.read_text())["corridors"], ["dc_hb_gd"])
+
+    def test_hourly_and_energy_clues(self):
+        text = "宁电入湘累计送电量突破30亿千瓦时。江苏过江通道的96点潮流与断面约束。"
+        clues = collector.evidence(text)
+        self.assertIn("30亿千瓦时", clues["dc_ningxiang"])
+        self.assertIn("96点潮流", clues["sec_js"])
+        self.assertNotIn("96点潮流", clues["dc_ningxiang"])
+        self.assertNotIn("30亿千瓦时", clues["sec_js"])
+        self.assertFalse(collector.candidates(text))
+        self.assertFalse(collector.evidence("陕电入皖工程预计每年可输送360亿千瓦时。"))
+        self.assertIn("ac_fj_gd", collector.evidence("闽粤联网累计输送电量106.06亿千瓦时"))
+        self.assertIn("dc_jinshang", collector.evidence("金上—湖北直流正式投运"))
 
     def test_candidates_not_limits(self):
         page = collector.Page("https://jsb.nea.gov.cn/", (

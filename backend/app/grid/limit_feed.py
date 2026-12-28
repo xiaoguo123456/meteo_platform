@@ -44,11 +44,10 @@ def publish(path: Path, data: bytes, now: datetime) -> None:
     os.replace(tmp.name, path)
 
 
-async def refresh(settings: Settings, client: httpx.AsyncClient) -> None:
-    url = httpx.URL(settings.grid_limits_url)
+async def _download(client: httpx.AsyncClient, address: str, token: str) -> bytes:
+    url = httpx.URL(address)
     if url.scheme != "https" or not url.host or url.userinfo or url.fragment or url.query:
         raise ValueError("授权地址须使用无凭据、无查询参数的 HTTPS 地址")
-    token = settings.grid_limits_token.get_secret_value()
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     data = bytearray()
     async with client.stream("GET", url, headers=headers, follow_redirects=False) as response:
@@ -57,18 +56,40 @@ async def refresh(settings: Settings, client: httpx.AsyncClient) -> None:
             if len(data) + len(block) > 16_000_000:
                 raise ValueError("运行表超过大小限制")
             data.extend(block)
+    return bytes(data)
+
+
+async def refresh(settings: Settings, client: httpx.AsyncClient) -> None:
+    data = await _download(client, settings.grid_limits_url, settings.grid_limits_token.get_secret_value())
     path = feed_path(settings.data_dir, settings.grid_limits_url)
-    await asyncio.to_thread(publish, path, bytes(data), datetime.now(CST))
+    await asyncio.to_thread(publish, path, data, datetime.now(CST))
 
 
-async def limit_loop(settings: Settings) -> None:
-    if not settings.grid_limits_url:
-        return
+async def refresh_history(settings: Settings, client: httpx.AsyncClient) -> int:
+    from . import measurements
+
+    data = await _download(client, settings.grid_history_url, settings.grid_history_token.get_secret_value())
+    path = measurements.archive(settings.data_dir, settings.grid_history_url)
+    count = await asyncio.to_thread(measurements.ingest, path, data, datetime.now(CST))
+    log.info("通道实绩同步成功，新增 %d 条区间记录", count)
+    return count
+
+
+async def _loop(settings, update, label, seconds):
     async with httpx.AsyncClient(timeout=20) as client:
         while True:
             try:
-                await asyncio.wait_for(refresh(settings, client), timeout=90)
+                await asyncio.wait_for(update(settings, client), timeout=90)
             except Exception as exc:
                 # 不将认证头、远端内容、带业务标识的地址写入服务日志。
-                log.warning("分时限额同步失败，保留原快照 %s", type(exc).__name__)
-            await asyncio.sleep(900)
+                log.warning("%s同步失败，保留已有资料 %s", label, type(exc).__name__)
+            await asyncio.sleep(seconds)
+
+
+async def limit_loop(settings: Settings) -> None:
+    jobs = []
+    if settings.grid_limits_url:
+        jobs.append(_loop(settings, refresh, "分时限额", 900))
+    if settings.grid_history_url:
+        jobs.append(_loop(settings, refresh_history, "通道实绩", 3600))
+    await asyncio.gather(*jobs)

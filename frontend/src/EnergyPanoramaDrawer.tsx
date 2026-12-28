@@ -200,7 +200,7 @@ export default function EnergyPanoramaDrawer({ grid, rows, flows, assets, model,
               ['模型线损率', fmt(c.loss_pct, 2) + '%'],
               ['限额来源', at.samples ? '近 28 天同小时 · ' + at.samples + ' 个样本' :
                 at.op && (at.flow < 0 ? at.op.reverse_gw : at.op.forward_gw) != null ?
-                  '分时资料 · ' + shortTime(at.op.published_at) : c.pending ? '投运待核' :
+                  '分时资料 · ' + shortTime(at.op.published_at) : c.pending ? '限额待核' :
                   at.limitLabel === '计划推算' ? '计划推算' : peakRange ? '含历史正向调节空间' : '基准 × 模型可用率'],
             ]}/>
             <p>{c.basis_note}</p>

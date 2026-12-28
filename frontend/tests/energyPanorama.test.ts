@@ -55,7 +55,7 @@ assert.equal(corridorAt(limited, 1).limitLabel, '历史估算');
 assert.ok(Math.abs(corridorAt(limited, 1).remaining! - .15) < 1e-8);
 assert.equal(corridorAt(limited, 2).loading, null);
 assert.equal(corridorAt(limited, 2).inactive, true);
-assert.equal(corridorAt({ ...channel, pending: true, eff_cap_gw: 0 }, 2).limitLabel, '投运待核');
+assert.equal(corridorAt({ ...channel, pending: true, eff_cap_gw: 0 }, 2).limitLabel, '限额待核');
 
 const market = {
   area_code: '150000000000', name: '蒙西', target_date: '2026-12-27',

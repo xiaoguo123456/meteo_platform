@@ -163,7 +163,12 @@ def collect_report(client, folder: Path) -> dict:
 
 def feeds(year: int) -> list[str]:
     hosts = "jsb hbj hdj sdb dbj xbj hzj xjb sxb gsb zjb scb henb hunb gzb fjb".split()
+    notices = "dbj xbj hzj gsb xjb fjb zjb sxb scb sdb".split()
+    industry = "xbj hdj hunb xjb fjb sxb sdb".split()
     return [f"https://{h}.nea.gov.cn/dtyw/jgdt/" for h in hosts] + [
+        f"https://{h}.nea.gov.cn/dtyw/tzgg/" for h in notices
+    ] + [f"https://{h}.nea.gov.cn/dtyw/hyxx/" for h in industry] + [
+        "https://nfj.nea.gov.cn/xwzx/hyxx/",
         "https://hbj.nea.gov.cn/dtyw/tzgg/", "https://hdj.nea.gov.cn/dtyw/tzgg/",
         "https://nfj.nea.gov.cn/xwzx/tzgg/", "https://jsb.nea.gov.cn/dtyw/gg/",
         "https://jsb.nea.gov.cn/dtyw/hyxx/", "https://jsb.nea.gov.cn/dtyw/tz/",
@@ -174,8 +179,10 @@ def feeds(year: int) -> list[str]:
     ]
 
 
-TOPIC = re.compile("通道|联网|送电|断面|输电|特高压|过江|跨省|信息披露|省间|外送|跨区|直流|西电东送|输变电|限额|送出能力|输送能力|额定容量")
+TOPIC = re.compile("潮流|输送电量|送电量|陕电入皖|宁电入湘|川电入渝|渝电入川|通道|联网|送电|断面|输电|特高压|过江|跨省|信息披露|省间|外送|跨区|直流|西电东送|输变电|限额|送出能力|输送能力|额定容量")
 POWER = re.compile(r"\d+(?:\.\d+)?(?:、\d+(?:\.\d+)?)*(?:万千瓦|兆瓦|MW|GW|千瓦)(?!时|h)", re.I)
+ENERGY = re.compile(r"\d+(?:\.\d+)?(?:[万亿]?千瓦时|[万亿]度电|[MGT]Wh)", re.I)
+DISCLOSURE = re.compile("96点潮流|逐小时潮流|实际潮流|平均潮流|运行限额|断面约束|输电限额|正式投入运营|正式投运")
 WATCH = {cid: row["watch"] for cid, row in ROUTES.items() if row.get("watch")}
 
 
@@ -197,6 +204,29 @@ def candidates(text: str) -> dict:
     return result
 
 
+def evidence(text: str) -> dict:
+    """仅返回待核线索。电量、披露要求和投运消息不会进入功率或运行表。"""
+    text = re.sub(r"[-—－]+", "至", re.sub(r"\s+", "", text))
+    result = {}
+    for cid, aliases in WATCH.items():
+        clues = {}
+        for alias in aliases:
+            for hit in re.finditer(re.escape(alias), text):
+                left = re.split("[。！？；]", text[max(0, hit.start() - 90):hit.start()])[-1]
+                right = re.split("[。！？；]", text[hit.end():hit.end() + 150], maxsplit=1)[0]
+                segment = left + alias + right
+                for item in DISCLOSURE.finditer(segment):
+                    clues[item.group()] = alias
+                for item in ENERGY.finditer(segment):
+                    context = segment[:item.start()]
+                    if (re.search("累计|送电|输电|输送|入川|入渝|电量|外送", context)
+                            and not re.search("预计|计划|目标|有望|每年可|年可|设计|将达|力争", context)):
+                        clues[item.group()] = alias
+        if clues:
+            result[cid] = dict(list(clues.items())[:8])
+    return result
+
+
 def collect_news(client, folder: Path, now: datetime) -> dict:
     urls, errors = {}, []
     path = folder / "candidates.json"
@@ -213,11 +243,18 @@ def collect_news(client, folder: Path, now: datetime) -> dict:
         except (httpx.HTTPError, ValueError) as exc:
             errors.append([address, str(exc)[:150]])
     found = {}
-    for url, title in list(urls.items())[:40]:
+    articles = list(urls.items())
+    if len(articles) > 40:
+        # 按日轮换，避免栏目顺序固定导致尾部地区永远无法检查。
+        offset = (now.toordinal() % ((len(articles) + 39) // 40)) * 40
+        articles = articles[offset:] + articles[:offset]
+    for url, title in articles[:40]:
         try:
             page = Page(url, download(client, url))
-            if matches := candidates(title + "。" + page.text):
-                found[url] = dict(title=title, seen=now.isoformat(), matches=matches)
+            text = title + "。" + page.text
+            matches, clues = candidates(text), evidence(text)
+            if matches or clues:
+                found[url] = dict(title=title, seen=now.isoformat(), matches=matches, evidence=clues)
         except (httpx.HTTPError, ValueError) as exc:
             errors.append([url, str(exc)[:150]])
     if found:

@@ -42,7 +42,7 @@ export function corridorAt(c: DispatchCorridor, index: number) {
   const plan = (op?.plan_gw ?? 0) * (reverse ? -1 : 1);
   const cap = limit ?? (base && c.normal_cap_gw != null ? Math.max(base, plan) : base);
   const inactive = cap === 0 && flow === 0;
-  const limitLabel = inactive ? (c.pending && limit == null ? '投运待核' : '方向停送') :
+  const limitLabel = inactive ? (c.pending && limit == null ? '限额待核' : '方向停送') :
     limit == null ? (base && plan > base && c.normal_cap_gw != null ? '计划推算' : '模型限额') : samples ? '历史估算' : '分时限额';
   const reported = c.hourly_loading_pct?.[index];
   // 与后端统一到百分数小数点后两位，避免 5.85 / 6.5 得到 89.99999999999999%。
