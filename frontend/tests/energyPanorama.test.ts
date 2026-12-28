@@ -5,13 +5,15 @@ import type { DispatchCorridor, GridDispatchPayload } from '../src/GridDispatchP
 import { corridorAt } from '../src/gridFlow';
 import { matchesDispatch, panoramaUrl, validateGrid } from '../src/usePanoramaData';
 import { briefIndex, briefTitle } from '../src/panoramaBrief';
+import { loadByProvince, mapRoutes, nationalPeak, numberText, peakIndex, priceSpread, provinceLinks, timelineRange } from '../src/panoramaInsights';
+import { overviewLabels } from '../src/panoramaLabels';
 import { hasPriceHistory, planForMode, rankPlans, storagePlan, validateForecast, type ProvinceForecastItem, type SpotForecastResponse } from '../src/priceForecastData';
 import {
   alignHourly, assetPoints, fmt, formatCstClock, priceAt, provinceRows, queryPanoramaSearch, rankedFlows, validateAssets,
   type PanoramaAssetsPayload, type PanoramaWeatherPayload,
 } from '../src/energyPanoramaUtils';
 import { assetRadius, clusterAssets, weatherAt } from '../src/EnergyPanoramaCanvas';
-import { exchangeScale, flowCurve, layoutLabels, marketValue, noData, provinceFill, routeMarks, transferColor, valueLabel } from '../src/panoramaMapData';
+import { exchangeScale, flowCurve, layoutLabels, marketValue, noData, provinceFill, routeMarks, screenRoute, transferColor, valueLabel } from '../src/panoramaMapData';
 
 const midnight = '2026-12-26T16:00:00Z';
 const cst = '2026-12-27T00:00:00+08:00';
@@ -124,6 +126,10 @@ assert.equal(transferColor(41), transferColor(30));
 
 const route = flowCurve(rankedFlows(grid, 0)[0], { width: 320, height: 250, x: 0, y: 0, k: 1 },
   geoEquirectangular().center([111, 40]).translate([100, 120]).scale(6000));
+const enlarged = screenRoute(route, { width: 1280, height: 580, x: -524, y: -100, k: 4 }, .75, -10, 26);
+assert.equal(enlarged.x1, (route.x1 * .75 - 10) * 4 - 524);
+assert.equal(enlarged.y2, (route.y2 * .75 + 26) * 4 - 100);
+assert.equal(enlarged.cy, (route.cy * .75 + 26) * 4 - 100, '缩放不重新拟合线路弧度');
 const reserved = routeMarks(route, false);
 assert.deepEqual(reserved.map(m => [m.x, m.y]), [[route.x1, route.y1], [route.x2, route.y2], [route.x, route.y]], '通道图保留两端和箭头位置');
 const middleY = (route.y1 + 2 * route.cy + route.y2) / 4;
@@ -142,7 +148,7 @@ for (const [width, height] of [[1140, 565], [370, 289], [300, 289]]) {
   });
   const marks = anchors.map(({ x, y }) => ({ x, y, r: 5 }));
   const labels = layoutLabels(anchors, exchangeRows, frame, proj, 'exchange', cst, 'hour', null, marks).filter(l => l.sub);
-  assert.equal(labels.length, width < 600 ? 2 : 6, '紧凑图幅保留两个方向的首位，桌面保留各前三名');
+  assert.equal(labels.length, width < 600 ? 2 : 6, '局部图自动避让，紧凑图幅保留两个方向的首位，桌面保留各前三名');
   for (const l of labels) {
     assert.equal(l.entity?.kind === 'province' && l.entity.code, l.code, '外置标注仍指向原省份');
     assert.ok(l.x >= l.w && l.x + l.w <= width && l.y >= l.h && l.y + l.h <= height);
@@ -158,12 +164,65 @@ const series = Array.from({ length: 48 }, (_, i) => ({
   ...grid.national.series[0], time: new Date(Date.parse(cst) + i * 3600000).toISOString(),
   re_actual_gw: i === 9 ? 50 : 0, re_curtail_gw: i === 13 ? 8 : i === 24 ? 10 : 0,
 }));
-assert.equal(briefIndex('exchange', series, 0, 23), 0);
-assert.equal(briefIndex('renewable', series, 0, 2), 13, '只定位接下来 24 个小时内的峰值');
-assert.equal(briefIndex('renewable', series.map(p => ({ ...p, re_curtail_gw: 0 })), 0, 2), 9);
-assert.equal(briefIndex('corridor', series, 0, 13), 13);
-assert.equal(briefIndex('price', series, 0, 13, '2026-12-28'), 37);
+assert.equal(briefIndex('exchange', series, 0), 0);
+assert.equal(briefIndex('renewable', series, 0), 13, '只定位接下来 24 个小时内的峰值');
+assert.equal(briefIndex('renewable', series.map(p => ({ ...p, re_curtail_gw: 0 })), 0), 9);
+assert.equal(briefIndex('corridor', series, 0), 13);
+assert.equal(briefIndex('price', series, 0, '2026-12-28'), 37);
 assert.doesNotMatch(briefTitle('price', series[37], [row], [], 'hour'), /相差/, '缺少同一交易日的电价时不能报跨区价差');
+
+// 全国总览使用固定制图位置，局部缩放改用逐点避让。
+const atlasProjection = createChinaConicProjection(1120, 620, 16, 28);
+const baseLabels = { rows: [...exchangeRows.values()], flows: [], routes: [], counts: new Map(),
+  selected: undefined, view: 'exchange' as const, projection: atlasProjection, time: cst, small: false, more: false };
+const mainLabels = overviewLabels(baseLabels);
+assert.deepEqual(mainLabels.pins.map(p => p.entity.code), ['150000', '530000', '440000', '320000', '330000']);
+assert.deepEqual(overviewLabels({ ...baseLabels, small: true }).pins.map(p => p.entity.code), ['150000', '440000']);
+assert.ok(overviewLabels({ ...baseLabels, more: true }).places.length > mainLabels.places.length);
+const ne = { ...row, code: '230000', name: '黑龙江省', short: '黑龙江', net: 15, entity: { ...row.entity, code: '230000' } };
+const [originalNE] = overviewLabels({ ...baseLabels, rows: [ne] }).pins;
+const [movedNE] = overviewLabels({ ...baseLabels, rows: [ne],
+  obstacles: [{ left: 965, top: 59, right: 1018, bottom: 220 }] }).pins;
+assert.deepEqual(movedNE.point, originalNE.point, '缩放工具占位不能改变引线的地理锚点');
+assert.ok(movedNE.slot[0] + 50 <= 965, '重点标注避开右上角缩放按钮');
+assert.equal(numberText(11.05), '11.1');
+assert.equal(numberText(-.001, 2), '0.00');
+assert.equal(numberText(null), '—');
+assert.equal(peakIndex([null, 0, 0, 100], 0, 3), 1, '相同峰值取最早的有效时刻');
+assert.equal(peakIndex([null, null]), -1);
+assert.equal(nationalPeak(series.map((p, i) => ({ ...p, unserved_gw: i === 11 ? 1 : 0 })), 0).index, 11);
+assert.equal(briefIndex('price', series, 4, '2027-01-01'), 4, '没有对应交易日时保留起点');
+assert.equal(briefIndex('corridor', series, 1), briefIndex('renewable', series, 1), '正翻和反翻都对齐消纳峰值');
+assert.deepEqual(timelineRange(series.map(p => p.time), '2026-12-28'), [24, 47]);
+assert.deepEqual(timelineRange(series.map(p => p.time)), [0, 47]);
+const quotes = { ...row, markets: [market, { ...market, name: '蒙东', area_code: '150000000001',
+  hourly: [{ ...market.hourly[0], p50: 75 }] }, { ...market, train_price_days: 0, hourly: [{ ...market.hourly[0], p50: 999 }] }] };
+assert.equal(priceSpread([quotes], midnight), 100, '跨区价差包含负电价，剔除无历史的报价');
+assert.equal(priceSpread([quotes], series[24].time), null);
+assert.equal(priceSpread([{ ...row, markets: [market] }], midnight), null, '单个报价不能计算最大价差');
+
+const makeRegion = (code: string, name: string, net: number) => ({
+  ...row, code, name, net, short: name.slice(0, 2), entity: { ...row.entity, code, name },
+});
+const gd = makeRegion('440000', '广东省', -8), yn = makeRegion('530000', '云南省', 5.74), gz = makeRegion('520000', '贵州省', 2.26);
+const regions = [gd, yn, gz];
+function lineBetween(id: string, from: typeof row, to: typeof row, gw: number) {
+  const c = { ...channel, kind: 'uhvdc' as const, corridor_id: id, hourly_gw: [gw], eff_cap_gw: gw };
+  return rankedFlows({ ...grid, corridors: [c], nodes: [{ ...grid.nodes[0], province: from.name },
+    { ...grid.nodes[1], province: to.name }] }, 0)[0];
+}
+const routes = [lineBetween('云粤甲', yn, gd, 5), lineBetween('云粤乙', yn, gd, .74),
+  lineBetween('黔粤', gz, gd, 4.26), lineBetween('粤黔', gd, gz, 2), lineBetween('粤内', gd, gd, 8)];
+assert.deepEqual(provinceLinks(gd, regions, routes).map(s => s.value), [5.74, 4.26]);
+assert.equal(briefTitle('exchange', series[0], regions, routes, 'hour'), '广东受入电力的 57.4% 来自云南',
+  '合并同省来源，用总受入做分母，排除外送和省内断面');
+assert.equal(loadByProvince(regions, routes).get(gd.code), 5, '省内断面只计一次');
+assert.equal(loadByProvince(regions, [{ ...routes[0], loading: null }]).get(gd.code), null, '方向限额缺失不能当作零高载');
+assert.deepEqual(mapRoutes('exchange', routes, 'high', null).map(f => f.c.corridor_id), ['云粤甲', '粤黔'],
+  '全国图不重复标同一受端，忽略省内线路');
+assert.deepEqual(mapRoutes('exchange', routes, 'high', gd.entity, gd).map(f => f.c.corridor_id), ['云粤甲', '黔粤', '云粤乙']);
+assert.equal(mapRoutes('corridor', routes, 'high', routes[4].entity)[0], routes[4], '可单独查看全国图未标注的省内断面');
+assert.equal(briefTitle('corridor', series[0], regions, routes, 'hour'), '5 条通道高载，其中省间 4 条');
 
 const assets = {
   counts: { stations: 2, counties: 0, hydro_stations: 0, nuclear_bases: 0 },
@@ -192,4 +251,4 @@ assert.equal(weatherAt(weather, 111.1, 41), null);
 const wind = { ...weather, field: 'wind' as const, u: [3, null, 3, 3], v: [4, 4, 4, 4] };
 assert.equal(weatherAt(wind, 110, 40), 5);
 assert.equal(weatherAt(wind, 110.5, 40.5), null, '插值需要的分量缺测时不填零');
-console.log('电力全景图方向、时刻、区域、策略、聚合与格点测试通过');
+console.log('电力全景图方向、时刻、区域、策略、聚合、格点、标注和演示测试通过');

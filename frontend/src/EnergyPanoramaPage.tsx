@@ -3,19 +3,21 @@ import type { GridDispatchPayload } from './GridDispatchPanel';
 import { validateForecast, type ForecastFocus, type SpotForecastResponse } from './priceForecastData';
 import { getCachedProvinceShapes, loadProvinceShapes } from './chinaMapGeo';
 import EnergyPanoramaDrawer from './EnergyPanoramaDrawer';
-import EnergyPanoramaMap from './EnergyPanoramaMap';
-import PanoramaOverview, { AssetList } from './PanoramaOverview';
+import EnergyPanoramaMap, { defaultLayers, type MapLayers } from './EnergyPanoramaMap';
+import PanoramaOverview, { AssetList, LayerOverview } from './PanoramaOverview';
 import PanoramaQuality from './PanoramaQuality';
-import { Icon, Options, StateMessage, Timeline, type Trend } from './PanoramaUI';
+import { Icon, NationalMetrics, Options, StateMessage, Timeline, type Trend } from './PanoramaUI';
 import { corridorAt } from './gridFlow';
 import { briefIndex, briefSteps, briefTitle } from './panoramaBrief';
 import { matchesDispatch, usePanoramaData, validateGrid } from './usePanoramaData';
 import {
-  ASSET_TYPES, FLOW_TYPES, MAP_VIEWS, WEATHER_TYPES, assetPoints, entityKey, entityName, formatCstClock, validateAssets,
-  provinceRows, queryPanoramaSearch, rankedFlows, shortTime, type AssetFilter, type AssetPoint, type FlowFilter,
+  ASSET_TYPES, FLOW_TYPES, MAP_VIEWS, WEATHER_TYPES, assetPoints, entityKey, formatCstClock, validateAssets,
+  provinceRows, rankedFlows, shortTime, type AssetFilter, type AssetPoint, type FlowFilter,
   type MapView, type PanoramaAssetsPayload, type PanoramaModelId, type PanoramaWeatherPayload,
   type PriceMode, type SearchCandidate, type SelectedEntity, type WeatherLayer,
 } from './energyPanoramaUtils';
+import { Layers, PanoramaDirectory, Popup } from './PanoramaControls';
+import { numberText, priceSpread, timelineRange } from './panoramaInsights';
 import './energy-panorama.css';
 
 const models = { ensemble: '多模型融合', ifs: 'IFS', gfs: 'GFS', aifs: 'AIFS', grapes: 'GRAPES' };
@@ -28,53 +30,8 @@ type Actions = {
   replay?: { asOf: string; siteId: string; note: string };
 };
 
-function PanoramaSearch({ grid, points, onStart, onPick, error, retry }: {
-  grid: GridDispatchPayload | null; points: AssetPoint[]; onStart: () => void; onPick: (r: SearchCandidate) => void;
-  error: string; retry: () => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState('');
-  const [cursor, setCursor] = useState(0);
-  const box = useRef<HTMLDivElement>(null);
-  const input = useRef<HTMLInputElement>(null);
-  const matches = useMemo(() => grid ? queryPanoramaSearch(query, grid, points) : [], [query, grid, points]);
-  const choose = (r: SearchCandidate) => { onPick(r); setQuery(''); setOpen(false); input.current?.blur(); };
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: Event) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
-    document.addEventListener('pointerdown', close);
-    return () => document.removeEventListener('pointerdown', close);
-  }, [open]);
-  useEffect(() => {
-    if (open) document.getElementById('ep-result-' + cursor)?.scrollIntoView({ block: 'nearest' });
-  }, [cursor, open]);
-  return <div className={'ep-search' + (open ? ' is-open' : '')} ref={box} onBlur={e => {
-    if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false);
-  }}>
-    <button className="ep-search-icon" aria-label="查找位置" onClick={() => { setOpen(true); onStart(); requestAnimationFrame(() => input.current?.focus()); }}><Icon name="search"/></button>
-    <input ref={input} value={query} role="combobox" aria-label="搜索省区、通道、节点、流域或场站" aria-expanded={open && !!query.trim()}
-      aria-controls="ep-results" aria-autocomplete="list" aria-activedescendant={open && matches[cursor] ? 'ep-result-' + cursor : undefined}
-      autoComplete="off" placeholder="搜索省区、通道、场站" onFocus={() => { setOpen(true); onStart(); }}
-      onChange={e => { setQuery(e.target.value); setOpen(true); setCursor(0); }} onKeyDown={e => {
-        if (e.nativeEvent.isComposing) return;
-        if (e.key === 'Escape') { e.stopPropagation(); setOpen(false); input.current?.blur(); }
-        if (e.key === 'Enter' && matches[cursor]) choose(matches[cursor]);
-        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-          e.preventDefault();
-          setCursor(i => matches.length ? (i + matches.length + (e.key === 'ArrowDown' ? 1 : -1)) % matches.length : 0);
-        }
-      }}/>
-    {open && <button className="ep-clear" aria-label="关闭搜索" onClick={() => { setQuery(''); setOpen(false); input.current?.blur(); }}><Icon name="close" size={16}/></button>}
-    {open && query.trim() && <div id="ep-results" className="ep-results" role="listbox">
-      {matches.map((r, i) => <button key={entityKey(r.entity)} role="option" id={'ep-result-' + i} aria-selected={i === cursor}
-        onMouseDown={e => e.preventDefault()} onClick={() => choose(r)}>
-        <span>{r.badge}</span><div><b>{entityName(r.entity)}</b><span>{r.subtitle}</span></div>
-      </button>)}
-      {error ? <StateMessage retry={retry}>场站台账加载失败</StateMessage> : !matches.length &&
-        <StateMessage>{points.length ? '没有找到匹配项' : '正在搜索场站…'}</StateMessage>}
-    </div>}
-  </div>;
-}
+const themes: MapView[] = ['exchange', 'corridor', 'renewable', 'price'];
+type Panel = 'search' | 'settings' | 'quality' | 'directory';
 
 export default function EnergyPanoramaPage(actions: Actions) {
   const [model, setModel] = useState<PanoramaModelId>('ensemble');
@@ -91,9 +48,15 @@ export default function EnergyPanoramaPage(actions: Actions) {
   const [group, setGroup] = useState<AssetPoint[] | null>(null);
   const [hover, setHover] = useState<SelectedEntity | null>(null);
   const [focus, setFocus] = useState(false);
-  const [quality, setQuality] = useState(false);
+  const [layers, setLayers] = useState(defaultLayers);
+  const [panel, setPanel] = useState<Panel | null>(null);
+  const [expanded, setExpanded] = useState(false);
   const [revision, setRevision] = useState(0);
-  const briefReturn = useRef<string | null>(null);
+  const priceReturn = useRef<string | null>(null);
+  const restore = useRef<null | (() => void)>(null);
+  const anchor = useRef(0);
+  const presentButton = useRef<HTMLButtonElement>(null);
+  const exitButton = useRef<HTMLButtonElement>(null);
   const previousStep = useRef<HTMLButtonElement>(null);
   const nextStep = useRef<HTMLButtonElement>(null);
   const [needAssets, setNeedAssets] = useState(false);
@@ -126,7 +89,7 @@ export default function EnergyPanoramaPage(actions: Actions) {
     return [...counts].filter(([key, count]) => count === 24 && key > today).map(([key]) => key);
   }, [grid, today]);
   const canPrice = days.includes(clock.dayKey);
-  const needPrice = view === 'price' || selected?.kind === 'province';
+  const needPrice = view === 'price' || (selected?.kind === 'province' && (view !== 'exchange' || expanded));
   const price = usePanoramaData<SpotForecastResponse>(needPrice && canPrice ?
     '/api/price/forecast?model=' + model + '&date=' + clock.dayKey : null, revision, 100, validateForecast);
   const wrongBatch = !!(price.data && grid && !matchesDispatch(grid, price.data));
@@ -157,95 +120,156 @@ export default function EnergyPanoramaPage(actions: Actions) {
     loadProvinceShapes().then(s => { if (live) setShapes(s); }).catch(() => { if (live) setShapeError(true); });
     return () => { live = false; };
   }, [revision]);
+  const [start, end] = timelineRange(times, view === 'price' && canPrice ? clock.dayKey : undefined);
+  const spreads = useMemo(() => {
+    if (view !== 'price') return undefined;
+    if (!grid || !priceMatches || !price.data) return [];
+    const markets = provinceRows(grid, start, price.data.provinces);
+    return grid.times.slice(start, end + 1).map(t => priceSpread(markets, t));
+  }, [view, start, end, grid, priceMatches, price.data]);
   useEffect(() => {
     if (!playing || !grid) return;
-    if (index >= grid.times.length - 1) { setPlaying(false); return; }
-    if ((needWeather && !frame && !weather.error) || (view === 'price' && canPrice && !price.data && !price.error)) return;
-    const timer = window.setTimeout(() => setMoment(grid.times[index + 1]), 1100 / speed);
+    if (index >= end || (view === 'price' && (!canPrice || wrongBatch || price.error))) { setPlaying(false); return; }
+    if ((needWeather && !frame && !weather.error) || (view === 'price' && !priceMatches)) return;
+    const timer = window.setTimeout(() => setMoment(grid.times[index + 1]), 1150 / speed);
     return () => clearTimeout(timer);
-  }, [playing, index, grid, speed, view, needWeather, frame, weather.error, canPrice, price.data, price.error]);
+  }, [playing, index, grid, speed, view, needWeather, frame, weather.error, end, canPrice, wrongBatch, priceMatches, price.error]);
 
   const detail = selected != null || !!group;
-  const clear = useCallback(() => { setSelected(null); setHover(null); setGroup(null); }, []);
-  useEffect(() => {
-    function onKey(e: KeyboardEvent) {
-      if (quality || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-      if (e.key === 'Escape') {
-        if (detail) clear();
-        else if (focus) setFocus(false);
-        else setPlaying(false);
-      }
-      if (e.target instanceof HTMLElement && e.target.closest('input,select,textarea,[contenteditable],[role="slider"]')) return;
-      if (focus && !detail) {
-        const target = e.key === 'ArrowLeft' || e.key === 'PageUp' ? previousStep.current
-          : e.key === 'ArrowRight' || e.key === 'PageDown' ? nextStep.current : null;
-        if (target) {
-          e.preventDefault();
-          if (!e.repeat) target.click();
-          return;
-        }
-      }
-      if (e.target instanceof HTMLElement && e.target.closest('button')) return;
-      if (grid && e.key === ' ') {
-        e.preventDefault();
-        if (index === grid.times.length - 1) setMoment(grid.times[0]);
-        setPlaying(v => !v);
-      }
-    }
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [quality, focus, detail, clear, grid, index]);
-  useEffect(() => { if (rail.current) rail.current.scrollTop = 0; }, [view, selected, group, asset, filter, field, mode]);
-  useEffect(() => {
-    if (!stage.current || !window.matchMedia('(max-width: 950px)').matches) return;
-    if (stage.current.getBoundingClientRect().top < 0) window.scrollTo({ top: 0, behavior: 'instant' });
-  }, [view, detail]);
+  const clear = useCallback(() => { setSelected(null); setHover(null); setGroup(null); setExpanded(false); }, []);
+  const step = briefSteps.indexOf(view);
+  const presenting = focus && !!grid && step >= 0;
+  const province = selected?.kind === 'province' ? rows.find(r => r.code === selected.code) : undefined;
+  const compactDetail = !!province && view === 'exchange' && !expanded;
+  const extra = view === 'assets' || view === 'weather' || (view === 'price' && mode !== 'hour') ||
+    (view === 'corridor' && filter !== 'high');
+  const useSummary = compactDetail || (!extra && !detail);
   function goTime(i: number) {
     if (!times[i]) return;
     setPlaying(false);
     setMoment(times[i]);
   }
-  function jumpDay() {
-    const i = times.findIndex(t => { const c = formatCstClock(t); return c.dayKey === days[0] && c.hourOfDay === clock.hourOfDay; });
+  function togglePlay() {
+    if (index >= end) setMoment(times[start]);
+    setPlaying(v => !v);
+  }
+  function jumpDay(day = days[0], hour = clock.hourOfDay) {
+    const i = times.findIndex(t => {
+      const c = formatCstClock(t);
+      return c.dayKey === day && c.hourOfDay === hour;
+    });
     if (i >= 0) goTime(i);
   }
   function goView(next: MapView) {
     clear(); setPlaying(false); setView(next);
-    setTrend(next === 'corridor' ? 'high' : next === 'renewable' ? 'curtail' : next === 'price' ? 'load' : 'windSolar');
-    if (next === 'price' && !canPrice) jumpDay();
+    setTrend(next === 'corridor' ? 'high' : next === 'renewable' ? 'curtail' : next === 'price' ? 'spread' : 'windSolar');
+    if (next === 'price' && view !== 'price') {
+      priceReturn.current = canPrice ? null : time;
+      if (!canPrice) jumpDay(days[0], 13);
+    } else if (view === 'price' && next !== 'price') {
+      if (priceReturn.current) setMoment(priceReturn.current);
+      priceReturn.current = null;
+    }
     if (next === 'assets' || next === 'weather') setNeedAssets(true);
     if (next === 'corridor') setFilter('high');
   }
   function choose(e: SelectedEntity | null) {
-    clear(); setSelected(e); setPlaying(false);
-    if (e?.kind === 'corridor' || e?.kind === 'node') {
+    clear(); setPlaying(false);
+    if (!e || (e.kind === 'province' && selected?.kind === 'province' && e.code === selected.code && e.area === selected.area)) return;
+    setSelected(e);
+    if (view === 'price' && e.kind !== 'province') priceReturn.current = null;
+    if (e.kind === 'corridor' || e.kind === 'node') {
       setView('corridor');
       setTrend('high');
-      if (e.kind === 'corridor' && !corridorAt(e.corridor, index).high) setFilter(e.corridor.kind);
+      setLayers(v => ({ ...v, routes: true, nodes: v.nodes || e.kind === 'node' }));
+      if (view !== 'corridor') setFilter('high');
     }
-    if (e?.kind === 'basin') { setView('weather'); setField('basin'); setNeedAssets(true); }
-    if (e?.kind === 'hydro' || e?.kind === 'nuclear') { setView('assets'); setAsset(e.kind); setNeedAssets(true); }
+    if (e.kind === 'basin') { setView('weather'); setField('basin'); setNeedAssets(true); }
+    if (e.kind === 'hydro' || e.kind === 'nuclear') { setView('assets'); setAsset(e.kind); setNeedAssets(true); }
+  }
+  function updateLayers(next: MapLayers) {
+    if ((!next.routes && selected?.kind === 'corridor') || (!next.nodes && selected?.kind === 'node')) clear();
+    setLayers(next);
   }
   function pick(r: SearchCandidate) {
+    setPanel(null);
     if (r.asset) { goView('assets'); setAsset(r.asset); }
-    if (r.entity.kind === 'province') goView('exchange');
-    choose(r.entity);
+    if (panel === 'search' && r.entity.kind === 'province') goView('exchange');
+    if (r.entity.kind === 'province') {
+      clear(); setSelected(r.entity);
+    } else choose(r.entity);
+  }
+  function openPanel(next: Panel) {
+    setPlaying(false);
+    if (next === 'search') setNeedAssets(true);
+    setPanel(next);
   }
   const openPrice = actions.onOpenPrice && ((area: string) => {
     actions.onOpenPrice?.({ area, date: clock.dayKey, model, stress: view === 'price' && mode === 'stress' });
   });
-  function reload() { clear(); briefReturn.current = null; setQuality(false); setPlaying(false); setRevision(Date.now()); }
-  const step = briefSteps.indexOf(view);
+  function reload() {
+    // 刷新后通道、场站及其时序可能已换批次，不能恢复刷新前的详情。
+    if (focus) exitReport();
+    clear(); setPanel(null); setPlaying(false); setRevision(v => Math.max(v + 1, Date.now()));
+  }
+  function enterReport() {
+    if (!grid) return;
+    const savedTime = priceReturn.current, scroll = window.scrollY;
+    restore.current = () => {
+      setView(view); setMoment(moment); setTrend(trend); setFilter(filter); setMode(mode);
+      setLayers(layers); setSelected(selected); setGroup(group); setExpanded(expanded);
+      priceReturn.current = savedTime;
+      requestAnimationFrame(() => { presentButton.current?.focus({ preventScroll: true }); window.scrollTo(0, scroll); });
+    };
+    anchor.current = index;
+    clear(); setMode('hour'); setFilter('high'); setPlaying(false);
+    setLayers(defaultLayers); setFocus(true); setMoment(time);
+    if (step < 0) setView('exchange');
+    requestAnimationFrame(() => { window.scrollTo(0, 0); exitButton.current?.focus({ preventScroll: true }); });
+  }
+  const exitReport = useCallback(() => {
+    setFocus(false); setPlaying(false); setHover(null); setPanel(null);
+    restore.current?.();
+    restore.current = null;
+  }, []);
   function turnPage(delta: number) {
     if (!grid) return;
     const next = briefSteps[(step + delta + briefSteps.length) % briefSteps.length];
-    const back = view === 'price' && next === 'corridor' ? times.indexOf(briefReturn.current || '') : -1;
-    briefReturn.current = next === 'price' && view === 'corridor' ? time : null;
-    goView(next);
-    if (next === 'price') setMode('hour');
-    goTime(back >= 0 ? back : briefIndex(next, grid.national.series, currentIndex, index, days[0]));
+    const base = Math.min(anchor.current, times.length - 1);
+    const at = briefIndex(next, grid.national.series, base, days[0]);
+    clear(); setPlaying(false); setView(next); setFilter('high'); setMode('hour');
+    goTime(at);
+    window.scrollTo(0, 0);
   }
-  const presenting = focus && grid && step >= 0;
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (panel || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (e.key === 'Escape') {
+        if (detail) clear();
+        else if (focus) exitReport();
+        else setPlaying(false);
+      }
+      if (e.target instanceof HTMLElement && e.target.closest('input,select,textarea,[contenteditable],[role="slider"]')) return;
+      if (presenting) {
+        const target = e.key === 'ArrowLeft' || e.key === 'PageUp' ? previousStep.current
+          : e.key === 'ArrowRight' || e.key === 'PageDown' ? nextStep.current : null;
+        if (target) { e.preventDefault(); if (!e.repeat) target.click(); }
+        return;
+      }
+      if (grid && e.key === ' ' && !(e.target instanceof HTMLElement && e.target.closest('button'))) {
+        e.preventDefault();
+        if (index >= end) setMoment(times[start]);
+        setPlaying(v => !v);
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [panel, focus, detail, clear, grid, index, presenting, exitReport, start, end, times]);
+  useEffect(() => { if (rail.current) rail.current.scrollTop = 0; }, [view, selected, group, asset, filter, field, mode, expanded, presenting]);
+  useEffect(() => {
+    if (!stage.current || !window.matchMedia('(max-width: 1049px)').matches) return;
+    if (stage.current.getBoundingClientRect().top < 0) window.scrollTo(0, 0);
+  }, [view, detail]);
   const meta = grid?.ensemble_meta;
   const actualCount = meta?.hourly_model_count?.[index] ?? meta?.model_count;
   const expired = !!time && now >= Date.parse(times[times.length - 1]) + HOUR;
@@ -254,17 +278,18 @@ export default function EnergyPanoramaPage(actions: Actions) {
   const status = expired ? '预报已过期' : old ? '调度来源已超过 2 小时未更新' :
     mismatchedAssets ? '电源台账与调度批次不一致' :
     grid && grid.model !== model ? '已回退至 ' + grid.model.toUpperCase() :
+    (grid?.national.series[index]?.unserved_gw ?? 0) > 0 ? '预计缺供 ' + numberText(grid?.national.series[index].unserved_gw, 2) + ' GW' :
     actualCount != null && actualCount < 4 ? '该时刻仅 ' + actualCount + ' 个模型可用' : '';
   const mapControls = view === 'assets' ? <Options label="电源种类" choices={ASSET_TYPES} value={asset} onChange={a => { clear(); setAsset(a); }}/> :
     view === 'corridor' ? <Options label="通道类别" choices={FLOW_TYPES} value={filter} onChange={v => { clear(); setFilter(v); }}/> :
     view === 'weather' ? <Options label="气象水情" choices={WEATHER_TYPES} value={field} onChange={f => { clear(); setField(f); }}/> :
-    view === 'price' ? <Options label="电价指标" choices={{ hour: '时点电价', storage: '储能日收益', stress: '压力筛选' }} value={mode} onChange={setMode}/> : null;
+    view === 'price' ? <Options label="电价指标" choices={{ hour: '时点电价', storage: '储能日收益', stress: '压力筛选' }} value={mode} onChange={v => { clear(); setMode(v); }}/> : null;
 
   function layerMessage() {
     if (shapeError) return <StateMessage retry={reload}>省界加载失败</StateMessage>;
     if (!shapes) return <StateMessage>正在加载地图…</StateMessage>;
     if (view === 'price') {
-      if (!canPrice) return <StateMessage>{days.length ? <>该时刻无日前电价<button className="ep-btn" onClick={jumpDay}>跳至 {days[0].slice(5).replace('-', '/')}</button></> : '预报窗内没有完整的未来交易日'}</StateMessage>;
+      if (!canPrice) return <StateMessage>{days.length ? <>该时刻无日前电价<button className="ep-btn" onClick={() => jumpDay()}>跳至 {days[0].slice(5).replace('-', '/')}</button></> : '预报窗内没有完整的未来交易日'}</StateMessage>;
       if (wrongBatch) return <StateMessage retry={reload}>电价与调度批次不一致</StateMessage>;
       if (price.error || (price.data && !priceMatches)) return <StateMessage retry={price.retry}>该交易日的电价预测不可用</StateMessage>;
       if (!price.data) return <StateMessage>正在加载日前电价…</StateMessage>;
@@ -276,67 +301,99 @@ export default function EnergyPanoramaPage(actions: Actions) {
     return null;
   }
   const key = entityKey(selected) + (selected?.kind === 'province' ? selected.area || '' : '');
-  return <main className={'ep-shell' + (focus ? ' is-focus' : '')}>
-    <header className="ep-toolbar">
-      <div className="ep-heading"><h1>电力全景图</h1><span>{replay ? '快照推演' : '调度推演'}</span></div>
-      <div className="ep-when">{clock.dateLabel} <b>{clock.timeLabel}</b></div>
-      {presenting && <div className="ep-brief">
-        <button ref={previousStep} aria-keyshortcuts="ArrowLeft PageUp" aria-label="上一项" title="上一项 · ←" onClick={() => turnPage(-1)}><Icon name="prev"/></button>
-        <div aria-live="polite" aria-atomic="true"><span>{step + 1} / {briefSteps.length}</span>
-          <b>{briefTitle(view, grid.national.series[index], rows, flows, mode)}</b>
-        </div>
-        <button ref={nextStep} aria-keyshortcuts="ArrowRight PageDown" aria-label="下一项" title={'下一项 · ' + MAP_VIEWS[briefSteps[(step + 1) % briefSteps.length]] + ' →'} onClick={() => turnPage(1)}><Icon name="next"/></button>
-      </div>}
-      <div className="ep-tools">
-        {!presenting && <PanoramaSearch grid={grid} points={points} onPick={pick} onStart={() => { setNeedAssets(true); setPlaying(false); }} error={assets.error} retry={assets.retry}/>}
-        <label className="ep-model ep-btn"><Icon name="models"/><span>{models[model]}</span><Icon name="down" size={14}/>
-          <select aria-label="气象模型" value={model} onChange={e => { reload(); setModel(e.target.value as PanoramaModelId); }}>
-            {Object.entries(models).map(([m, title]) => <option key={m} value={m}>{title}</option>)}
-          </select>
-        </label>
-        <button className="ep-btn" title="数据与精度" aria-label="数据与精度" disabled={!grid} onClick={() => { setPlaying(false); setQuality(true); }}>
-          <Icon name="verify"/><span>数据与精度</span>
-        </button>
-        <button className={'ep-btn' + (focus ? '' : ' ep-primary')} aria-label={focus ? '退出演示' : '演示模式'} title={focus ? '退出演示' : '演示模式'} onClick={() => { briefReturn.current = null; setPlaying(false); setFocus(!focus); }}>
-          <Icon name={focus ? 'exit' : 'focus'} size={18}/><span>{focus ? '退出演示' : '演示'}</span>
-        </button>
+  const caption = view === 'price' && !priceMatches
+    ? (canPrice && !price.error && !price.data ? '正在加载日前电价…' : '暂无可比报价')
+    : grid && presenting ? briefTitle(view, grid.national.series[index], rows, flows, mode) : '';
+  const closePanel = () => setPanel(null);
+  const [month, day] = clock.dateLabel.split('/');
+  return <main className={'ep-shell' + (presenting ? ' is-focus' : '')}>
+    {presenting ? <header className="ep-talk">
+      <div aria-live="polite" aria-atomic="true">
+        <div className="ep-talk-identity"><span>电力全景图</span><i/>{MAP_VIEWS[view]}<small>{shortTime(time)} {replay ? '快照推演' : '推演'}</small></div>
+        <h1>{caption}</h1>
       </div>
-    </header>
+      <div className="ep-talk-buttons">
+        <button ref={previousStep} aria-keyshortcuts="ArrowLeft PageUp" aria-label="上一页" title="上一页 · ←" onClick={() => turnPage(-1)}><Icon name="prev"/></button>
+        <b>{step + 1} / {briefSteps.length}</b>
+        <button ref={nextStep} aria-keyshortcuts="ArrowRight PageDown" aria-label="下一页" title="下一页 · →" onClick={() => turnPage(1)}><Icon name="next"/></button>
+        <button ref={exitButton} className="ep-exit" aria-label="退出演示" title="退出演示 · Esc" onClick={exitReport}><Icon name="exit"/>退出演示</button>
+      </div>
+    </header> : <>
+      <header className="ep-toolbar">
+        <div className="ep-heading">
+          <h1>电力全景图</h1><span>{replay ? '快照推演' : '调度推演'}</span>
+          <div className="ep-when" title={'北京时间 ' + shortTime(time)}>
+            {day ? Number(month) + '月' + Number(day) + '日' : '—'} <b>{clock.timeLabel}</b>
+          </div>
+        </div>
+        <div className="ep-tools">
+          <button aria-label="查找位置" title="搜索省区、通道、场站" disabled={!grid} onClick={() => openPanel('search')}><Icon name="search"/></button>
+          <button aria-label="设置" title="设置与数据来源" onClick={() => openPanel('settings')}><Icon name="tune"/></button>
+          <button className="ep-show" ref={presentButton} aria-label="演示模式" title="演示模式" disabled={!grid} onClick={enterReport}>
+            <Icon name="show" size={19}/><span>演示</span>
+          </button>
+        </div>
+      </header>
+      {grid && <NationalMetrics point={grid.national.series[index]} count={high[index]} total={grid.corridors.length} onTrend={setTrend}/>}
+    </>}
     {status && <div className="ep-status" role="status"><Icon name="alert" size={15}/>{status}{!replay && <button onClick={reload}>刷新</button>}</div>}
     {!grid ? <div className="ep-loading">
       {request.error || validation ? <StateMessage retry={reload}>{validation || '调度推演加载失败'}{request.error && <span>{request.error}</span>}</StateMessage>
         : <StateMessage><span className="ep-spinner"/>正在加载{models[model]}推演…</StateMessage>}
-    </div> :
+    </div> : <>
       <div className="ep-board">
-        <section className="ep-stage" ref={stage}>
-          <nav className="ep-tabs" aria-label="地图主题">
-            {(Object.keys(MAP_VIEWS) as MapView[]).map(v => <button key={v} aria-pressed={view === v} onClick={() => goView(v)}>
-              <Icon name={v} size={17}/>{MAP_VIEWS[v]}</button>)}
-          </nav>
-          <div className="ep-map-wrap">
-            {shapes && <EnergyPanoramaMap key={view} shapes={shapes} grid={grid} index={index} view={view} rows={rows} flows={flows}
-              asset={asset} points={filteredPoints} field={field} filter={filter} mode={mode} weather={validWeather}
-              selected={selected} hover={hover} onSelect={choose} onGroup={g => { clear(); setGroup(g); setPlaying(false); }} controls={mapControls}/>}
-            {layerMessage()}
-          </div>
+        <section className="ep-stage" ref={stage} aria-label="电力地图">
+          {!presenting && <nav className="ep-tabs" aria-label="地图主题">
+            {themes.map(v => <button key={v} aria-pressed={view === v} onClick={() => goView(v)}>{MAP_VIEWS[v]}</button>)}
+          </nav>}
+          {shapes && <EnergyPanoramaMap key={view + (presenting ? '-report' : '')} shapes={shapes} grid={grid} index={index} view={view} rows={rows} flows={flows}
+            asset={asset} points={filteredPoints} field={field} filter={filter} mode={mode} weather={validWeather}
+            selected={selected} hover={hover} onSelect={choose} onGroup={g => { clear(); setGroup(g); setPlaying(false); }}
+            layers={layers} presenting={presenting} controls={overview => <Layers view={view} layers={layers} onChange={updateLayers}
+              overview={overview} option={view === 'weather' ? field : view === 'assets' ? asset : view === 'price' ? mode : filter}
+              onView={goView} time={time} days={days} onDay={jumpDay} stop={() => setPlaying(false)}>{mapControls}</Layers>}/>}
+          {layerMessage()}
         </section>
-        <aside className={'ep-rail' + (detail ? ' is-detail' : '')} ref={rail} aria-label={detail ? '所选详情' : '调度概况'}>
-          {selected ? <EnergyPanoramaDrawer {...actions} onOpenPrice={openPrice} key={key} grid={grid} rows={rows} assets={assets.data} flows={flows} index={index}
-            model={model} view={view} stress={view === 'price' && mode === 'stress'} entity={selected} onClose={clear} onSelect={choose} onHover={setHover} onTime={goTime}/> :
+        <aside className={useSummary ? 'ep-summary-rail' : 'ep-rail'} ref={rail} aria-label={detail ? '所选详情' : '调度概况'}>
+          {selected && !compactDetail ? <EnergyPanoramaDrawer {...actions} onOpenPrice={openPrice} key={key} grid={grid} rows={rows} assets={assets.data} flows={flows} index={index}
+            model={model} view={view} stress={view === 'price' && mode === 'stress'} entity={selected}
+            onClose={clear} onSelect={choose} onHover={setHover} onTime={goTime}/> :
             group ? <section>
               <div className="ep-row"><h3>{ASSET_TYPES[asset]} · {group.length} 项</h3><button className="ep-icon" onClick={clear} aria-label="关闭详情"><Icon name="close"/></button></div>
               <AssetList points={group} onSelect={choose} onHover={setHover}/>
             </section> :
             view === 'assets' && !assets.data ? <StateMessage>{assets.error ? '暂无场站数据' : '正在加载场站…'}</StateMessage> :
             view === 'price' && !priceMatches ? <StateMessage>{canPrice && !price.error && !price.data ? '正在加载电价…' : '该时段暂无可比报价'}</StateMessage> :
-            <PanoramaOverview key={view} grid={grid} index={index} currentIndex={expired ? -1 : currentIndex} view={view} filter={filter} asset={asset} mode={mode}
-              field={field} weather={validWeather} points={filteredPoints} rows={rows} flows={flows} onView={goView}
-              onTime={goTime} onPrice={openPrice} onSelect={choose} onHover={setHover}/>}
+            extra ? <LayerOverview grid={grid} index={index} view={view} filter={filter} asset={asset} mode={mode}
+              field={field} weather={validWeather} points={filteredPoints} rows={rows} flows={flows}
+              onPrice={openPrice} onSelect={choose} onHover={setHover}/> :
+            <PanoramaOverview grid={grid} index={index} rows={rows} flows={flows} view={view} presenting={presenting}
+              high={high} province={province} expired={expired} onView={goView} onTime={goTime} onSelect={choose} onHover={setHover}
+              onDetail={() => setExpanded(true)} onMore={() => openPanel('directory')}/>}
         </aside>
-        <Timeline series={grid.national.series} high={high} index={index} playing={playing} speed={speed} trend={trend} onTime={goTime}
-          onPlay={() => { if (index === times.length - 1) setMoment(times[0]); setPlaying(!playing); }}
-          onSpeed={() => setSpeed(speed === 4 ? 1 : speed * 2)} onTrend={setTrend}/>
-      </div>}
-    {quality && grid && <PanoramaQuality replayNote={replay?.note} pricing={view === 'price'} grid={grid} index={index} onClose={() => setQuality(false)}/>}
+      </div>
+      {!presenting && <Timeline series={grid.national.series} high={high} spreads={spreads} range={[start, end]}
+        index={index} playing={playing} trend={trend} onTime={goTime} onPlay={togglePlay} onTrend={setTrend}/>}
+    </>}
+    {panel === 'settings' && <Popup title="显示与数据" onClose={closePanel}>
+      <div className="ep-settings">
+        <label>气象模型<select value={model} onChange={e => { reload(); setModel(e.target.value as PanoramaModelId); }}>
+          {Object.entries(models).map(([m, title]) => <option key={m} value={m}>{title}</option>)}
+        </select></label>
+        <label>播放速度<select value={speed} onChange={e => setSpeed(Number(e.target.value))}>
+          {[1, 2, 4].map(s => <option key={s} value={s}>{s}×</option>)}
+        </select></label>
+        {grid && <>
+          <div>调度生成<strong>{shortTime(grid.generated_at)}</strong></div>
+          <div>推演时段<strong>{shortTime(times[0])} 至 {shortTime(times[times.length - 1])}</strong></div>
+          <button onClick={() => openPanel('quality')}>数据与精度<Icon name="next"/></button>
+          {!replay && <button onClick={reload}>刷新数据<Icon name="sync"/></button>}
+        </>}
+      </div>
+    </Popup>}
+    {grid && (panel === 'search' || panel === 'directory') && <PanoramaDirectory search={panel === 'search'}
+      view={view} time={time} grid={grid} points={points} rows={rows} flows={flows} onPick={pick} onClose={closePanel}
+      error={assets.error} retry={assets.retry}/>}
+    {panel === 'quality' && grid && <PanoramaQuality replayNote={replay?.note} pricing={view === 'price'} grid={grid} index={index} onClose={closePanel}/>}
   </main>;
 }

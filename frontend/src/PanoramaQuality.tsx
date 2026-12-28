@@ -49,7 +49,8 @@ export default function PanoramaQuality({ grid, index, pricing, onClose, replayN
           <div><span>预测区间覆盖率中位数</span><b>{sample.price_samples ? fmt(sample.p10_p90_cov_median) : '—'} %</b></div>
         </div>
         <p>{sample.price_samples ? '按交易区和交易日配对，区间取 P10 至 P90，统计日前 08:00 前锁定的预测。' : '尚无可核验的日前电价样本。'}负荷、风光出力和潮流为模型推演，缺少独立实测对照。</p></>}
-      {pricing && <><h3>储能测算</h3>
+      {pricing && <><h3>日前电价与储能</h3>
+        <p>最大价差取同一小时可比交易区 P50 的最高值与最低值之差。无历史价的交易区不参与比较。冷启动估计在“全部报价”中单独标明。</p>
         <p>按 P50 分时电价优化充放电，计入效率和折旧。压力筛选将充电价向 P90、放电价向 P10 各移动 35%，只保留净收益仍为正的方案。未计实际成交差异。</p></>}
       <h3>调度推演 · {shortTime(grid.times[index])}</h3>
       <div className="ep-quality-kpis">
@@ -59,6 +60,10 @@ export default function PanoramaQuality({ grid, index, pricing, onClose, replayN
         <div><span>调度网络</span><b>{grid.nodes.length} 节点 · {grid.corridors.length} 通道</b></div>
       </div>
       <p>场站按装机与空间分组，代表点驱动风光功率。负荷按天气和时段估计，跨区交换按输电限额及线损优化。省间净送受按通道送端计量。</p>
+      <h3>地图与统计口径</h3>
+      <p>箭头指向受端。全国图优先显示送电功率较大的省间通道，每个受端省区选一条。受入来源按跨省流入总量计算，省内通道不参与。</p>
+      <p>输电功率达到当前方向限额的 90% 计为高载。省区统计包含以本省为端点的高载通道，省内通道只计一次。灰色表示无可比数据或交易区与省界不一致。</p>
+      <p>地形晕渲采用 <a href="https://coastwatch.pfeg.noaa.gov/erddap/griddap/etopo180.html" target="_blank" rel="noreferrer">NOAA ETOPO1</a>（Amante 与 Eakins，2009）。连线示意节点间的电力交换。</p>
       <h3>{meta ? '多模型融合' : '气象来源'} · 该时刻 {active} 个模型</h3>
       <div className="ep-sources">{models.map(m => <div key={m}>
         <b>{m.toUpperCase()}</b>

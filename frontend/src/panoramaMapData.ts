@@ -1,5 +1,5 @@
 import type { GeoProjection } from 'd3-geo';
-import { interpolateRamp, NO_DATA_FILL, type Position } from './chinaMapGeo';
+import { interpolateRamp, type Position } from './chinaMapGeo';
 import type { DispatchNode } from './GridDispatchPanel';
 import type { ProvinceForecastItem } from './priceForecastData';
 import { project, type MapFrame } from './EnergyPanoramaCanvas';
@@ -8,16 +8,21 @@ import {
   type FlowRow, type MapView, type PriceMode, type ProvinceRow, type SelectedEntity,
 } from './energyPanoramaUtils';
 
+/** 投影画幅和 SVG 可视区域与地形晕渲使用同一坐标系。 */
+export const MAP_FRAME = { width: 1120, height: 620, padX: 16, padY: 28, x: 0, y: 0, k: 1 };
+export const MAP_BOX = { x: 73, y: 5, width: 974, height: 610 };
+
 export const ramps = {
-  exchange: ['#4686f7', '#75a9ff', '#a9cdff', '#d1e5ff', '#f2f6fa', '#c7f0ea', '#8ae0d2', '#47cbb5', '#0bb196'],
-  renewable: ['#96e2cf', '#c4ede1', '#ffe6ab', '#fda566', '#f98270'],
-  price: ['#64c8ba', '#b6e4df', '#fff0cf', '#ffbe82', '#f17861'],
+  exchange: ['#3165e7', '#5d94f4', '#84b1f9', '#b2d2fa', '#d4e5f8', '#e7f0f7', '#d2eeea', '#abe1dc', '#77d1c9', '#35bcae', '#099e94'],
+  corridor: ['#d9e7f6', '#bdd5f8', '#8fc0f5', '#5d9cee', '#2e6def'],
+  renewable: ['#f49a69', '#ffce96', '#e1efec', '#a5ddd2', '#79cebf'],
+  price: ['#68c9bb', '#a0e0d4', '#ffeed1', '#fbb687', '#eb745e'],
   basin: ['#ea984a', '#ffd699', '#e1eee9', '#7ecfd3', '#3f95d1'],
 };
-export const noData = NO_DATA_FILL;
+export const noData = '#e1e8f0';
 
 export function transferColor(n: number) {
-  const t = Math.sign(n) * Math.min(1, Math.sqrt(Math.abs(n) / 30));
+  const t = Math.sign(n) * Math.min(1, Math.abs(n) / 30) ** .8;
   return interpolateRamp(.5 + t * .5, ramps.exchange).hex;
 }
 
@@ -41,10 +46,11 @@ export function valueLabel(v: number | null, mode: PriceMode) {
 }
 
 /** 同一色阶覆盖整个时间窗，不按每帧的极差重新拉伸。 */
-export function provinceFill(row: ProvinceRow | undefined, view: MapView, time: string, mode: PriceMode) {
+export function provinceFill(row: ProvinceRow | undefined, view: MapView, time: string, mode: PriceMode, count?: number | null) {
   if (!row) return noData;
   if (view === 'exchange') return transferColor(row.net);
-  if (view === 'renewable') return row.util == null ? noData : interpolateRamp((100 - row.util) / 40, ramps.renewable).hex;
+  if (view === 'corridor') return count == null ? noData : interpolateRamp(count / 6, ramps.corridor).hex;
+  if (view === 'renewable') return row.util == null ? noData : interpolateRamp((Math.round(row.util * 10) - 900) / 100, ramps.renewable).hex;
   if (view === 'price') {
     // 蒙东、蒙西和河北南网单独标点，避免在行政区面上暗示全省统一结算。
     if (row.markets.length !== 1 || row.code === '130000' || row.code === '150000') return noData;
@@ -62,14 +68,14 @@ export function flowName(f: FlowRow) {
 }
 
 export function flowCurve(f: FlowRow, frame: MapFrame, proj: GeoProjection) {
-  const [x1, y1] = project(frame, proj, [f.origin.load_lon, f.origin.load_lat]);
-  const [x2, y2] = project(frame, proj, [f.destination.load_lon, f.destination.load_lat]);
+  const point = (node: DispatchNode) => project(frame, proj, [node.load_lon, node.load_lat]).map(v => Math.round(v * 10) / 10);
+  const [x1, y1] = point(f.origin), [x2, y2] = point(f.destination);
   const dx = x2 - x1, dy = y2 - y1;
   const len = Math.hypot(dx, dy);
-  const bend = Math.max(0, Math.min(len * .23, 115 * frame.k) / Math.max(1, len));
+  const bend = Math.max(0, Math.min(len * .32, 80 * frame.k) / Math.max(1, len));
   const cx = (x1 + x2) / 2 + bend * dy;
   const cy = (y1 + y2) / 2 - bend * dx;
-  const t = len > 176 ? .44 : .58;
+  const t = .55;
   const a = 1 - t;
   const x = x1 * a * a + 2 * cx * a * t + x2 * t * t;
   const y = y1 * a * a + 2 * cy * a * t + y2 * t * t;
@@ -77,10 +83,20 @@ export function flowCurve(f: FlowRow, frame: MapFrame, proj: GeoProjection) {
   return { d: 'M' + x1 + ',' + y1 + 'Q' + cx + ',' + cy + ' ' + x2 + ',' + y2, x1, y1, x2, y2, cx, cy, x, y, angle, len };
 }
 
+type RouteGeometry = Omit<ReturnType<typeof flowCurve>, 'd' | 'angle'>;
+
+/** 直接变换已经绘制的曲线，避免缩放时重新拟合弧度、取整导致标签偏离端点。 */
+export function screenRoute(line: RouteGeometry, frame: MapFrame, scale: number, left: number, top: number): RouteGeometry {
+  const dx = (v: number) => (v * scale + left) * frame.k + frame.x;
+  const dy = (v: number) => (v * scale + top) * frame.k + frame.y;
+  return { x1: dx(line.x1), x2: dx(line.x2), y1: dy(line.y1), y2: dy(line.y2),
+    x: dx(line.x), y: dy(line.y), cx: dx(line.cx), cy: dy(line.cy), len: line.len * scale * frame.k };
+}
+
 export type MapMark = { x: number; y: number; r: number };
 
 /** 在总览中给主要线路让位。密集的通道图优先保留节点和箭头附近的空间。 */
-export function routeMarks(line: ReturnType<typeof flowCurve>, wholeCurve: boolean): MapMark[] {
+export function routeMarks(line: RouteGeometry, wholeCurve: boolean): MapMark[] {
   const { x1, y1, x2, y2, cx, cy, x, y, len } = line;
   const marks = [{ x: x1, y: y1, r: 5 }, { x: x2, y: y2, r: 5 }, { x, y, r: 6 }];
   if (wholeCurve) {

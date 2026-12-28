@@ -1,13 +1,14 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { type ReactNode } from 'react';
 import type { GridDispatchPayload } from './GridDispatchPanel';
 import { Icon, StateMessage } from './PanoramaUI';
 import {
-  ASSET_COLORS, ASSET_TYPES, entityKey, entityName, FLOW_TYPES, fmt, hasPriceHistory, shortTime, signed,
+  ASSET_COLORS, ASSET_TYPES, entityKey, entityName, FLOW_TYPES, fmt, hasPriceHistory, nodeSummary, shortTime, signed,
   type AssetFilter, type AssetPoint, type FlowFilter, type FlowRow, type MapView, type PanoramaWeatherPayload,
   type PriceMode, type ProvinceRow, type SelectedEntity, type WeatherLayer, WEATHER_TYPES,
 } from './energyPanoramaUtils';
 import { flowName, marketValue, valueLabel } from './panoramaMapData';
 import { weatherAt } from './EnergyPanoramaCanvas';
+import { byNet, byPower, filteredFlows, nationalPeak, numberText, peakIndex, priceRanking, provinceLinks, renewableRanking } from './panoramaInsights';
 import { PROVINCE_LABELS } from './chinaMapGeo';
 
 type Action = (e: SelectedEntity) => void;
@@ -43,125 +44,182 @@ export function AssetList({ points, onSelect, onHover }: {
 }
 
 type Props = {
-  grid: GridDispatchPayload;
-  index: number;
-  view: MapView;
-  filter: FlowFilter;
-  asset: AssetFilter;
-  mode: PriceMode;
-  field: WeatherLayer;
-  weather: PanoramaWeatherPayload | null;
-  points: AssetPoint[];
-  rows: ProvinceRow[];
-  flows: FlowRow[];
-  onSelect: Action;
-  onHover: (e: SelectedEntity | null) => void;
-  onView: (view: MapView) => void;
-  onTime: (i: number) => void;
-  onPrice?: (area: string) => void;
-  currentIndex: number;
+  grid: GridDispatchPayload; index: number; rows: ProvinceRow[]; flows: FlowRow[];
+  view: MapView; presenting: boolean; expired: boolean; high: (number | null)[];
+  province?: ProvinceRow; onMore: () => void; onDetail: () => void;
+  onSelect: Action; onHover: (e: SelectedEntity | null) => void;
+  onTime: (i: number) => void; onView: (view: MapView) => void;
 };
 
-export default function PanoramaOverview({ grid, index, view, filter, asset, mode, field, weather, points, rows,
-  flows, onSelect, onHover, onView, onTime, onPrice, currentIndex }: Props) {
-  const actions = { onSelect, onHover };
-  const [expanded, setExpanded] = useState(false);
-  const time = grid.times[index];
-  const current = grid.national.series[index];
-  const high = flows.filter(f => f.high).length;
-  const unknown = flows.filter(f => f.loading == null).length;
-  const eligible = flows.filter(f => filter === 'all' || (filter === 'high' ? f.high : f.c.kind === filter));
-  const outlook = useMemo(() => {
-    const start = Math.max(index, currentIndex);
-    const list = grid.national.series.slice(start, start + 24);
-    const field: 'unserved_gw' | 're_curtail_gw' | 'load_gw' = list.some(r => (r.unserved_gw ?? 0) > 0) ? 'unserved_gw' :
-      list.some(r => r.re_curtail_gw > 0) ? 're_curtail_gw' : 'load_gw';
-    const peak = list.reduce((a, b) => (a[field] ?? 0) >= (b[field] ?? 0) ? a : b);
-    return { peak, field, size: list.length, i: start + list.indexOf(peak) };
-  }, [grid, index, currentIndex]);
-  const markets = rows.flatMap(r => r.markets.map(p => ({
-    p, entity: { ...r.entity, area: p.area_code }, v: marketValue(p, mode, time),
-  }))).filter(m => m.v != null).sort((a, b) => b.v! - a.v!);
-  const assetTotal = useMemo(() => points.reduce((n, p) => n + p.mw, 0), [points]);
-  const name = (text: string, mark?: ReactNode) => <div className="ep-row"><h3>{text}</h3><span>{mark}</span></div>;
-  const noTime = currentIndex < 0;
-  const isCurtail = outlook.field === 're_curtail_gw';
-  const peakName = isCurtail ? '弃电峰值' : outlook.field === 'load_gw' ? '负荷峰值' : '缺供峰值';
-  const national = <section className="ep-national">
-    {name('全国概况', current.load_gw > 0 && '风光占负荷 ' + fmt(current.re_actual_gw / current.load_gw * 100) + '%')}
-    <div className="ep-metrics">
-      <button onClick={() => onView('exchange')}><span>全国负荷</span><strong>{fmt(current.load_gw)} <small>GW</small></strong></button>
-      <button onClick={() => onView('renewable')}><span>风光出力</span><strong>{fmt(current.re_actual_gw)} <small>GW</small></strong></button>
-      <button onClick={() => onView('renewable')}><span>风光消纳率</span><strong className={current.util_pct < 90 ? 'ep-warn' : 'ep-mint'}>{current.re_avail_gw > 0 ? fmt(current.util_pct) : '—'}<small> %</small></strong></button>
-      <button onClick={() => onView('renewable')}><span>弃风弃光</span><strong className={current.re_curtail_gw > 0 ? 'ep-warn' : ''}>{fmt(current.re_curtail_gw)} <small>GW</small></strong></button>
-    </div>
-    <button className="ep-high-link" onClick={() => onView('corridor')}>
-      <Icon name="corridor" size={16}/>高载通道 <span>≥ 90%</span>
-      <b className={high ? 'ep-warn' : ''}>{unknown ? '—' : high}</b><span>/ {flows.length} 条</span><Icon name="next" size={14}/>
-    </button>
-    {(current.unserved_gw ?? 0) > 0 && <strong className="ep-warn">预计缺供 {fmt(current.unserved_gw, 2)} GW</strong>}
-  </section>;
+function Title({ children, unit }: { children: ReactNode; unit?: string }) {
+  return <div className="ep-line-title"><span>{children}</span>{unit && <small>{unit}</small>}</div>;
+}
 
-  const peak = noTime ? null : <button className={'ep-insight' + (outlook.field === 'load_gw' ? ' is-load' : '')}
-    onClick={() => { onView(isCurtail ? 'renewable' : 'exchange'); onTime(outlook.i); }}>
-    <span><Icon name="peak" size={18}/>未来 {outlook.size} 小时 · {peakName}<Icon name="arrow" size={17}/></span>
-    <div><strong>{fmt(outlook.peak[outlook.field], 1)} <small>GW</small></strong><b>{shortTime(outlook.peak.time)}</b></div>
-  </button>;
+function Foot({ label, value, unit }: { label: string; value: number | null; unit: string }) {
+  return <section className="ep-brief-foot">
+    <Title>{label}</Title><strong>{numberText(value)}<small>{unit}</small></strong>
+  </section>;
+}
+
+type Bar = { entity: SelectedEntity; name: string; value: number };
+
+export default function PanoramaOverview({ grid, index, rows, flows, view, presenting, expired, high, province,
+  onSelect, onHover, onMore, onDetail, onTime, onView }: Props) {
+  const series = grid.national.series, point = series[index];
+  const hours = series.length - index;
+  const period = hours < 24 ? '剩余时段' : '未来 24 小时';
+  const util = point.re_avail_gw > 0 ? point.util_pct : null;
+
+  function headline(label: string, text: string, value: number | null, unit: string, context: ReactNode,
+    color = 'var(--ep-sky)', more = '全部省区') {
+    const title = <><Icon name="focus" size={18}/>{label}</>;
+    return <section>
+      <div className="ep-eyeline">
+        {province ? <button className="ep-drill" title="查看省区详情" onClick={onDetail}>{title}</button> : <span>{title}</span>}
+        <button className="ep-all" onClick={onMore}>{more}<Icon name="next" size={15}/></button>
+      </div>
+      <h2>{text}</h2>
+      <div className="ep-leading">
+        <strong className="ep-amount" style={{ color }}>{numberText(value, unit === '条' ? 0 : 1)}<em>{unit}</em></strong>
+        {context && <span className="ep-ratio">{context}</span>}
+      </div>
+    </section>;
+  }
+
+  function bars(title: string, items: Bar[], color: string, empty = '暂无数据', price = false) {
+    const list = items.slice(0, 4);
+    const floor = Math.min(0, ...list.map(b => b.value));
+    const span = Math.max(0, ...list.map(b => b.value)) - floor || 1;
+    return <section className="ep-breakdown">
+      <Title unit={price ? '元/MWh' : 'GW'}>{title}</Title>
+      {list.map(({ entity, value, name }) => <button key={entityKey(entity) + name} title={entityName(entity)}
+        className={'ep-bar' + (entity.kind === 'corridor' || name.length > 3 ? ' is-long' : '')}
+        onPointerEnter={e => { if (e.pointerType !== 'touch') onHover(entity); }}
+        onPointerLeave={() => onHover(null)} onFocus={() => onHover(entity)} onBlur={() => onHover(null)}
+        onClick={() => { onHover(null); onSelect(entity); }}>
+        <span>{name}</span><span className="ep-bar-track"><i style={{ background: value < 0 ? '#e8974e' : color,
+          marginLeft: (Math.min(0, value) - floor) / span * 100 + '%', width: Math.abs(value) / span * 100 + '%' }}/></span>
+        <b>{numberText(value, price ? 1 : 2)}</b>
+      </button>)}
+      {!list.length && <p>{empty}</p>}
+    </section>;
+  }
+
+  function outlook(title: string, at: number, label: string, value: number | null | undefined, unit: string, jump: () => void) {
+    if (at < 0 || value == null) return null;
+    return <section className="ep-outlook">
+      <Title>{title}</Title><span className="ep-time-stamp">{shortTime(grid.times[at])}</span>
+      <button className="ep-next-row" onClick={jump}>
+        <b>{label}</b><strong>{numberText(value, unit === '条' ? 0 : 1)}<small>{unit}</small></strong><Icon name="next" size={15}/>
+      </button>
+    </section>;
+  }
+
+  function peak(renewable = false) {
+    if (expired) return null;
+    const { field, index: at, label, value } = nationalPeak(series, index, renewable);
+    return outlook(period, at, label, value, 'GW', () => {
+      onView(field === 're_curtail_gw' || field === 're_actual_gw' ? 'renewable' : 'exchange');
+      onTime(at);
+    });
+  }
 
   if (view === 'exchange') {
-    const ranked = [...rows].sort((a, b) => b.net - a.net);
-    const send = ranked.filter(r => r.net > 0);
-    const take = ranked.filter(r => r.net < 0).reverse();
-    const max = Math.max(1, send[0]?.net ?? 0, -(take[0]?.net ?? 0));
-    const ranking = (data: ProvinceRow[], title: string) => <div className="ep-ranking">
-      <h4><i/>{title}</h4>
-      {data.map(r => <Item key={r.code} entity={r.entity} {...actions}>
-        <span>{r.short}</span><b>{fmt(Math.abs(r.net))}</b>
-        <span className="ep-meter"><i style={{ width: Math.abs(r.net) / max * 100 + '%' }}/></span>
-      </Item>)}
-    </div>;
-    return <>{national}{peak}
-      <section className={'ep-ranks' + (expanded ? ' is-expanded' : '')}>
-        <div className="ep-row"><h3>省间净送受 <small>GW</small></h3>
-          <button aria-expanded={expanded} className="ep-expand" onClick={() => setExpanded(!expanded)}>
-            {expanded ? '收起' : '全部'}<Icon name="down" size={14}/>
-          </button>
+    const sorted = byNet(rows), sender = sorted[0], r = province || sorted[sorted.length - 1];
+    if (!r) return <StateMessage>暂无省间送受数据</StateMessage>;
+    const incoming = r.net < 0;
+    const sources = provinceLinks(r, rows, flows);
+    const items = sources.map(({ row, value }) => ({ name: row.short, value, entity: row.entity }));
+    const direction = r.net === 0 ? '送受平衡' : incoming ? '净受入' : '净送出';
+    if (presenting && !province && incoming && sender.net > 0) return <>
+      <section>
+        <Title>省间送受</Title>
+        <div className="ep-brief-numbers">
+          {[sender, r].map(row => <button key={row.code} onClick={() => onSelect(row.entity)}>
+            <span>{row.short}净{row.net > 0 ? '送出' : '受入'}</span>
+            <strong style={{ color: row.net > 0 ? 'var(--ep-teal)' : 'var(--ep-sky)' }}>{numberText(Math.abs(row.net))} <em>GW</em></strong>
+          </button>)}
         </div>
-        <div>{ranking(send, '净送出')}{ranking(take, '净受入')}</div>
       </section>
+      {bars(r.short + '受入来源', items, '#5189f2')}
+      <Foot label="全国风光消纳率" value={util} unit="%"/>
+    </>;
+    const ratio = province ? <>{incoming ? '负荷' : '风光出力'} <b>{numberText(incoming ? r.load : r.output)} GW</b></> :
+      r.load > 0 && <>占本省负荷 <b>{numberText(Math.abs(r.net) / r.load * 100)}%</b></>;
+    let tail;
+    if (province) {
+      const net = grid.times.map((_, i) => nodeSummary(r.nodes, i).net);
+      const at = peakIndex(net.map(Math.abs));
+      tail = outlook(net.length + ' 小时峰值', at, net[at] < 0 ? '净受入' : '净送出', Math.abs(net[at]), 'GW', () => onTime(at));
+    } else tail = peak();
+    return <>
+      {headline(province ? '省区详情' : '全国态势', r.short + direction + (province || !incoming ? '' : '居首'),
+        Math.abs(r.net), 'GW', ratio, incoming ? 'var(--ep-sky)' : 'var(--ep-teal)')}
+      {bars((incoming ? '受入来源' : '送出方向') + (items.length > 4 ? ' · 前四位' : ''), items,
+        incoming ? '#598df3' : '#1eb2a2', '该时刻暂无省间输送')}
+      {tail}
     </>;
   }
-  if (view === 'corridor') return <>
-    <section className="ep-over-top">
-      {name('通道负载', shortTime(time))}
-      <div className="ep-pair">
-        <div><span>高载 ≥ 90%</span><strong className="ep-warn">{high} <small>条</small></strong></div>
-        <div><span>有潮流</span><strong>{flows.filter(f => Math.abs(f.flow) > 0).length} <small>/ {flows.length} 条</small></strong></div>
-      </div>
-      {unknown > 0 && <div className="ep-warn">{unknown} 条通道缺少方向限额</div>}
-    </section>
-    <section>{name(FLOW_TYPES[filter] + '通道', eligible.length + ' 条')}<FlowList flows={eligible} {...actions}/></section>
-  </>;
+
   if (view === 'renewable') {
-    const ranked = [...rows].filter(r => r.available > 0).sort((a, b) => b.curtail - a.curtail || b.output - a.output);
-    const curtail = ranked.filter(r => r.curtail > 0);
-    const leading = curtail.slice(0, 2);
-    const sum = leading.reduce((s, r) => s + r.curtail, 0);
-    const total = curtail.reduce((s, r) => s + r.curtail, 0);
-    const showShare = index === outlook.i && isCurtail && leading.length > 0 && total >= .1;
-    return <>{national}{showShare ? <div className="ep-insight ep-leading">
-      <span><Icon name="peak" size={18}/>弃电集中在{leading.map(r => r.short).join('、')}</span>
-      <div><strong>{fmt(sum)} <small>GW</small></strong><b>占全国 {fmt(sum / total * 100)}%</b></div>
-    </div> : peak}<section>
-      {name(curtail.length ? '弃电功率 · 消纳率' : '风光出力 · 消纳率', 'GW')}
-      <div className="ep-list">{(curtail.length ? curtail : ranked).map(r =>
-        <Item key={r.code} entity={r.entity} {...actions}>
-          <b>{r.short}</b><span className="ep-grow">{fmt(curtail.length ? r.curtail : r.output, 2)}</span>
-          <strong className={r.util != null && r.util < 90 ? 'ep-warn' : 'ep-mint'}>{fmt(r.util)}%</strong>
-        </Item>)}</div>
-    </section></>;
+    const cut = point.re_curtail_gw > 0;
+    const items = renewableRanking(rows, cut).map(row => ({ name: row.short, value: cut ? row.curtail : row.output, entity: row.entity }));
+    return <>
+      {headline('风光消纳', cut ? '全国弃电功率' : '全国风光出力', cut ? point.re_curtail_gw : point.re_actual_gw, 'GW',
+        <>消纳率 <b>{numberText(util)}%</b></>, cut ? 'var(--ep-amber)' : 'var(--ep-teal)')}
+      {bars(cut ? '弃电功率最高省区' : '风光出力最高省区', items, cut ? '#e8974e' : '#12b39f')}
+      {presenting ? <Foot label={cut ? '全国风光出力' : '全国负荷'} value={cut ? point.re_actual_gw : point.load_gw} unit="GW"/> : peak(true)}
+    </>;
+  }
+
+  if (view === 'corridor') {
+    const busy = byPower(filteredFlows(flows, 'high'));
+    const intra = busy.filter(f => f.origin.province === f.destination.province).length;
+    const at = peakIndex(high, index, index + 24);
+    const unknown = high[index] == null;
+    const names = new Map(rows.map(row => [row.name, row.short]));
+    const items = busy.map(f => {
+      const a = names.get(f.origin.province), b = names.get(f.destination.province);
+      return { name: a === b ? a + '省内' : a + ' → ' + b, value: Math.abs(f.flow), entity: f.entity };
+    });
+    return <>
+      {headline('通道负载', '全国高载通道', high[index], '条', unknown ? '部分方向限额缺失' :
+        '省间 ' + (busy.length - intra) + ' 条　省内 ' + intra + ' 条', 'var(--ep-amber)', '全部通道')}
+      {bars('高载通道输电功率', items, '#ee974b', unknown ? '当前无法确定高载条数' : '该时刻没有高载通道')}
+      {presenting ? <Foot label="高载通道占比" value={unknown ? null : busy.length / flows.length * 100} unit="%"/> :
+        !expired && !high.slice(index, index + 24).includes(null) &&
+          outlook(period, at, '全国高载通道最多', high[at], '条', () => onTime(at))}
+    </>;
+  }
+
+  const prices = priceRanking(rows, point.time);
+  const lowest = prices[prices.length - 1];
+  const items = prices.map(({ entity, market, value }) => ({ name: market.name, value, entity }));
+  return <>
+    {headline('日前电价', '交易区最大价差', prices.length > 1 ? prices[0].value - lowest.value : null,
+      '元/MWh', prices.length + ' 个交易区', 'var(--ep-ink)', '全部报价')}
+    {bars('电价 P50 排名', items, '#568ef1', '该时段无可比报价', true)}
+    {lowest && outlook('最低电价', index, lowest.market.name, lowest.value, '元/MWh', () => onSelect(lowest.entity))}
+  </>;
+}
+
+/** 专项图层保留全量排行及分析入口，与全国简报分开。 */
+export function LayerOverview({ grid, index, view, filter, asset, mode, field, weather, points, rows,
+  flows, onSelect, onHover, onPrice }: Pick<Props, 'grid' | 'index' | 'view' | 'rows' | 'flows' | 'onSelect' | 'onHover'> & {
+  filter: FlowFilter; asset: AssetFilter; mode: PriceMode; field: WeatherLayer;
+  weather: PanoramaWeatherPayload | null; points: AssetPoint[]; onPrice?: (area: string) => void;
+}) {
+  const actions = { onSelect, onHover };
+  const time = grid.times[index];
+  const name = (text: string, mark?: ReactNode) => <div className="ep-row"><h3>{text}</h3><span>{mark}</span></div>;
+  if (view === 'corridor') {
+    const eligible = filteredFlows(flows, filter);
+    return <section>{name(FLOW_TYPES[filter] + '通道', eligible.length + ' 条')}<FlowList flows={eligible} {...actions}/></section>;
   }
   if (view === 'price') {
+    const markets = rows.flatMap(r => r.markets.map(p => ({
+      p, entity: { ...r.entity, area: p.area_code }, v: marketValue(p, mode, time),
+    }))).filter(m => m.v != null).sort((a, b) => b.v! - a.v!);
     const unit = mode === 'hour' ? '元/MWh' : '万元';
     const noHistory = rows.flatMap(r => r.markets).filter((p): boolean => !hasPriceHistory(p));
     const plan = markets[0]?.p.storage_plan;
@@ -191,7 +249,9 @@ export default function PanoramaOverview({ grid, index, view, filter, asset, mod
       </section>
     </>;
   }
-  if (view === 'assets') return <>
+  if (view === 'assets') {
+    const assetTotal = points.reduce((n, p) => n + p.mw, 0);
+    return <>
     <section className="ep-over-top">{name(ASSET_TYPES[asset] + '装机', asset === 'county' ? '县域分布式光伏' : '场站台账')}
       <div className="ep-pair">
         <div><span>总容量</span><strong style={{ color: ASSET_COLORS[asset] }}>{fmt(assetTotal / 1000)} <small>GW</small></strong></div>
@@ -199,7 +259,8 @@ export default function PanoramaOverview({ grid, index, view, filter, asset, mod
       </div>
     </section>
     <section>{name('装机容量排行', '前 ' + Math.min(points.length, 30))}<AssetList points={points.slice(0, 30)} {...actions}/></section>
-  </>;
+    </>;
+  }
   const hydro = grid.hydro_nuclear;
   if (field === 'basin') return <>
     <section className="ep-over-top">

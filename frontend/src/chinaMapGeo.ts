@@ -212,9 +212,10 @@ export function buildChinaMapGeometry(
   inset: ChinaInsetBox,
   padX = 20,
   padY = 16,
+  digits = 3,
 ) {
   const mainProj = createChinaConicProjection(width, height, padX, padY);
-  const mainGen = geoPath(mainProj);
+  const mainGen = geoPath(mainProj).digits(digits);
 
   const graticule = geoGraticule()
     .extent([

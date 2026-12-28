@@ -7,6 +7,7 @@ import {
   type ProvinceRow, type SelectedEntity,
 } from './energyPanoramaUtils';
 import { corridorAt } from './gridFlow';
+import { timelineRange } from './panoramaInsights';
 import { usePanoramaData } from './usePanoramaData';
 import { Icon, MiniCurve, Options, StateMessage } from './PanoramaUI';
 import { FlowList, Item } from './PanoramaOverview';
@@ -110,6 +111,7 @@ export default function EnergyPanoramaDrawer({ grid, rows, flows, assets, model,
       const linked = flows.filter(f => ids.has(f.sender) !== ids.has(f.receiver));
       const data = grid.times.map((_, i) => nodeSummary(nodes, i));
       const now = data[index];
+      const [start, end] = timelineRange(grid.times, view === 'price' ? formatCstClock(time).dayKey : undefined);
       const options = { net: '净送出', load: '负荷', output: '风光', curtail: '弃电' };
       const market = row && <Market stress={stress} markets={row.markets} selected={entity.kind === 'province' ? entity.area : undefined}
         time={time} times={grid.times} onTime={onTime} onOpenPrice={onOpenPrice} onOpenVpp={onOpenVpp}/>;
@@ -127,8 +129,9 @@ export default function EnergyPanoramaDrawer({ grid, rows, flows, assets, model,
         </section>
         <section>
           <Options choices={options} value={metric} onChange={setMetric} label="地区趋势"/>
-          <div className="ep-row ep-range"><span>{grid.times.length} 小时 · {options[metric]}</span><b>{fmt(now[metric], 2)} GW</b></div>
-          <MiniCurve values={data.map(r => r[metric])} index={index} onTime={onTime} color={metric === 'curtail' ? 'var(--ep-amber)' : undefined}/>
+          <div className="ep-row ep-range"><span>{end - start + 1} 小时 · {options[metric]}</span><b>{fmt(now[metric], 2)} GW</b></div>
+          <MiniCurve values={data.slice(start, end + 1).map(r => r[metric])} index={index - start}
+            onTime={i => onTime(start + i)} color={metric === 'curtail' ? 'var(--ep-amber)' : undefined}/>
         </section>
         {view !== 'price' && market}
         {row && <section><h3>调度节点</h3><div className="ep-list">{nodes.map(node =>
