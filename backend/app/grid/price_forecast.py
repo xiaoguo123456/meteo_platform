@@ -592,6 +592,7 @@ def blend_dispatch_payloads(
         "engine_version": anchor.get("engine_version", "phase_f_v5"),
         "limit_version": anchor.get("limit_version", ""),
         "corridor_sources": anchor.get("corridor_sources", {}),
+        "capacity_alignment": anchor.get("capacity_alignment"),
         "load_model": anchor.get("load_model", "apparent_temp_sunset_lon_sector_v4"),
         "hours": T,
         "model": "ensemble",

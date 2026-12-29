@@ -267,12 +267,25 @@ export type GridWeatherQuality = {
 type DispatchDiagnostics = {
   reserve_shortfall_gwh?: number;
   must_run_reduction_gwh?: number;
+  uc_slack_gwh?: number;
+  ramp_slack_gwh?: number;
+  snsp_slack_gwh?: number;
 };
 
 export type GridDispatchPayload = {
   limit_version?: string;
   province_net_gw?: Record<string, number[]>;
   corridor_sources?: Record<string, { title: string; url: string; date: string }>;
+  capacity_alignment?: {
+    period: string;
+    catalog_wind_gw: number;
+    aligned_wind_gw: number;
+    catalog_solar_cent_gw: number;
+    aligned_solar_cent_gw: number;
+    solar_dpv_gw: number;
+    provinces_scaled_wind: number;
+    provinces_scaled_solar: number;
+  } | null;
   ensemble_meta?: {
     available_models: string[];
     model_count: number;

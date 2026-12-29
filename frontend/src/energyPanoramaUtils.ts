@@ -314,13 +314,33 @@ export function nodeSummary(nodes: DispatchNode[], i: number, provinceNet?: numb
   };
 }
 
+export type NodeUtilSnapshot = {
+  node: DispatchNode;
+  util: number;
+  curtail: number;
+  available: number;
+};
+
 export function provinceRows(dispatch: GridDispatchPayload, i: number, prices: ProvinceForecastItem[]) {
   return Object.entries(PROV_CODE_TO_FULL_NAME).map(([code, name]) => {
     const nodes = dispatch.nodes.filter(n => n.province === name);
     const areas = PROV_CODE_TO_SPOT_AREAS[code] ?? [];
     const markets = prices.filter(p => areas.includes(p.area_code));
     const entity = { kind: 'province' as const, code, name };
-    return { code, name, short: PROVINCE_LABELS[code].short, entity, nodes, markets, ...nodeSummary(nodes, i, dispatch.province_net_gw?.[name]) };
+    let worstNode: NodeUtilSnapshot | null = null;
+    if (nodes.length > 1) {
+      for (const node of nodes) {
+        const available = node.hourly.re_avail_gw[i];
+        if (!(available > 0)) continue;
+        const output = node.hourly.re_actual_gw[i];
+        const util = Math.min(100, output / available * 100);
+        const curtail = node.hourly.re_curtail_gw[i];
+        if (!worstNode || util < worstNode.util - 1e-6 || (Math.abs(util - worstNode.util) <= 1e-6 && curtail > worstNode.curtail)) {
+          worstNode = { node, util, curtail, available };
+        }
+      }
+    }
+    return { code, name, short: PROVINCE_LABELS[code].short, entity, nodes, markets, worstNode, ...nodeSummary(nodes, i, dispatch.province_net_gw?.[name]) };
   }).filter(r => r.nodes.length);
 }
 

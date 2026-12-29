@@ -27,6 +27,7 @@ from .hydro_nuclear import compute_node_hydro_nuclear_bounds_mw
 from .load_model import synthesize_node_loads_mw as _synthesize_refined_loads_mw
 from . import bottlenecks, corridor_history, transmission
 from .topology import (
+    ASYNC_TIE_CORRIDOR_IDS,
     GRID_CORRIDORS,
     GRID_NODE_BY_ID,
     GRID_NODES,
@@ -38,10 +39,23 @@ from .topology import (
 
 @dataclass
 class DispatchParams:
-    # 煤电最小技术出力系数（占当前在线开机煤电容量；反映 2025-2026 “三改联动”灵活性改造与电蓄热供暖后的真实深调能力）
-    coal_min_cf_non_heating: float = 0.35
+    # 煤电最小技术出力系数（占当前在线开机煤电容量；依据《新一代煤电升级专项行动实施方案（2025—2027年）》发改能源〔2025〕363号）：
+    # 纯凝煤电改造后 35% Pe、未改造 45–50% Pe -> 2026 混合机群 ~38% Pe；
+    # 采暖供热机组午间 6h（10–15时）蓄热深调最低 ~43% Pe，其余 18h（夜间/晚峰）保供热与蓄热回充维持 ~56% Pe。
+    coal_min_cf_non_heating: float = 0.38
     coal_min_cf_heating: float = 0.43
-    # 煤电季节在线开机比例（春秋季集中检修低、冬夏大负荷高）
+    coal_min_cf_heating_night: float = 0.56
+    # 供热机组容量按北方城市用电负荷封顶（区分城市供热煤电与蒙西/新疆等大型坑口纯凝外送煤电）
+    coal_chp_max_share: float = 0.72
+    coal_chp_load_ratio: float = 0.95
+    # 煤电可用率（冬夏大负荷与采暖期 92%，春秋季计划检修 86%）及纯凝煤电最低热备用旋转比例
+    coal_avail_peak: float = 0.92
+    coal_avail_mild: float = 0.86
+    coal_cond_spin_share: float = 0.25
+    # 煤电机群小时持续爬坡率（363 号文：中低负荷 1.0–1.2% Pe/min、高负荷 2.2–2.5% Pe/min -> 机群持续 ~22%/h）及开机承诺周期（48–72h 启停约束）
+    coal_ramp_rate_per_h: float = 0.22
+    coal_uc_block_hours: int = 72
+    # 保留兼容字段（历史回放或外部脚本读取）
     coal_online_mild: float = 0.67
     coal_online_peak: float = 0.85
     coal_online_heating: float = 0.76
@@ -58,13 +72,20 @@ class DispatchParams:
     corridor_avail_ac: float = 0.68
     corridor_avail_intra: float = 0.70
     schedule_penalty: float = 6.0  # 计划偏差的双向软惩罚，低于缺供和必开代价
-    # 特高压直流小时最大爬坡率缩放（反映直流按时段阶梯调功约束）
-    uhvdc_ramp_scale: float = 0.85
-    # 电网可统一调用的储能有效调节比例（扣除未参与统一调度的配建储能空置率，对齐 NEA 2026 新型储能等效利用 915h）与往返效率
+    # 特高压直流小时最大爬坡率缩放（反映直流按时段阶梯调功与受端接纳步进约束）
+    uhvdc_ramp_scale: float = 0.55
+    # 电网可统一调用的储能有效调节比例：抽蓄直调可用率 70%，新型储能 42%（反映新能源配建储能年均 ~177 次/独立储能 ~250 次循环，对齐 NEA 2026 储能统计）
     storage_avail: float = 0.55
+    pumped_hydro_avail: float = 0.70
+    bess_avail: float = 0.42
     storage_rte: float = 0.82
-    # 弃电在风电与集中光伏间按实时出力拆分时的光伏相对权重（反映午间光伏爬坡更快、AGC 响应更灵敏）
-    solar_curtail_weight: float = 1.25
+    # 区域瞬时非同步新能源渗透率安全上限 SNSP（对应西北等高比例电网 75–80% 瞬时极值）及同步交流断面惯量折算权重（异步直流不计入）
+    snsp_max_share: float = 0.78
+    snsp_ac_sync_weight: float = 0.25
+    # 是否启用纯凝煤电多日开机承诺与小时爬坡约束（可设为 False 复现旧版无承诺/爬坡消融对照）
+    enable_coal_uc_ramp: bool = True
+    # 弃电在风电与集中光伏间按实时可发比例中性拆分（取消人为 1.25 光伏偏置）
+    solar_curtail_weight: float = 1.0
     # 以常规电源基准边际成本为集中式弃电惩罚，沿用分布式优先级 1.35 倍。
     # 全部为模型相对权重，避免把优先级分数与线损、过网费混作不同量级。
     dpv_curtail_penalty: float = 5.4
@@ -80,6 +101,11 @@ class DispatchParams:
     unserved_penalty: float = 10000.0
     # 高于常规供给边际成本，低于紧急深调与缺供的代价。
     reserve_shortfall_cost: float = 10.0
+    # 煤电开机承诺极小破平权重及煤电深调/爬坡/SNSP 应急松弛惩罚（高于弃风光惩罚、远低于缺供惩罚，保证 LP 无条件可行）
+    coal_commit_cost: float = 0.02
+    coal_uc_slack_cost: float = 25.0
+    coal_ramp_slack_cost: float = 20.0
+    snsp_slack_cost: float = 30.0
 
 
 # 24 小时典型日负荷形态（均值归一化为 1.0；体现中国高比例制造业谷电平滑、午间 11-13h 午休浅谷与 17-21h 晚峰主导特征）
@@ -186,6 +212,56 @@ def synthesize_node_loads_mw(
     )
 
 
+# 严寒长供暖期节点（东北黑吉蒙东及新疆，法定供暖期约 10 月中下旬至次年 4 月中旬）
+_FAR_NORTH_HEATING_IDS: frozenset[str] = frozenset({"hl", "jl", "md", "xj_base", "xj_load"})
+
+
+def _node_coal_structure(
+    node: GridNode,
+    months: np.ndarray,
+    days: np.ndarray,
+    hours: np.ndarray,
+    p: DispatchParams,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """按能源局 363 号文拆分节点煤电的城市供热开机容量、日内供热最小出力、可用总容量与纯凝容量。
+
+    返回 (chp_online_mw, chp_floor_mw, coal_avail_mw, cond_cap_mw, chp_cf)。
+    """
+    n_t = len(months)
+    coal_mw = node.coal_gw * 1000.0
+    is_peak_season = np.isin(months, [7, 8, 12, 1])
+
+    if node.is_heating_north and coal_mw > 0.0:
+        if node.node_id in _FAR_NORTH_HEATING_IDS:
+            hw = np.where(
+                np.isin(months, [11, 12, 1, 2, 3]),
+                1.0,
+                np.where(((months == 4) & (days <= 15)) | ((months == 10) & (days >= 20)), 0.45, 0.0),
+            )
+        else:
+            hw = np.where(
+                np.isin(months, [12, 1, 2]) | ((months == 3) & (days <= 15)) | ((months == 11) & (days >= 15)),
+                1.0,
+                np.where(((months == 3) & (days > 15)) | ((months == 11) & (days < 15)), 0.40, 0.0),
+            )
+        avg_load_mw = node.annual_load_twh * 1e6 / 8760.0
+        chp_cap_mw = min(coal_mw * p.coal_chp_max_share, avg_load_mw * p.coal_chp_load_ratio)
+        chp_on = chp_cap_mw * hw
+        # 363 号文附表注 4：采暖供热深度调峰 6h（午间光伏高峰 10–15 时）最低 ~43% Pe，其余 18h 维持 ~56% Pe
+        is_midday_6h = (hours >= 10) & (hours <= 15)
+        chp_cf = np.where(is_midday_6h, p.coal_min_cf_heating, p.coal_min_cf_heating_night)
+        chp_fl = chp_on * chp_cf
+    else:
+        hw = np.zeros(n_t, dtype=float)
+        chp_on = np.zeros(n_t, dtype=float)
+        chp_cf = np.full(n_t, p.coal_min_cf_non_heating, dtype=float)
+        chp_fl = np.zeros(n_t, dtype=float)
+
+    coal_avail = coal_mw * np.where(is_peak_season | (hw > 0.5), p.coal_avail_peak, p.coal_avail_mild)
+    cond_cap = np.maximum(0.0, coal_avail - chp_on)
+    return chp_on, chp_fl, coal_avail, cond_cap, chp_cf
+
+
 def compute_conventional_bounds_mw(
     timestamps: Sequence[str],
     loads_mw: dict[str, np.ndarray],
@@ -204,6 +280,7 @@ def compute_conventional_bounds_mw(
     n_t = len(dts)
     months = np.array([dt.month for dt in dts], dtype=int)
     days = np.array([dt.day for dt in dts], dtype=int)
+    hours = np.array([dt.hour for dt in dts], dtype=int)
     is_summer_peak = np.isin(months, [7, 8])
 
     hn = hydro_nuclear_bounds or compute_node_hydro_nuclear_bounds_mw(
@@ -214,7 +291,7 @@ def compute_conventional_bounds_mw(
         nuclear_must_run_cf=p.nuclear_must_run_cf,
     )
 
-    # 中国法定集中供暖日历：华北/西北主体 11月15日–3月15日；东北严寒区（黑/吉/蒙东）10月20日–4月15日，过渡半月平滑衰减
+    # 旧版静态开机比例回退（仅当 enable_coal_uc_ramp=False 用于旧版消融对照时启用）
     std_heat_w = np.where(
         np.isin(months, [12, 1, 2]) | ((months == 3) & (days <= 15)) | ((months == 11) & (days >= 15)),
         1.0,
@@ -225,7 +302,7 @@ def compute_conventional_bounds_mw(
         1.0,
         np.where(((months == 4) & (days <= 15)) | ((months == 10) & (days >= 20)), 0.45, 0.0),
     )
-    _far_north_ids = {"hl", "jl", "md"}
+    legacy_far_north = {"hl", "jl", "md"}
 
     must_run_map: dict[str, np.ndarray] = {}
     conv_max_map: dict[str, np.ndarray] = {}
@@ -239,22 +316,26 @@ def compute_conventional_bounds_mw(
         nuc_floor = hn["nuclear_floor_mw"][nid]
         nuc_max = hn["nuclear_max_mw"][nid]
 
-        # 2) 煤电在线开机率与最小技术出力（北方供热期按真实法定供暖期平滑启停）
-        if node.is_heating_north:
-            hw = far_north_heat_w if nid in _far_north_ids else std_heat_w
-            base_online = np.where(is_summer_peak, p.coal_online_peak, p.coal_online_mild)
-            online_share = base_online + hw * (p.coal_online_heating - base_online)
-            coal_min_cf = p.coal_min_cf_non_heating + hw * (p.coal_min_cf_heating - p.coal_min_cf_non_heating)
+        # 2) 煤电刚性下限与可用上限
+        if p.enable_coal_uc_ramp:
+            _chp_on, chp_fl, coal_avail, cond_cap, _chp_cf = _node_coal_structure(node, months, days, hours, p)
+            coal_floor = chp_fl + cond_cap * p.coal_cond_spin_share * p.coal_min_cf_non_heating
+            coal_max = coal_avail
         else:
-            online_share = np.where(
-                is_summer_peak | np.isin(months, [1, 12]),
-                p.coal_online_peak,
-                p.coal_online_mild,
-            )
-            coal_min_cf = np.full(n_t, p.coal_min_cf_non_heating, dtype=float)
-
-        coal_floor = coal_mw * online_share * coal_min_cf
-        coal_max = coal_mw * np.clip(online_share + 0.12, 0.75, 0.95)
+            if node.is_heating_north:
+                hw = far_north_heat_w if nid in legacy_far_north else std_heat_w
+                base_online = np.where(is_summer_peak, p.coal_online_peak, p.coal_online_mild)
+                online_share = base_online + hw * (p.coal_online_heating - base_online)
+                coal_min_cf = p.coal_min_cf_non_heating + hw * (p.coal_min_cf_heating - p.coal_min_cf_non_heating)
+            else:
+                online_share = np.where(
+                    is_summer_peak | np.isin(months, [1, 12]),
+                    p.coal_online_peak,
+                    p.coal_online_mild,
+                )
+                coal_min_cf = np.full(n_t, p.coal_min_cf_non_heating, dtype=float)
+            coal_floor = coal_mw * online_share * coal_min_cf
+            coal_max = coal_mw * np.clip(online_share + 0.12, 0.75, 0.95)
 
         # 3) 气电（高度灵活，仅极小必开）
         gas_floor = np.full(n_t, gas_mw * p.gas_min_cf, dtype=float)
@@ -284,6 +365,7 @@ def solve_dispatch_window(
     conv_max_mw: dict[str, np.ndarray],
     dpv_red_share: dict[str, float] | None = None,
     node_hydro_wetness: dict[str, np.ndarray] | None = None,
+    hydro_nuclear_bounds: dict[str, dict[str, np.ndarray]] | None = None,
     initial_soc_mwh: dict[str, float] | None = None,
     initial_dc_flow_mw: dict[str, float] | None = None,
     analyze_limits: bool = False,
@@ -305,6 +387,8 @@ def solve_dispatch_window(
 
     # 解析时间戳以构建逐小时水电丰枯折价与晚峰调峰边际成本矩阵 (N, T)
     dts = [datetime.fromisoformat(str(ts).replace(" ", "T")[:16]) for ts in timestamps]
+    months_t = np.array([dt.month for dt in dts], dtype=int)
+    days_t = np.array([dt.day for dt in dts], dtype=int)
     wet_t = np.array([_MONTHLY_HYDRO_WETNESS[dt.month] for dt in dts], dtype=float)
     hr_t = np.array([dt.hour for dt in dts], dtype=int)
     # 晚峰 (17-21h) 启用高成本气电/次临界煤电 (+16%)，深夜 (01-06h) 运行高效率基荷 (-8%)
@@ -323,13 +407,19 @@ def solve_dispatch_window(
         seasonal_c = base_c * (1.0 - 0.52 * hydro_frac * wet_node)
         node_conv_cost[i] = np.maximum(1.2, seasonal_c * tod_mult)
 
-    # 有效通道上限（乘以安全/检修可用系数）
+    # 有效通道上限（乘以安全/检修可用系数），同步统计各节点有效同步交流互联容量（剔除异步直流与背靠背直流）
     eff_corridors: list[tuple[int, GridCorridor, float, float]] = []
     constraints = constraints or {}
     plans = []
     energy_bands = []
+    ac_sync_mw = np.zeros(n_nodes, dtype=float)
     for ci, cor in enumerate(corridors):
-        eff_corridors.append((ci, cor, *transmission.baseline(cor, p)))
+        fwd_cap, rev_cap = transmission.baseline(cor, p)
+        eff_corridors.append((ci, cor, fwd_cap, rev_cap))
+        if cor.kind != "uhvdc" and cor.corridor_id not in ASYNC_TIE_CORRIDOR_IDS:
+            cap_sync = max(fwd_cap, rev_cap)
+            ac_sync_mw[node_idx[cor.from_node]] += cap_sync
+            ac_sync_mw[node_idx[cor.to_node]] += cap_sync
         records = constraints.get(cor.corridor_id, {})
         ref = (history or {}).get(cor.corridor_id)
         if ref and (ref.end < dts[0].date().isoformat() if ref.end else ref.year < dts[0].year):
@@ -347,17 +437,30 @@ def solve_dispatch_window(
     n_cor = len(eff_corridors)
     n_rev = len(bidir_edges)
 
-    # 储能参数（合并抽水蓄能 + 新型储能）
+    # 储能参数（区分电网直调抽水蓄能与新型储能有效可调率；兼容旧参数 storage_avail 整体缩放）
+    st_scale = (p.storage_avail / 0.55) if abs(p.storage_avail - 0.55) > 1e-9 else 1.0
+    ph_avail = min(1.0, max(0.0, p.pumped_hydro_avail * st_scale))
+    bess_avail = min(1.0, max(0.0, p.bess_avail * st_scale))
     st_p_mw = np.array(
-        [(n.pumped_hydro_gw + n.bess_gw) * 1000.0 * p.storage_avail for n in nodes], dtype=float
+        [(n.pumped_hydro_gw * ph_avail + n.bess_gw * bess_avail) * 1000.0 for n in nodes], dtype=float
     )
     st_e_mwh = np.array(
-        [(n.pumped_hydro_gwh + n.bess_gwh) * 1000.0 * p.storage_avail for n in nodes], dtype=float
+        [(n.pumped_hydro_gwh * ph_avail + n.bess_gwh * bess_avail) * 1000.0 for n in nodes], dtype=float
     )
     st_nodes = [i for i in range(n_nodes) if st_p_mw[i] > 1.0 and st_e_mwh[i] > 1.0]
     st_pos = {ni: si for si, ni in enumerate(st_nodes)}
     n_st = len(st_nodes)
     eta = math.sqrt(max(0.5, min(0.98, p.storage_rte)))
+
+    # 预抽出矩阵 (N, T)
+    L = np.vstack([loads_mw[n.node_id] for n in nodes])
+    W_av = np.vstack([wind_avail_mw[n.node_id] for n in nodes])
+    SC_av = np.vstack([solar_cent_avail_mw[n.node_id] for n in nodes])
+    DPV_av = np.vstack([solar_dpv_avail_mw[n.node_id] for n in nodes])
+    RE_av = W_av + SC_av
+    MR = np.vstack([must_run_mw[n.node_id] for n in nodes])
+    CM = np.vstack([conv_max_mw[n.node_id] for n in nodes])
+    CFLEX = np.maximum(0.0, CM - MR)
 
     # 每个小时的变量布局 (vars_per_step):
     # [0 .. N-1]             p_re_cent   (集中式风+光总实际并网)
@@ -389,26 +492,107 @@ def solve_dispatch_window(
     # 历史峰值只作为额外调节能力。分时限额或计划已有更直接的依据。
     extra = [(i, t) for i, edge, fwd, _ in eff_corridors if fwd > normal[i]
              for t in range(n_t) if t not in constraints.get(edge.corridor_id, {})]
-    # 逐时变量之后，每个储能节点另设一个期末储备缺额变量。
+
+    # grid_v10 物理增强约束预筛（全部追加在 off_history + len(energy_bands) 之后，严格不改动 bottlenecks.py 索引）：
+    # 1) 纯凝煤电窗口内多日开机承诺（coal_uc_block_hours，默认 72h 对应煤电机组 48–72h 启停约束）
+    # 2) 常规电源小时持续爬坡软约束（复用 off_change 变量，精确剔除恒不触发行）
+    # 3) 区域瞬时非同步新能源渗透率 SNSP 安全上限（剔除异步直流，精确剔除恒不触发行）
+    uc_blk_h = max(24, int(p.coal_uc_block_hours))
+    blk_of_t = [t // uc_blk_h for t in range(n_t)]
+    n_blks = (max(blk_of_t) + 1) if n_t > 0 else 0
+
+    FAST_MAX = np.zeros((n_nodes, n_t), dtype=float)
+    CHP_ONLINE = np.zeros((n_nodes, n_t), dtype=float)
+    RIGID_FL = np.zeros((n_nodes, n_t), dtype=float)
+    COND_CAP = np.zeros((n_nodes, n_t), dtype=float)
+    HYD_FLEX = np.zeros((n_nodes, n_t), dtype=float)
+
+    node_thermal_active = [
+        (hydro_nuclear_bounds is not None or float(np.max(MR[i])) > 1e-3)
+        for i in range(n_nodes)
+    ]
+    for i, node in enumerate(nodes):
+        if not node_thermal_active[i]:
+            continue
+        nid = node.node_id
+        gas_mw = node.gas_gw * 1000.0
+        gas_fl = np.full(n_t, gas_mw * p.gas_min_cf, dtype=float)
+        gas_mx = np.full(n_t, gas_mw * p.gas_max_cf, dtype=float)
+        if hydro_nuclear_bounds is not None and nid in hydro_nuclear_bounds.get("hydro_max_mw", {}):
+            nuc_fl = hydro_nuclear_bounds["nuclear_floor_mw"][nid]
+            nuc_mx = hydro_nuclear_bounds["nuclear_max_mw"][nid]
+            hyd_fl = hydro_nuclear_bounds["hydro_floor_mw"][nid]
+            hyd_mx = hydro_nuclear_bounds["hydro_max_mw"][nid]
+        else:
+            wet_node = (
+                node_hydro_wetness[nid]
+                if (node_hydro_wetness is not None and nid in node_hydro_wetness)
+                else wet_t
+            )
+            nuc_fl = np.full(n_t, node.nuclear_gw * 1000.0 * p.nuclear_must_run_cf, dtype=float)
+            nuc_mx = nuc_fl
+            hyd_mx = node.hydro_gw * 1000.0 * (p.hydro_dry_max_cf + (p.hydro_wet_max_cf - p.hydro_dry_max_cf) * wet_node)
+            hyd_fl = hyd_mx * node.hydro_ror_share * (0.35 + 0.65 * wet_node)
+
+        chp_on, chp_fl, _coal_avail, _cond_cap, chp_cf = _node_coal_structure(node, months_t, days_t, hr_t, p)
+        FAST_MAX[i] = np.minimum(CM[i], nuc_mx + hyd_mx + gas_mx)
+        CHP_ONLINE[i] = np.minimum(chp_on, np.maximum(0.0, CM[i] - FAST_MAX[i]))
+        eff_chp_fl = np.minimum(chp_fl, CHP_ONLINE[i] * chp_cf)
+        RIGID_FL[i] = np.minimum(MR[i], nuc_fl + hyd_fl + gas_fl + eff_chp_fl)
+        COND_CAP[i] = np.maximum(0.0, CM[i] - FAST_MAX[i] - CHP_ONLINE[i])
+        HYD_FLEX[i] = np.maximum(0.0, hyd_mx - hyd_fl)
+
+    coal_nodes = [
+        i for i, n in enumerate(nodes)
+        if p.enable_coal_uc_ramp and node_thermal_active[i] and n.coal_gw * 1000.0 > 1.0 and float(np.max(COND_CAP[i])) > 1.0
+    ]
+    coal_pos = {ni: ci for ci, ni in enumerate(coal_nodes)}
+    n_cn = len(coal_nodes)
+
+    ramp_active: list[tuple[int, int, float]] = []
+    if p.enable_coal_uc_ramp and p.coal_ramp_rate_per_h > 0.0:
+        for i, node in enumerate(nodes):
+            if not node_thermal_active[i]:
+                continue
+            gas_ramp = node.gas_gw * 1000.0 * p.gas_max_cf * 0.85
+            for t in range(1, n_t):
+                base_r = gas_ramp + float(HYD_FLEX[i, t]) * 0.65 + p.coal_ramp_rate_per_h * float(CHP_ONLINE[i, t])
+                max_possible_swing = max(float(CM[i, t] - MR[i, t - 1]), float(CM[i, t - 1] - MR[i, t]))
+                if max_possible_swing > base_r + 1e-3:
+                    ramp_active.append((i, t, base_r))
+
+    snsp_gamma = float(p.snsp_max_share)
+    k_snsp = (snsp_gamma / (1.0 - snsp_gamma)) if 0.0 < snsp_gamma < 0.999 else 0.0
+    snsp_static_rhs = np.array(
+        [
+            k_snsp * (n.pumped_hydro_gw * 1000.0 * 0.35 + p.snsp_ac_sync_weight * float(ac_sync_mw[i]))
+            for i, n in enumerate(nodes)
+        ],
+        dtype=float,
+    )
+    snsp_active: list[tuple[int, int]] = []
+    if k_snsp > 0.0:
+        for i in range(n_nodes):
+            if not node_thermal_active[i]:
+                continue
+            for t in range(n_t):
+                if CM[i, t] > 1.0 and (RE_av[i, t] + DPV_av[i, t]) > snsp_static_rhs[i] + 1e-3:
+                    snsp_active.append((i, t))
+
+    # 逐时变量之后，依次排布期末储备缺额、交易计划偏差、超常态调节段、历史电量偏差，以及 v10 煤电 UC / 爬坡 / SNSP 松弛变量。
     off_reserve = vps * n_t
     off_plan = off_reserve + n_st
     off_extra = off_plan + len(plans)
     off_history = off_extra + len(extra)
-    n_vars = off_history + len(energy_bands)
+    off_uc = off_history + len(energy_bands)
+    off_uc_slack = off_uc + n_cn * n_blks
+    off_ramp_slack = off_uc_slack + n_cn * n_t
+    off_snsp_slack = off_ramp_slack + len(ramp_active)
+    n_vars = off_snsp_slack + len(snsp_active)
 
     c = np.zeros(n_vars, dtype=float)
     lb = np.zeros(n_vars, dtype=float)
     ub = np.full(n_vars, np.inf, dtype=float)
-
-    # 预抽出矩阵 (N, T)
-    L = np.vstack([loads_mw[n.node_id] for n in nodes])
-    W_av = np.vstack([wind_avail_mw[n.node_id] for n in nodes])
-    SC_av = np.vstack([solar_cent_avail_mw[n.node_id] for n in nodes])
-    DPV_av = np.vstack([solar_dpv_avail_mw[n.node_id] for n in nodes])
-    RE_av = W_av + SC_av
-    MR = np.vstack([must_run_mw[n.node_id] for n in nodes])
-    CM = np.vstack([conv_max_mw[n.node_id] for n in nodes])
-    CFLEX = np.maximum(0.0, CM - MR)
 
     # 低成本段和峰段等宽，气电调峰空间大的节点峰段更宽，满出力总报价不变。
     gas = np.array([n.gas_gw for n in nodes])[:, None] * 1000 * (p.gas_max_cf - p.gas_min_cf)
@@ -627,7 +811,7 @@ def solve_dispatch_window(
             ub_cursor += 1
 
     # 同一节点常规总出力变动的绝对值。软约束避免用硬爬坡制造缺供。
-    if p.redispatch_cost > 0:
+    if p.redispatch_cost > 0 or ramp_active:
         for t in range(1, n_t):
             for i in range(n_nodes):
                 for sign in (1, -1):
@@ -679,6 +863,77 @@ def solve_dispatch_window(
                 ub_vals.extend((-1.0, 1.0))
                 b_ub_list.append(max(ramp_mw, ub[col_prev] - ub[col_cur]))
                 ub_cursor += 1
+
+    # 纯凝煤电窗口内多日开机承诺（363 号文：晚峰拉升所开启的纯凝煤电无法在午间 2–3 小时冷停再热启，午间必须保留最小技术出力）
+    for ci_n, i in enumerate(coal_nodes):
+        for b in range(n_blks):
+            u_col = off_uc + ci_n * n_blks + b
+            bts = [t for t in range(n_t) if blk_of_t[t] == b]
+            c[u_col] = p.coal_commit_cost
+            lb[u_col] = float(np.mean(COND_CAP[i, bts])) * p.coal_cond_spin_share
+            ub[u_col] = float(np.max(COND_CAP[i, bts]))
+        for t in range(n_t):
+            b = blk_of_t[t]
+            u_col = off_uc + ci_n * n_blks + b
+            s_col = off_uc_slack + ci_n * n_t + t
+            c[s_col] = p.coal_uc_slack_cost
+            base = t * vps
+            # P_conv[i,t] <= FAST_MAX[i,t] + CHP_ONLINE[i,t] + U_cond[i,b]
+            for off in (off_cbase, off_cflex, off_mid, off_peak):
+                ub_rows.append(ub_cursor)
+                ub_cols.append(base + off + i)
+                ub_vals.append(1.0)
+            ub_rows.append(ub_cursor)
+            ub_cols.append(u_col)
+            ub_vals.append(-1.0)
+            b_ub_list.append(float(FAST_MAX[i, t] + CHP_ONLINE[i, t]))
+            ub_cursor += 1
+            # P_conv[i,t] + s_uc[i,t] >= RIGID_FL[i,t] + coal_min_cf_non_heating * U_cond[i,b]
+            ub_rows.append(ub_cursor)
+            ub_cols.append(u_col)
+            ub_vals.append(p.coal_min_cf_non_heating)
+            for off in (off_cbase, off_cflex, off_mid, off_peak):
+                ub_rows.append(ub_cursor)
+                ub_cols.append(base + off + i)
+                ub_vals.append(-1.0)
+            ub_rows.append(ub_cursor)
+            ub_cols.append(s_col)
+            ub_vals.append(-1.0)
+            b_ub_list.append(-float(RIGID_FL[i, t]))
+            ub_cursor += 1
+
+    # 常规电源小时持续爬坡软约束（复用 off_change[i,t] >= |P_conv[i,t] - P_conv[i,t-1]|）
+    for j, (i, t, base_r) in enumerate(ramp_active):
+        rs_col = off_ramp_slack + j
+        c[rs_col] = p.coal_ramp_slack_cost
+        ub_rows.extend((ub_cursor, ub_cursor))
+        ub_cols.extend((t * vps + off_change + i, rs_col))
+        ub_vals.extend((1.0, -1.0))
+        ci_n = coal_pos.get(i)
+        if ci_n is not None:
+            ub_rows.append(ub_cursor)
+            ub_cols.append(off_uc + ci_n * n_blks + blk_of_t[t])
+            ub_vals.append(-p.coal_ramp_rate_per_h)
+        b_ub_list.append(base_r)
+        ub_cursor += 1
+
+    # 区域瞬时非同步新能源渗透率 SNSP 安全上限：P_re + P_dpv <= k_snsp * (P_conv + 0.35*PH + ac_beta*AC_sync) + s_snsp
+    for j, (i, t) in enumerate(snsp_active):
+        base = t * vps
+        ss_col = off_snsp_slack + j
+        c[ss_col] = p.snsp_slack_cost
+        ub_rows.extend((ub_cursor, ub_cursor))
+        ub_cols.extend((base + off_re + i, base + off_dpv + i))
+        ub_vals.extend((1.0, 1.0))
+        for off in (off_cbase, off_cflex, off_mid, off_peak):
+            ub_rows.append(ub_cursor)
+            ub_cols.append(base + off + i)
+            ub_vals.append(-k_snsp)
+        ub_rows.append(ub_cursor)
+        ub_cols.append(ss_col)
+        ub_vals.append(-1.0)
+        b_ub_list.append(float(snsp_static_rhs[i]))
+        ub_cursor += 1
 
     a_ub = sparse.csc_matrix((ub_vals, (ub_rows, ub_cols)), shape=(ub_cursor, n_vars)) if ub_cursor > 0 else None
     b_ub = np.asarray(b_ub_list, dtype=float) if ub_cursor > 0 else None
@@ -816,7 +1071,7 @@ def solve_dispatch_window(
         "diagnostics": {
             "schedule_hours": len(plans),
             "history_blocks": len(energy_bands),
-            "history_deviation_gwh": round(float(values[off_history:].sum()) / 1000, 4),
+            "history_deviation_gwh": round(float(values[off_history:off_uc].sum()) / 1000, 4),
             "schedule_deviation_gwh": round(float(values[off_plan:off_extra].sum()) / 1000, 4),
             "line_loss_gwh": round(float(net_export.sum()) / 1000.0, 3),
             "storage_loss_gwh": round(float(chg_mat.sum() * (1 - eta) + dis_mat.sum() * (inv_eta - 1)) / 1000.0, 3),
@@ -824,6 +1079,9 @@ def solve_dispatch_window(
             "end_soc_gwh": round(sum(end_soc.values()) / 1000.0, 3),
             "reserve_shortfall_gwh": round(float(np.maximum(0.0, reserve - x[-1, off_soc:off_mid]).sum()) / 1000.0, 3),
             "must_run_reduction_gwh": round(float(np.maximum(0.0, MR - p_conv_mat).sum()) / 1000.0, 3),
+            "uc_slack_gwh": round(float(values[off_uc_slack:off_ramp_slack].sum()) / 1000.0, 4),
+            "ramp_slack_gwh": round(float(values[off_ramp_slack:off_snsp_slack].sum()) / 1000.0, 4),
+            "snsp_slack_gwh": round(float(values[off_snsp_slack:n_vars].sum()) / 1000.0, 4),
         },
     }
 
@@ -839,6 +1097,7 @@ def run_rolling_dispatch(
     conv_max_mw: dict[str, np.ndarray],
     dpv_red_share: dict[str, float] | None = None,
     node_hydro_wetness: dict[str, np.ndarray] | None = None,
+    hydro_nuclear_bounds: dict[str, dict[str, np.ndarray]] | None = None,
     window_hours: int = 72,
     history: dict[str, corridor_history.Reference] | None = None,
     nodes: Sequence[GridNode] = GRID_NODES,
@@ -866,6 +1125,15 @@ def run_rolling_dispatch(
     for start in range(0, n_t, step):
         end = min(n_t, start + step)
         sl = slice(start, end)
+        hn_sl = (
+            {
+                k: {nid: arr[sl] for nid, arr in sub.items()}
+                for k, sub in hydro_nuclear_bounds.items()
+                if isinstance(sub, dict)
+            }
+            if hydro_nuclear_bounds is not None
+            else None
+        )
         win = solve_dispatch_window(
             timestamps=timestamps[start:end],
             loads_mw={nid: arr[sl] for nid, arr in loads_mw.items()},
@@ -880,6 +1148,7 @@ def run_rolling_dispatch(
                 if node_hydro_wetness is not None
                 else None
             ),
+            hydro_nuclear_bounds=hn_sl,
             initial_soc_mwh=soc_state,
             initial_dc_flow_mw=dc_state,
             history=history,

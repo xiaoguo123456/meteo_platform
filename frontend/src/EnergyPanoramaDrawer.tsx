@@ -129,6 +129,9 @@ export default function EnergyPanoramaDrawer({ grid, rows, flows, assets, model,
             ['送出 / 受入', fmt(sent, 2) + ' / ' + fmt(received, 2) + ' GW'],
             ['负荷', fmt(now.load, 2) + ' GW'], ['风电 / 光伏', fmt(now.wind, 2) + ' / ' + fmt(now.solar, 2) + ' GW'],
             ['弃风弃光', fmt(now.curtail, 2) + ' GW'],
+            ...(row?.worstNode && now.util != null && row.worstNode.util < now.util - 0.5
+              ? [['最低子节点消纳', row.worstNode.node.name + ' ' + fmt(row.worstNode.util) + '%'] as [string, ReactNode]]
+              : []),
           ]}/>
         </section>
         <section>
@@ -138,10 +141,17 @@ export default function EnergyPanoramaDrawer({ grid, rows, flows, assets, model,
             onTime={i => onTime(start + i)} color={metric === 'curtail' ? 'var(--ep-amber)' : undefined}/>
         </section>
         {view !== 'price' && (priceFailure || market)}
-        {row && <section><h3>调度节点</h3><div className="ep-list">{nodes.map(node =>
-          <Item key={node.node_id} entity={{ kind: 'node', node }} {...actions}>
-            <span>{node.name}</span><b>{signed(node.hourly.net_export_gw[index], 2)} GW</b>
-          </Item>)}</div></section>}
+        {row && <section><h3>调度节点</h3><div className="ep-list">{nodes.map(node => {
+          const avail = node.hourly.re_avail_gw[index];
+          const util = avail > 0 ? Math.min(100, node.hourly.re_actual_gw[index] / avail * 100) : null;
+          const curt = node.hourly.re_curtail_gw[index];
+          return <Item key={node.node_id} entity={{ kind: 'node', node }} {...actions}>
+            <span>{node.name}</span>
+            <b>{view === 'renewable'
+              ? (util == null ? '—' : fmt(util) + '%') + (curt > 0.005 ? ' · 弃 ' + fmt(curt, 2) + ' GW' : '')
+              : signed(node.hourly.net_export_gw[index], 2) + ' GW'}</b>
+          </Item>;
+        })}</div></section>}
         <section><div className="ep-row"><h3>{row ? '省间通道' : '关联通道'}</h3>
           <span>{linked.some(f => !f.inactive && f.loading == null) ? '部分限额缺失' : '高载 ' + linked.filter(f => f.high).length + ' 条'}</span>
         </div><FlowList flows={linked} {...actions}/></section>

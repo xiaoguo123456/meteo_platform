@@ -83,7 +83,7 @@ GRID_NODES: tuple[GridNode, ...] = (
     # ======================== 2. 西北电网 ========================
     GridNode(
         "xj_base", "新疆哈密/南疆基地", "新疆维吾尔自治区", "西北", "哈密", 42.83, 93.51, 950,
-        155.0, "industrial", 0.005, 0.006, 46.0, 1.0, 0.0, 4.5, 0.35, False, 0.0, 0.0, 12.5, 42.0, "650000000000", True, 3.15,
+        155.0, "industrial", 0.005, 0.006, 46.0, 1.0, 0.0, 4.5, 0.35, True, 0.0, 0.0, 12.5, 42.0, "650000000000", True, 3.15,
     ),
     GridNode(
         "xj_load", "新疆乌昌/北疆中心", "新疆维吾尔自治区", "西北", "乌鲁木齐", 43.83, 87.62, 850,
@@ -292,6 +292,19 @@ def _read_corridors() -> tuple[tuple[GridCorridor, ...], dict[str, Any], str]:
 
 
 GRID_CORRIDORS, CORRIDOR_SOURCES, CORRIDOR_VERSION = _read_corridors()
+
+# 台账中归入 ac_tie（双向联络组）但物理上属于异步直流 / 背靠背直流的通道：
+# 这些通道可双向功率互济，但不向对端同步电网传递旋转惯量与短路容量支撑（用于 SNSP 同步稳定性校验）。
+ASYNC_TIE_CORRIDOR_IDS: frozenset[str] = frozenset(
+    {
+        "dc_gaoling",  # 东北—华北 高岭背靠背直流
+        "dc_debao",    # 川陕 德阳—宝鸡 ±500kV 直流
+        "dc_yn_gx",    # 云南—广西 鲁西背靠背/昆柳龙异步联网
+        "ac_xz_qh",    # 西藏—青海 ±400kV 青藏直流
+        "ac_cq_hb",    # 重庆—湖北 渝鄂 500kV 背靠背柔直
+        "ac_fj_gd",    # 福建—广东 闽粤联网背靠背直流
+    }
+)
 
 
 # 国家能源局 / 全国新能源消纳监测预警中心官方基准（用于 8760h 回测对账）

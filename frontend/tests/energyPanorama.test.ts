@@ -13,7 +13,7 @@ import {
   type PanoramaAssetsPayload, type PanoramaWeatherPayload,
 } from '../src/energyPanoramaUtils';
 import { assetRadius, clusterAssets, weatherAt } from '../src/EnergyPanoramaCanvas';
-import { exchangeScale, flowCurve, layoutLabels, marketValue, noData, provinceFill, routeMarks, screenRoute, transferColor, valueLabel } from '../src/panoramaMapData';
+import { exchangeScale, flowCurve, layoutLabels, marketValue, noData, provinceFill, renewableColor, renewableScale, routeMarks, screenRoute, transferColor, valueLabel } from '../src/panoramaMapData';
 
 const midnight = '2026-12-26T16:00:00Z';
 const cst = '2026-12-27T00:00:00+08:00';
@@ -159,6 +159,25 @@ for (const n of [-30, -7, 0, 7, 30]) {
 assert.notEqual(transferColor(0), noData, '零净交换与缺数据应区分');
 assert.notEqual(transferColor(7), transferColor(-7), '等量送出与受入应区分');
 assert.equal(transferColor(41), transferColor(30));
+for (const u of [70, 75, 85, 92, 100]) {
+  assert.equal(renewableScale[u - 70], provinceFill({ ...row, util: u }, 'renewable', cst, 'hour'), '图例与省域的消纳率色阶相同');
+}
+assert.equal(new Set([70, 80, 85, 92, 100].map(renewableColor)).size, 5, '70% 至 100% 关键消纳分档色阶必须清晰区分');
+assert.equal(renewableColor(62), renewableColor(70), '低于 70% 归入最深档');
+assert.equal(provinceFill({ ...row, util: null }, 'renewable', cst, 'hour'), noData);
+const splitGrid = {
+  ...grid,
+  nodes: [
+    { ...grid.nodes[0], name: '送端基地', hourly: { ...hourly, re_avail_gw: [10], re_actual_gw: [7.6], re_curtail_gw: [2.4] } },
+    { ...grid.nodes[1], name: '负荷中心', hourly: { ...hourly, re_avail_gw: [10], re_actual_gw: [9.8], re_curtail_gw: [0.2] } },
+  ],
+} as GridDispatchPayload;
+const [splitRow] = provinceRows(splitGrid, 0, []);
+assert.equal(splitRow.worstNode?.node.name, '送端基地', '拆分省区应识别消纳率最低的子节点');
+assert.ok(Math.abs((splitRow.worstNode?.util ?? 0) - 76) < 1e-6);
+assert.ok(Math.abs((splitRow.util ?? 0) - 87) < 1e-6);
+const [singleRow] = provinceRows({ ...splitGrid, nodes: [splitGrid.nodes[0]] }, 0, []);
+assert.equal(singleRow.worstNode, null, '单节点省区不重复标注子节点');
 
 const route = flowCurve(rankedFlows(grid, 0)[0], { width: 320, height: 250, x: 0, y: 0, k: 1 },
   geoEquirectangular().center([111, 40]).translate([100, 120]).scale(6000));

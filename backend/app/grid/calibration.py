@@ -152,12 +152,115 @@ def _weighted_kmeans_2d(
     return clusters
 
 
+# 国家能源局 2025 年底全国风电累计装机 640.01 GW（前十省公开明细 431.68 GW，占 67.4%）及 2026 年 9 月底全国 700.0 GW 口径
+# （与 distributed_pv._OFFICIAL_2026Q3_WAN_KW 集中式 711.91 GW + 分布式 598.64 GW 合计 2,010.55 GW，对齐能源局 2026-10 发布会“风光突破 20 亿千瓦”）。
+_OFFICIAL_WIND_2025_TOP10_GW: dict[str, float] = {
+    "内蒙古自治区": 108.78,
+    "新疆维吾尔自治区": 77.24,
+    "河北省": 48.40,
+    "甘肃省": 40.94,
+    "山东省": 30.13,
+    "山西省": 28.33,
+    "河南省": 26.18,
+    "江苏省": 25.03,
+    "广西壮族自治区": 24.62,
+    "辽宁省": 22.03,
+}
+_OFFICIAL_WIND_2025_NATIONAL_GW = 640.01
+_OFFICIAL_WIND_2026Q3_NATIONAL_GW = 700.0
+
+
+def align_clusters_to_official_capacity(cluster_bundle: dict[str, Any]) -> dict[str, Any]:
+    """将场站目录聚类按国家能源局 2026Q3 分省装机口径做下限补齐（只补台账漏录缺口，不缩减已收录场站，严格保持省内子节点与空间聚类权重不变）。"""
+    from ..stations.distributed_pv import OFFICIAL_SEED_PERIOD, _OFFICIAL_2026Q3_WAN_KW
+
+    nodes_by_prov: dict[str, list[str]] = {}
+    for node in GRID_NODES:
+        nodes_by_prov.setdefault(node.province, []).append(node.node_id)
+
+    wind_cap = dict(cluster_bundle["wind_cap_gw"])
+    sc_cap = dict(cluster_bundle["solar_cent_cap_gw"])
+    dpv_cap = dict(cluster_bundle["solar_dpv_cap_gw"])
+
+    cat_wind_total = sum(wind_cap.values())
+    cat_sc_total = sum(sc_cap.values())
+
+    # 1) 集中式光伏：直接使用国家能源局 2026-09 31 省集中式官方分省表（万千瓦 -> GW）
+    official_sc_gw = {row[0]: float(row[2]) / 100.0 for row in _OFFICIAL_2026Q3_WAN_KW}
+
+    # 2) 风电：前十省采用能源局 2025 年底公开分省值，其余 21 省按目录结构闭合至 640.01 GW，再整体按 700.0/640.01 推进至 2026-09
+    growth_26q3 = _OFFICIAL_WIND_2026Q3_NATIONAL_GW / _OFFICIAL_WIND_2025_NATIONAL_GW
+    cat_wind_by_prov = {prov: sum(wind_cap.get(nid, 0.0) for nid in nids) for prov, nids in nodes_by_prov.items()}
+    rem_2025_gw = max(0.0, _OFFICIAL_WIND_2025_NATIONAL_GW - sum(_OFFICIAL_WIND_2025_TOP10_GW.values()))
+    rem_cat_gw = sum(gw for prov, gw in cat_wind_by_prov.items() if prov not in _OFFICIAL_WIND_2025_TOP10_GW)
+    rem_ratio = (rem_2025_gw / rem_cat_gw) if rem_cat_gw > 1e-6 else 1.0
+
+    official_wind_gw: dict[str, float] = {}
+    for prov, cat_gw in cat_wind_by_prov.items():
+        if prov in _OFFICIAL_WIND_2025_TOP10_GW:
+            official_wind_gw[prov] = _OFFICIAL_WIND_2025_TOP10_GW[prov] * growth_26q3
+        else:
+            official_wind_gw[prov] = cat_gw * rem_ratio * growth_26q3
+
+    new_node_clusters: dict[str, dict[str, Any]] = {}
+    for nid, cl in cluster_bundle["node_clusters"].items():
+        new_node_clusters[nid] = {
+            "load_key": cl["load_key"],
+            "wind_onshore": list(cl["wind_onshore"]),
+            "wind_offshore": list(cl["wind_offshore"]),
+            "solar_cent": list(cl["solar_cent"]),
+            "solar_dpv": list(cl["solar_dpv"]),
+        }
+
+    scaled_w_provs = 0
+    scaled_s_provs = 0
+    for prov, nids in nodes_by_prov.items():
+        cat_w = sum(wind_cap.get(nid, 0.0) for nid in nids)
+        tgt_w = official_wind_gw.get(prov, 0.0)
+        if cat_w > 1e-6 and tgt_w > cat_w * 1.0001:
+            fw = tgt_w / cat_w
+            scaled_w_provs += 1
+            for nid in nids:
+                wind_cap[nid] *= fw
+                cl = new_node_clusters[nid]
+                cl["wind_onshore"] = [(k, la, lo, mw * fw) for k, la, lo, mw in cl["wind_onshore"]]
+                cl["wind_offshore"] = [(k, la, lo, mw * fw) for k, la, lo, mw in cl["wind_offshore"]]
+
+        cat_s = sum(sc_cap.get(nid, 0.0) for nid in nids)
+        tgt_s = official_sc_gw.get(prov, 0.0)
+        if cat_s > 1e-6 and tgt_s > cat_s * 1.0001:
+            fs = tgt_s / cat_s
+            scaled_s_provs += 1
+            for nid in nids:
+                sc_cap[nid] *= fs
+                cl = new_node_clusters[nid]
+                cl["solar_cent"] = [(k, la, lo, mw * fs) for k, la, lo, mw in cl["solar_cent"]]
+
+    out = dict(cluster_bundle)
+    out["node_clusters"] = new_node_clusters
+    out["wind_cap_gw"] = wind_cap
+    out["solar_cent_cap_gw"] = sc_cap
+    out["solar_dpv_cap_gw"] = dpv_cap
+    out["capacity_alignment"] = {
+        "period": OFFICIAL_SEED_PERIOD,
+        "catalog_wind_gw": round(cat_wind_total, 2),
+        "aligned_wind_gw": round(sum(wind_cap.values()), 2),
+        "catalog_solar_cent_gw": round(cat_sc_total, 2),
+        "aligned_solar_cent_gw": round(sum(sc_cap.values()), 2),
+        "solar_dpv_gw": round(sum(dpv_cap.values()), 2),
+        "provinces_scaled_wind": scaled_w_provs,
+        "provinces_scaled_solar": scaled_s_provs,
+    }
+    return out
+
+
 def build_node_clusters(
     stations: Sequence[dict[str, Any]],
     dpv_counties: Sequence[dict[str, Any]],
     *,
     extra_points: int = 0,
     batch_size: int | None = None,
+    align_official_capacity: bool = False,
 ) -> dict[str, Any]:
     """按调度节点聚类，同时汇总各节点装机与分布式红区占比。"""
     w_on_pts: dict[str, list[tuple[float, float, float]]] = {n.node_id: [] for n in GRID_NODES}
@@ -261,7 +364,7 @@ def build_node_clusters(
         }
         refine_grid(groups, node_clusters, unique_grid_points, extra_points)
 
-    return {
+    bundle = {
         "node_clusters": node_clusters,
         "unique_points": unique_grid_points,
         "base_point_count": original_size,
@@ -270,6 +373,9 @@ def build_node_clusters(
         "solar_dpv_cap_gw": solar_dpv_cap_gw,
         "dpv_red_share": dpv_red_share,
     }
+    if align_official_capacity:
+        bundle = align_clusters_to_official_capacity(bundle)
+    return bundle
 
 
 def fetch_or_load_era5_archive(
@@ -565,6 +671,7 @@ def run_full_backtest(
         conv_max_mw=conv_max_mw,
         dpv_red_share=cluster_bundle["dpv_red_share"],
         node_hydro_wetness=hn_bounds["hydro_wetness"],
+        hydro_nuclear_bounds=hn_bounds,
         window_hours=window_hours,
         params=p,
     )

@@ -52,10 +52,15 @@ function directory(view: MapView | 'routes', rows: ProvinceRow[], flows: FlowRow
   if (view === 'renewable') {
     const cut = rows.some(r => r.curtail > 0);
     const ranked = renewableRanking(rows, cut);
-    return [...ranked, ...rows.filter(r => !ranked.includes(r))].map(r => ({
-      entity: r.entity, badge: '省区', subtitle: r.short + ' · ' + (cut ? '弃电' : '出力'),
-      value: numberText(cut ? r.curtail : r.output, 2) + ' GW　' + (r.util == null ? '—' : numberText(r.util) + '%'),
-    }));
+    return [...ranked, ...rows.filter(r => !ranked.includes(r))].map(r => {
+      const sub = r.worstNode && r.util != null && r.worstNode.util < r.util - 0.5
+        ? ' · ' + r.worstNode.node.name + ' ' + numberText(r.worstNode.util) + '%'
+        : ' · ' + (cut ? '弃电' : '出力');
+      return {
+        entity: r.entity, badge: '省区', subtitle: r.short + sub,
+        value: numberText(cut ? r.curtail : r.output, 2) + ' GW　' + (r.util == null ? '—' : numberText(r.util) + '%'),
+      };
+    });
   }
   return byNet(rows).map(r => ({ entity: r.entity, badge: '省区', subtitle: r.short,
     value: r.net === 0 ? '送受平衡' : (r.net > 0 ? '净送出 ' : '净受入 ') + numberText(Math.abs(r.net), 2) + ' GW' }));

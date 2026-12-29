@@ -138,7 +138,8 @@ class GridDispatchTestCase(unittest.TestCase):
             nodes=(node_a, node_b), corridors=cor_wide,
         )
         curt_wide = float(np.sum(r_wide["nodes"]["a"]["solar_cent_curtail_mw"] + r_wide["nodes"]["a"]["wind_curtail_mw"]))
-        self.assertLess(curt_wide, curt_narrow * 0.40)
+        # grid_v10 计入煤电 22%/h 爬坡、纯凝开机承诺与孤立送端 SNSP 约束后，拓宽通道仍可消减近一半弃电
+        self.assertLess(curt_wide, curt_narrow * 0.60)
 
         # 场景 3：窄通道 + 送端配建 4GW/12GWh 储能 -> 午间充电削峰、晚间放电，显著减少弃电
         r_bess = dispatch.solve_dispatch_window(
@@ -245,7 +246,7 @@ class GridDispatchTestCase(unittest.TestCase):
                 self.assertEqual(r1.status_code, 200, r1.text)
                 body = r1.json()
                 self.assertEqual(body["hours"], 48)
-                self.assertEqual(body["engine_version"], "grid_v9")
+                self.assertEqual(body["engine_version"], "grid_v10")
                 self.assertEqual(body["load_model"], "apparent_temp_sunset_lon_sector_v4")
                 self.assertEqual(body["region_count"], 8)
                 self.assertEqual(body["node_count"], 38)
@@ -519,7 +520,7 @@ class GridDispatchTestCase(unittest.TestCase):
                 sm = dash["summary"]
                 self.assertEqual(sm["evaluated_dates"], 1)
                 current = client.get("/api/grid/verification?days=30&engine_version=current").json()
-                self.assertEqual(current["summary"]["engine_version"], "grid_v9")
+                self.assertEqual(current["summary"]["engine_version"], "grid_v10")
                 self.assertEqual(current["summary"]["evaluated_dates"], 0)
                 self.assertEqual(current["archived_upcoming"], [])
                 historic = client.get("/api/grid/verification?days=30&engine_version=phase_d_v3").json()
@@ -695,6 +696,81 @@ class GridDispatchTestCase(unittest.TestCase):
             jh_no_reg, q_dry, np.full(24, 3, dtype=int), np.ones(24), lc_basin
         )
         self.assertGreater(float(np.mean(p_comp)), float(np.mean(p_unreg)) * 1.35)
+
+    def test_grid_v10_capacity_alignment_thermal_uc_and_snsp(self) -> None:
+        from app.grid import catalog
+
+        # 1) 拓扑修复：新疆哈密/南疆基地应执行北方供热期；异步直流/背靠背直流通道不计入同步惯量
+        self.assertTrue(topology.GRID_NODE_BY_ID["xj_base"].is_heating_north)
+        self.assertTrue({"dc_gaoling", "dc_debao", "dc_yn_gx", "ac_xz_qh", "ac_cq_hb", "ac_fj_gd"}.issubset(
+            topology.ASYNC_TIE_CORRIDOR_IDS
+        ))
+
+        # 2) 官方 2026Q3 分省装机口径下限补齐：只补台账漏录缺口，绝不缩减已有容量，且严格保持省内子节点比例
+        stations, dpv_counties, _, _ = catalog.load_grid_catalog()
+        raw_cl = calibration.build_node_clusters(stations, dpv_counties, align_official_capacity=False)
+        aligned_cl = calibration.build_node_clusters(stations, dpv_counties, align_official_capacity=True)
+        meta = aligned_cl.get("capacity_alignment") or {}
+        self.assertEqual(meta.get("period"), "2026-09")
+        self.assertGreaterEqual(sum(aligned_cl["wind_cap_gw"].values()), 695.0)
+        self.assertGreaterEqual(sum(aligned_cl["solar_cent_cap_gw"].values()), 710.0)
+        for nid in raw_cl["wind_cap_gw"]:
+            self.assertGreaterEqual(aligned_cl["wind_cap_gw"][nid], raw_cl["wind_cap_gw"][nid] - 1e-6)
+            self.assertGreaterEqual(aligned_cl["solar_cent_cap_gw"][nid], raw_cl["solar_cent_cap_gw"][nid] - 1e-6)
+        # 新疆省内基地/负荷中心占比在补齐前后严格不变
+        raw_xj_ratio = raw_cl["solar_cent_cap_gw"]["xj_base"] / (
+            raw_cl["solar_cent_cap_gw"]["xj_base"] + raw_cl["solar_cent_cap_gw"]["xj_load"]
+        )
+        al_xj_ratio = aligned_cl["solar_cent_cap_gw"]["xj_base"] / (
+            aligned_cl["solar_cent_cap_gw"]["xj_base"] + aligned_cl["solar_cent_cap_gw"]["xj_load"]
+        )
+        self.assertAlmostEqual(raw_xj_ratio, al_xj_ratio, places=6)
+
+        # 3) 能源局 363 号文供热机组日内深调：北方冬季午间 6h(10-15时) 必开下限严格低于夜间 18h，且坑口外送基地按负荷封顶不把 100% 煤电算供热
+        ts_win = [f"2026-01-15T{h:02d}:00" for h in range(24)]
+        loads_dummy = {n.node_id: np.full(24, n.annual_load_twh * 1e6 / 8760.0) for n in topology.GRID_NODES}
+        mr_win, _ = dispatch.compute_conventional_bounds_mw(ts_win, loads_dummy)
+        self.assertLess(float(np.mean(mr_win["hl"][10:16])), float(np.mean(mr_win["hl"][0:6])) * 0.88)
+        self.assertLess(float(np.mean(mr_win["xj_base"][10:16])), float(np.mean(mr_win["xj_base"][0:6])) * 0.92)
+        # 蒙西西部大型坑口基地 (56 GW 煤电, 18.8 GW 年均负荷) 供热容量受城市负荷封顶，冬季午间必开应远低于全煤电 43%
+        self.assertLess(float(np.mean(mr_win["mx_west"][10:16])), 56000.0 * 0.30)
+
+        # 4) 纯凝煤电窗口开机承诺 + 爬坡 + SNSP 物理机制校验（关闭 vs 开启应形成可解释的午间弃电增量，且带通道试算 analyze_limits=True 无异常）
+        iso = topology.GridNode(
+            "iso", "高比例送端", "青海省", "西北", "西宁", 36.6, 101.8, 2850,
+            80.0, "industrial", 0.0, 0.0, 12.0, 0.0, 0.0, 0.0, 0.0, False, 0.0, 0.0, 0.0, 0.0,
+        )
+        ts_24 = [f"2026-04-15T{h:02d}:00" for h in range(24)]
+        load_iso = {"iso": np.array([9000.0 if (h < 7 or h >= 18) else 9500.0 for h in range(24)], dtype=float)}
+        solar_iso = {
+            "iso": np.array([
+                0, 0, 0, 0, 0, 0, 500, 2500, 5500, 8200, 10000, 11000,
+                11000, 10200, 8500, 5800, 2500, 500, 0, 0, 0, 0, 0, 0,
+            ], dtype=float)
+        }
+        zero_iso = {"iso": np.zeros(24)}
+        mr_iso = {"iso": np.full(24, 1000.0)}
+        cm_iso = {"iso": np.full(24, 11000.0)}
+        p_off = dispatch.DispatchParams(enable_coal_uc_ramp=False, snsp_max_share=0.0)
+        p_on = dispatch.DispatchParams(enable_coal_uc_ramp=True, snsp_max_share=0.78)
+        r_off = dispatch.solve_dispatch_window(
+            timestamps=ts_24, loads_mw=load_iso, wind_avail_mw=zero_iso,
+            solar_cent_avail_mw=solar_iso, solar_dpv_avail_mw=zero_iso,
+            must_run_mw=mr_iso, conv_max_mw=cm_iso, nodes=(iso,), corridors=(), params=p_off,
+        )
+        r_on = dispatch.solve_dispatch_window(
+            timestamps=ts_24, loads_mw=load_iso, wind_avail_mw=zero_iso,
+            solar_cent_avail_mw=solar_iso, solar_dpv_avail_mw=zero_iso,
+            must_run_mw=mr_iso, conv_max_mw=cm_iso, nodes=(iso,), corridors=(), params=p_on,
+            analyze_limits=True,
+        )
+        curt_off = float(np.sum(r_off["nodes"]["iso"]["solar_cent_curtail_mw"]))
+        curt_on = float(np.sum(r_on["nodes"]["iso"]["solar_cent_curtail_mw"]))
+        # 晚峰 9000 MW 迫使纯凝煤电承诺 >= 9000 MW，午间煤电保留 >= 38% 出力且受 SNSP 约束，弃光严格高于无承诺/无 SNSP 基准，且零缺供
+        self.assertGreater(curt_on, curt_off + 10000.0)
+        self.assertGreaterEqual(float(np.min(r_on["nodes"]["iso"]["conv_mw"])), 9000.0 * 0.38 - 1e-2)
+        self.assertAlmostEqual(float(np.sum(r_on["nodes"]["iso"]["unserved_mw"])), 0.0, places=4)
+        self.assertIn("snsp_slack_gwh", r_on["diagnostics"])
 
 
 if __name__ == "__main__":

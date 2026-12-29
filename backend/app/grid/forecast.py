@@ -55,7 +55,7 @@ from .watershed_model import (
 CST = timezone(timedelta(hours=8))
 log = logging.getLogger(__name__)
 
-_ENGINE_VERSION = "grid_v9"
+_ENGINE_VERSION = "grid_v10"
 _FORECAST_CHUNK_SIZE = 72
 _FORECAST_MAX_CONCURRENCY = 6
 _DISPATCH_SOFT_TTL = 900.0
@@ -142,6 +142,7 @@ def _get_live_clusters() -> tuple[dict[str, Any], int, int]:
     clusters = build_node_clusters(
         stations, dpv_counties,
         extra_points=get_settings().grid_extra_weather_points, batch_size=_FORECAST_CHUNK_SIZE,
+        align_official_capacity=True,
     )
     clusters["catalog_version"] = stamp
     clusters["catalog_quality"] = skipped
@@ -382,6 +383,7 @@ def _solve_and_format_dispatch(
         conv_max_mw=conv_max_mw,
         dpv_red_share=clusters["dpv_red_share"],
         node_hydro_wetness=hn_bounds["hydro_wetness"],
+        hydro_nuclear_bounds=hn_bounds,
         params=params,
     )
     solve_ms = int(round((time.perf_counter() - t_solve_start) * 1000))
@@ -761,6 +763,7 @@ def _solve_and_format_dispatch(
         "model_requested": model_requested,
         "catalog_version": clusters.get("catalog_version"),
         "catalog_quality": clusters.get("catalog_quality", {}),
+        "capacity_alignment": clusters.get("capacity_alignment"),
         "station_count": station_count,
         "county_count": county_count,
         "grid_point_count": len(clusters["unique_points"]),

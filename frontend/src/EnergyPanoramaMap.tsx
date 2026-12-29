@@ -12,7 +12,7 @@ import {
 } from './EnergyPanoramaCanvas';
 import {
   MAP_BOX, MAP_FRAME, exchangeScale, flowCurve, flowName, layoutLabels, marketValue,
-  provinceFill, ramps, routeMarks, screenRoute, valueLabel,
+  provinceFill, ramps, renewableScale, routeMarks, screenRoute, valueLabel,
 } from './panoramaMapData';
 import { buildAtlas, AtlasBase, AtlasLabels, Islands, PowerLines, Terrain } from './PanoramaAtlas';
 import { BUSY_LOADING_PCT, HIGH_LOADING_PCT, IMPACTS, LOAD_COLORS } from './gridFlow';
@@ -59,7 +59,7 @@ function Legend({ impactMode, view, weather, field, mode, asset, layers, count }
   }
   function content() {
     if (view === 'exchange') return colorScale('省间净送受', 'GW', exchangeScale, '受入 30+', '0', '送出 30+');
-    if (view === 'renewable') return colorScale('风光消纳率', '', ramps.renewable, '≤ 90%', '95%', '100%');
+    if (view === 'renewable') return colorScale('风光消纳率', '', renewableScale, '≤ 70%', '85%', '100%');
     if (view === 'price') return mode === 'hour' ?
       colorScale('日前电价 P50', '元/MWh', ramps.price, '≤ 0', '350', '700+') :
       colorScale(mode === 'stress' ? '压力情景 · 正净收益' : '储能日净收益', '万元', ramps.price, '0', '0.6', '1.2+');
@@ -291,8 +291,13 @@ export default function EnergyPanoramaMap({
     }
     if (view === 'exchange') return events(row.entity, row.name, value, counts.get(row.code) == null ?
       '部分通道缺少方向限额' : (impactMode ? '关联瓶颈 ' : '关联高载通道 ') + counts.get(row.code) + ' 条');
-    if (view === 'renewable') return events(entity!, row.name,
-      '消纳率 ' + fmt(row.util) + '%', '弃风弃光 ' + fmt(row.curtail, 2) + ' GW');
+    if (view === 'renewable') {
+      const sub = row.worstNode && row.util != null && row.worstNode.util < row.util - 0.5
+        ? ' · ' + row.worstNode.node.name + ' ' + fmt(row.worstNode.util) + '%'
+        : '';
+      return events(entity!, row.name,
+        '消纳率 ' + fmt(row.util) + '%', '弃风弃光 ' + fmt(row.curtail, 2) + ' GW' + sub);
+    }
     return events(entity!, row.name, value, hasWeather ? undefined : '负荷 ' + fmt(row.load) + ' GW · 风光 ' + fmt(row.output) + ' GW');
   }
   const transform = 'translate(' + (x + (k - 1) * left) / scale + ' ' + (y + (k - 1) * top) / scale + ') scale(' + k + ')';

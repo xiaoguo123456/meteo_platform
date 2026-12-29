@@ -14,7 +14,8 @@ export const MAP_BOX = { x: 73, y: 5, width: 974, height: 610 };
 
 export const ramps = {
   exchange: ['#3165e7', '#5d94f4', '#84b1f9', '#b2d2fa', '#d4e5f8', '#e7f0f7', '#d2eeea', '#abe1dc', '#77d1c9', '#35bcae', '#099e94'],
-  renewable: ['#f49a69', '#ffce96', '#e1efec', '#a5ddd2', '#79cebf'],
+  // 覆盖 ≤70%（深红橙）至 85%（暖沙橙）、90%（浅灰青）、95%（浅青）及 100%（清绿青），避免 90% 以下全部夹死同色。
+  renewable: ['#d95f36', '#ec8648', '#f9ba78', '#f4dec0', '#d6ece7', '#95d6ca', '#5fc4b2'],
   price: ['#68c9bb', '#a0e0d4', '#ffeed1', '#fbb687', '#eb745e'],
   basin: ['#ea984a', '#ffd699', '#e1eee9', '#7ecfd3', '#3f95d1'],
 };
@@ -27,6 +28,14 @@ export function transferColor(n: number) {
 
 // 图例的横轴以 GW 等距排列，取色与省域使用相同的非线性映射。
 export const exchangeScale = Array.from({ length: 61 }, (_, i) => transferColor(i - 30));
+
+export function renewableColor(util: number) {
+  const t = Math.max(0, Math.min(1, (Math.round(util * 10) - 700) / 300));
+  return interpolateRamp(t, ramps.renewable).hex;
+}
+
+// 图例横轴按 70%–100% 等距排列，与省域填充逐百分点严格一致。
+export const renewableScale = Array.from({ length: 31 }, (_, i) => renewableColor(70 + i));
 
 export function marketValue(p: ProvinceForecastItem, mode: PriceMode, time: string) {
   if (!hasPriceHistory(p)) return null;
@@ -48,7 +57,7 @@ export function valueLabel(v: number | null, mode: PriceMode) {
 export function provinceFill(row: ProvinceRow | undefined, view: MapView, time: string, mode: PriceMode) {
   if (!row) return noData;
   if (view === 'exchange') return transferColor(row.net);
-  if (view === 'renewable') return row.util == null ? noData : interpolateRamp((Math.round(row.util * 10) - 900) / 100, ramps.renewable).hex;
+  if (view === 'renewable') return row.util == null ? noData : renewableColor(row.util);
   if (view === 'price') {
     // 蒙东、蒙西和河北南网单独标点，避免在行政区面上暗示全省统一结算。
     if (row.markets.length !== 1 || row.code === '130000' || row.code === '150000') return noData;
