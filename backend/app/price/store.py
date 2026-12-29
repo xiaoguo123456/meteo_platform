@@ -32,15 +32,24 @@ def today():
     return datetime.now(CST).date().isoformat()
 
 
+import threading as _threading
+
+_init_lock = _threading.Lock()
+
+
 @contextmanager
 def db():
     ROOT.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(ROOT/'price.sqlite', timeout=15)
     connection.row_factory = sqlite3.Row
     connection.execute('PRAGMA busy_timeout=15000')
+    connection.execute('PRAGMA synchronous=NORMAL')
     try:
         yield connection
         connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
     finally:
         connection.close()
 
@@ -49,26 +58,29 @@ def initialize():
     target = (ROOT/'price.sqlite').resolve()
     if target in _initialized and target.exists():
         return
-    with db() as c:
-        c.execute('PRAGMA journal_mode=WAL')
-        c.executescript('''
-        -- 单省单日曲线。slot_end 为时段结束时刻距当日 0 点的分钟数（15..1440），广东已从时段开始换算。
-        CREATE TABLE IF NOT EXISTS clear_price_curve(
-          area_code TEXT NOT NULL,trade_date TEXT NOT NULL,slot_end INTEGER NOT NULL,
-          raw_time TEXT NOT NULL,day_ahead REAL,real_time REAL,fetched_at TEXT NOT NULL,
-          PRIMARY KEY(area_code,trade_date,slot_end));
-        CREATE INDEX IF NOT EXISTS clear_price_curve_date ON clear_price_curve(trade_date);
-        -- 各省日均价；price_type 为 day_ahead / real_time。
-        CREATE TABLE IF NOT EXISTS province_average(
-          info_date TEXT NOT NULL,price_type TEXT NOT NULL,area_code TEXT NOT NULL,area_name TEXT NOT NULL,
-          average_price REAL,solar_mechanism_price REAL,wind_mechanism_price REAL,market_reference_price REAL,
-          fetched_at TEXT NOT NULL,PRIMARY KEY(info_date,price_type,area_code));
-        CREATE TABLE IF NOT EXISTS fetch_runs(
-          id INTEGER PRIMARY KEY,started_at TEXT NOT NULL,finished_at TEXT,ok INTEGER NOT NULL DEFAULT 0,
-          message TEXT NOT NULL DEFAULT '',curves INTEGER NOT NULL DEFAULT 0,averages INTEGER NOT NULL DEFAULT 0);
-        CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY,value TEXT);
-        ''')
-    _initialized.add(target)
+    with _init_lock:
+        if target in _initialized and target.exists():
+            return
+        with db() as c:
+            c.execute('PRAGMA journal_mode=WAL')
+            c.executescript('''
+            -- 单省单日曲线。slot_end 为时段结束时刻距当日 0 点的分钟数（15..1440），广东已从时段开始换算。
+            CREATE TABLE IF NOT EXISTS clear_price_curve(
+              area_code TEXT NOT NULL,trade_date TEXT NOT NULL,slot_end INTEGER NOT NULL,
+              raw_time TEXT NOT NULL,day_ahead REAL,real_time REAL,fetched_at TEXT NOT NULL,
+              PRIMARY KEY(area_code,trade_date,slot_end));
+            CREATE INDEX IF NOT EXISTS clear_price_curve_date ON clear_price_curve(trade_date);
+            -- 各省日均价；price_type 为 day_ahead / real_time。
+            CREATE TABLE IF NOT EXISTS province_average(
+              info_date TEXT NOT NULL,price_type TEXT NOT NULL,area_code TEXT NOT NULL,area_name TEXT NOT NULL,
+              average_price REAL,solar_mechanism_price REAL,wind_mechanism_price REAL,market_reference_price REAL,
+              fetched_at TEXT NOT NULL,PRIMARY KEY(info_date,price_type,area_code));
+            CREATE TABLE IF NOT EXISTS fetch_runs(
+              id INTEGER PRIMARY KEY,started_at TEXT NOT NULL,finished_at TEXT,ok INTEGER NOT NULL DEFAULT 0,
+              message TEXT NOT NULL DEFAULT '',curves INTEGER NOT NULL DEFAULT 0,averages INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY,value TEXT);
+            ''')
+        _initialized.add(target)
 
 
 def get_state(key, default=None):

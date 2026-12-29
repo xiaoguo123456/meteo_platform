@@ -186,43 +186,19 @@ def _maybe_prune(day: str) -> None:
             pass
 
 
-@router.post("/api/analytics/pv", status_code=204)
-async def record_pageview(request: Request) -> Response:
-    """前端无阻塞页面浏览埋点（支持 sendBeacon text/plain 或 JSON）。"""
-    ua = request.headers.get("user-agent", "")
-    if _is_bot(ua):
-        return Response(status_code=204)
+_MAX_PV_BODY_BYTES = 4096
 
-    body_bytes = await request.body()
-    payload: dict[str, Any] = {}
-    if body_bytes:
-        try:
-            parsed = json.loads(body_bytes.decode("utf-8", errors="ignore"))
-            if isinstance(parsed, dict):
-                payload = parsed
-        except ValueError:
-            payload = {}
 
-    page = str(payload.get("page") or "home").strip().lower()
-    if page not in VALID_PAGES:
-        return Response(status_code=204)
-
-    # 仅使用前端传入的外部 referrer，绝不回退读 HTTP Referer 头（那是当前站内页面自身，会把 IP/内网访问误记为外链）。
-    referrer = str(payload.get("referrer") or "").strip()[:512]
-    source = str(payload.get("source") or "").strip()[:64]
-    screen_width = payload.get("screen_width")
-    if not isinstance(screen_width, int):
-        screen_width = None
-
-    request_host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
-    channel, ref_host = _classify_channel(ua, referrer, source, request_host=request_host)
-    device = _classify_device(ua, screen_width)
-    entered_app = 0 if page.startswith("seo-") else 1
-    day = _today_cn()
-    ip = vpp_auth.client_ip(request)
-    visitor_hash = hashlib.sha256(f"{day}|{ip}|{ua[:120]}|qc-pv-v1".encode("utf-8")).hexdigest()[:24]
-    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
-
+def _persist_pageview(
+    day: str,
+    page: str,
+    channel: str,
+    device: str,
+    visitor_hash: str,
+    now_iso: str,
+    entered_app: int,
+    ref_host: str,
+) -> None:
     initialize()
     try:
         with vpp_store.db() as c:
@@ -259,8 +235,63 @@ async def record_pageview(request: Request) -> Response:
                 )
     except Exception:
         pass
-
     _maybe_prune(day)
+
+
+@router.post("/api/analytics/pv", status_code=204)
+async def record_pageview(request: Request) -> Response:
+    """前端无阻塞页面浏览埋点（支持 sendBeacon text/plain 或 JSON）。"""
+    import asyncio
+
+    ua = request.headers.get("user-agent", "")
+    if _is_bot(ua):
+        return Response(status_code=204)
+
+    cl = request.headers.get("content-length")
+    if cl and cl.isdigit() and int(cl) > _MAX_PV_BODY_BYTES:
+        return Response(status_code=204)
+
+    body_bytes = (await request.body())[:_MAX_PV_BODY_BYTES]
+    payload: dict[str, Any] = {}
+    if body_bytes:
+        try:
+            parsed = json.loads(body_bytes.decode("utf-8", errors="ignore"))
+            if isinstance(parsed, dict):
+                payload = parsed
+        except ValueError:
+            payload = {}
+
+    page = str(payload.get("page") or "home").strip().lower()
+    if page not in VALID_PAGES:
+        return Response(status_code=204)
+
+    # 仅使用前端传入的外部 referrer，绝不回退读 HTTP Referer 头（那是当前站内页面自身，会把 IP/内网访问误记为外链）。
+    referrer = str(payload.get("referrer") or "").strip()[:512]
+    source = str(payload.get("source") or "").strip()[:64]
+    screen_width = payload.get("screen_width")
+    if not isinstance(screen_width, int):
+        screen_width = None
+
+    request_host = request.headers.get("host") or ""
+    channel, ref_host = _classify_channel(ua, referrer, source, request_host=request_host)
+    device = _classify_device(ua, screen_width)
+    entered_app = 0 if page.startswith("seo-") else 1
+    day = _today_cn()
+    ip = vpp_auth.client_ip(request)
+    visitor_hash = hashlib.sha256(f"{day}|{ip}|{ua[:120]}|qc-pv-v1".encode("utf-8")).hexdigest()[:24]
+    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    await asyncio.to_thread(
+        _persist_pageview,
+        day,
+        page,
+        channel,
+        device,
+        visitor_hash,
+        now_iso,
+        entered_app,
+        ref_host,
+    )
     return Response(status_code=204)
 
 
@@ -708,7 +739,10 @@ def admin_set_token_status(
         ).fetchone()
         if not row:
             raise HTTPException(404, "该用户尚未生成 API Token")
-        c.execute("UPDATE api_keys SET status = ? WHERE id = ?", (payload.status, row["id"]))
+        if payload.status == "revoked":
+            c.execute("UPDATE api_keys SET status = 'revoked' WHERE user_id = ?", (user_id,))
+        else:
+            c.execute("UPDATE api_keys SET status = 'active' WHERE id = ?", (row["id"],))
     return {"ok": True, "user_id": user_id, "token_id": int(row["id"]), "status": payload.status}
 
 
@@ -861,7 +895,44 @@ def admin_api_stats(
     }
 
 
+def _read_cgroup_mem_info() -> dict[str, Any] | None:
+    """优先读取容器 cgroup v2 / v1 真实内存占用与限额，避免 /proc/meminfo 误报宿主机总内存。"""
+    try:
+        cur_v2 = Path("/sys/fs/cgroup/memory.current")
+        max_v2 = Path("/sys/fs/cgroup/memory.max")
+        if cur_v2.exists() and max_v2.exists():
+            raw_max = max_v2.read_text(encoding="utf-8").strip()
+            if raw_max.isdigit():
+                limit_bytes = int(raw_max)
+                used_bytes = int(cur_v2.read_text(encoding="utf-8").strip())
+                if 0 < limit_bytes < (1 << 50):
+                    return {
+                        "total_mb": round(limit_bytes / (1024 * 1024)),
+                        "used_mb": round(used_bytes / (1024 * 1024)),
+                        "used_pct": round(used_bytes / limit_bytes * 100, 1),
+                        "scope": "container",
+                    }
+        cur_v1 = Path("/sys/fs/cgroup/memory/memory.usage_in_bytes")
+        max_v1 = Path("/sys/fs/cgroup/memory/memory.limit_in_bytes")
+        if cur_v1.exists() and max_v1.exists():
+            limit_bytes = int(max_v1.read_text(encoding="utf-8").strip())
+            used_bytes = int(cur_v1.read_text(encoding="utf-8").strip())
+            if 0 < limit_bytes < (1 << 50):
+                return {
+                    "total_mb": round(limit_bytes / (1024 * 1024)),
+                    "used_mb": round(used_bytes / (1024 * 1024)),
+                    "used_pct": round(used_bytes / limit_bytes * 100, 1),
+                    "scope": "container",
+                }
+    except Exception:
+        pass
+    return None
+
+
 def _read_mem_info() -> dict[str, Any] | None:
+    cg = _read_cgroup_mem_info()
+    if cg is not None:
+        return cg
     meminfo = Path("/proc/meminfo")
     if not meminfo.exists():
         return None
@@ -882,6 +953,7 @@ def _read_mem_info() -> dict[str, Any] | None:
             "total_mb": round(total_kb / 1024),
             "used_mb": round(used_kb / 1024),
             "used_pct": round(used_kb / total_kb * 100, 1),
+            "scope": "host",
         }
     except Exception:
         return None
@@ -950,13 +1022,19 @@ def admin_system(
     except Exception:
         pass
 
+    from .config import get_settings
+    from .runtime import normalized_role
+    from .stations import store as stations_store
+
     return {
         "version": build_info(),
+        "role": normalized_role(get_settings().role),
         "disk": disk,
         "memory": _read_mem_info(),
         "databases": {
             "vpp_sqlite_mb": _file_size_mb(vpp_store.ROOT / "vpp.sqlite"),
             "price_sqlite_mb": _file_size_mb(price_store.ROOT / "price.sqlite"),
+            "stations_sqlite_mb": _file_size_mb(stations_store.db_path()),
         },
         "open_api_cache_entries": len(open_api_service._CACHE),
         "ensemble": ensemble_status(),

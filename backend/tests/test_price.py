@@ -124,8 +124,8 @@ class PriceTests(unittest.TestCase):
 
     def test_update_token_validates_before_saving(self):
         async def run(token):
-            return await api.update_token(api.TokenUpdate(token=token), x_admin_key='')
-        with patch.object(fetcher, 'client', upstream('Bearer-less-good-token')):
+            return await api.update_token(api.TokenUpdate(token=token), x_admin_key='test-secret')
+        with patch.dict(os.environ, {'PRICE_ADMIN_KEY': 'test-secret'}), patch.object(fetcher, 'client', upstream('Bearer-less-good-token')):
             api._last_attempt = None
             self.assertFalse(asyncio.run(run('wrong-token-value'))['ok'])
             self.assertIsNone(store.read_token())
@@ -134,7 +134,11 @@ class PriceTests(unittest.TestCase):
         self.assertEqual(store.read_token()['token'], 'Bearer-less-good-token')
         self.assertEqual(oct(os.stat(store.token_path()).st_mode & 0o777), '0o600')
 
-    def test_update_token_requires_admin_key_when_configured(self):
+    def test_update_token_requires_admin_key_fail_closed(self):
+        # 未配置密钥且无管理员登录态时默认拒绝（Fail-Closed）
+        with self.assertRaises(HTTPException) as unauth:
+            asyncio.run(api.update_token(api.TokenUpdate(token='x'*20), x_admin_key=''))
+        self.assertEqual(unauth.exception.status_code, 403)
         with patch.dict(os.environ, {'PRICE_ADMIN_KEY': 'secret'}):
             with self.assertRaises(HTTPException) as caught:
                 asyncio.run(api.update_token(api.TokenUpdate(token='x'*20), x_admin_key='nope'))

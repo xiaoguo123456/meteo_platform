@@ -104,8 +104,8 @@ def ensemble_status() -> dict[str, Any]:
         "active_run": disk.get("active_run") or SYNC_STATE.get("active_run"),
         "ready_steps": disk.get("ready_steps", SYNC_STATE.get("ready_steps", 0)),
         "total_steps": len(STEPS),
-        "syncing_run": SYNC_STATE.get("syncing_run"),
-        "last_error": SYNC_STATE.get("last_error"),
+        "syncing_run": disk.get("syncing_run") if "syncing_run" in disk else SYNC_STATE.get("syncing_run"),
+        "last_error": disk.get("last_error") if "last_error" in disk else SYNC_STATE.get("last_error"),
         "updated_at": disk.get("updated_at") or SYNC_STATE.get("updated_at"),
     }
 
@@ -428,6 +428,8 @@ async def sync_latest_ensemble_once() -> None:
                                 "active_run": run_id,
                                 "ready_steps": len(ready_steps),
                                 "steps": ready_steps,
+                                "syncing_run": run_id,
+                                "last_error": SYNC_STATE.get("last_error"),
                                 "updated_at": now_iso,
                             }
                         )
@@ -436,6 +438,7 @@ async def sync_latest_ensemble_once() -> None:
                 SYNC_STATE["last_error"] = f"step {step}h: {err}"
                 continue
 
+        SYNC_STATE["syncing_run"] = None
         if ready_steps and (promoted or _should_promote_run(ready_steps, has_existing_other=has_existing_other) or not has_existing_other):
             now_iso = datetime.now(timezone.utc).isoformat()
             SYNC_STATE["active_run"] = run_id
@@ -446,6 +449,8 @@ async def sync_latest_ensemble_once() -> None:
                     "active_run": run_id,
                     "ready_steps": len(ready_steps),
                     "steps": ready_steps,
+                    "syncing_run": None,
+                    "last_error": SYNC_STATE.get("last_error"),
                     "updated_at": now_iso,
                 }
             )
@@ -456,7 +461,6 @@ async def sync_latest_ensemble_once() -> None:
         elif has_existing_other and prev_active:
             # 本轮新起报拉取不完整时保留当前正在对外服务的旧起报，避免清空可用数据触发 503
             _cleanup_old_runs({prev_active, run_id})
-        SYNC_STATE["syncing_run"] = None
 
 
 async def ensemble_sync_loop() -> None:

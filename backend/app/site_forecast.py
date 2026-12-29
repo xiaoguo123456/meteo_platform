@@ -5,6 +5,8 @@ import asyncio
 import gzip
 import json
 import math
+import os
+import threading
 import time
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
@@ -67,6 +69,17 @@ def _http_client() -> httpx.AsyncClient:
     )
     _HTTP_CLIENT_STATE = (loop, client)
     return client
+
+
+async def close_site_http_client() -> None:
+    """服务退出时安全关闭复用的 Open-Meteo 连接池。"""
+    global _HTTP_CLIENT_STATE
+    state = _HTTP_CLIENT_STATE
+    _HTTP_CLIENT_STATE = None
+    if state is not None:
+        _, client = state
+        if not client.is_closed:
+            await client.aclose()
 
 REGION_ORDER = ("西北", "华北", "东北", "华东", "华中", "华南", "西南", "其他")
 
@@ -293,19 +306,57 @@ def list_station_points() -> dict[str, Any]:
     return {"station_count": len(points), "stations": points}
 
 
+_CUSTOM_WRITE_LOCK = threading.Lock()
+_MAX_CUSTOM_STATIONS = 500
+_LAST_STATIONS_DB_STAMP: tuple[int, int, int, int] | None = None
+
+
+def _stations_db_stamp() -> tuple[int, int, int, int]:
+    """返回 stations.sqlite 与 WAL 的修改戳，仅在跨进程或同步落库变更时增量刷新站点索引。"""
+    try:
+        from .stations import store as stations_store
+
+        db_file = stations_store.db_path()
+        wal_file = db_file.with_name(db_file.name + "-wal")
+        st1 = db_file.stat() if db_file.exists() else None
+        st2 = wal_file.stat() if wal_file.exists() else None
+        return (
+            st1.st_mtime_ns if st1 else 0,
+            st1.st_size if st1 else 0,
+            st2.st_mtime_ns if st2 else 0,
+            st2.st_size if st2 else 0,
+        )
+    except OSError:
+        return (0, 0, 0, 0)
+
+
+def _maybe_refresh_synced_catalog() -> bool:
+    """仅当 stations.sqlite 实际变更时轻量刷新站点目录缓存，绝不因 404 请求清空全站功率/电网调度缓存。"""
+    global _LAST_STATIONS_DB_STAMP
+    stamp = _stations_db_stamp()
+    if stamp == _LAST_STATIONS_DB_STAMP:
+        return False
+    _LAST_STATIONS_DB_STAMP = stamp
+    _synced_rows.cache_clear()
+    list_station_points.cache_clear()
+    return True
+
+
 def _station(station_id: str) -> dict[str, Any]:
     for item in _all_stations():
         if item["id"] == station_id:
             return item
-    # 后台同步任务实时写入新场站后，若内存缓存尚未刷新，自动热重载一次再检索，杜绝播报点击 404
-    reload_station_catalog()
-    for item in _all_stations():
-        if item["id"] == station_id:
-            return item
+    # 仅在 stations.sqlite 磁盘实际发生变化时轻量重载一次站点目录，杜绝不存在的 station_id 击穿全站缓存
+    if _maybe_refresh_synced_catalog():
+        for item in _all_stations():
+            if item["id"] == station_id:
+                return item
     raise ValueError("站点不存在")
 
 
 def create_station(payload: SiteCreate) -> dict[str, Any]:
+    import tempfile
+
     row = payload.model_dump()
     prov = _normalize_province(row.get("province"))
     if not prov:
@@ -314,16 +365,26 @@ def create_station(payload: SiteCreate) -> dict[str, Any]:
         prov = _normalize_province(stations_geocode.province_for_point(float(payload.longitude), float(payload.latitude)))
     row["province"] = prov
     row.update({"id": f"custom-{uuid4().hex[:12]}", "short_name": payload.name[:18], "is_custom": True})
-    rows = [dict(item) for item in _custom_rows()]
-    rows.append(row)
     path = get_settings().data_dir / "site_stations.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(path)
-    _custom_rows.cache_clear()
-    list_station_points.cache_clear()
-    _POWER_OUTLOOK_CACHE.clear()
+    with _CUSTOM_WRITE_LOCK:
+        _custom_rows.cache_clear()
+        rows = [dict(item) for item in _custom_rows()]
+        if len(rows) >= _MAX_CUSTOM_STATIONS:
+            raise ValueError(f"自定义场站数量已达上限（{_MAX_CUSTOM_STATIONS} 个）")
+        rows.append(row)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".site_stations.", suffix=".tmp", dir=str(path.parent))
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(rows, ensure_ascii=False, indent=2))
+            tmp_path.replace(path)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
+        _custom_rows.cache_clear()
+        list_station_points.cache_clear()
+        _POWER_OUTLOOK_CACHE.clear()
     return row
 
 

@@ -28,12 +28,23 @@ from .service import OpenApiError, compare_models, fetch_archive, fetch_elevatio
 from .warnings import query_warnings
 from .weather import fetch_city_weather
 
+import re
+
+from ..config import get_settings
+
 router = APIRouter()
+_SAFE_HOST_RE = re.compile(r"^[A-Za-z0-9.\-:\[\]]{1,255}$")
 
 
 def _public_origin(request: Request) -> str:
-    proto = request.headers.get("x-forwarded-proto") or request.url.scheme or "https"
-    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    configured = (get_settings().public_origin or "").strip().rstrip("/")
+    if configured.startswith(("https://", "http://")):
+        return configured
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").strip().lower()
+    if proto not in {"http", "https"}:
+        proto = "https"
+    raw_host = (request.headers.get("host") or request.url.netloc or "meteo.weishenai.cn").strip()
+    host = raw_host if _SAFE_HOST_RE.match(raw_host) else "meteo.weishenai.cn"
     return f"{proto}://{host}".rstrip("/")
 
 
@@ -975,6 +986,11 @@ def v1_meteo_stations(
             "如需获取全国全量新能源场站目录，请免费登录后使用「场站数据集下载」(/api/stations/dataset/download) 一键导出 CSV/GeoJSON，或携带个人 API Token 查询"
         )
         return JSONResponse({"error": True, "reason": msg, "detail": msg}, status_code=403, headers=rate_headers)
+    cache_headers = (
+        {"Cache-Control": "private, no-store"}
+        if authenticated
+        else {"Cache-Control": "public, max-age=300", "Vary": "Authorization, Cookie"}
+    )
     return JSONResponse(
         search_energy_stations(
             q=_pick_str(q, keyword) or "",
@@ -984,7 +1000,7 @@ def v1_meteo_stations(
             limit=limit,
             offset=offset,
         ),
-        headers={**rate_headers, "Cache-Control": "public, max-age=300"},
+        headers={**rate_headers, **cache_headers},
     )
 
 

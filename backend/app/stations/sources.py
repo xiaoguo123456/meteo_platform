@@ -475,30 +475,32 @@ def _decode_response(resp: httpx.Response) -> str:
 
 
 def _assert_public_http_url(url: str) -> None:
-    parsed = urlparse(url)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise ValueError("仅支持合法的 http/https 网址")
-    host = (parsed.hostname or "").strip().lower()
-    if not host or host in {"localhost", "localhost.localdomain"} or host.endswith(".local") or host.endswith(".internal"):
-        raise ValueError("不允许访问内网或本机地址")
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return
-    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-        raise ValueError("不允许访问内网或保留 IP 地址")
+    from ..net_security import assert_public_url
+
+    assert_public_url(url, require_https=False)
+
+
+def _decode_bytes(content: bytes, content_type: str = "") -> str:
+    ct = (content_type or "").lower()
+    if "gbk" in ct or "gb2312" in ct or "gb18030" in ct:
+        return content.decode("gb18030", errors="replace")
+    head = content[:2048].decode("ascii", errors="ignore").lower()
+    if "charset=gb" in head or "charset=\"gb" in head:
+        return content.decode("gb18030", errors="replace")
+    return content.decode("utf-8", errors="replace")
 
 
 async def fetch_webpage_text(url: str, timeout: float = 18.0) -> tuple[str, str, list[tuple[str, str]]]:
-    _assert_public_http_url(url)
-    async with httpx.AsyncClient(headers=DEFAULT_HEADERS, follow_redirects=True, timeout=timeout) as client:
-        resp = await client.get(url)
-        _assert_public_http_url(str(resp.url))
-        resp.raise_for_status()
-        if len(resp.content) > 3 * 1024 * 1024:
-            raise ValueError("目标页面体积超过 3 MB，请粘贴公告文本或选择网页正文链接")
-        html = _decode_response(resp)
-    return html_to_clean_text(html, str(resp.url))
+    from ..net_security import safe_fetch_bytes
+
+    content, final_url, headers = await safe_fetch_bytes(
+        url,
+        headers=DEFAULT_HEADERS,
+        timeout=timeout,
+        max_bytes=3 * 1024 * 1024,
+    )
+    html = _decode_bytes(content, headers.get("content-type", ""))
+    return html_to_clean_text(html, final_url)
 
 
 async def _query_overpass_tile(
@@ -853,24 +855,25 @@ async def fetch_document_rich(
 
     low_direct = urlparse(url).path.lower()
     if low_direct.endswith(_BINARY_DOC_EXTS):
-        _assert_public_http_url(url)
-        async with httpx.AsyncClient(headers=DEFAULT_HEADERS, follow_redirects=True, timeout=max(timeout, 22.0)) as client:
-            resp = await client.get(url)
-            _assert_public_http_url(str(resp.url))
-            resp.raise_for_status()
-            if len(resp.content) > 6 * 1024 * 1024:
-                raise ValueError("目标文档体积超过 6 MB")
-            final_low = urlparse(str(resp.url)).path.lower()
-            eff_low = final_low if final_low.endswith(_BINARY_DOC_EXTS) else low_direct
-            extracted = _extract_binary_doc_text(eff_low, resp.content)
-            scanned_imgs: list[str] = []
-            scanned_urls: list[str] = []
-            scan_hash = ""
-            if eff_low.endswith(".pdf") and len(extracted.strip()) < 40 and max_scan_pages > 0:
-                scanned_imgs = render_pdf_pages_as_data_urls(resp.content, max_pages=max_scan_pages)
-                if scanned_imgs:
-                    scanned_urls.append(url)
-                    scan_hash = hashlib.sha256(resp.content).hexdigest()[:32]
+        from ..net_security import safe_fetch_bytes
+
+        content, final_url, _ = await safe_fetch_bytes(
+            url,
+            headers=DEFAULT_HEADERS,
+            timeout=max(timeout, 22.0),
+            max_bytes=6 * 1024 * 1024,
+        )
+        final_low = urlparse(final_url).path.lower()
+        eff_low = final_low if final_low.endswith(_BINARY_DOC_EXTS) else low_direct
+        extracted = _extract_binary_doc_text(eff_low, content)
+        scanned_imgs: list[str] = []
+        scanned_urls: list[str] = []
+        scan_hash = ""
+        if eff_low.endswith(".pdf") and len(extracted.strip()) < 40 and max_scan_pages > 0:
+            scanned_imgs = render_pdf_pages_as_data_urls(content, max_pages=max_scan_pages)
+            if scanned_imgs:
+                scanned_urls.append(url)
+                scan_hash = hashlib.sha256(content).hexdigest()[:32]
         return {
             "title": Path_name(url),
             "text": extracted[:18000],
@@ -919,18 +922,21 @@ async def fetch_document_rich(
     # 当正文缺少直出容量表或字数偏短时，自动下载解析同页 PDF/DOCX/XLSX/XLS 附件
     need_att = bool(selected_atts) and (not has_capacity_signal(body_text) or len(body_text) < 900)
     if need_att:
+        from ..net_security import safe_fetch_bytes
+
         att_chunks: list[str] = []
-        async with httpx.AsyncClient(headers=DEFAULT_HEADERS, follow_redirects=True, timeout=22.0) as client:
+        async with httpx.AsyncClient(headers=DEFAULT_HEADERS, follow_redirects=False, timeout=22.0) as client:
             for href, label in selected_atts:
                 try:
-                    _assert_public_http_url(href)
-                    resp = await client.get(href)
-                    _assert_public_http_url(str(resp.url))
-                    resp.raise_for_status()
-                    if len(resp.content) > 6 * 1024 * 1024:
-                        continue
-                    low = urlparse(str(resp.url)).path.lower()
-                    extracted = _extract_binary_doc_text(low, resp.content)
+                    att_bytes, att_final_url, _ = await safe_fetch_bytes(
+                        href,
+                        headers=DEFAULT_HEADERS,
+                        timeout=22.0,
+                        max_bytes=6 * 1024 * 1024,
+                        client=client,
+                    )
+                    low = urlparse(att_final_url).path.lower()
+                    extracted = _extract_binary_doc_text(low, att_bytes)
                     if extracted and len(extracted.strip()) >= 40:
                         att_chunks.append(f"【附件：{label or Path_name(href)}】\n{extracted[:18000]}")
                         used_attachments.append(href)
@@ -939,7 +945,7 @@ async def fetch_document_rich(
                         remain = max_scan_pages - len(scanned_imgs)
                         is_commitment_pdf = "告知承诺书" in (label or "")
                         imgs = render_pdf_pages_as_data_urls(
-                            resp.content,
+                            att_bytes,
                             max_pages=min(remain, 3) if is_commitment_pdf else remain,
                             tail_pages=3 if is_commitment_pdf else 0,
                         )

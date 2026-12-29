@@ -1,102 +1,61 @@
 import asyncio
+import logging
+import shutil
+import sqlite3
 import httpx
-from contextlib import asynccontextmanager, suppress
-from .forecast_cache import sync_loop, read_public_status, cached_field, cached_response, STOP
+from contextlib import asynccontextmanager
+from .forecast_cache import read_public_status, cached_field, cached_response, STOP
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse
 
 from .catalog import MODEL_CATALOG, VARIABLE_CATALOG
 from .config import get_settings
-from .basemap_service import ensure_china_street_map, ensure_world_imagery, warm_world_imagery
+from .basemap_service import ensure_china_street_map, ensure_world_imagery
+from .net_security import BoundedWindowLimiter
+from .runtime import TaskSupervisor, configure_logging, normalized_role, start_web_tasks, start_worker_tasks
 from .schemas import BoundaryCollection, FieldManifest, ModelSummary
-from .satellite_service import latest_himawari, local_image_bounds, satellite_loop, station_image
+from .satellite_service import latest_himawari, local_image_bounds, station_image
 from .spatial_provider import SpatialDataError
 from .weather_service import WeatherDataError, get_weather_grid, get_weather_particles
-from .site_forecast import SiteCreate, _station, create_station, forecast as site_forecast, list_station_points, list_stations, power_outlook, power_outlook_loop, satellite_radiation
-from .price.fetcher import price_loop
-from .vpp.service import vpp_loop
-from .ensemble_china import ensemble_sync_loop
+from .site_forecast import SiteCreate, _station, close_site_http_client, create_station, forecast as site_forecast, list_station_points, list_stations, power_outlook, satellite_radiation
 from .open_api import store as open_api_store
-from .open_api.service import close_http_client, open_api_warmup_loop
-from .open_api.warnings import warnings_sync_loop
-from .stations.pipeline import station_sync_loop
+from .open_api.service import close_http_client
 from .grid.annual import with_annual_references
-from .grid.source_loop import source_loop
-from .grid.limit_feed import limit_loop
-from .grid.forecast import grid_dispatch_forecast, grid_dispatch_loop
-from .grid.briefing import briefing_loop
+from .grid.forecast import grid_dispatch_forecast
 from .vpp import auth as vpp_auth
+from .vpp import store as vpp_store
 
 
+configure_logging()
+log = logging.getLogger("app.main")
 settings = get_settings()
+_supervisor = TaskSupervisor(stop_event=STOP)
+_SITE_CREATE_LIMITER = BoundedWindowLimiter(max_keys=4096)
+
+
 @asynccontextmanager
 async def lifespan(app):
-    task = asyncio.create_task(sync_loop())
-    satellite_task = asyncio.create_task(satellite_loop())
-    basemap_task = asyncio.create_task(warm_world_imagery())
-    price_task = asyncio.create_task(price_loop())
-    vpp_task = asyncio.create_task(vpp_loop())
-    ensemble_task = asyncio.create_task(ensemble_sync_loop())
-    warmup_task = asyncio.create_task(open_api_warmup_loop())
-    warnings_task = asyncio.create_task(warnings_sync_loop())
-    stations_task = asyncio.create_task(station_sync_loop())
-    outlook_task = asyncio.create_task(power_outlook_loop())
-    grid_dispatch_task = asyncio.create_task(grid_dispatch_loop())
-    limit_task = asyncio.create_task(limit_loop(settings))
-    source_task = asyncio.create_task(source_loop(settings.data_dir)) if settings.grid_sources_enabled else None
-    briefing_task = asyncio.create_task(briefing_loop())
+    configure_logging()
+    STOP.clear()
+    role = normalized_role(get_settings().role)
+    log.info("晴川气象服务启动 (role=%s)", role)
+    if role in ("all", "web"):
+        start_web_tasks(_supervisor)
+    if role in ("all", "worker"):
+        start_worker_tasks(_supervisor)
     yield
     STOP.set()
-    task.cancel()
-    satellite_task.cancel()
-    basemap_task.cancel()
-    price_task.cancel()
-    vpp_task.cancel()
-    ensemble_task.cancel()
-    warmup_task.cancel()
-    warnings_task.cancel()
-    stations_task.cancel()
-    outlook_task.cancel()
-    grid_dispatch_task.cancel()
-    limit_task.cancel()
-    if source_task:
-        source_task.cancel()
-    briefing_task.cancel()
-    with suppress(asyncio.CancelledError):
-        await satellite_task
-    with suppress(asyncio.CancelledError):
-        await task
-    with suppress(asyncio.CancelledError):
-        await basemap_task
-    with suppress(asyncio.CancelledError):
-        await price_task
-    with suppress(asyncio.CancelledError):
-        await vpp_task
-    with suppress(asyncio.CancelledError):
-        await ensemble_task
-    with suppress(asyncio.CancelledError):
-        await warmup_task
-    with suppress(asyncio.CancelledError):
-        await warnings_task
-    with suppress(asyncio.CancelledError):
-        await stations_task
-    with suppress(asyncio.CancelledError):
-        await outlook_task
-    with suppress(asyncio.CancelledError):
-        await grid_dispatch_task
-    with suppress(asyncio.CancelledError):
-        await limit_task
-    if source_task:
-        with suppress(asyncio.CancelledError):
-            await source_task
-    with suppress(asyncio.CancelledError):
-        await briefing_task
+    await _supervisor.stop(timeout=8.0)
     await close_http_client()
+    await close_site_http_client()
+    log.info("晴川气象服务已安全退出 (role=%s)", role)
+
 
 app = FastAPI(
     title=settings.app_name,
@@ -116,9 +75,59 @@ app.add_middleware(
 )
 
 
+def _check_readiness() -> tuple[int, dict[str, Any]]:
+    role = normalized_role(get_settings().role)
+    db_ok = True
+    db_error: str | None = None
+    try:
+        vpp_db = vpp_store.ROOT / "vpp.sqlite"
+        if vpp_db.exists():
+            conn = sqlite3.connect(f"{vpp_db.resolve().as_uri()}?mode=ro", uri=True, timeout=3)
+            try:
+                conn.execute("PRAGMA busy_timeout=3000")
+                conn.execute("SELECT 1").fetchone()
+            finally:
+                conn.close()
+    except Exception as exc:
+        db_ok = False
+        db_error = f"{type(exc).__name__}: {exc}"
+
+    disk_target = settings.data_dir if settings.data_dir.exists() else Path("/")
+    disk_free_gb: float | None = None
+    disk_ok = True
+    try:
+        du = shutil.disk_usage(disk_target)
+        disk_free_gb = round(du.free / (1024**3), 2)
+        disk_ok = du.free >= 200 * 1024 * 1024
+    except OSError:
+        disk_ok = True
+
+    tasks = _supervisor.snapshot()
+    degraded = (not disk_ok) or any(t.get("status") in ("restarting", "failed") for t in tasks.values())
+    status = "error" if not db_ok else ("degraded" if degraded else "ok")
+    payload: dict[str, Any] = {
+        "status": status,
+        "service": "meteo-api",
+        "role": role,
+        "db_ok": db_ok,
+        "disk_ok": disk_ok,
+        "disk_free_gb": disk_free_gb,
+        "tasks": {name: info.get("status") for name, info in tasks.items()},
+    }
+    if db_error:
+        payload["db_error"] = db_error
+    return (200 if db_ok else 503), payload
+
+
+@app.get("/api/health/live")
+def health_live() -> dict[str, str]:
+    return {"status": "ok", "service": "meteo-api", "role": normalized_role(get_settings().role)}
+
+
 @app.get("/api/health")
-def health() -> dict[str, str]:
-    return {"status": "ok", "service": "meteo-api"}
+def health():
+    code, payload = _check_readiness()
+    return JSONResponse(payload, status_code=code, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/v1/openapi.json", include_in_schema=False)
@@ -223,12 +232,22 @@ def power_outlook_stations() -> dict[str, object]:
 
 
 @app.post("/api/site-stations")
-def create_site_station(payload: SiteCreate) -> dict[str, object]:
-    """新增自定义场站，数据保存在服务端 data 目录。"""
-    return create_station(payload)
+def create_site_station(payload: SiteCreate, user=Depends(vpp_auth.current_user)) -> dict[str, object]:
+    """新增自定义场站，需登录并限流，数据保存在服务端 data 目录。"""
+    allowed, _, retry_after = _SITE_CREATE_LIMITER.check_and_record(f"user:{user['id']}", 3600, 10)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="每小时最多新增 10 个自定义场站，请稍后再试",
+            headers={"Retry-After": str(retry_after)},
+        )
+    try:
+        return create_station(payload)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
 
 
-def _guard_internal_site_endpoint(request: Request, endpoint: str) -> dict[str, str]:
+def _guard_internal_site_endpoint(request: Request, endpoint: str) -> tuple[bool, dict[str, str]]:
     """对内部场站预测/卫星辐射接口做轻量 IP 防刷保护；登录态或携带有效 API Token 享有更高配额。"""
     authenticated = False
     client_key = f"ip:{vpp_auth.client_ip(request)}"
@@ -254,21 +273,25 @@ def _guard_internal_site_endpoint(request: Request, endpoint: str) -> dict[str, 
     )
     if not ok:
         raise HTTPException(status_code=429, detail=err_msg, headers=rate_headers)
-    return rate_headers
+    return authenticated, rate_headers
 
 
 @app.get("/api/site-forecast")
 async def site_forecast_data(request: Request, station_id: str = "zhangbei-wind", model: str = "gfs") -> dict[str, object]:
-    rate_headers = _guard_internal_site_endpoint(request, "site-forecast")
+    authenticated, rate_headers = _guard_internal_site_endpoint(request, "site-forecast")
+    cache_headers = (
+        {"Cache-Control": "private, no-store"}
+        if authenticated
+        else {
+            "Cache-Control": "public, max-age=0, s-maxage=30, stale-while-revalidate=60",
+            "CDN-Cache-Control": "max-age=30, stale-while-revalidate=60",
+            "Vary": "Authorization, Cookie",
+        }
+    )
     try:
-        from fastapi.responses import JSONResponse
         return JSONResponse(
             await site_forecast(station_id, model, include_satellite=False),
-            headers={
-                **rate_headers,
-                "Cache-Control": "public, max-age=0, s-maxage=30, stale-while-revalidate=60",
-                "CDN-Cache-Control": "max-age=30, stale-while-revalidate=60",
-            },
+            headers={**rate_headers, **cache_headers},
         )
     except (ValueError, RuntimeError, httpx.HTTPError) as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
@@ -276,16 +299,20 @@ async def site_forecast_data(request: Request, station_id: str = "zhangbei-wind"
 
 @app.get("/api/site-satellite")
 async def site_satellite_data(request: Request, station_id: str = "ningxia-solar") -> dict[str, object]:
-    rate_headers = _guard_internal_site_endpoint(request, "site-satellite")
+    authenticated, rate_headers = _guard_internal_site_endpoint(request, "site-satellite")
+    cache_headers = (
+        {"Cache-Control": "private, no-store"}
+        if authenticated
+        else {
+            "Cache-Control": "public, max-age=0, s-maxage=300, stale-while-revalidate=300",
+            "CDN-Cache-Control": "max-age=300, stale-while-revalidate=300",
+            "Vary": "Authorization, Cookie",
+        }
+    )
     try:
-        from fastapi.responses import JSONResponse
         return JSONResponse(
             await satellite_radiation(station_id),
-            headers={
-                **rate_headers,
-                "Cache-Control": "public, max-age=0, s-maxage=300, stale-while-revalidate=300",
-                "CDN-Cache-Control": "max-age=300, stale-while-revalidate=300",
-            },
+            headers={**rate_headers, **cache_headers},
         )
     except (ValueError, RuntimeError, httpx.HTTPError) as error:
         raise HTTPException(status_code=503, detail=str(error)) from error

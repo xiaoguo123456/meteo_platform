@@ -31,9 +31,26 @@ def clock(minutes):
 
 
 def admin_key():
-    """管理密钥：环境变量 PRICE_ADMIN_KEY 或数据目录下的 admin_key 文件；都没有时不校验。"""
+    """管理密钥：环境变量 PRICE_ADMIN_KEY 或数据目录下的 admin_key 文件。"""
     path = store.ROOT/'admin_key'
     return os.getenv('PRICE_ADMIN_KEY', '').strip() or (path.read_text().strip() if path.exists() else '')
+
+
+def _verify_token_update_auth(request: Request | None, x_admin_key: str) -> None:
+    """更新电价上游 Token 必须提供有效管理密钥或管理员登录态（Fail-Closed）。"""
+    key = admin_key()
+    if key and x_admin_key and hmac.compare_digest(x_admin_key, key):
+        return
+    if request is not None:
+        try:
+            user = vpp_auth.current_user(request)
+            if user.get('is_admin'):
+                return
+        except HTTPException:
+            pass
+    if key:
+        raise HTTPException(403, '管理密钥不正确')
+    raise HTTPException(403, '未配置管理密钥，且当前未以管理员身份登录')
 
 
 @router.get('/status')
@@ -62,12 +79,14 @@ def status():
 
 
 @router.post('/token')
-async def update_token(payload: TokenUpdate, x_admin_key: str = Header(default='')):
+async def update_token(
+    payload: TokenUpdate,
+    request: Request = None,
+    x_admin_key: str = Header(default=''),
+):
     """先用新 token 真实请求一次，成功才保存；返回 ok 表示是否已更新。"""
     global _last_attempt
-    key = admin_key()
-    if key and not hmac.compare_digest(x_admin_key, key):
-        raise HTTPException(403, '管理密钥不正确')
+    _verify_token_update_auth(request, x_admin_key)
     if _last_attempt is not None and time.monotonic() - _last_attempt < TOKEN_ATTEMPT_GAP:
         raise HTTPException(429, '操作太频繁，请稍后再试')
     _last_attempt = time.monotonic()

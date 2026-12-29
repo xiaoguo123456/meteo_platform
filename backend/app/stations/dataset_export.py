@@ -225,31 +225,42 @@ def _safe_float(val: Any, digits: int | None = None) -> float | None:
     return round(num, digits) if digits is not None else num
 
 
+_DL_LOG_LOCK = threading.Lock()
+_DL_LOG_INIT_PATHS: set[Path] = set()
+
+
 def _ensure_download_log_table() -> None:
     store.initialize()
-    with store.db() as c:
-        c.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS dataset_download_logs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL DEFAULT 0,
-                user_email TEXT NOT NULL DEFAULT '',
-                auth_via TEXT NOT NULL DEFAULT 'cookie',
-                dataset TEXT NOT NULL,
-                format TEXT NOT NULL,
-                province TEXT NOT NULL DEFAULT '',
-                station_type TEXT NOT NULL DEFAULT '',
-                row_count INTEGER NOT NULL DEFAULT 0,
-                bytes_sent INTEGER NOT NULL DEFAULT 0,
-                ip TEXT NOT NULL DEFAULT '',
-                day TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_dataset_dl_user_day ON dataset_download_logs(user_id, day);
-            CREATE INDEX IF NOT EXISTS idx_dataset_dl_day ON dataset_download_logs(day);
-            CREATE INDEX IF NOT EXISTS idx_dataset_dl_created ON dataset_download_logs(created_at DESC);
-            """
-        )
+    target = store.db_path().resolve()
+    if target in _DL_LOG_INIT_PATHS and target.exists():
+        return
+    with _DL_LOG_LOCK:
+        if target in _DL_LOG_INIT_PATHS and target.exists():
+            return
+        with store.db() as c:
+            c.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS dataset_download_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL DEFAULT 0,
+                    user_email TEXT NOT NULL DEFAULT '',
+                    auth_via TEXT NOT NULL DEFAULT 'cookie',
+                    dataset TEXT NOT NULL,
+                    format TEXT NOT NULL,
+                    province TEXT NOT NULL DEFAULT '',
+                    station_type TEXT NOT NULL DEFAULT '',
+                    row_count INTEGER NOT NULL DEFAULT 0,
+                    bytes_sent INTEGER NOT NULL DEFAULT 0,
+                    ip TEXT NOT NULL DEFAULT '',
+                    day TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_dataset_dl_user_day ON dataset_download_logs(user_id, day);
+                CREATE INDEX IF NOT EXISTS idx_dataset_dl_day ON dataset_download_logs(day);
+                CREATE INDEX IF NOT EXISTS idx_dataset_dl_created ON dataset_download_logs(created_at DESC);
+                """
+            )
+        _DL_LOG_INIT_PATHS.add(target)
 
 
 def check_user_download_quota(user_id: int, *, is_admin: bool = False) -> tuple[bool, int, int]:

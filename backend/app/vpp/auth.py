@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from ..analytics_attr import classify_channel, is_external_referrer, normalize_landing_page
+from ..net_security import BoundedWindowLimiter
 from . import store
 
 router = APIRouter(prefix='/api/auth')
@@ -30,11 +31,28 @@ def is_admin_email(email: str) -> bool:
     return email.strip().lower() in admin_emails()
 # PBKDF2 在所有 Python 构建里都可用；60 万次迭代是 OWASP 对 SHA-256 的推荐值。
 ITERATIONS = 600_000
-# 内存里的失败计数，重启清零：同一邮箱 15 分钟内最多失败 8 次；同一 IP 每小时最多注册 10 个账号。
+# 内存里的有界失败计数，重启清零：同一邮箱 15 分钟最多失败 8 次；同一 IP 15 分钟最多失败 30 次；同一 IP 每小时最多注册 10 个账号。
 WINDOW = 15*60
 MAX_FAILURES = 8
+MAX_IP_FAILURES = 30
 SIGNUPS_PER_HOUR = 10
-_failures, _signups = {}, {}
+
+
+class _LoginFailureLimiter(BoundedWindowLimiter):
+    """兼容既有单测直接调用 _failures.clear()，同时清空同源 IP 失败计数。"""
+
+    def __init__(self, ip_limiter: BoundedWindowLimiter, max_keys: int = 10_000) -> None:
+        super().__init__(max_keys=max_keys)
+        self._ip_limiter = ip_limiter
+
+    def clear(self) -> None:
+        super().clear()
+        self._ip_limiter.clear()
+
+
+_ip_failures = BoundedWindowLimiter(max_keys=10_000)
+_failures = _LoginFailureLimiter(_ip_failures, max_keys=10_000)
+_signups = BoundedWindowLimiter(max_keys=10_000)
 
 
 class Credentials(BaseModel):
@@ -55,6 +73,10 @@ def now():
 def hash_password(password, salt=None):
     salt = salt or secrets.token_bytes(16)
     return f'pbkdf2${salt.hex()}${hashlib.pbkdf2_hmac("sha256", password.encode(), salt, ITERATIONS).hex()}'
+
+
+# 启动时预计算一次虚拟哈希：邮箱不存在时仅做 1 次 60 万轮校验（与真实用户等时），消除 120 万轮 CPU 放大 DoS 与反向计时侧信道。
+_DUMMY_PASSWORD_HASH = hash_password('qingchuan-timing-guard-dummy')
 
 
 def check_password(password, stored):
@@ -79,6 +101,8 @@ def client_ip(request):
 
 
 def recent(table, key, window):
+    if isinstance(table, BoundedWindowLimiter):
+        return [0.0] * table.count_recent(key, window)
     stamps = [t for t in table.get(key, []) if time.monotonic() - t < window]
     table[key] = stamps
     return stamps
@@ -129,7 +153,7 @@ def register(payload: RegisterCredentials, request: Request, response: Response)
     if len(payload.password) < 8:
         raise HTTPException(422, '密码至少 8 位')
     ip = client_ip(request)
-    if len(recent(_signups, ip, 3600)) >= SIGNUPS_PER_HOUR:
+    if _signups.count_recent(ip, 3600) >= SIGNUPS_PER_HOUR:
         raise HTTPException(429, '注册太频繁，请稍后再试')
     ua = request.headers.get('user-agent', '')
     req_host = request.headers.get('x-forwarded-host') or request.headers.get('host') or ''
@@ -157,7 +181,7 @@ def register(payload: RegisterCredentials, request: Request, response: Response)
             ).lastrowid
     except sqlite3.IntegrityError:
         raise HTTPException(409, '这个邮箱已经注册，请直接登录') from None
-    _signups.setdefault(ip, []).append(time.monotonic())
+    _signups.record(ip, 3600)
     open_session(response, request, user_id)
     return {'email': email, 'is_admin': is_admin_email(email)}
 
@@ -166,17 +190,19 @@ def register(payload: RegisterCredentials, request: Request, response: Response)
 def login(payload: Credentials, request: Request, response: Response):
     private(response)
     email = payload.email.strip().lower()
-    if len(recent(_failures, email, WINDOW)) >= MAX_FAILURES:
+    ip = client_ip(request)
+    if _failures.count_recent(email, WINDOW) >= MAX_FAILURES or _ip_failures.count_recent(ip, WINDOW) >= MAX_IP_FAILURES:
         raise HTTPException(429, '尝试次数太多，请 15 分钟后再试')
     store.initialize()
     with store.db() as c:
         row = c.execute('SELECT id,password_hash FROM users WHERE email=?', (email,)).fetchone()
-    # 邮箱不存在时也做一次哈希，避免靠响应时间判断邮箱是否注册。
-    ok = check_password(payload.password, row['password_hash'] if row else hash_password('x'))
+    # 邮箱不存在时也做一次与真实用户完全等时的 PBKDF2 校验（预计算哈希），避免侧信道并消除 2 倍 CPU 放大。
+    ok = check_password(payload.password, row['password_hash'] if row else _DUMMY_PASSWORD_HASH)
     if not (row and ok):
-        _failures.setdefault(email, []).append(time.monotonic())
+        _failures.record(email, WINDOW)
+        _ip_failures.record(ip, WINDOW)
         raise HTTPException(401, '邮箱或密码不正确')
-    _failures.pop(email, None)
+    _failures.pop(email)
     open_session(response, request, row['id'])
     return {'email': email, 'is_admin': is_admin_email(email)}
 

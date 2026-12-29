@@ -151,6 +151,8 @@ def day(plant_id: int, date: str = Query(pattern=r'^\d{4}-\d{2}-\d{2}$'), strate
             raise HTTPException(404, '这一天没有计划')
         params = json.loads(plan['params'])
         predicted = c.execute('SELECT * FROM forecasts WHERE target_date=? AND model=?', (date, plan['model'])).fetchone()
+    if not predicted:
+        raise HTTPException(404, '该日期暂无对应模型预测数据，请稍后刷新')
     actual = prices.load().get(date)
     charge, discharge = json.loads(plan['charge']), json.loads(plan['discharge'])
     da_charge, da_discharge = list(charge), list(discharge)

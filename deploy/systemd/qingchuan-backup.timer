@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Qingchuan Meteo SQLite Backup Timer
+
+[Timer]
+OnCalendar=*-*-* 04:15:00
+RandomizedDelaySec=15m
+Persistent=true
+Unit=qingchuan-backup.service
+
+[Install]
+WantedBy=timers.target

@@ -6,7 +6,7 @@ import os
 import secrets
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -21,13 +21,38 @@ DEFAULT_DAILY_LIMIT = max(0, int(os.getenv("OPEN_API_SOFT_DAILY_LIMIT", "200000"
 SOFT_RPM_LIMIT = DEFAULT_RPM_LIMIT
 SOFT_DAILY_LIMIT = DEFAULT_DAILY_LIMIT
 MAX_LOGS_PER_USER = 100
+_MAX_RATE_KEYS = 10_000
 
+_init_lock = threading.Lock()
 _initialized: set[Path] = set()
 _rate_lock = threading.Lock()
-_rpm_buckets: dict[str, deque[float]] = {}
-_playground_daily: dict[tuple[str, str], int] = {}
-_token_daily_mem: dict[tuple[int, str], int] = {}
-_internal_daily: dict[tuple[str, str, str], int] = {}
+_rpm_buckets: OrderedDict[str, deque[float]] = OrderedDict()
+_playground_daily: OrderedDict[tuple[str, str], int] = OrderedDict()
+_token_daily_mem: OrderedDict[tuple[int, str], int] = OrderedDict()
+_internal_daily: OrderedDict[tuple[str, str, str], int] = OrderedDict()
+
+
+def _touch_rpm_bucket(bucket_key: str) -> deque[float]:
+    q = _rpm_buckets.get(bucket_key)
+    if q is None:
+        q = deque()
+        _rpm_buckets[bucket_key] = q
+        while len(_rpm_buckets) > _MAX_RATE_KEYS:
+            _rpm_buckets.popitem(last=False)
+    else:
+        _rpm_buckets.move_to_end(bucket_key)
+    return q
+
+
+def _inc_daily_counter(table: OrderedDict, key: tuple, today: str, day_idx: int, new_value: int) -> None:
+    if len(table) > _MAX_RATE_KEYS:
+        for k in list(table.keys()):
+            if k[day_idx] != today:
+                table.pop(k, None)
+        while len(table) > _MAX_RATE_KEYS:
+            table.popitem(last=False)
+    table[key] = new_value
+    table.move_to_end(key)
 
 SHANGHAI_TZ = timezone(timedelta(hours=8))
 
@@ -432,11 +457,6 @@ def verify_and_consume_token(token: str) -> tuple[dict[str, Any] | None, str | N
         bucket_key = f"tok:{user_id}"
         daily_key = (user_id, today)
         with _rate_lock:
-            if len(_token_daily_mem) > 4096:
-                for k in list(_token_daily_mem.keys()):
-                    if k[1] != today:
-                        _token_daily_mem.pop(k, None)
-
             used_today = max(db_today_count, _token_daily_mem.get(daily_key, 0))
             if eff_daily > 0 and used_today >= eff_daily:
                 rate_headers["X-RateLimit-Limit-Day"] = str(eff_daily)
@@ -449,7 +469,7 @@ def verify_and_consume_token(token: str) -> tuple[dict[str, Any] | None, str | N
                     rate_headers,
                 )
 
-            q = _rpm_buckets.setdefault(bucket_key, deque())
+            q = _touch_rpm_bucket(bucket_key)
             while q and now_mono - q[0] > 60.0:
                 q.popleft()
             if eff_rpm > 0 and len(q) >= eff_rpm:
@@ -473,7 +493,7 @@ def verify_and_consume_token(token: str) -> tuple[dict[str, Any] | None, str | N
                 rate_headers["X-RateLimit-Remaining-Minute"] = str(max(0, eff_rpm - len(q)))
             if eff_daily > 0:
                 new_used = used_today + 1
-                _token_daily_mem[daily_key] = new_used
+                _inc_daily_counter(_token_daily_mem, daily_key, today, 1, new_used)
                 rate_headers["X-RateLimit-Limit-Day"] = str(eff_daily)
                 rate_headers["X-RateLimit-Remaining-Day"] = str(max(0, eff_daily - new_used))
 
@@ -607,11 +627,6 @@ def check_public_endpoint_rate_limit(
     daily_key = (endpoint, client_key, today)
 
     with _rate_lock:
-        if len(_internal_daily) > 4096:
-            for k in list(_internal_daily.keys()):
-                if k[2] != today:
-                    _internal_daily.pop(k, None)
-
         used = _internal_daily.get(daily_key, 0)
         if used >= daily_limit:
             headers = {
@@ -625,7 +640,7 @@ def check_public_endpoint_rate_limit(
                 headers,
             )
 
-        q = _rpm_buckets.setdefault(bucket_key, deque())
+        q = _touch_rpm_bucket(bucket_key)
         while q and now_mono - q[0] > 60.0:
             q.popleft()
         if len(q) >= rpm_limit:
@@ -644,7 +659,7 @@ def check_public_endpoint_rate_limit(
             )
 
         q.append(now_mono)
-        _internal_daily[daily_key] = used + 1
+        _inc_daily_counter(_internal_daily, daily_key, today, 2, used + 1)
         headers = {
             "X-RateLimit-Limit-Minute": str(rpm_limit),
             "X-RateLimit-Remaining-Minute": str(max(0, rpm_limit - len(q))),
@@ -674,23 +689,18 @@ def check_playground_rate_limit(client_key: str, *, logged_in: bool) -> tuple[bo
     daily_key = (client_key, today)
 
     with _rate_lock:
-        # 清理非今天的计数，防止内存增长
-        if len(_playground_daily) > 4096:
-            for k in list(_playground_daily.keys()):
-                if k[1] != today:
-                    _playground_daily.pop(k, None)
         used = _playground_daily.get(daily_key, 0)
         if used >= daily_limit:
             hint = "请登录后继续使用，或创建 API Key 通过接口调用" if not logged_in else "今日在线调试次数已达上限，请使用 API Key 调用"
             return False, f"在线调试已达每日限额（{daily_limit} 次），{hint}"
 
-        q = _rpm_buckets.setdefault(bucket_key, deque())
+        q = _touch_rpm_bucket(bucket_key)
         while q and now_mono - q[0] > 60.0:
             q.popleft()
         if len(q) >= rpm_limit:
             return False, f"调试请求过于频繁（{rpm_limit} 次/分钟），请稍候再试"
         q.append(now_mono)
-        _playground_daily[daily_key] = used + 1
+        _inc_daily_counter(_playground_daily, daily_key, today, 1, used + 1)
     return True, None
 
 

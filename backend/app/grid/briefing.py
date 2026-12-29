@@ -43,9 +43,13 @@ def _db(data_dir: Path | None = None):
     conn = sqlite3.connect(path, timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=15000")
+    conn.execute("PRAGMA synchronous=NORMAL")
     try:
         yield conn
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -115,40 +119,31 @@ def mask_webhook_url(url: str) -> str:
 
 
 def validate_webhook_url(url: str) -> str:
-    """校验 Webhook URL：强制 HTTPS 且拦截内网/回环/链路本地地址，防止 SSRF。"""
+    """校验 Webhook URL：强制 HTTPS 且拦截内网/回环/链路本地/CGNAT 地址，防止 SSRF。"""
+    from ..net_security import assert_public_url
+
     clean = (url or "").strip()
     if len(clean) < 12 or len(clean) > 1024:
         raise ValueError("Webhook URL 长度须在 12–1024 字符之间")
-    parsed = urlparse(clean)
-    if parsed.scheme.lower() != "https":
-        raise ValueError("出于安全限制，Webhook 仅支持 HTTPS 协议地址")
-    host = (parsed.hostname or "").strip().lower()
-    if not host or host in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or host.endswith(".local") or host.endswith(".internal"):
-        raise ValueError("禁止配置本地或内网主机地址作为 Webhook")
-    # 若直接为 IP，检查是否为公网可路由地址
-    try:
-        ip = ipaddress.ip_address(host)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
-            raise ValueError("禁止配置内网、回环或保留 IP 地址作为 Webhook")
-    except ValueError as err:
-        if "禁止配置" in str(err):
-            raise
-    return clean
+    return assert_public_url(clean, require_https=True)
 
 
 def _check_resolved_host_public(url: str) -> None:
-    """发送前二次校验解析 IP 非内网/回环，防止 DNS 重绑定 SSRF。"""
+    """发送前二次校验解析 IP 为公网可路由地址（fail-closed），防止 DNS 重绑定 SSRF。"""
+    from ..net_security import is_public_ip
+
     host = (urlparse(url).hostname or "").strip()
     if not host:
         raise ValueError("无效的 Webhook 主机名")
     try:
         infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
-    except OSError:
-        return
+    except OSError as exc:
+        raise ValueError(f"Webhook 域名解析失败，已拦截：{host}") from exc
+    if not infos:
+        raise ValueError(f"Webhook 域名未返回有效公网地址：{host}")
     for _, _, _, _, sockaddr in infos:
-        ip_str = sockaddr[0]
-        ip = ipaddress.ip_address(ip_str)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
+        ip_str = str(sockaddr[0])
+        if not is_public_ip(ip_str):
             raise ValueError(f"Webhook 域名解析至非公网地址 ({ip_str})，已拦截")
 
 
@@ -591,7 +586,7 @@ async def send_webhook_briefing(
 
     hook = dict(row)
     url = validate_webhook_url(hook["url"])
-    _check_resolved_host_public(url)
+    await asyncio.to_thread(_check_resolved_host_public, url)
 
     br = briefing or await build_daily_briefing(data_dir=data_dir)
     body = format_webhook_payload(hook["channel_type"], br)

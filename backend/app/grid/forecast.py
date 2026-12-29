@@ -1022,12 +1022,12 @@ async def grid_dispatch_loop() -> None:
     tick = 0
     while True:
         try:
-            await asyncio.shield(_start_refresh(72, "ifs"))
+            await _start_refresh(72, "ifs")
             # 启动首轮及每 2 小时（8 轮）同步静默预热其余 3 套 NWP 模式并结算最新已出清的实盘现货电价
             if tick % 8 == 0:
                 for extra_model in ("gfs", "aifs", "grapes"):
                     try:
-                        await asyncio.shield(_start_refresh(72, extra_model))
+                        await _start_refresh(72, extra_model)
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:

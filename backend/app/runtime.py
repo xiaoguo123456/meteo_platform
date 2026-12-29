@@ -1,0 +1,176 @@
+"""运行时基础设施：结构化日志、后台协程监督器与 web/worker 角色拆分。"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from datetime import datetime, timezone
+from typing import Any, Callable, Coroutine
+
+_LOGGING_CONFIGURED = False
+log = logging.getLogger("app.runtime")
+
+
+def configure_logging() -> None:
+    """配置统一时间戳与模块名的结构化日志（幂等，重复调用安全）。"""
+    global _LOGGING_CONFIGURED
+    if _LOGGING_CONFIGURED:
+        return
+    level_name = (os.getenv("LOG_LEVEL") or "INFO").strip().upper()
+    level = getattr(logging, level_name, logging.INFO)
+    root = logging.getLogger()
+    formatter = logging.Formatter(
+        fmt="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+        datefmt="%Y-%m-%dT%H:%M:%S%z",
+    )
+    if not root.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(formatter)
+        root.addHandler(handler)
+    else:
+        for handler in root.handlers:
+            if handler.formatter is None:
+                handler.setFormatter(formatter)
+    root.setLevel(level)
+    for noisy in ("httpx", "httpcore"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    _LOGGING_CONFIGURED = True
+
+
+def normalized_role(raw: str | None) -> str:
+    role = (raw or "all").strip().lower()
+    if role in ("web", "worker", "all"):
+        return role
+    log.warning("未知 METEO_ROLE=%r，回退为 all", raw)
+    return "all"
+
+
+class TaskSupervisor:
+    """后台协程监督器：捕获未处理异常、记录状态、指数退避重启并支持并发优雅退出。"""
+
+    def __init__(self, stop_event: asyncio.Event | None = None) -> None:
+        self._stop_event = stop_event
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._state: dict[str, dict[str, Any]] = {}
+
+    def start(
+        self,
+        name: str,
+        factory: Callable[[], Coroutine[Any, Any, Any]],
+        *,
+        oneshot: bool = False,
+    ) -> asyncio.Task[None]:
+        self._state[name] = {
+            "status": "starting",
+            "oneshot": oneshot,
+            "restarts": 0,
+            "last_error": None,
+            "last_started_at": None,
+        }
+        task = asyncio.create_task(self._run(name, factory, oneshot=oneshot), name=f"bg:{name}")
+        self._tasks[name] = task
+        return task
+
+    async def _run(
+        self,
+        name: str,
+        factory: Callable[[], Coroutine[Any, Any, Any]],
+        *,
+        oneshot: bool,
+    ) -> None:
+        backoff = 5.0
+        while True:
+            st = self._state[name]
+            st["status"] = "running"
+            st["last_started_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            try:
+                await factory()
+            except asyncio.CancelledError:
+                st["status"] = "stopped"
+                raise
+            except Exception as exc:
+                st["last_error"] = f"{type(exc).__name__}: {exc}"
+                log.exception("后台任务 %s 异常退出", name)
+                if oneshot:
+                    st["status"] = "failed"
+                    return
+                if self._stop_event is not None and self._stop_event.is_set():
+                    st["status"] = "stopped"
+                    return
+                st["restarts"] += 1
+                st["status"] = "restarting"
+                await asyncio.sleep(backoff)
+                backoff = min(60.0, backoff * 2.0)
+                continue
+
+            if oneshot or (self._stop_event is not None and self._stop_event.is_set()):
+                st["status"] = "completed" if oneshot else "stopped"
+                return
+
+            # 守护循环在未收到停止信号时意外正常返回，记录并重启
+            st["restarts"] += 1
+            st["status"] = "restarting"
+            st["last_error"] = "unexpected clean exit"
+            log.warning("后台守护任务 %s 意外提前返回，%ss 后重启", name, int(backoff))
+            await asyncio.sleep(backoff)
+            backoff = min(60.0, backoff * 2.0)
+
+    def snapshot(self) -> dict[str, dict[str, Any]]:
+        return {name: dict(info) for name, info in self._state.items()}
+
+    async def stop(self, timeout: float = 8.0) -> None:
+        if not self._tasks:
+            return
+        for task in self._tasks.values():
+            if not task.done():
+                task.cancel()
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(*self._tasks.values(), return_exceptions=True),
+                timeout=timeout,
+            )
+        except asyncio.TimeoutError:
+            pending = [name for name, t in self._tasks.items() if not t.done()]
+            log.warning("后台任务停止超时 (%.1fs)，剩余任务：%s", timeout, ", ".join(pending))
+        self._tasks.clear()
+
+
+def start_web_tasks(supervisor: TaskSupervisor) -> None:
+    """Web 进程内轻量内存预热协程（仅写进程内 RAM 缓存，不争抢磁盘/SQLite 重型写入）。"""
+    from .open_api.service import open_api_warmup_loop
+    from .open_api.warnings import warnings_sync_loop
+    from .site_forecast import power_outlook_loop
+
+    supervisor.start("open_api_warmup", open_api_warmup_loop)
+    supervisor.start("warnings_sync", warnings_sync_loop)
+    supervisor.start("power_outlook", power_outlook_loop)
+
+
+def start_worker_tasks(supervisor: TaskSupervisor) -> None:
+    """Worker 进程内重型落盘与 SQLite 同步协程（NWP/卫星/底图/电价/VPP/集合预报/场站/调度/晨报）。"""
+    from .basemap_service import warm_world_imagery
+    from .config import get_settings
+    from .ensemble_china import ensemble_sync_loop
+    from .forecast_cache import sync_loop
+    from .grid.briefing import briefing_loop
+    from .grid.forecast import grid_dispatch_loop
+    from .grid.limit_feed import limit_loop
+    from .grid.source_loop import source_loop
+    from .price.fetcher import price_loop
+    from .satellite_service import satellite_loop
+    from .stations.pipeline import station_sync_loop
+    from .vpp.service import vpp_loop
+
+    settings = get_settings()
+    supervisor.start("nwp_sync", sync_loop)
+    supervisor.start("satellite_sync", satellite_loop)
+    supervisor.start("basemap_warm", warm_world_imagery, oneshot=True)
+    supervisor.start("price_sync", price_loop)
+    supervisor.start("vpp_sync", vpp_loop)
+    supervisor.start("ensemble_sync", ensemble_sync_loop)
+    supervisor.start("station_sync", station_sync_loop)
+    supervisor.start("grid_dispatch", grid_dispatch_loop)
+    supervisor.start("grid_limits", lambda: limit_loop(settings))
+    if settings.grid_sources_enabled:
+        supervisor.start("grid_sources", lambda: source_loop(settings.data_dir))
+    supervisor.start("briefing_push", briefing_loop)

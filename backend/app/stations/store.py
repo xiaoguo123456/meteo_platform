@@ -43,8 +43,8 @@ def db() -> Iterator[sqlite3.Connection]:
     ROOT.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path(), timeout=30)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=15000")
+    conn.execute("PRAGMA synchronous=NORMAL")
     try:
         yield conn
         conn.commit()
@@ -63,6 +63,7 @@ def initialize() -> None:
         if target in _initialized_paths and target.exists():
             return
         with db() as c:
+            c.execute("PRAGMA journal_mode=WAL")
             c.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS stations_master (

@@ -48,10 +48,14 @@ MAX_SCREENSHOT_BYTES = 600 * 1024  # 600 KiB 原始二进制上限
 IP_HOURLY_LIMIT = 5
 IP_DAILY_LIMIT = 15
 
+from collections import OrderedDict
+
+_MAX_FEEDBACK_RATE_KEYS = 10_000
+_init_lock = threading.Lock()
 _initialized: set[Path] = set()
 _rate_lock = threading.Lock()
-_ip_hourly: dict[str, deque[float]] = {}
-_ip_daily: dict[tuple[str, str], int] = {}
+_ip_hourly: OrderedDict[str, deque[float]] = OrderedDict()
+_ip_daily: OrderedDict[tuple[str, str], int] = OrderedDict()
 
 
 def _now_utc() -> datetime:
@@ -68,7 +72,8 @@ def _uploads_dir() -> Path:
 
 def reset_feedback_state() -> None:
     """清空内存限流与初始化缓存（供单测隔离使用）。"""
-    _initialized.clear()
+    with _init_lock:
+        _initialized.clear()
     with _rate_lock:
         _ip_hourly.clear()
         _ip_daily.clear()
@@ -79,32 +84,35 @@ def initialize() -> None:
     target = (vpp_store.ROOT / "vpp.sqlite").resolve()
     if target in _initialized and target.exists():
         return
-    with vpp_store.db() as c:
-        c.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS site_feedback (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                category TEXT NOT NULL,
-                message TEXT NOT NULL,
-                contact TEXT NOT NULL DEFAULT '',
-                page TEXT NOT NULL DEFAULT '',
-                page_url TEXT NOT NULL DEFAULT '',
-                viewport TEXT NOT NULL DEFAULT '',
-                user_id INTEGER,
-                user_email TEXT NOT NULL DEFAULT '',
-                ip TEXT NOT NULL DEFAULT '',
-                user_agent TEXT NOT NULL DEFAULT '',
-                screenshot_name TEXT NOT NULL DEFAULT '',
-                status TEXT NOT NULL DEFAULT 'open',
-                admin_note TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_site_feedback_status_id
-                ON site_feedback(status, id DESC);
-            """
-        )
-    _initialized.add(target)
+    with _init_lock:
+        if target in _initialized and target.exists():
+            return
+        with vpp_store.db() as c:
+            c.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS site_feedback (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    category TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    contact TEXT NOT NULL DEFAULT '',
+                    page TEXT NOT NULL DEFAULT '',
+                    page_url TEXT NOT NULL DEFAULT '',
+                    viewport TEXT NOT NULL DEFAULT '',
+                    user_id INTEGER,
+                    user_email TEXT NOT NULL DEFAULT '',
+                    ip TEXT NOT NULL DEFAULT '',
+                    user_agent TEXT NOT NULL DEFAULT '',
+                    screenshot_name TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'open',
+                    admin_note TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_site_feedback_status_id
+                    ON site_feedback(status, id DESC);
+                """
+            )
+        _initialized.add(target)
 
 
 def _check_submit_rate_limit(ip: str, *, is_admin: bool) -> None:
@@ -113,10 +121,12 @@ def _check_submit_rate_limit(ip: str, *, is_admin: bool) -> None:
     now_mono = time.monotonic()
     today = _today_cn()
     with _rate_lock:
-        if len(_ip_daily) > 4096:
+        if len(_ip_daily) > _MAX_FEEDBACK_RATE_KEYS:
             for k in list(_ip_daily.keys()):
                 if k[1] != today:
                     _ip_daily.pop(k, None)
+            while len(_ip_daily) > _MAX_FEEDBACK_RATE_KEYS:
+                _ip_daily.popitem(last=False)
 
         used_today = _ip_daily.get((ip, today), 0)
         if used_today >= IP_DAILY_LIMIT:
@@ -126,7 +136,14 @@ def _check_submit_rate_limit(ip: str, *, is_admin: bool) -> None:
                 headers={"Retry-After": "3600"},
             )
 
-        q = _ip_hourly.setdefault(ip, deque())
+        q = _ip_hourly.get(ip)
+        if q is None:
+            q = deque()
+            _ip_hourly[ip] = q
+            while len(_ip_hourly) > _MAX_FEEDBACK_RATE_KEYS:
+                _ip_hourly.popitem(last=False)
+        else:
+            _ip_hourly.move_to_end(ip)
         while q and now_mono - q[0] > 3600.0:
             q.popleft()
         if len(q) >= IP_HOURLY_LIMIT:
@@ -138,6 +155,7 @@ def _check_submit_rate_limit(ip: str, *, is_admin: bool) -> None:
             )
         q.append(now_mono)
         _ip_daily[(ip, today)] = used_today + 1
+        _ip_daily.move_to_end((ip, today))
 
 
 def _detect_image_ext(raw: bytes) -> str | None:
@@ -280,33 +298,41 @@ def submit_feedback(
     now_iso = _now_utc().isoformat(timespec="seconds")
 
     initialize()
-    with vpp_store.db() as c:
-        cur = c.execute(
-            """
-            INSERT INTO site_feedback(
-                category, message, contact, page, page_url, viewport,
-                user_id, user_email, ip, user_agent, screenshot_name,
-                status, admin_note, created_at, updated_at
+    try:
+        with vpp_store.db() as c:
+            cur = c.execute(
+                """
+                INSERT INTO site_feedback(
+                    category, message, contact, page, page_url, viewport,
+                    user_id, user_email, ip, user_agent, screenshot_name,
+                    status, admin_note, created_at, updated_at
+                )
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', '', ?, ?)
+                """,
+                (
+                    payload.category,
+                    msg,
+                    contact,
+                    page,
+                    page_url,
+                    viewport,
+                    user_id,
+                    user_email,
+                    ip,
+                    ua,
+                    screenshot_name,
+                    now_iso,
+                    now_iso,
+                ),
             )
-            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', '', ?, ?)
-            """,
-            (
-                payload.category,
-                msg,
-                contact,
-                page,
-                page_url,
-                viewport,
-                user_id,
-                user_email,
-                ip,
-                ua,
-                screenshot_name,
-                now_iso,
-                now_iso,
-            ),
-        )
-        fb_id = int(cur.lastrowid)
+            fb_id = int(cur.lastrowid)
+    except Exception:
+        if screenshot_name:
+            try:
+                (_uploads_dir() / screenshot_name).unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
 
     return {"ok": True, "id": fb_id, "has_screenshot": bool(screenshot_name)}
 

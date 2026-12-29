@@ -1,0 +1,12 @@
+[Unit]
+Description=Qingchuan Meteo Online SQLite Backup
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/opt/qingchuan/deploy/.env
+ExecStart=/usr/bin/python3 /opt/qingchuan/scripts/backup_sqlite.py --data-dir /opt/qingchuan/data --dest /var/backups/qingchuan
+Nice=15
+IOSchedulingClass=idle
+StandardOutput=journal
+StandardError=journal

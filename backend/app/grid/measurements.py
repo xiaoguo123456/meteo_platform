@@ -89,6 +89,9 @@ def ingest(path: Path, data: bytes, now: datetime) -> int:
     records = list(parse(data, now))
     path.parent.mkdir(exist_ok=True, parents=True)
     with closing(sqlite3.connect(path, timeout=20)) as db, db:
+        db.execute("PRAGMA busy_timeout=15000")
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=NORMAL")
         db.execute(SCHEMA)
         for start, cid, issued, *values in records:
             old = db.execute("SELECT minutes, flow, forward, reverse, source FROM observations "
@@ -108,7 +111,8 @@ def read(path: Path, begin: date, cutoff: datetime) -> dict[tuple[str, datetime]
         raise ValueError("截止时间必须含时区")
     cutoff = cutoff.astimezone(CST)
     grouped = {}
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=15)) as db:
+        db.execute("PRAGMA busy_timeout=15000")
         rows = db.execute("""SELECT cid, start, published, minutes, flow, forward, reverse, source FROM observations
                              WHERE start >= ? AND start < ? AND published < ? AND received < ?
                              ORDER BY start, cid, published""",
