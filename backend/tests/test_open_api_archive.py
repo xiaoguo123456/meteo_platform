@@ -261,43 +261,6 @@ class OpenApiArchiveOptimizationTests(unittest.TestCase):
             self.assertEqual(calls, before_recent + 1)
             self.assertEqual(len(open_api_service._CACHE), 0)
 
-    def test_v1_archive_dedicated_rate_limit_and_exemptions(self) -> None:
-        from app.open_api import store as open_api_store
-
-        orig_rpm = open_api_store.ARCHIVE_RPM_LIMIT
-        orig_daily = open_api_store.ARCHIVE_DAILY_LIMIT
-        open_api_store.reset_rate_limit_state()
-        try:
-            open_api_store.ARCHIVE_RPM_LIMIT = 2
-            open_api_store.ARCHIVE_DAILY_LIMIT = 3
-
-            ok1, _, h1 = open_api_store.check_archive_rate_limit(101)
-            ok2, _, _ = open_api_store.check_archive_rate_limit(101)
-            ok3, err3, h3 = open_api_store.check_archive_rate_limit(101)
-            self.assertTrue(ok1 and ok2)
-            self.assertFalse(ok3)
-            self.assertEqual(h1.get("X-RateLimit-Archive-Limit-Minute"), "2")
-            self.assertIn("Retry-After", h3)
-            self.assertIn("ERA5", err3 or "")
-
-            # 清空分钟桶后测试日限额（此前已用 2 次，第 3 次通过，第 4 次触发日上限）
-            open_api_store._rpm_buckets.clear()
-            ok_day3, _, _ = open_api_store.check_archive_rate_limit(101)
-            ok_day4, err_day4, h_day4 = open_api_store.check_archive_rate_limit(101)
-            self.assertTrue(ok_day3)
-            self.assertFalse(ok_day4)
-            self.assertEqual(h_day4.get("X-RateLimit-Archive-Remaining-Day"), "0")
-            self.assertIn("2000" if orig_daily == 2000 and False else "上限", err_day4 or "")
-
-            # 管理员与 -1 白名单免限流
-            for _ in range(5):
-                self.assertTrue(open_api_store.check_archive_rate_limit(101, is_admin=True)[0])
-                self.assertTrue(open_api_store.check_archive_rate_limit(101, custom_daily_limit=-1)[0])
-        finally:
-            open_api_store.ARCHIVE_RPM_LIMIT = orig_rpm
-            open_api_store.ARCHIVE_DAILY_LIMIT = orig_daily
-            open_api_store.reset_rate_limit_state()
-
 
 if __name__ == "__main__":
     unittest.main()

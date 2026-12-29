@@ -20,9 +20,6 @@ DEFAULT_RPM_LIMIT = max(0, int(os.getenv("OPEN_API_SOFT_RPM_LIMIT", "120")))
 DEFAULT_DAILY_LIMIT = max(0, int(os.getenv("OPEN_API_SOFT_DAILY_LIMIT", "200000")))
 SOFT_RPM_LIMIT = DEFAULT_RPM_LIMIT
 SOFT_DAILY_LIMIT = DEFAULT_DAILY_LIMIT
-# ERA5 历史再分析单次响应可达数百 KB 且易引发批量 ETL 拖库，默认单设更温和的专属保护阈值
-ARCHIVE_RPM_LIMIT = max(0, int(os.getenv("OPEN_API_ARCHIVE_RPM_LIMIT", "20")))
-ARCHIVE_DAILY_LIMIT = max(0, int(os.getenv("OPEN_API_ARCHIVE_DAILY_LIMIT", "2000")))
 MAX_LOGS_PER_USER = 100
 
 _initialized: set[Path] = set()
@@ -30,7 +27,6 @@ _rate_lock = threading.Lock()
 _rpm_buckets: dict[str, deque[float]] = {}
 _playground_daily: dict[tuple[str, str], int] = {}
 _token_daily_mem: dict[tuple[int, str], int] = {}
-_archive_daily_mem: dict[tuple[int, str], int] = {}
 _internal_daily: dict[tuple[str, str, str], int] = {}
 
 SHANGHAI_TZ = timezone(timedelta(hours=8))
@@ -58,7 +54,6 @@ def reset_rate_limit_state() -> None:
         _rpm_buckets.clear()
         _playground_daily.clear()
         _token_daily_mem.clear()
-        _archive_daily_mem.clear()
         _internal_daily.clear()
 
 
@@ -528,72 +523,6 @@ def identify_token_actor(token: str) -> dict[str, Any] | None:
         "email": email,
         "is_admin": vpp_auth.is_admin_email(email),
     }
-
-
-def check_archive_rate_limit(
-    user_id: int,
-    *,
-    is_admin: bool = False,
-    custom_daily_limit: int = 0,
-) -> tuple[bool, str | None, dict[str, str]]:
-    """ERA5 历史数据接口专属防洪保护（默认 20 RPM / 2,000 次/日；管理员或 -1 不限流白名单免限）。"""
-    if is_admin or custom_daily_limit < 0:
-        return True, None, {}
-    rpm_limit = ARCHIVE_RPM_LIMIT
-    daily_limit = ARCHIVE_DAILY_LIMIT
-    if rpm_limit <= 0 and daily_limit <= 0:
-        return True, None, {}
-
-    now_mono = time.monotonic()
-    today = _today_cn()
-    bucket_key = f"arc:{user_id}"
-    daily_key = (int(user_id), today)
-    headers: dict[str, str] = {}
-
-    with _rate_lock:
-        if len(_archive_daily_mem) > 4096:
-            for k in list(_archive_daily_mem.keys()):
-                if k[1] != today:
-                    _archive_daily_mem.pop(k, None)
-
-        used = _archive_daily_mem.get(daily_key, 0)
-        if daily_limit > 0 and used >= daily_limit:
-            headers["X-RateLimit-Archive-Limit-Day"] = str(daily_limit)
-            headers["X-RateLimit-Archive-Remaining-Day"] = "0"
-            headers["Retry-After"] = "3600"
-            return (
-                False,
-                f"ERA5 历史数据单次体量较大，今日调用已达保护上限（{daily_limit} 次/日），次日 00:00 (UTC+8) 重置；如需大批量科研导出请联系管理员扩容",
-                headers,
-            )
-
-        q = _rpm_buckets.setdefault(bucket_key, deque())
-        while q and now_mono - q[0] > 60.0:
-            q.popleft()
-        if rpm_limit > 0 and len(q) >= rpm_limit:
-            retry_after = max(1, int(60.0 - (now_mono - q[0])))
-            headers["X-RateLimit-Archive-Limit-Minute"] = str(rpm_limit)
-            headers["X-RateLimit-Archive-Remaining-Minute"] = "0"
-            if daily_limit > 0:
-                headers["X-RateLimit-Archive-Limit-Day"] = str(daily_limit)
-                headers["X-RateLimit-Archive-Remaining-Day"] = str(max(0, daily_limit - used))
-            headers["Retry-After"] = str(retry_after)
-            return (
-                False,
-                f"ERA5 历史数据请求过于频繁（{rpm_limit} 次/分钟），请约 {retry_after} 秒后重试并适当降低并发",
-                headers,
-            )
-
-        if rpm_limit > 0:
-            q.append(now_mono)
-            headers["X-RateLimit-Archive-Limit-Minute"] = str(rpm_limit)
-            headers["X-RateLimit-Archive-Remaining-Minute"] = str(max(0, rpm_limit - len(q)))
-        if daily_limit > 0:
-            _archive_daily_mem[daily_key] = used + 1
-            headers["X-RateLimit-Archive-Limit-Day"] = str(daily_limit)
-            headers["X-RateLimit-Archive-Remaining-Day"] = str(max(0, daily_limit - (used + 1)))
-
-    return True, None, headers
 
 
 # 公开交互接口防全库拖取策略：(anon_rpm, anon_daily, auth_rpm, auth_daily, label, guide)

@@ -719,15 +719,6 @@ async def v1_meteo_archive(
     if not key_info:
         return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
 
-    arc_ok, arc_err, arc_headers = store.check_archive_rate_limit(
-        int(key_info["user_id"]),
-        is_admin=bool(key_info.get("is_admin")),
-        custom_daily_limit=int(key_info.get("daily_limit") or 0),
-    )
-    rate_headers = {**rate_headers, **arc_headers}
-    if not arc_ok:
-        return JSONResponse({"error": True, "reason": arc_err, "detail": arc_err}, status_code=429, headers=rate_headers)
-
     t0 = time.monotonic()
     cache_hit = False
     eff_lat, eff_lon = _pick_coord(latitude, longitude, lat, lon)
