@@ -31,7 +31,7 @@
 
 另设 `OPEN_METEO_ORIGIN` = `http://192.236.166.152:8090`（Variables 或 Secrets 均可）。公钥需加入服务器 `~ubuntu/.ssh/authorized_keys`。
 
-可选异地备份 Secrets（启用 Cloudflare R2 每日 SQLite 归档同步，不配则仅保留本地 `/var/backups/qingchuan` 14 天备份）：`BACKUP_REMOTE_URI`（如 `r2:qingchuan-backups/sqlite`）、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`R2_ENDPOINT`。部署时自动安装 `rclone` 并以 `0600` 权限写入 `/root/.config/rclone/rclone.conf`。
+可选异地备份 Secrets（启用 Cloudflare R2 每日 SQLite 归档同步，不配则仅保留本地 `/var/backups/qingchuan` 3 天备份）：`BACKUP_REMOTE_URI`（如 `r2:qingchuan-backups/sqlite`）、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`R2_ENDPOINT`。部署时自动安装 `rclone` 并以 `0600` 权限写入 `/root/.config/rclone/rclone.conf`。
 
 - 部署包排除 `backend/.env.news`、`data`、虚拟环境和构建产物，服务器上的缓存、数据库和密钥会保留。部署使用 `--remove-orphans`，会移除已下线的 `news-worker` 容器（`data/news` 数据保留）。
 - 打包时写入 `backend/app/build_info.json`（提交哈希、提交时间、构建时间，不入库），访问 `/api/version` 可核对线上版本；本地没有该文件时读 git，`dirty` 表示有未提交改动。
