@@ -1018,6 +1018,28 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
   font-size: 12px;
   gap: 6px;
 }
+.qc-select-ghost .qc-select-trigger {
+  height: auto;
+  min-height: 24px;
+  padding: 2px 6px;
+  margin-left: -6px;
+  border-color: transparent;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  gap: 4px;
+  border-radius: 6px;
+}
+.qc-select-ghost .qc-select-trigger:hover:not(:disabled) {
+  border-color: transparent;
+  background: rgba(15, 23, 42, 0.05);
+}
+.qc-select-ghost .qc-select-trigger[aria-expanded="true"] {
+  border-color: transparent;
+  background: var(--brand-soft);
+  color: var(--brand);
+  box-shadow: none;
+}
 .qc-select-trigger:hover:not(:disabled) {
   border-color: var(--border-strong);
   background: #fafbfc;
@@ -1041,11 +1063,23 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
   cursor: not-allowed;
 }
 .qc-select-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  text-align: left;
+}
+.qc-select-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
-  text-align: left;
+}
+.qc-select-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 999px;
+  flex: 0 0 6.5px;
 }
 .qc-select-value.is-placeholder {
   color: var(--text-3);

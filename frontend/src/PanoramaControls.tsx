@@ -7,6 +7,7 @@ import {
 } from './energyPanoramaUtils';
 import { byNet, impactText, numberText, priceRanking, renewableRanking } from './panoramaInsights';
 import { flowName } from './panoramaMapData';
+import CustomSelect from './CustomSelect';
 import { Icon, StateMessage } from './PanoramaUI';
 
 export function Popup({ title, onClose, children }: {
@@ -116,9 +117,14 @@ export function Layers({ view, layers, overview, option, onChange, onView, child
   useEffect(() => { setOpen(false); }, [option, time]);
   useEffect(() => {
     if (!open) return;
-    const close = (e: Event) => { if (!host.current?.contains(e.target as Node)) setOpen(false); };
+    const close = (e: Event) => {
+      const target = e.target as Element | null;
+      if (target && (host.current?.contains(target) || target.closest?.('.qc-select-menu'))) return;
+      setOpen(false);
+    };
     const escape = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      if (document.querySelector('.qc-select-menu')) return;
       e.preventDefault(); setOpen(false); trigger.current?.focus();
     };
     document.addEventListener('pointerdown', close);
@@ -139,8 +145,20 @@ export function Layers({ view, layers, overview, option, onChange, onView, child
       <Icon name="models"/><span>{label}</span><Icon name="down" size={13}/>
     </button>
     {open && <div className="ep-layer-menu">
-      {view === 'price' && days.length > 0 && <label>交易日<select aria-label="交易日" value={formatCstClock(time).dayKey}
-        onChange={e => onDay(e.target.value)}>{days.map(d => <option value={d} key={d}>{d}</option>)}</select></label>}
+      {view === 'price' && days.length > 0 && <div className="ep-layer-select-row">
+        <span>交易日</span>
+        <CustomSelect
+          size="sm"
+          align="right"
+          ariaLabel="交易日"
+          searchable={days.length >= 8}
+          searchPlaceholder="搜索日期…"
+          menuMinWidth={136}
+          value={formatCstClock(time).dayKey}
+          onChange={onDay}
+          options={days.map(d => ({ value: d, label: d }))}
+        />
+      </div>}
       {children}
       {view === 'exchange' && checkbox('routes', '输电通道')}
       {view === 'exchange' && checkbox('nodes', '调度节点')}

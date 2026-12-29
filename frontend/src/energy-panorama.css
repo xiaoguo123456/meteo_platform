@@ -258,10 +258,8 @@
 .ep-player .ep-play { width: 40px; height: 40px; background: var(--brand); color: white; border-radius: 50%; }
 .ep-play svg { stroke: none; }
 .ep-play:hover { background: #3577ff; }
-.ep-trend { border-left: 1px solid var(--ep-line); padding-left: 29px; width: 145px; flex: none; }
-.ep-trend label { position: relative; display: flex; align-items: center; gap: 6px; font-size: 14px; color: #566881; }
-.ep-trend label:focus-within { outline: 2px solid var(--brand); border-radius: 4px; }
-.ep-trend select { position: absolute; inset: 0; width: 100%; opacity: 0; }
+.ep-trend { border-left: 1px solid var(--ep-line); padding-left: 29px; width: 156px; flex: none; }
+.ep-trend-select { max-width: 100%; font-size: 13.5px; color: #566881; }
 .ep-trend strong { display: block; font: 550 20px var(--ep-numeral); letter-spacing: -.025em; margin-top: 3px; white-space: nowrap; }
 .ep-trend small { font-size: 12px; font-weight: 500; letter-spacing: 0; margin-left: 4px; }
 .ep-plot { position: relative; flex: 1; min-width: 0; margin: 0 15px 0 0; height: 68%; }
@@ -336,8 +334,9 @@
   width: 264px; max-width: calc(100vw - 46px); max-height: min(390px, 60vh);
   overflow: auto; box-shadow: var(--shadow-lg); border: 1px solid var(--ep-line); background: white;
 }
-.ep-layer-menu label, .ep-settings > * { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 38px; padding: 0 6px; }
-.ep-layer-menu label { font-size: 14px; cursor: pointer; }
+.ep-layer-menu label, .ep-layer-select-row, .ep-settings > * { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 38px; padding: 0 6px; }
+.ep-layer-menu label, .ep-layer-select-row { font-size: 14px; }
+.ep-layer-menu label { cursor: pointer; }
 .ep-layer-menu .ep-options { display: flex; flex-wrap: wrap; margin-bottom: 6px; }
 .ep-layer-menu input { accent-color: var(--brand); width: 16px; height: 16px; }
 .ep-layer-links { display: flex; justify-content: space-between; margin-top: 5px; border-top: 1px solid var(--ep-line); }
@@ -349,10 +348,10 @@
 .ep-popup > div { padding: 24px; }
 .ep-popup h2 { font-size: 20px; }
 .ep-popup .ep-row { margin-bottom: 20px; }
-.ep-popup input { width: 100%; border: 1px solid var(--ep-line); border-radius: 9px; padding: 10px 13px; margin-bottom: 10px; }
+.ep-popup input:not(.qc-select-search-input) { width: 100%; border: 1px solid var(--ep-line); border-radius: 9px; padding: 10px 13px; margin-bottom: 10px; }
 .ep-settings > *, .ep-results button { width: 100%; min-height: 46px; border-bottom: 1px solid var(--ep-line); color: var(--ep-body); }
-.ep-settings button { color: var(--brand); }
-.ep-settings select, .ep-settings strong { font-weight: 550; color: var(--ep-ink); text-align: right; }
+.ep-settings > button { color: var(--brand); }
+.ep-settings strong { font-weight: 550; color: var(--ep-ink); text-align: right; }
 .ep-results { overflow: auto; max-height: 51dvh; }
 .ep-results button { justify-content: space-between; gap: 14px; padding: 7px; text-align: left; }
 .ep-results button:hover, .ep-results button[aria-selected="true"] { background: var(--brand-soft); color: var(--brand); }
@@ -602,11 +601,12 @@
   .ep-player button:not(.ep-play) { display: none; }
   .ep-player .ep-play { width: 30px; height: 30px; }
   .ep-play svg { width: 14px; height: 14px; }
-  .ep-trend { padding: 0; width: 71px; border: none; }
-  .ep-trend label { display: inline-flex; font-size: 12px; gap: 2px; }
+  .ep-trend { padding: 0; width: 84px; border: none; }
+  .ep-trend-select { font-size: 11.5px; }
+  .ep-trend-select .qc-select-dot { display: none; }
   .ep-trend strong { font-size: 15px; }
   .ep-trend small { font-size: 10px; margin-left: 3px; }
-  .ep-trend.is-price { width: 82px; }
+  .ep-trend.is-price { width: 90px; }
   .ep-trend.is-price small { font-size: 9px; }
   .ep-plot { height: 65%; margin: 0 10px 0 2px; }
   .ep-ticks span { font-size: 10px; margin-top: 2px; }

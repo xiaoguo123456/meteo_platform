@@ -6,6 +6,7 @@ export type CustomSelectOption = {
   label: string;
   meta?: string;
   keywords?: string;
+  dotColor?: string;
 };
 
 export type CustomSelectProps = {
@@ -17,6 +18,7 @@ export type CustomSelectProps = {
   searchable?: boolean;
   searchPlaceholder?: string;
   size?: 'sm' | 'md';
+  variant?: 'default' | 'ghost';
   highlightActive?: boolean;
   disabled?: boolean;
   className?: string;
@@ -71,6 +73,7 @@ export default function CustomSelect({
   searchable,
   searchPlaceholder = '输入关键词搜索…',
   size = 'md',
+  variant = 'default',
   highlightActive = false,
   disabled = false,
   className = '',
@@ -113,9 +116,9 @@ export default function CustomSelect({
     const pad = 10;
     const gap = 6;
 
-    // 菜单宽度自适应触发器与最小宽度，同时不超出视口
-    const minW = menuMinWidth ?? (enableSearch ? 204 : 148);
-    const width = Math.min(vw - pad * 2, Math.max(rect.width, minW));
+    // 菜单宽度在触发器基础上预留勾选图标与圆点空间，同时不超出视口
+    const minW = menuMinWidth ?? (enableSearch ? 210 : 156);
+    const width = Math.min(vw - pad * 2, Math.max(rect.width + 20, minW));
 
     let left = align === 'right' ? rect.right - width : rect.left;
     if (left + width > vw - pad) left = vw - pad - width;
@@ -220,6 +223,7 @@ export default function CustomSelect({
     }
     if (e.key === 'Escape') {
       e.preventDefault();
+      e.stopPropagation();
       setOpen(false);
       triggerRef.current?.focus({ preventScroll: true });
       return;
@@ -242,6 +246,19 @@ export default function CustomSelect({
       });
       return;
     }
+    if (e.key === 'Home' && filteredOptions.length > 0) {
+      e.preventDefault();
+      setActiveIdx(0);
+      listRef.current?.children[0]?.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    if (e.key === 'End' && filteredOptions.length > 0) {
+      e.preventDefault();
+      const last = filteredOptions.length - 1;
+      setActiveIdx(last);
+      listRef.current?.children[last]?.scrollIntoView({ block: 'nearest' });
+      return;
+    }
     if (e.key === 'Enter') {
       e.preventDefault();
       const hit = filteredOptions[activeIdx];
@@ -251,11 +268,16 @@ export default function CustomSelect({
 
   const isFiltered = highlightActive && value !== '';
   const displayLabel = selectedOption ? selectedOption.label : placeholder;
+  // 若触发器位于原生 <dialog open> 顶层模态内，需挂载到该 dialog 内部以避开浏览器 top-layer 遮挡与 inert 拦截
+  const portalHost =
+    typeof document !== 'undefined'
+      ? (triggerRef.current?.closest('dialog[open]') ?? document.body)
+      : null;
 
   return (
     <div
       ref={rootRef}
-      className={`qc-select qc-select-${size}${isFiltered ? ' is-filtered' : ''}${className ? ` ${className}` : ''}`}
+      className={`qc-select qc-select-${size}${variant === 'ghost' ? ' qc-select-ghost' : ''}${isFiltered ? ' is-filtered' : ''}${className ? ` ${className}` : ''}`}
       onKeyDown={handleKeyDown}
     >
       <button
@@ -272,14 +294,17 @@ export default function CustomSelect({
         }}
       >
         <span className={`qc-select-value${!selectedOption ? ' is-placeholder' : ''}`}>
-          {displayLabel}
+          {selectedOption?.dotColor && (
+            <span className="qc-select-dot" style={{ background: selectedOption.dotColor }} aria-hidden="true" />
+          )}
+          <span className="qc-select-text">{displayLabel}</span>
         </span>
         <ChevronIcon open={open} />
       </button>
 
       {open &&
         layout &&
-        typeof document !== 'undefined' &&
+        portalHost &&
         createPortal(
           <div
             ref={menuRef}
@@ -342,6 +367,9 @@ export default function CustomSelect({
                       onMouseEnter={() => setActiveIdx(idx)}
                       onClick={() => commit(opt.value)}
                     >
+                      {opt.dotColor && (
+                        <span className="qc-select-dot" style={{ background: opt.dotColor }} aria-hidden="true" />
+                      )}
                       <span className="qc-select-option-label">{opt.label}</span>
                       {opt.meta && <span className="qc-select-option-meta">{opt.meta}</span>}
                       {selected && <CheckIcon />}
@@ -351,7 +379,7 @@ export default function CustomSelect({
               )}
             </div>
           </div>,
-          document.body,
+          portalHost,
         )}
     </div>
   );

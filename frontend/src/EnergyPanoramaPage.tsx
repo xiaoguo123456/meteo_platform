@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import CustomSelect from './CustomSelect';
 import type { GridDispatchPayload } from './GridDispatchPanel';
 import type { ForecastFocus } from './priceForecastData';
 import { getCachedProvinceShapes, loadProvinceShapes } from './chinaMapGeo';
@@ -428,12 +429,32 @@ export default function EnergyPanoramaPage(actions: Actions) {
     </>}
     {panel === 'settings' && <Popup title="显示与数据" onClose={closePanel}>
       <div className="ep-settings">
-        <label>气象模型<select value={model} onChange={e => { reload(); setModel(e.target.value as PanoramaModelId); }}>
-          {Object.entries(models).map(([m, title]) => <option key={m} value={m}>{title}</option>)}
-        </select></label>
-        <label>播放速度<select value={speed} onChange={e => setSpeed(Number(e.target.value))}>
-          {[1, 2, 4].map(s => <option key={s} value={s}>{s}×</option>)}
-        </select></label>
+        <div className="ep-setting-row">
+          <span>气象模型</span>
+          <CustomSelect
+            size="sm"
+            align="right"
+            ariaLabel="气象模型"
+            searchable={false}
+            menuMinWidth={168}
+            value={model}
+            onChange={v => { reload(); setModel(v as PanoramaModelId); }}
+            options={Object.entries(models).map(([m, title]) => ({ value: m, label: title }))}
+          />
+        </div>
+        <div className="ep-setting-row">
+          <span>播放速度</span>
+          <CustomSelect
+            size="sm"
+            align="right"
+            ariaLabel="播放速度"
+            searchable={false}
+            menuMinWidth={96}
+            value={String(speed)}
+            onChange={v => setSpeed(Number(v))}
+            options={[1, 2, 4].map(s => ({ value: String(s), label: `${s}×` }))}
+          />
+        </div>
         {grid && <>
           <div>调度生成<strong>{shortTime(grid.generated_at)}</strong></div>
           <div>推演时段<strong>{shortTime(times[0])} 至 {shortTime(times[times.length - 1])}</strong></div>

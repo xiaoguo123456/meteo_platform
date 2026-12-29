@@ -1,4 +1,5 @@
 import { useId, type ReactNode } from 'react';
+import CustomSelect from './CustomSelect';
 import type { DispatchSeriesPoint } from './GridDispatchPanel';
 import { numberText } from './panoramaInsights';
 import { formatCstClock } from './energyPanoramaUtils';
@@ -140,12 +141,19 @@ export function Timeline({ impactMode, series, high, spreads, index, range, play
       <button aria-label="下一小时" disabled={index >= end} onClick={() => onTime(index + 1)}><Icon name="after" size={19}/></button>
     </div>
     <div className={'ep-trend' + (trend === 'spread' ? ' is-price' : '')}>
-      <label>{trends[trend]}<Icon name="down" size={13}/>
-        <select aria-label="全国趋势" value={trend} onChange={e => onTrend(e.target.value as Trend)}>
-          {(Object.keys(trends) as Trend[]).filter(key => key !== 'spread' || spreads)
-            .map(key => <option key={key} value={key}>{trends[key]}</option>)}
-        </select>
-      </label>
+      <CustomSelect
+        size="sm"
+        variant="ghost"
+        className="ep-trend-select"
+        ariaLabel="全国趋势"
+        searchable={false}
+        menuMinWidth={144}
+        value={trend}
+        onChange={v => onTrend(v as Trend)}
+        options={(Object.keys(trends) as Trend[])
+          .filter(key => key !== 'spread' || spreads)
+          .map(key => ({ value: key, label: trends[key], dotColor: colors[key] }))}
+      />
       <strong>{numberText(current, trend === 'high' ? 0 : 1)}<small>{units[trend]}</small></strong>
     </div>
     <div className={'ep-plot' + (spreads ? ' is-day' : '')}>
