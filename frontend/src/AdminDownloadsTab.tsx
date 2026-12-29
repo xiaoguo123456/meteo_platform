@@ -97,10 +97,10 @@ function DownloadTrendChart({
 }) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const w = 960;
-  const h = 210;
+  const h = 220;
   const padL = 44;
   const padR = 16;
-  const padT = 18;
+  const padT = 22;
   const padB = 30;
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
@@ -121,9 +121,10 @@ function DownloadTrendChart({
   const areaPath = pts.length
     ? `${linePath} L ${pts[pts.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${pts[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`
     : '';
-  const yTicks = [0, Math.round(maxVal / 2), maxVal];
+  const yTicks = Array.from(new Set([0, Math.round(maxVal / 2), maxVal]));
   const labelStride = n <= 8 ? 1 : n <= 16 ? 2 : 5;
   const active = hoverIdx !== null ? pts[hoverIdx] : null;
+  const tipOnLeft = active ? active.x > w * 0.55 : false;
 
   return (
     <div className="admin-chart-wrap" onMouseLeave={() => setHoverIdx(null)}>
@@ -152,6 +153,18 @@ function DownloadTrendChart({
           <path d={linePath} fill="none" stroke={color} strokeWidth="2.2" strokeLinejoin="round" strokeLinecap="round" />
         )}
 
+        {active && (
+          <line
+            x1={active.x}
+            y1={padT}
+            x2={active.x}
+            y2={padT + plotH}
+            stroke={color}
+            strokeOpacity="0.4"
+            strokeDasharray="3 3"
+          />
+        )}
+
         {pts.map((p, i) => (
           <g key={p.item.day}>
             {(i % labelStride === 0 || i === n - 1) && (
@@ -162,7 +175,7 @@ function DownloadTrendChart({
             <circle
               cx={p.x}
               cy={p.y}
-              r={hoverIdx === i ? 4.5 : 2.6}
+              r={hoverIdx === i ? 4.8 : 2.8}
               fill="#FFFFFF"
               stroke={color}
               strokeWidth="2"
@@ -177,31 +190,17 @@ function DownloadTrendChart({
             />
           </g>
         ))}
-
-        {active && (
-          <line
-            x1={active.x}
-            y1={padT}
-            x2={active.x}
-            y2={padT + plotH}
-            stroke={color}
-            strokeOpacity="0.35"
-            strokeDasharray="3 3"
-          />
-        )}
       </svg>
 
       {active && (
         <div
-          className="admin-chart-tooltip"
-          style={{
-            left: `${Math.min(82, Math.max(10, (active.x / w) * 100))}%`,
-          }}
+          className="admin-chart-tip"
+          style={tipOnLeft ? { left: padL + 8, right: 'auto' } : { right: padR + 4, left: 'auto' }}
         >
-          <div style={{ fontWeight: 600, marginBottom: 4 }}>{active.item.day}</div>
-          <div>下载次数：{active.item.downloads} 次</div>
-          <div>去重人数：{active.item.unique_users} 人</div>
-          <div>导出流量：{fmtBytes(active.item.bytes_sent)}</div>
+          <span>{active.item.day}</span>
+          <span>下载 {active.item.downloads} 次</span>
+          <span>去重 {active.item.unique_users} 人</span>
+          <span>流量 {fmtBytes(active.item.bytes_sent)}</span>
         </div>
       )}
     </div>
