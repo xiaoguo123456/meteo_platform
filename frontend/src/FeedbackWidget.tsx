@@ -1,0 +1,806 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { mutateJson } from './net';
+import './feedback-widget.css';
+
+type Category = 'bug' | 'data' | 'feature' | 'quota';
+type MascotMood = 'idle' | 'hover' | 'dragging' | 'open' | 'celebrate';
+
+type CompressedShot = {
+  dataUrl: string;
+  sizeKb: number;
+  width: number;
+  height: number;
+  format: string;
+};
+
+type DockPos = {
+  x: number;
+  y: number;
+};
+
+type Props = {
+  page: string;
+  email?: string | null;
+  globeOffset?: boolean;
+};
+
+const POS_STORAGE_KEY = 'qc_fb_dock_pos_v1';
+const EDGE_PAD = 12;
+const TOP_SAFE = 68;
+const DRAG_THRESHOLD_PX = 6;
+
+const CATEGORIES: { id: Category; label: string; placeholder: string }[] = [
+  {
+    id: 'bug',
+    label: '问题报错',
+    placeholder: '请描述遇到的问题、报错文案或复现步骤（支持直接 Ctrl+V / ⌘V 粘贴截图）…',
+  },
+  {
+    id: 'data',
+    label: '数据纠错',
+    placeholder: '请写明涉及的场站名 / 城市 / 省份与日期，以及发现的数据偏差…',
+  },
+  {
+    id: 'feature',
+    label: '功能建议',
+    placeholder: '希望新增什么功能、数据源、指标或导出格式？欢迎畅所欲言…',
+  },
+  {
+    id: 'quota',
+    label: '提额与合作',
+    placeholder: '请简单说明你的使用场景、预计调用规模或合作意向，并留下联系方式以便回复…',
+  },
+];
+
+const MAX_ENCODED_BYTES = 560 * 1024;
+
+function dataUrlByteSize(dataUrl: string): number {
+  const idx = dataUrl.indexOf(',');
+  if (idx < 0) return dataUrl.length;
+  const b64 = dataUrl.slice(idx + 1);
+  return Math.floor((b64.length * 3) / 4);
+}
+
+function clampPos(x: number, y: number, w: number, h: number): DockPos {
+  const maxX = Math.max(EDGE_PAD, window.innerWidth - w - EDGE_PAD);
+  const maxY = Math.max(TOP_SAFE, window.innerHeight - h - EDGE_PAD);
+  return {
+    x: Math.round(Math.min(Math.max(EDGE_PAD, x), maxX)),
+    y: Math.round(Math.min(Math.max(TOP_SAFE, y), maxY)),
+  };
+}
+
+function readSavedPos(): DockPos | null {
+  try {
+    const raw = localStorage.getItem(POS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<DockPos>;
+    if (typeof parsed.x === 'number' && typeof parsed.y === 'number' && Number.isFinite(parsed.x) && Number.isFinite(parsed.y)) {
+      return clampPos(parsed.x, parsed.y, 126, 108);
+    }
+  } catch {
+    // 忽略隐私模式存储限制
+  }
+  return null;
+}
+
+async function compressScreenshotFile(file: File): Promise<CompressedShot> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('请选择图片文件（PNG / JPG / WebP）');
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('图片读取失败，请重试'));
+      el.src = objectUrl;
+    });
+
+    const attempts: [number, number][] = [
+      [1600, 0.84],
+      [1400, 0.72],
+      [1120, 0.64],
+      [900, 0.56],
+    ];
+
+    for (const [maxSide, quality] of attempts) {
+      const scale = Math.min(1, maxSide / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+      const w = Math.max(1, Math.round(img.naturalWidth * scale));
+      const h = Math.max(1, Math.round(img.naturalHeight * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('浏览器不支持截图压缩');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+
+      let url = canvas.toDataURL('image/webp', quality);
+      let fmt = 'WebP';
+      if (!url.startsWith('data:image/webp')) {
+        url = canvas.toDataURL('image/jpeg', quality);
+        fmt = 'JPG';
+      }
+      const bytes = dataUrlByteSize(url);
+      if (bytes <= MAX_ENCODED_BYTES) {
+        return {
+          dataUrl: url,
+          sizeKb: Math.max(1, Math.round(bytes / 1024)),
+          width: w,
+          height: h,
+          format: fmt,
+        };
+      }
+    }
+    throw new Error('截图体积过大，请裁剪关键区域后再粘贴或上传');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+/** 晴川观象原创吉祥物「晴小川」：融合白云、暖阳与旋转小风车元素，支持眨眼、眼神跟随与拖拽动态表情 */
+function QingChuanMascot({
+  mood,
+  eyeOffset,
+  tiltDeg,
+}: {
+  mood: MascotMood;
+  eyeOffset: { x: number; y: number };
+  tiltDeg: number;
+}) {
+  const isHappy = mood === 'hover' || mood === 'celebrate';
+  const isDragging = mood === 'dragging';
+
+  return (
+    <div
+      className={`fb-mascot mood-${mood}`}
+      style={tiltDeg ? { transform: `rotate(${tiltDeg.toFixed(1)}deg) scale(1.05)` } : undefined}
+      aria-hidden="true"
+    >
+      <svg className="fb-mascot-svg" viewBox="0 0 96 78" fill="none">
+        <defs>
+          <linearGradient id="qcCloudFill" x1="18" y1="16" x2="78" y2="70" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#FFFFFF" />
+            <stop offset="68%" stopColor="#F2F7FF" />
+            <stop offset="100%" stopColor="#DCEBFF" />
+          </linearGradient>
+          <linearGradient id="qcSunGrad" x1="56" y1="6" x2="78" y2="28" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#FFD447" />
+            <stop offset="100%" stopColor="#FF8A00" />
+          </linearGradient>
+          <filter id="qcSoftShadow" x="-12%" y="-12%" width="124%" height="130%">
+            <feDropShadow dx="0" dy="3" stdDeviation="2.4" floodColor="#165DFF" floodOpacity="0.18" />
+          </filter>
+        </defs>
+
+        {/* 提交成功时的星光庆祝 */}
+        {mood === 'celebrate' && (
+          <g className="fb-mascot-sparkles">
+            <path d="M12 18l2-4 2 4 4 2-4 2-2 4-2-4-4-2 4-2Z" fill="#FFB800" />
+            <path d="M82 14l1.5-3 1.5 3 3 1.5-3 1.5-1.5 3-1.5-3-3-1.5 3-1.5Z" fill="#165DFF" />
+            <circle cx="84" cy="34" r="2.2" fill="#00B42A" />
+          </g>
+        )}
+
+        {/* 右上暖阳小太阳（缓慢微动） */}
+        <g className="fb-mascot-sun">
+          <circle cx="67" cy="21" r="10.5" fill="url(#qcSunGrad)" />
+          <g stroke="#FFB800" strokeWidth="2.1" strokeLinecap="round">
+            <line x1="67" y1="5.5" x2="67" y2="8" />
+            <line x1="78" y1="10" x2="76.2" y2="11.8" />
+            <line x1="82.5" y1="21" x2="80" y2="21" />
+            <line x1="56" y1="10" x2="57.8" y2="11.8" />
+          </g>
+        </g>
+
+        {/* 左上新能源小风车嫩芽（持续轻柔旋转） */}
+        <g className="fb-mascot-turbine">
+          <path d="M31 24 Q28 16 26 12" stroke="#165DFF" strokeWidth="2.2" strokeLinecap="round" />
+          <g className="fb-mascot-blades">
+            <path d="M26 12 C24 5.5 27.5 3.5 28.5 7.5 C29 9.6 27.4 11.2 26 12Z" fill="#4080FF" />
+            <path d="M26 12 C32 10.5 34.5 14 30.8 15.6 C28.8 16.4 27 14 26 12Z" fill="#165DFF" />
+            <path d="M26 12 C20.5 15 18 11.8 21.5 9.8 C23.3 8.8 24.8 10.5 26 12Z" fill="#7AB3FF" />
+            <circle cx="26" cy="12" r="2" fill="#FFFFFF" stroke="#165DFF" strokeWidth="1.2" />
+          </g>
+        </g>
+
+        {/* 主体圆润小云朵身体 */}
+        <g filter="url(#qcSoftShadow)">
+          <path
+            d="M27 65 H69 C78.5 65 84.5 58.2 84.5 49.5 C84.5 41.8 79.2 35.6 72 34.6 C70.5 23.2 60.8 15.2 48.6 15.2 C38.5 15.2 29.8 21.2 26.4 30.2 C18.2 31.2 12.2 38 12.2 46.8 C12.2 57 18.6 65 27 65 Z"
+            fill="url(#qcCloudFill)"
+            stroke="#165DFF"
+            strokeWidth="2.2"
+            strokeLinejoin="round"
+          />
+          {/* 顶部柔和高光 */}
+          <path
+            d="M36 22.5 C41 19.2 48.5 18.8 54.5 20.8"
+            stroke="#FFFFFF"
+            strokeWidth="3"
+            strokeLinecap="round"
+            opacity="0.9"
+          />
+        </g>
+
+        {/* 表情区（随鼠标眼神轻移） */}
+        <g transform={`translate(${eyeOffset.x.toFixed(1)}, ${eyeOffset.y.toFixed(1)})`}>
+          {/* 腮红 */}
+          <ellipse cx="30.5" cy="49.5" rx="4.4" ry="2.6" fill="#FF9CAB" opacity={isHappy ? '0.78' : '0.52'} />
+          <ellipse cx="65.5" cy="49.5" rx="4.4" ry="2.6" fill="#FF9CAB" opacity={isHappy ? '0.78' : '0.52'} />
+
+          {/* 眼睛 */}
+          {isHappy ? (
+            <g stroke="#142850" strokeWidth="2.4" strokeLinecap="round" fill="none">
+              <path d="M33.5 43.5 Q37.5 38.5 41.5 43.5" />
+              <path d="M54.5 43.5 Q58.5 38.5 62.5 43.5" />
+            </g>
+          ) : isDragging ? (
+            <g>
+              <circle cx="37.5" cy="42.5" r="4.4" fill="#142850" />
+              <circle cx="58.5" cy="42.5" r="4.4" fill="#142850" />
+              <circle cx="39" cy="41" r="1.6" fill="#FFFFFF" />
+              <circle cx="60" cy="41" r="1.6" fill="#FFFFFF" />
+            </g>
+          ) : (
+            <g className="fb-mascot-eyes">
+              <circle cx="37.5" cy="43" r="3.7" fill="#142850" />
+              <circle cx="58.5" cy="43" r="3.7" fill="#142850" />
+              <circle cx="38.8" cy="41.6" r="1.35" fill="#FFFFFF" />
+              <circle cx="59.8" cy="41.6" r="1.35" fill="#FFFFFF" />
+            </g>
+          )}
+
+          {/* 嘴巴 */}
+          {isDragging ? (
+            <ellipse cx="48" cy="51.2" rx="3.1" ry="3.6" fill="#FF7D8E" stroke="#142850" strokeWidth="1.6" />
+          ) : isHappy ? (
+            <path d="M43 49.5 Q48 55.2 53 49.5" stroke="#142850" strokeWidth="2.2" strokeLinecap="round" fill="none" />
+          ) : (
+            <path d="M44.2 50.2 Q48 53.6 51.8 50.2" stroke="#142850" strokeWidth="2.1" strokeLinecap="round" fill="none" />
+          )}
+        </g>
+
+        {/* 搭在下方「反馈建议」按钮上沿的两只小云爪（让吉祥物和按钮真正连成一体） */}
+        <g className="fb-mascot-paws">
+          <ellipse cx="33" cy="67.5" rx="6.5" ry="4.4" fill="#FFFFFF" stroke="#165DFF" strokeWidth="2" />
+          <ellipse cx="63" cy="67.5" rx="6.5" ry="4.4" fill="#FFFFFF" stroke="#165DFF" strokeWidth="2" />
+        </g>
+      </svg>
+    </div>
+  );
+}
+
+export default function FeedbackWidget({ page, email, globeOffset }: Props) {
+  const [open, setOpen] = useState(false);
+  const [category, setCategory] = useState<Category>('feature');
+  const [message, setMessage] = useState('');
+  const [contact, setContact] = useState('');
+  const [contactTouched, setContactTouched] = useState(false);
+  const [honeypot, setHoneypot] = useState('');
+  const [shot, setShot] = useState<CompressedShot | null>(null);
+  const [shotBusy, setShotBusy] = useState(false);
+  const [draggingFile, setDraggingFile] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+  const [submittedId, setSubmittedId] = useState<number | null>(null);
+
+  // 吉祥物位置、拖拽与微交互状态
+  const [dockPos, setDockPos] = useState<DockPos | null>(() => readSavedPos());
+  const [isDraggingDock, setIsDraggingDock] = useState(false);
+  const [isHoveringDock, setIsHoveringDock] = useState(false);
+  const [tiltDeg, setTiltDeg] = useState(0);
+  const [eyeOffset, setEyeOffset] = useState({ x: 0, y: 0 });
+  const [popoverPlace, setPopoverPlace] = useState<{ side: 'left' | 'right'; vertical: 'above' | 'below' }>({
+    side: 'right',
+    vertical: 'above',
+  });
+
+  const rootRef = useRef<HTMLDivElement>(null);
+  const dockRef = useRef<HTMLButtonElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const dragRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    lastClientX: number;
+    originX: number;
+    originY: number;
+    width: number;
+    height: number;
+    moved: boolean;
+  } | null>(null);
+  const swallowNextClickRef = useRef(false);
+
+  // 登录邮箱就绪且用户尚未手改联系方式时自动预填
+  useEffect(() => {
+    if (!contactTouched && email) {
+      setContact(email);
+    }
+  }, [email, contactTouched]);
+
+  // 窗口缩放时自动把被拖走过的吉祥物限制回可见区域内
+  useEffect(() => {
+    const onResize = () => {
+      setDockPos((prev) => {
+        if (!prev) return null;
+        const rect = dockRef.current?.getBoundingClientRect();
+        return clampPos(prev.x, prev.y, rect?.width || 126, rect?.height || 108);
+      });
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // 桌面端轻量眼神跟随指针（仅在未打开弹窗且非拖拽态，节流避免多余渲染）
+  useEffect(() => {
+    if (open || isDraggingDock) {
+      setEyeOffset({ x: 0, y: 0 });
+      return;
+    }
+    let rafId = 0;
+    const onPointerMove = (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse' || rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        const rect = dockRef.current?.getBoundingClientRect();
+        if (!rect) return;
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + 32;
+        const dx = e.clientX - cx;
+        const dy = e.clientY - cy;
+        const dist = Math.hypot(dx, dy) || 1;
+        const strength = Math.min(1, dist / 220);
+        setEyeOffset({
+          x: (dx / dist) * 2.2 * strength,
+          y: (dy / dist) * 1.5 * strength,
+        });
+      });
+    };
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [open, isDraggingDock]);
+
+  // 根据吉祥物当前位置智能计算弹窗展开方向（左/右、上/下），保证拖到哪边都不会被截断
+  const syncPopoverPlacement = useCallback(() => {
+    const rect = dockRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const centerX = rect.left + rect.width / 2;
+    const side: 'left' | 'right' = centerX < window.innerWidth * 0.45 ? 'left' : 'right';
+    const spaceAbove = rect.top - TOP_SAFE;
+    const spaceBelow = window.innerHeight - rect.bottom - EDGE_PAD;
+    const vertical: 'above' | 'below' = spaceAbove < 460 && spaceBelow > spaceAbove ? 'below' : 'above';
+    setPopoverPlace({ side, vertical });
+  }, []);
+
+  useEffect(() => {
+    if (open) {
+      syncPopoverPlacement();
+    }
+  }, [open, dockPos, syncPopoverPlacement]);
+
+  useEffect(() => {
+    if (open && submittedId === null) {
+      const id = window.setTimeout(() => textareaRef.current?.focus(), 60);
+      return () => window.clearTimeout(id);
+    }
+  }, [open, submittedId]);
+
+  const handleImageFile = useCallback(async (file: File | null | undefined) => {
+    if (!file) return;
+    setError('');
+    setShotBusy(true);
+    try {
+      const compressed = await compressScreenshotFile(file);
+      setShot(compressed);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '截图处理失败');
+    } finally {
+      setShotBusy(false);
+    }
+  }, []);
+
+  // 弹窗展开时支持全局 Ctrl+V / ⌘V 直接粘贴剪贴板截图
+  useEffect(() => {
+    if (!open || submittedId !== null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (previewOpen) setPreviewOpen(false);
+        else setOpen(false);
+      }
+    };
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i += 1) {
+        const it = items[i];
+        if (it.kind === 'file' && it.type.startsWith('image/')) {
+          const f = it.getAsFile();
+          if (f) {
+            e.preventDefault();
+            void handleImageFile(f);
+            return;
+          }
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('paste', onPaste);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('paste', onPaste);
+    };
+  }, [open, submittedId, previewOpen, handleImageFile]);
+
+  // 拖拽手势：支持自由拖动到屏幕任意位置，并与点击展开干净区分
+  const onDockPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const rect = dockRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      lastClientX: e.clientX,
+      originX: rect.left,
+      originY: rect.top,
+      width: rect.width,
+      height: rect.height,
+      moved: false,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const onDockPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const st = dragRef.current;
+    if (!st || st.pointerId !== e.pointerId) return;
+    const dx = e.clientX - st.startClientX;
+    const dy = e.clientY - st.startClientY;
+    if (!st.moved && Math.hypot(dx, dy) >= DRAG_THRESHOLD_PX) {
+      st.moved = true;
+      setIsDraggingDock(true);
+    }
+    if (!st.moved) return;
+    const vx = e.clientX - st.lastClientX;
+    st.lastClientX = e.clientX;
+    setTiltDeg(Math.max(-14, Math.min(14, vx * 0.85)));
+    const next = clampPos(st.originX + dx, st.originY + dy, st.width, st.height);
+    setDockPos(next);
+  };
+
+  const finishDrag = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const st = dragRef.current;
+    if (!st || st.pointerId !== e.pointerId) return;
+    dragRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (st.moved) {
+      swallowNextClickRef.current = true;
+      window.setTimeout(() => {
+        swallowNextClickRef.current = false;
+      }, 60);
+      setIsDraggingDock(false);
+      setTiltDeg(0);
+      const finalPos = clampPos(
+        st.originX + (e.clientX - st.startClientX),
+        st.originY + (e.clientY - st.startClientY),
+        st.width,
+        st.height,
+      );
+      setDockPos(finalPos);
+      try {
+        localStorage.setItem(POS_STORAGE_KEY, JSON.stringify(finalPos));
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const onDockClick = () => {
+    if (swallowNextClickRef.current) return;
+    syncPopoverPlacement();
+    setOpen((v) => !v);
+  };
+
+  const currentCat = CATEGORIES.find((c) => c.id === category) ?? CATEGORIES[2];
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = message.trim();
+    if (trimmed.length < 2) {
+      setError('请至少输入 2 个字的反馈内容');
+      textareaRef.current?.focus();
+      return;
+    }
+    setSubmitting(true);
+    setError('');
+    try {
+      const res = await mutateJson<{ ok: boolean; id: number }>('/api/feedback', {
+        method: 'POST',
+        body: {
+          category,
+          message: trimmed,
+          contact: contact.trim(),
+          page,
+          page_url: `${window.location.pathname}${window.location.search}${window.location.hash}`.slice(0, 512),
+          viewport: `${window.innerWidth}x${window.innerHeight}`,
+          screenshot: shot?.dataUrl ?? null,
+          website: honeypot,
+        },
+        timeout: 20000,
+      });
+      setSubmittedId(res.id || 0);
+      setMessage('');
+      setShot(null);
+      setPreviewOpen(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '提交失败，请稍后重试');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const resetForMore = () => {
+    setSubmittedId(null);
+    setError('');
+  };
+
+  const mood: MascotMood = isDraggingDock
+    ? 'dragging'
+    : submittedId !== null && open
+      ? 'celebrate'
+      : open
+        ? 'open'
+        : isHoveringDock
+          ? 'hover'
+          : 'idle';
+
+  const rootStyle: React.CSSProperties | undefined = dockPos
+    ? { left: dockPos.x, top: dockPos.y, right: 'auto', bottom: 'auto' }
+    : undefined;
+
+  return (
+    <>
+      <div
+        ref={rootRef}
+        className={`fb-root ${globeOffset ? 'fb-globe-offset' : ''} ${dockPos ? 'fb-custom-pos' : ''} ${isDraggingDock ? 'fb-dragging' : ''}`}
+        style={rootStyle}
+      >
+        {open && (
+          <section
+            className={`fb-popover fb-place-${popoverPlace.side} fb-place-${popoverPlace.vertical}`}
+            role="dialog"
+            aria-label="问题反馈与建议"
+          >
+            <header className="fb-head">
+              <div>
+                <h2 className="fb-title">问题反馈与建议</h2>
+                <p className="fb-subtitle">每条反馈都会直达开发者</p>
+              </div>
+              <button
+                type="button"
+                className="fb-close"
+                aria-label="收起反馈窗口"
+                onClick={() => setOpen(false)}
+              >
+                <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M4 4l8 8M12 4L4 12" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                </svg>
+              </button>
+            </header>
+
+            {submittedId !== null ? (
+              <div className="fb-success">
+                <div className="fb-success-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none">
+                    <path d="M5 12.5l4.5 4.5L19 7.5" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </div>
+                <h3>已收到你的反馈{submittedId > 0 ? ` (#${submittedId})` : ''}</h3>
+                <p>感谢帮助晴川观象变得更好，我们会尽快查看跟进。</p>
+                <div className="fb-success-actions">
+                  <button type="button" className="fb-btn-secondary" onClick={resetForMore}>
+                    继续反馈
+                  </button>
+                  <button type="button" className="fb-btn-primary" onClick={() => { setOpen(false); setSubmittedId(null); }}>
+                    完成关闭
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form className="fb-form" onSubmit={handleSubmit}>
+                <input
+                  type="text"
+                  name="website"
+                  value={honeypot}
+                  onChange={(e) => setHoneypot(e.target.value)}
+                  tabIndex={-1}
+                  autoComplete="off"
+                  className="fb-hp"
+                  aria-hidden="true"
+                />
+
+                <div className="fb-cats" role="radiogroup" aria-label="反馈类型">
+                  {CATEGORIES.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={category === c.id}
+                      className={`fb-cat ${category === c.id ? 'active' : ''}`}
+                      onClick={() => setCategory(c.id)}
+                    >
+                      {c.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="fb-field">
+                  <textarea
+                    ref={textareaRef}
+                    className="fb-textarea"
+                    rows={4}
+                    maxLength={1500}
+                    value={message}
+                    onChange={(e) => {
+                      setMessage(e.target.value);
+                      if (error) setError('');
+                    }}
+                    placeholder={currentCat.placeholder}
+                    required
+                  />
+                  <span className="fb-count">{message.length} / 1500</span>
+                </div>
+
+                <div
+                  className={`fb-shot-box ${draggingFile ? 'dragging' : ''} ${shot ? 'has-shot' : ''}`}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDraggingFile(true);
+                  }}
+                  onDragLeave={() => setDraggingFile(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDraggingFile(false);
+                    const file = e.dataTransfer.files?.[0];
+                    if (file) void handleImageFile(file);
+                  }}
+                >
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="fb-file-input"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (f) void handleImageFile(f);
+                    }}
+                  />
+                  {shot ? (
+                    <div className="fb-shot-preview">
+                      <button
+                        type="button"
+                        className="fb-shot-thumb-btn"
+                        title="点击查看大图"
+                        onClick={() => setPreviewOpen(true)}
+                      >
+                        <img src={shot.dataUrl} alt="待提交截图预览" className="fb-shot-thumb" />
+                      </button>
+                      <div className="fb-shot-meta">
+                        <strong>已附带截图</strong>
+                        <span>{shot.format} · {shot.width}×{shot.height} · {shot.sizeKb} KB</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="fb-shot-remove"
+                        onClick={() => setShot(null)}
+                      >
+                        移除
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="fb-shot-trigger"
+                      disabled={shotBusy}
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      <svg viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                        <rect x="2.2" y="3.2" width="13.6" height="11.6" rx="2.2" stroke="currentColor" strokeWidth="1.4" />
+                        <circle cx="6.4" cy="7.2" r="1.2" fill="currentColor" />
+                        <path d="M3.5 13l3.4-3.3 2.5 2.4 2.1-2 3 2.9" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                      <span>{shotBusy ? '正在压缩截图…' : '粘贴截图 (Ctrl+V / ⌘V) 或点击上传图片'}</span>
+                    </button>
+                  )}
+                </div>
+
+                <input
+                  type="text"
+                  className="fb-input"
+                  maxLength={120}
+                  value={contact}
+                  onChange={(e) => {
+                    setContact(e.target.value);
+                    setContactTouched(true);
+                  }}
+                  placeholder="邮箱或微信号（选填，便于回复处理结果）"
+                />
+
+                {error && <div className="fb-error" role="alert">{error}</div>}
+
+                <button type="submit" className="fb-submit" disabled={submitting || shotBusy}>
+                  {submitting ? '正在提交…' : '提交反馈'}
+                </button>
+              </form>
+            )}
+          </section>
+        )}
+
+        <button
+          ref={dockRef}
+          type="button"
+          className={`fb-dock ${open ? 'open' : ''} ${isDraggingDock ? 'dragging' : ''}`}
+          aria-expanded={open}
+          aria-label={open ? '收起反馈建议窗口（可拖动移动）' : '打开反馈建议窗口（可拖动移动）'}
+          title="点击提交反馈 · 按住可拖动移动"
+          onPointerDown={onDockPointerDown}
+          onPointerMove={onDockPointerMove}
+          onPointerUp={finishDrag}
+          onPointerCancel={finishDrag}
+          onMouseEnter={() => setIsHoveringDock(true)}
+          onMouseLeave={() => setIsHoveringDock(false)}
+          onClick={onDockClick}
+        >
+          {!open && !isDraggingDock && (
+            <span className="fb-dock-hint" aria-hidden="true">可拖动 · 点我反馈</span>
+          )}
+          <QingChuanMascot mood={mood} eyeOffset={eyeOffset} tiltDeg={tiltDeg} />
+          <span className="fb-pill">
+            {open ? (
+              <svg className="fb-pill-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M4 4l8 8M12 4L4 12" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+              </svg>
+            ) : (
+              <svg className="fb-pill-icon" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                <path
+                  d="M3.6 4.8A2 2 0 0 1 5.6 2.8h6.8a2 2 0 0 1 2 2v5.8a2 2 0 0 1-2 2H8.1l-3 2.4a.5.5 0 0 1-.82-.39V12.6H5.6a2 2 0 0 1-2-2V4.8Z"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinejoin="round"
+                />
+                <path d="M6.6 6.8h4.8M6.6 9.3h3" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
+              </svg>
+            )}
+            <span className="fb-pill-label">{open ? '收起反馈' : '反馈建议'}</span>
+          </span>
+        </button>
+      </div>
+
+      {previewOpen && shot && (
+        <div
+          className="fb-lightbox"
+          role="dialog"
+          aria-label="截图预览"
+          onClick={() => setPreviewOpen(false)}
+        >
+          <div className="fb-lightbox-inner" onClick={(e) => e.stopPropagation()}>
+            <img src={shot.dataUrl} alt="截图大图预览" />
+            <button type="button" className="fb-lightbox-close" onClick={() => setPreviewOpen(false)}>
+              关闭预览
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

@@ -5,6 +5,7 @@ import PointForecast, { type ProvinceOutline } from './PointForecast';
 import type { ForecastFocus } from './priceForecastData';
 import type { OpenApiTab } from './OpenApiPage';
 import AuthModal from './AuthModal';
+import FeedbackWidget from './FeedbackWidget';
 import WeatherGlobe, { type FocusTarget, type ProvinceShapes } from './WeatherGlobe';
 import { ESRI_CREDIT } from './basemap';
 import { cancelPendingFrames, ForecastRunExpiredError, loadFrame, slowLink } from './frameLoader';
@@ -543,6 +544,7 @@ export default function App(){
     {mode==='admin'?<AdminPage email={userEmail} isAdmin={isAdmin} onRequireLogin={()=>openAuth('login')} onBackHome={()=>navigate('home')}/>:isApi?<OpenApiPage tab={apiTab} email={userEmail} onNavigateTab={t=>navigate(`api-${t}` as PageMode)} onRequireLogin={()=>openAuth('login')} onAuthExpired={()=>{setUserEmail(null);setIsAdmin(false);}}/>:mode==='vpp'?<VppPage email={userEmail} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={()=>{setUserEmail(null);setIsAdmin(false);}}/>:mode==='price'?<PricePage forecastFocus={forecastFocus}/>:mode==='outlook'?<PowerOutlook onOpenStation={jumpToStation} email={userEmail} onRequireLogin={()=>openAuth('login')} onAuthExpired={()=>{setUserEmail(null);setIsAdmin(false);}}/>:<StationForecast email={userEmail} onRequireLogin={()=>openAuth('login')} onAuthExpired={()=>{setUserEmail(null);setIsAdmin(false);}}/>}
    </Suspense>
   </div>}
+  {mode!=='admin'&&<FeedbackWidget page={mode} email={userEmail} globeOffset={isGlobe}/>}
   <AuthModal open={authOpen} initialMode={authMode} onClose={()=>setAuthOpen(false)} onSuccess={(em,adm)=>{setUserEmail(em);setIsAdmin(Boolean(adm));}}/>
  </>;
 }

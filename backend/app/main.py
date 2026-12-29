@@ -610,11 +610,13 @@ from .vpp.api import demo_router as vpp_demo_router, router as vpp_router
 from .vpp.auth import router as auth_router
 from .open_api.api import router as open_api_router
 from .admin_api import router as admin_router
+from .feedback_api import router as feedback_router
 from .stations.api import public_router as stations_public_router, router as stations_admin_router
 app.include_router(auth_router)
 app.include_router(vpp_demo_router)
 app.include_router(vpp_router)
 app.include_router(open_api_router)
 app.include_router(admin_router)
+app.include_router(feedback_router)
 app.include_router(stations_admin_router)
 app.include_router(stations_public_router)

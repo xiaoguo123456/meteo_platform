@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AdminDownloadsTab, { type DownloadStatsData } from './AdminDownloadsTab';
+import AdminFeedbackTab, { type FeedbackListResponse } from './AdminFeedbackTab';
 import AdminStationsTab from './AdminStationsTab';
 import AdminBriefingWebhooksCard from './AdminBriefingWebhooksCard';
 import { fetchJson, mutateJson } from './net';
 import './admin.css';
 
-type AdminTab = 'overview' | 'users' | 'api' | 'stations' | 'downloads' | 'system';
+type AdminTab = 'overview' | 'users' | 'api' | 'stations' | 'downloads' | 'feedback' | 'system';
 type MetricKey = 'pv' | 'uv' | 'signups' | 'api_calls';
 
 type OverviewData = {
@@ -327,11 +328,25 @@ export default function AdminPage({
   const [resetResult, setResetResult] = useState<{ email: string; password: string } | null>(null);
   const [copiedPwd, setCopiedPwd] = useState(false);
   const [stationRefreshNonce, setStationRefreshNonce] = useState(0);
+  const [feedbackRefreshNonce, setFeedbackRefreshNonce] = useState(0);
+  const [openFeedbackCount, setOpenFeedbackCount] = useState(0);
+
+  // 进入后台时顺手拉一次待处理反馈计数，方便页签角标即时提醒
+  useEffect(() => {
+    if (!isAdmin) return;
+    fetchJson<FeedbackListResponse>('/api/admin/feedback?status=open&limit=1', { cache: 'no-store' })
+      .then((res) => setOpenFeedbackCount(res.summary?.open ?? 0))
+      .catch(() => {});
+  }, [isAdmin]);
 
   const loadData = useCallback(async () => {
     if (!isAdmin) return;
     if (tab === 'stations') {
       setStationRefreshNonce((n) => n + 1);
+      return;
+    }
+    if (tab === 'feedback') {
+      setFeedbackRefreshNonce((n) => n + 1);
       return;
     }
     setLoading(true);
@@ -527,6 +542,7 @@ export default function AdminPage({
                   ['api', 'API 与 AI 调用'],
                   ['stations', '场站多源同步'],
                   ['downloads', '数据集下载'],
+                  ['feedback', '用户反馈'],
                   ['system', '数据与系统健康'],
                 ] as [AdminTab, string][]
               ).map(([id, label]) => (
@@ -538,6 +554,9 @@ export default function AdminPage({
                   onClick={() => setTab(id)}
                 >
                   {label}
+                  {id === 'feedback' && openFeedbackCount > 0 && (
+                    <span className="admin-tab-badge">{openFeedbackCount}</span>
+                  )}
                 </button>
               ))}
             </div>
@@ -1323,6 +1342,12 @@ export default function AdminPage({
 
         {tab === 'stations' && <AdminStationsTab refreshNonce={stationRefreshNonce} />}
         {tab === 'downloads' && downloadStats && <AdminDownloadsTab data={downloadStats} />}
+        {tab === 'feedback' && (
+          <AdminFeedbackTab
+            refreshNonce={feedbackRefreshNonce}
+            onOpenCountChange={setOpenFeedbackCount}
+          />
+        )}
       </div>
     </div>
   );
