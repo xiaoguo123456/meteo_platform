@@ -1,54 +1,82 @@
 name: qingchuan
+
+x-backend-common: &backend-common
+  image: ${BACKEND_IMAGE:-qingchuan-backend:local}
+  build:
+    context: ../backend
+    args:
+      QC_METEO_VERSION: ${QC_METEO_VERSION:-}
+  restart: unless-stopped
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  volumes:
+    - ../data:/data
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+x-backend-env: &backend-env
+  # Open-Meteo 地址由 deploy/.env 的 OPEN_METEO_ORIGIN 指定（部署流程写入）；
+  # 未设置时沿用同机部署的 8090 端口。
+  METEO_OPEN_METEO_BASE_URL: ${OPEN_METEO_ORIGIN:-http://host.docker.internal:8090}/v1/forecast
+  METEO_OPEN_METEO_SATELLITE_BASE_URL: ${OPEN_METEO_ORIGIN:-http://host.docker.internal:8090}/v1/archive
+  METEO_OPEN_METEO_SATELLITE_MODEL: jma_jaxa_himawari
+  METEO_PUBLIC_ORIGIN: ${METEO_PUBLIC_ORIGIN:-https://meteo.weishenai.cn}
+  WEATHER_FORECAST_CACHE: /data/forecasts
+  WEATHER_DOWNLOAD_CONCURRENCY: "4"
+  WEATHER_S3_BLOCK_SIZE: "262144"
+  WEATHER_POLL_SECONDS: "300"
+  METEO_DATA_DIR: /data
+  METEO_GRID_SOURCES_ENABLED: ${METEO_GRID_SOURCES_ENABLED:-true}
+  METEO_GRID_HISTORY_URL: ${METEO_GRID_HISTORY_URL:-}
+  METEO_GRID_HISTORY_TOKEN: ${METEO_GRID_HISTORY_TOKEN:-}
+  METEO_GRID_LIMITS_URL: ${METEO_GRID_LIMITS_URL:-}
+  METEO_GRID_LIMITS_TOKEN: ${METEO_GRID_LIMITS_TOKEN:-}
+  PRICE_DATA_DIR: /data/price
+  PRICE_ADMIN_KEY: ${PRICE_ADMIN_KEY:-}
+  VPP_DATA_DIR: /data/vpp
+  ADMIN_EMAILS: ${ADMIN_EMAILS:-}
+  STATIONS_DATA_DIR: /data/stations
+  BAIDU_MAP_AK: ${BAIDU_MAP_AK:-}
+  NEWS_LLM_URL: ${NEWS_LLM_URL:-}
+  NEWS_LLM_MODEL: ${NEWS_LLM_MODEL:-}
+  NEWS_LLM_KEY: ${NEWS_LLM_KEY:-}
+  TAVILY_API_KEYS: ${TAVILY_API_KEYS:-}
+  STATIONS_LLM_DAILY_CALLS: ${STATIONS_LLM_DAILY_CALLS:-25000}
+  STATIONS_LLM_DAILY_TOKENS: ${STATIONS_LLM_DAILY_TOKENS:-100000000}
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "1"
+
 services:
   backend:
-    build:
-      context: ../backend
-      args:
-        QC_METEO_VERSION: ${QC_METEO_VERSION:-}
-    restart: unless-stopped
+    <<: *backend-common
     ports:
       - "127.0.0.1:18001:8000"
     environment:
-      # Open-Meteo 地址由 deploy/.env 的 OPEN_METEO_ORIGIN 指定（部署流程写入）；
-      # 未设置时沿用同机部署的 8090 端口。
-      METEO_OPEN_METEO_BASE_URL: ${OPEN_METEO_ORIGIN:-http://host.docker.internal:8090}/v1/forecast
-      METEO_OPEN_METEO_SATELLITE_BASE_URL: ${OPEN_METEO_ORIGIN:-http://host.docker.internal:8090}/v1/archive
-      METEO_OPEN_METEO_SATELLITE_MODEL: jma_jaxa_himawari
-      WEATHER_FORECAST_CACHE: /data/forecasts
-      WEATHER_DOWNLOAD_CONCURRENCY: "4"
-      WEATHER_S3_BLOCK_SIZE: "262144"
-      WEATHER_POLL_SECONDS: "300"
-      METEO_DATA_DIR: /data
-      METEO_GRID_SOURCES_ENABLED: ${METEO_GRID_SOURCES_ENABLED:-true}
-      METEO_GRID_HISTORY_URL: ${METEO_GRID_HISTORY_URL:-}
-      METEO_GRID_HISTORY_TOKEN: ${METEO_GRID_HISTORY_TOKEN:-}
-      METEO_GRID_LIMITS_URL: ${METEO_GRID_LIMITS_URL:-}
-      METEO_GRID_LIMITS_TOKEN: ${METEO_GRID_LIMITS_TOKEN:-}
-      PRICE_DATA_DIR: /data/price
-      VPP_DATA_DIR: /data/vpp
-      STATIONS_DATA_DIR: /data/stations
-      BAIDU_MAP_AK: ${BAIDU_MAP_AK:-}
-      NEWS_LLM_URL: ${NEWS_LLM_URL:-}
-      NEWS_LLM_MODEL: ${NEWS_LLM_MODEL:-}
-      NEWS_LLM_KEY: ${NEWS_LLM_KEY:-}
-      TAVILY_API_KEYS: ${TAVILY_API_KEYS:-}
-      STATIONS_LLM_DAILY_CALLS: ${STATIONS_LLM_DAILY_CALLS:-25000}
-      STATIONS_LLM_DAILY_TOKENS: ${STATIONS_LLM_DAILY_TOKENS:-100000000}
-      OPENBLAS_NUM_THREADS: "1"
-      OMP_NUM_THREADS: "1"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    volumes:
-      - ../data:/data
-    # 新服务器 2 核 3.6 GB、不跑 Open-Meteo：同步时解码、压缩与生成数据块都靠 CPU，1.25 核时网卡几乎闲置。
-    mem_limit: 1800m
-    cpus: "1.8"
-    pids_limit: 128
+      <<: *backend-env
+      METEO_ROLE: web
+    # Web 进程专注低延迟 API 响应与轻量内存预热，与重型 ETL 彻底隔离。
+    mem_limit: 1100m
+    cpus: "1.2"
+    pids_limit: 96
+    stop_grace_period: 20s
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
       interval: 30s
       timeout: 5s
       retries: 3
-    logging:
-      driver: json-file
-      options: {max-size: "10m", max-file: "3"}
+      start_period: 25s
+
+  worker:
+    <<: *backend-common
+    command: ["python", "-m", "app.worker"]
+    environment:
+      <<: *backend-env
+      METEO_ROLE: worker
+    # 独立 Worker 承载 11 条重型磁盘 / SQLite 同步协程（NWP/卫星/集合预报/电价/VPP/场站/调度/晨报）。
+    mem_limit: 1200m
+    cpus: "1.0"
+    pids_limit: 96
+    stop_grace_period: 20s
