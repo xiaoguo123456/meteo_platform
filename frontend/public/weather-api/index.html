@@ -126,8 +126,19 @@
       </div>
     </section>
 
+    <div class="seo-token-banner" role="note">
+      <div>
+        <strong>先 3 秒免费领取你的专属 API Token（免审核、免绑卡）</strong>
+        <span>进入「AI 接入」页登录后即可复制真实 Token，同时兼容 REST、Python、qc-meteo CLI 与 Remote MCP。</span>
+      </div>
+      <a class="btn-primary" href="/#api-ai" style="white-space:nowrap;">免费领 Token →</a>
+    </div>
+
     <section class="seo-section">
-      <h2>30 秒快速调用示例</h2>
+      <div class="seo-section-head">
+        <h2>30 秒快速调用示例</h2>
+        <a href="/#api-playground?tab=weather">免登录在线试调接口 →</a>
+      </div>
       <h3>1. cURL 查询北京实时天气与未来 7 天预报</h3>
       <pre><code>curl -sG "https://meteo.weishenai.cn/api/v1/meteo/weather" \
   --data-urlencode "city=北京" -d "days=7" -d "hours=24" \
@@ -169,6 +180,17 @@ qc-meteo weather --city 杭州</code></pre>
         <summary>除了日常天气，需要专业气象要素（100m 风速、太阳辐射、历史数据）怎么办？</summary>
         <p>同一套 Token 直接打通 <a href="/nwp-api/">ECMWF IFS / AIFS / GFS / GRAPES 多模型数值预报、51 成员集合预报与 ERA5 历史再分析数据</a>，也支持直接传 <code>city=</code> 参数查询。</p>
       </details>
+    </section>
+
+    <section class="seo-bottom-cta" aria-label="立即开始免费调用城市天气 API">
+      <div>
+        <h2>30 秒试跑你的第一条中国城市天气请求</h2>
+        <p>在线调试免登录即开即用；邮箱注册即可领取免费个人 Token，直连 3,577 城实况、未来 14 天预报与中央气象台实时预警。</p>
+      </div>
+      <div class="seo-actions">
+        <a class="btn-primary" href="/#api-playground?tab=weather">立即免费在线调试</a>
+        <a class="btn-secondary" href="/#api-ai">3 秒领专属 Token</a>
+      </div>
     </section>
   </main>
 

@@ -659,6 +659,143 @@ class BatchABCOptimizationsTests(unittest.TestCase):
             vpp_store.ROOT = orig_root
             open_api_store._initialized.clear()
 
+    def test_city_fuzzy_search_punctuation_aliases_and_hierarchical_fallback(self) -> None:
+        # 点号/斜杠分隔与撤区并区历史别名、层级地址兜底
+        cases = [
+            ("重庆.九龙坡", "九龙坡"),
+            ("广东/深圳", "深圳"),
+            ("塘沽", "滨海新区"),
+            ("塘沽区", "滨海新区"),
+            ("天津市滨海新区塘沽", "滨海新区"),
+            ("北京市海淀区中关村", "海淀"),
+        ]
+        for query, expected_substr in cases:
+            hits = open_api_cities.search_cities(query, limit=3)
+            self.assertTrue(hits, f"expected match for {query}")
+            self.assertIn(expected_substr, hits[0]["name"] + hits[0]["display_name"], f"wrong match for {query}: {hits[0]}")
+
+        # 纯非行政商业 POI 或无效参数继续保持空结果，不误匹配
+        for bad_query in ("万菱汇", "太古汇", "地中海国际酒店", "--help"):
+            self.assertEqual(open_api_cities.search_cities(bad_query, limit=3), [], f"should not match {bad_query}")
+
+    def test_public_endpoints_anti_scraping_limits_and_stations_offset_cap(self) -> None:
+        open_api_store.reset_rate_limit_state()
+        try:
+            # 1. 匿名深翻页 /api/v1/meteo/stations?offset=600 -> 403 并引导至数据集下载
+            r_deep = self.client.get(
+                "/api/v1/meteo/stations",
+                params={"limit": 10, "offset": 600},
+                headers={"X-Real-IP": "198.51.100.88"},
+            )
+            self.assertEqual(r_deep.status_code, 403)
+            self.assertIn("/api/stations/dataset/download", r_deep.json().get("detail", ""))
+
+            # 2. 携带有效 Token 时放行深翻页
+            with patch.object(
+                open_api_routes.store,
+                "identify_token_actor",
+                return_value={"user_id": 9, "email": "dev@example.com", "is_admin": False},
+            ):
+                r_auth = self.client.get(
+                    "/api/v1/meteo/stations",
+                    params={"limit": 5, "offset": 600},
+                    headers={"Authorization": "Bearer qc_live_valid", "X-Real-IP": "198.51.100.88"},
+                )
+                self.assertEqual(r_auth.status_code, 200)
+
+            # 3. 匿名高频遍历 /api/distributed-pv/projects 触发 429
+            with patch("app.stations.distributed_pv.get_projects", return_value={"total": 0, "items": []}):
+                last_code = 200
+                last_msg = ""
+                for _ in range(28):
+                    r_dpv = self.client.get(
+                        "/api/distributed-pv/projects",
+                        params={"province": "浙江省", "limit": 10},
+                        headers={"X-Real-IP": "198.51.100.89"},
+                    )
+                    last_code = r_dpv.status_code
+                    if last_code == 429:
+                        last_msg = r_dpv.json().get("detail", "")
+                        break
+                self.assertEqual(last_code, 429)
+                self.assertIn("/api/stations/dataset/download", last_msg)
+
+            # 4. 匿名高频遍历 /api/price/nexus 触发 429 并引导至 Token 接口
+            with patch("app.price.nexus.province_nexus", new=AsyncMock(return_value={"ok": True})):
+                last_code = 200
+                last_msg = ""
+                for _ in range(28):
+                    r_nx = self.client.get(
+                        "/api/price/nexus",
+                        params={"area_code": "320000000000"},
+                        headers={"X-Real-IP": "198.51.100.90"},
+                    )
+                    last_code = r_nx.status_code
+                    if last_code == 429:
+                        last_msg = r_nx.json().get("detail", "")
+                        break
+                self.assertEqual(last_code, 429)
+                self.assertIn("/api/v1/meteo/spot-price", last_msg)
+
+            # 5. 匿名高频遍历 /api/price/day 触发 429 并引导至 Token 接口
+            last_code = 200
+            last_msg = ""
+            for _ in range(33):
+                r_day = self.client.get(
+                    "/api/price/day",
+                    headers={"X-Real-IP": "198.51.100.91"},
+                )
+                last_code = r_day.status_code
+                if last_code == 429:
+                    last_msg = r_day.json().get("detail", "")
+                    break
+            self.assertEqual(last_code, 429)
+            self.assertIn("/api/v1/meteo/spot-price", last_msg)
+        finally:
+            open_api_store.reset_rate_limit_state()
+
+    def test_ensemble_partial_sync_promotion_guard_and_fallback_run(self) -> None:
+        import numpy as np
+
+        # 新批次仅有晚于 24h 的 4 个时次，在已有旧起报时不得提前切换 active_run
+        self.assertFalse(ensemble_china._should_promote_run([48, 51, 90, 96], has_existing_other=True))
+        self.assertTrue(
+            ensemble_china._should_promote_run(
+                [0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39, 42, 45],
+                has_existing_other=True,
+            )
+        )
+
+        # 当 active_run 缺少 <=24h 时次时，query_point_ensemble 自动回退到磁盘上的完整旧批次，避免 503
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old_dir = root / "20261228_00z"
+            new_dir = root / "20261228_12z"
+            old_dir.mkdir(parents=True)
+            new_dir.mkdir(parents=True)
+
+            cube = np.zeros((4, ensemble_china.N_MEMBERS, ensemble_china.N_LAT, ensemble_china.N_LON), dtype=np.float16)
+            cube[0] = 12.0  # 2m temp
+            cube[1] = 6.5   # 100m wind
+            for s in (0, 3, 6, 9):
+                np.save(old_dir / f"step_{s:03d}.npy", cube)
+            # 新批次仅有 step_048（超出 forecast_days=1 的 24h 窗口）
+            np.save(new_dir / "step_048.npy", cube)
+            (root / "status.json").write_text(
+                json.dumps({"active_run": "20261228_12z", "ready_steps": 1, "steps": [48]}),
+                encoding="utf-8",
+            )
+
+            with patch.object(ensemble_china, "_root_dir", return_value=root):
+                res = ensemble_china.query_point_ensemble(
+                    latitude=36.0,
+                    longitude=117.0,
+                    variables=["temperature_2m", "wind_speed_100m"],
+                    forecast_days=1,
+                )
+            self.assertEqual(res["run_time"], "2026-12-28T00:00:00+00:00")
+            self.assertEqual(res["ready_steps"], 4)
+
 
 if __name__ == "__main__":
     unittest.main()

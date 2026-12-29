@@ -719,6 +719,15 @@ async def v1_meteo_archive(
     if not key_info:
         return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
 
+    arc_ok, arc_err, arc_headers = store.check_archive_rate_limit(
+        int(key_info["user_id"]),
+        is_admin=bool(key_info.get("is_admin")),
+        custom_daily_limit=int(key_info.get("daily_limit") or 0),
+    )
+    rate_headers = {**rate_headers, **arc_headers}
+    if not arc_ok:
+        return JSONResponse({"error": True, "reason": arc_err, "detail": arc_err}, status_code=429, headers=rate_headers)
+
     t0 = time.monotonic()
     cache_hit = False
     eff_lat, eff_lon = _pick_coord(latitude, longitude, lat, lon)
@@ -932,17 +941,49 @@ async def v1_meteo_spot_price(
         )
 
 
+ANONYMOUS_STATIONS_MAX_OFFSET = 500
+
+
+def _resolve_optional_public_actor(request: Request, apikey: Optional[str] = None) -> tuple[str, bool, bool]:
+    """识别公开接口访问者身份（Cookie 登录态或可选 API Token），匿名回退为 IP。"""
+    try:
+        user = current_user(request)
+        return f"user:{user['id']}", True, bool(user.get("is_admin"))
+    except HTTPException:
+        pass
+    token = _extract_api_token(request, apikey)
+    if token:
+        actor = store.identify_token_actor(token)
+        if actor:
+            return f"tok:{actor['user_id']}", True, bool(actor.get("is_admin"))
+    return f"ip:{client_ip(request)}", False, False
+
+
 @router.get("/api/v1/meteo/stations")
 def v1_meteo_stations(
+    request: Request,
     q: Optional[str] = Query(default=None, max_length=60, description="场站名、城市或省份关键词，留空按装机容量排序返回"),
     keyword: Optional[str] = Query(default=None, max_length=60, description="q 别名"),
     type: Optional[str] = Query(default=None, description="筛选类型：wind（风电）或 solar（光伏）"),
     province: Optional[str] = Query(default=None, max_length=32, description="按省份筛选，如 河北、甘肃、江苏"),
     sort: str = Query(default="capacity", description="排序方式：capacity（装机容量）或 name"),
     limit: int = Query(default=20, ge=1, le=100),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=25000),
+    apikey: Optional[str] = Query(default=None),
 ):
     """公开目录：检索全国 17,842 个风电与光伏新能源场站（返回 station_id、经纬度与装机容量）。"""
+    client_key, authenticated, is_admin = _resolve_optional_public_actor(request, apikey)
+    ok, limit_err, rate_headers = store.check_public_endpoint_rate_limit(
+        client_key, "meteo-stations", authenticated=authenticated, is_admin=is_admin
+    )
+    if not ok:
+        return JSONResponse({"error": True, "reason": limit_err, "detail": limit_err}, status_code=429, headers=rate_headers)
+    if not authenticated and offset > ANONYMOUS_STATIONS_MAX_OFFSET:
+        msg = (
+            f"匿名分页检索仅开放前 {ANONYMOUS_STATIONS_MAX_OFFSET} 条（offset <= {ANONYMOUS_STATIONS_MAX_OFFSET}）；"
+            "如需获取全国全量新能源场站目录，请免费登录后使用「场站数据集下载」(/api/stations/dataset/download) 一键导出 CSV/GeoJSON，或携带个人 API Token 查询"
+        )
+        return JSONResponse({"error": True, "reason": msg, "detail": msg}, status_code=403, headers=rate_headers)
     return JSONResponse(
         search_energy_stations(
             q=_pick_str(q, keyword) or "",
@@ -952,7 +993,7 @@ def v1_meteo_stations(
             limit=limit,
             offset=offset,
         ),
-        headers={"Cache-Control": "public, max-age=300"},
+        headers={**rate_headers, "Cache-Control": "public, max-age=300"},
     )
 
 

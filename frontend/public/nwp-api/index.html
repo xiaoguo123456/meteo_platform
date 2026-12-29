@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>免费数值天气预报 API（ECMWF IFS / AIFS / GFS / GRAPES · 51 成员集合预报 · ERA5 历史数据）— 晴川观象</title>
-  <meta name="description" content="晴川观象提供国内直连、无需翻墙的免费数值天气预报 API，支持 ECMWF IFS、ECMWF AIFS AI 大模型、NOAA GFS、中国 CMA GRAPES 四模型对比，ECMWF 51 成员集合预报（P10/P50/P90），以及 1940 年至今 ERA5 逐时历史再分析数据下载。" />
+  <meta name="description" content="晴川观象提供国内节点直连稳定访问的免费数值天气预报 API，支持 ECMWF IFS、ECMWF AIFS AI 大模型、NOAA GFS、中国 CMA GRAPES 四模型对比，ECMWF 51 成员集合预报（P10/P50/P90），以及 1940 年至今 ERA5 逐时历史再分析数据下载。" />
   <meta name="keywords" content="数值天气预报API,ECMWF API,ECMWF AIFS,ERA5历史数据下载,集合预报API,100米风速数据,光伏辐照度预报,GFS,GRAPES,晴川观象" />
   <link rel="canonical" href="https://meteo.weishenai.cn/nwp-api/" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
@@ -87,6 +87,14 @@
       <div class="seo-live-list" id="nwp-live-out">
         <div class="seo-live-item"><strong>正在加载 ECMWF IFS 实时数值预报…</strong><span>点击右上角场站可即时切换</span></div>
       </div>
+      <div class="seo-live-foot">
+        <span>想对自定义经纬度同屏对比 4 大模型曲线，或直接导出 ERA5 历史 CSV？</span>
+        <div class="seo-live-foot-links">
+          <a href="/#api-playground?tab=forecast">打开 4 模型对比曲线 →</a>
+          <a href="/#api-playground?tab=archive">在线查 / 导 ERA5 历史 →</a>
+          <a href="/#api-ai">免费领个人 Token →</a>
+        </div>
+      </div>
     </section>
 
     <script>
@@ -150,8 +158,19 @@
       </div>
     </section>
 
+    <div class="seo-token-banner" role="note">
+      <div>
+        <strong>国内节点直连稳定访问 · 3 秒免费领取你的专属 API Token</strong>
+        <span>免 CDS 排队直接拉取 1940 年至今 ERA5 逐时数据、4 模型 100m 风速/辐照度与 51 成员集合预报分位数。</span>
+      </div>
+      <a class="btn-primary" href="/#api-ai" style="white-space:nowrap;">领取免费 Token →</a>
+    </div>
+
     <section class="seo-section">
-      <h2>风电 / 光伏 / 科研高频调用示例</h2>
+      <div class="seo-section-head">
+        <h2>风电 / 光伏 / 科研高频调用示例</h2>
+        <a href="/#api-playground?tab=forecast">在 Playground 一键生成请求 →</a>
+      </div>
       <h3>1. 一次拉取 4 个模型的 100m 风速与总短波辐射（GHI）</h3>
       <pre><code>curl -s "https://meteo.weishenai.cn/api/v1/meteo/forecast?latitude=41.15&amp;longitude=114.70&amp;models=ecmwf_ifs025,ecmwf_aifs025_single,gfs_global,cma_grapes_global&amp;hourly=temperature_2m,wind_speed_100m,shortwave_radiation,precipitation&amp;forecast_days=7" \
   -H "Authorization: Bearer qc_live_YOUR_TOKEN"</code></pre>
@@ -165,6 +184,18 @@
       <pre><code>qc-meteo archive --city 甘肃酒泉 --start 2025-01-01 --end 2025-01-31 \
   --hourly temperature_2m,wind_speed_100m,shortwave_radiation \
   --format csv --output jiuquan_era5.csv</code></pre>
+    </section>
+
+    <section class="seo-bottom-cta" aria-label="开始使用数值天气预报与 ERA5 API">
+      <div>
+        <h2>开始你的多模型对比或 ERA5 历史数据回测</h2>
+        <p>免登录即可在 Playground 交互查看四模型预报曲线与 51 成员分位数；注册邮箱 3 秒领取个人 Token 即可脚本/CLI 批量拉取。</p>
+      </div>
+      <div class="seo-actions">
+        <a class="btn-primary" href="/#api-playground?tab=forecast">打开多模型在线调试</a>
+        <a class="btn-secondary" href="/#api-playground?tab=archive">在线查 ERA5 历史数据</a>
+        <a class="btn-secondary" href="/#api-ai">3 秒免费领 Token</a>
+      </div>
     </section>
   </main>
 

@@ -4,9 +4,11 @@ import os
 import time
 from datetime import datetime
 
-from fastapi import APIRouter, Header, HTTPException, Query, Response
+from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
+from ..open_api import store as open_api_store
+from ..vpp import auth as vpp_auth
 from . import store
 from .fetcher import TokenExpired, UpstreamError, areas, fetch_once, mark_token, validate
 
@@ -102,8 +104,44 @@ def dates(response: Response):
     return result
 
 
+def _guard_public_price_endpoint(request: Request, endpoint: str) -> dict[str, str]:
+    """对电价看板内部接口执行轻量防爬限流，引导程序化批量拉取使用 Token 开放接口。"""
+    authenticated = False
+    is_admin = False
+    client_key = f"ip:{vpp_auth.client_ip(request)}"
+    try:
+        user = vpp_auth.current_user(request)
+        authenticated = True
+        is_admin = bool(user.get("is_admin"))
+        client_key = f"user:{user['id']}"
+    except HTTPException:
+        auth_header = request.headers.get("authorization") or ""
+        token = (
+            auth_header[7:].strip()
+            if auth_header.lower().startswith("bearer ")
+            else (request.headers.get("x-api-key") or request.query_params.get("apikey") or "").strip()
+        )
+        if token:
+            actor = open_api_store.identify_token_actor(token)
+            if actor:
+                authenticated = True
+                is_admin = bool(actor.get("is_admin"))
+                client_key = f"tok:{actor['user_id']}"
+
+    ok, err_msg, rate_headers = open_api_store.check_public_endpoint_rate_limit(
+        client_key, endpoint, authenticated=authenticated, is_admin=is_admin
+    )
+    if not ok:
+        raise HTTPException(status_code=429, detail=err_msg, headers=rate_headers)
+    return rate_headers
+
+
 @router.get('/day')
-def day(response: Response, date: str = Query('', pattern=r'^$|' + DATE)):
+def day(response: Response, date: str = Query('', pattern=r'^$|' + DATE), request: Request = None):
+    if request is not None:
+        rate_headers = _guard_public_price_endpoint(request, 'price-day')
+        for k, v in rate_headers.items():
+            response.headers[k] = v
     store.initialize()
     stamp = store.db_stamp()
     today_str = store.today()
@@ -211,7 +249,12 @@ async def nexus_endpoint(
     area_code: str = Query('320000000000', min_length=6, max_length=20),
     date: str = Query('', pattern=r'^$|' + DATE),
     model: str = Query('ifs', pattern='^(ifs|aifs|gfs|grapes)$'),
+    request: Request = None,
 ):
+    if request is not None:
+        rate_headers = _guard_public_price_endpoint(request, 'price-nexus')
+        for k, v in rate_headers.items():
+            response.headers[k] = v
     from . import nexus
     try:
         data = await nexus.province_nexus(area_code=area_code, trade_date=date, model=model)

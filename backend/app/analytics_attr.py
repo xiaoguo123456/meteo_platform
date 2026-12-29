@@ -12,6 +12,7 @@ VALID_PAGES: dict[str, str] = {
     "observation": "葵花卫星",
     "outlook": "功率预测 · 新能源态势",
     "station": "功率预测 · 站点预测",
+    "grid-map": "电力交易 · 电力全景图",
     "price": "电力交易 · 现货电价",
     "vpp": "电力交易 · 虚拟电厂",
     "seo-weather-api": "SEO 落地页 · 城市天气 API",

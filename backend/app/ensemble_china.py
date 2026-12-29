@@ -49,7 +49,11 @@ VAR_ORDER = ("temperature_2m", "wind_speed_100m", "ssrd_mj", "tp_mm")
 VAR_INDEX = {name: idx for idx, name in enumerate(VAR_ORDER)}
 
 POLL_SECONDS = int(os.getenv("ENSEMBLE_POLL_SECONDS", "1800"))
-MAX_KEEP_RUNS = 1
+MAX_KEEP_RUNS = 2
+# 已有可用旧批次时，新批次至少达到这些门槛才切换 active_run，避免 S3 偶发 503 导致早期时次缺失引发查询 503
+PROMOTE_MIN_STEPS_WITH_EXISTING = 16
+PROMOTE_MIN_EARLY_STEPS_24H = 4
+PROMOTE_MIN_STEPS_FIRST_BOOT = 4
 
 SYNC_STATE: dict[str, Any] = {
     "active_run": None,
@@ -350,6 +354,8 @@ def _cleanup_old_runs(keep_run_ids: set[str]) -> None:
 
 def _list_step_files(run_dir: Path) -> dict[int, Path]:
     found: dict[int, Path] = {}
+    if not run_dir.exists():
+        return found
     for pattern in ("step_*.npz", "step_*.npy"):
         for p in run_dir.glob(pattern):
             parts = p.stem.split("_")
@@ -357,6 +363,23 @@ def _list_step_files(run_dir: Path) -> dict[int, Path]:
                 # .npy 优先覆盖旧 .npz
                 found[int(parts[1])] = p
     return found
+
+
+def _has_usable_run(run_id: str | None) -> bool:
+    if not run_id:
+        return False
+    steps = _list_step_files(_root_dir() / run_id)
+    early = sum(1 for s in steps if s <= 24)
+    return len(steps) >= PROMOTE_MIN_STEPS_FIRST_BOOT and early >= 2
+
+
+def _should_promote_run(ready_steps: list[int], *, has_existing_other: bool) -> bool:
+    if not ready_steps:
+        return False
+    early_24h = sum(1 for s in ready_steps if s <= 24)
+    if has_existing_other:
+        return len(ready_steps) >= PROMOTE_MIN_STEPS_WITH_EXISTING and early_24h >= PROMOTE_MIN_EARLY_STEPS_24H
+    return len(ready_steps) >= PROMOTE_MIN_STEPS_FIRST_BOOT and early_24h >= 1
 
 
 async def sync_latest_ensemble_once() -> None:
@@ -377,10 +400,14 @@ async def sync_latest_ensemble_once() -> None:
         run_dir = _root_dir() / run_id
         run_dir.mkdir(parents=True, exist_ok=True)
 
+        prev_active = _load_status().get("active_run") or SYNC_STATE.get("active_run")
+        has_existing_other = bool(prev_active and prev_active != run_id and _has_usable_run(prev_active))
+
         SYNC_STATE["syncing_run"] = run_id
         SYNC_STATE["last_error"] = None
 
         ready_steps = sorted(_list_step_files(run_dir).keys())
+        promoted = not has_existing_other and _should_promote_run(ready_steps, has_existing_other=False)
         for step in STEPS:
             out_file = run_dir / f"step_{step:03d}.npy"
             if out_file.exists():
@@ -391,11 +418,11 @@ async def sync_latest_ensemble_once() -> None:
                     ready_steps.append(step)
                     ready_steps = sorted(set(ready_steps))
                     now_iso = datetime.now(timezone.utc).isoformat()
-                    SYNC_STATE["ready_steps"] = len(ready_steps)
-                    SYNC_STATE["updated_at"] = now_iso
-                    # 只要已有 >= 4 个时次，立即增量对外发布，让用户快速可见
-                    if len(ready_steps) >= 4:
+                    if _should_promote_run(ready_steps, has_existing_other=has_existing_other):
+                        promoted = True
                         SYNC_STATE["active_run"] = run_id
+                        SYNC_STATE["ready_steps"] = len(ready_steps)
+                        SYNC_STATE["updated_at"] = now_iso
                         _save_status(
                             {
                                 "active_run": run_id,
@@ -409,7 +436,7 @@ async def sync_latest_ensemble_once() -> None:
                 SYNC_STATE["last_error"] = f"step {step}h: {err}"
                 continue
 
-        if ready_steps:
+        if ready_steps and (promoted or _should_promote_run(ready_steps, has_existing_other=has_existing_other) or not has_existing_other):
             now_iso = datetime.now(timezone.utc).isoformat()
             SYNC_STATE["active_run"] = run_id
             SYNC_STATE["ready_steps"] = len(ready_steps)
@@ -422,7 +449,13 @@ async def sync_latest_ensemble_once() -> None:
                     "updated_at": now_iso,
                 }
             )
-            _cleanup_old_runs({run_id})
+            keep_ids = {run_id}
+            if prev_active and prev_active != run_id and len(ready_steps) < len(STEPS):
+                keep_ids.add(prev_active)
+            _cleanup_old_runs(keep_ids)
+        elif has_existing_other and prev_active:
+            # 本轮新起报拉取不完整时保留当前正在对外服务的旧起报，避免清空可用数据触发 503
+            _cleanup_old_runs({prev_active, run_id})
         SYNC_STATE["syncing_run"] = None
 
 
@@ -475,21 +508,38 @@ def query_point_ensemble(
         raise ValueError(f"当前自主商用集合预报覆盖中国及周边区域（纬度 {LAT_MIN}°–{LAT_MAX}°，经度 {LON_MIN}°–{LON_MAX}°）")
 
     disk = _load_status()
-    run_id = disk.get("active_run")
-    if not run_id:
+    active_run = disk.get("active_run")
+    max_hours = max(1, min(7, forecast_days)) * 24
+
+    # 优先读 active_run；若当前起报因上游 S3 503 缺少所请求的早期时次，自动回退到磁盘上最新的完整起报目录
+    candidate_runs: list[str] = []
+    if active_run:
+        candidate_runs.append(str(active_run))
+    root = _root_dir()
+    if root.exists():
+        for d in sorted([p for p in root.iterdir() if p.is_dir()], key=lambda p: p.name, reverse=True):
+            if d.name not in candidate_runs and "_" in d.name:
+                candidate_runs.append(d.name)
+
+    run_id = ""
+    step_files: dict[int, Path] = {}
+    steps: list[int] = []
+    for cand in candidate_runs:
+        cand_files = _list_step_files(root / cand)
+        cand_steps = sorted(s for s in cand_files.keys() if s <= max_hours)
+        if cand_steps:
+            run_id = cand
+            step_files = cand_files
+            steps = cand_steps
+            break
+
+    if not run_id or not steps:
         st = ensemble_status()
         syncing = st.get("syncing_run")
         ready = st.get("ready_steps", 0)
         raise LookupError(
-            f"ECMWF 51 成员集合预报正在首次后台同步（{syncing or '准备中'}，已就绪 {ready}/{len(STEPS)} 时次），请约 1–2 分钟后刷新重试"
+            f"ECMWF 51 成员集合预报正在后台同步（{syncing or '准备中'}，已就绪 {ready}/{len(STEPS)} 时次），请稍后刷新重试"
         )
-
-    run_dir = _root_dir() / run_id
-    step_files = _list_step_files(run_dir)
-    max_hours = max(1, min(7, forecast_days)) * 24
-    steps = sorted(s for s in step_files.keys() if s <= max_hours)
-    if not steps:
-        raise LookupError("当前起报批次暂无可用集合预报时次，请稍后重试")
 
     req_vars = [v for v in (variables or list(SUPPORTED_VARIABLES.keys())) if v in SUPPORTED_VARIABLES]
     if not req_vars:

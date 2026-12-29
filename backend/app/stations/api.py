@@ -199,14 +199,48 @@ def public_distributed_pv_overview() -> JSONResponse:
     )
 
 
+def _guard_public_station_endpoint(request: Request, endpoint: str) -> dict[str, str]:
+    """对分布式光伏省/县/项目明细接口执行轻量 IP 防遍历限流，引导批量需求走登录数据集下载。"""
+    authenticated = False
+    is_admin = False
+    client_key = f"ip:{vpp_auth.client_ip(request)}"
+    try:
+        user = vpp_auth.current_user(request)
+        authenticated = True
+        is_admin = bool(user.get("is_admin"))
+        client_key = f"user:{user['id']}"
+    except HTTPException:
+        auth_header = request.headers.get("authorization") or ""
+        token = (
+            auth_header[7:].strip()
+            if auth_header.lower().startswith("bearer ")
+            else (request.headers.get("x-api-key") or request.query_params.get("apikey") or "").strip()
+        )
+        if token:
+            actor = open_api_store.identify_token_actor(token)
+            if actor:
+                authenticated = True
+                is_admin = bool(actor.get("is_admin"))
+                client_key = f"tok:{actor['user_id']}"
+
+    ok, err_msg, rate_headers = open_api_store.check_public_endpoint_rate_limit(
+        client_key, endpoint, authenticated=authenticated, is_admin=is_admin
+    )
+    if not ok:
+        raise HTTPException(status_code=429, detail=err_msg, headers=rate_headers)
+    return rate_headers
+
+
 @public_router.get("/api/distributed-pv/counties")
 def public_distributed_pv_counties(
+    request: Request,
     province: str = Query(default="", max_length=32),
     city: str = Query(default="", max_length=32),
     q: str = Query(default="", max_length=64),
     limit: int = Query(default=0, ge=0, le=3000),
 ) -> JSONResponse:
     """独立分布式光伏省→市→县三级下钻接口（含各县 WGS-84 中心坐标与 24h 实时预测出力，不混入集中式场站）。"""
+    rate_headers = _guard_public_station_endpoint(request, "distributed-pv-counties")
     county_fc = site_forecast.cached_county_forecasts(24)
     payload = distributed_pv.get_counties(
         province=province,
@@ -218,6 +252,7 @@ def public_distributed_pv_counties(
     return JSONResponse(
         payload,
         headers={
+            **rate_headers,
             "Cache-Control": "public, max-age=120, s-maxage=600, stale-while-revalidate=300",
             "CDN-Cache-Control": "max-age=600, stale-while-revalidate=300",
         },
@@ -226,6 +261,7 @@ def public_distributed_pv_counties(
 
 @public_router.get("/api/distributed-pv/projects")
 def public_distributed_pv_projects(
+    request: Request,
     province: str = Query(default="", max_length=32),
     adcode: str = Query(default="", max_length=12),
     city: str = Query(default="", max_length=32),
@@ -233,6 +269,7 @@ def public_distributed_pv_projects(
     limit: int = Query(default=80, ge=1, le=300),
 ) -> JSONResponse:
     """独立分布式光伏有名有坐标工商业/屋顶项目明细接口（严格与集中式场站隔离，供省/县下钻展示）。"""
+    rate_headers = _guard_public_station_endpoint(request, "distributed-pv-projects")
     payload = distributed_pv.get_projects(
         province=province,
         adcode=adcode,
@@ -243,6 +280,7 @@ def public_distributed_pv_projects(
     return JSONResponse(
         payload,
         headers={
+            **rate_headers,
             "Cache-Control": "public, max-age=120, s-maxage=600, stale-while-revalidate=300",
             "CDN-Cache-Control": "max-age=600, stale-while-revalidate=300",
         },

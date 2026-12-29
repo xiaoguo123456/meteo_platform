@@ -136,6 +136,14 @@ class AnalyticsEndToEndTest(unittest.TestCase):
             headers={"user-agent": self.UA, "x-real-ip": "2.2.2.2"},
         )
 
+        # 2.5 访问电力全景图 #grid-map，验证不再被静默丢弃且能作为注册落地页归因
+        r_grid = self.client.post(
+            "/api/analytics/pv",
+            json={"page": "grid-map", "referrer": "", "source": "", "screen_width": 1440},
+            headers={"user-agent": self.UA, "x-real-ip": "4.4.4.4"},
+        )
+        self.assertEqual(r_grid.status_code, 204)
+
         # 3. 微信带 utm 参数访问，应计入来源明细
         self.client.post(
             "/api/analytics/pv",
@@ -184,6 +192,11 @@ class AnalyticsEndToEndTest(unittest.TestCase):
         self.assertEqual(seo_map["seo-warnings"]["signups"], 1)
         self.assertEqual(seo_map["seo-power-forecast"]["landing_uv"], 1)
         self.assertEqual(seo_map["seo-power-forecast"]["entered_app_uv"], 0)
+
+        page_map = {item["key"]: item for item in ov["pages"]}
+        self.assertIn("grid-map", page_map)
+        self.assertEqual(page_map["grid-map"]["label"], "电力交易 · 电力全景图")
+        self.assertEqual(page_map["grid-map"]["pv"], 1)
 
         users = self.client.get("/api/admin/users?q=seo-warnings").json()
         self.assertEqual(users["total"], 1)

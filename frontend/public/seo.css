@@ -379,9 +379,64 @@ pre code { background: transparent; padding: 0; color: inherit; }
 .seo-token-banner strong { display: block; font-size: 14.5px; color: var(--ink); margin-bottom: 2px; }
 .seo-token-banner span { font-size: 13px; color: var(--ink-2); }
 
+.seo-live-foot {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.seo-live-foot-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-weight: 500;
+}
+
+.seo-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 14px;
+}
+.seo-section-head h2 { margin: 0; }
+.seo-section-head a { font-size: 13.5px; font-weight: 500; white-space: nowrap; }
+
+.seo-bottom-cta {
+  margin-top: 24px;
+  padding: 26px 28px;
+  border-radius: 14px;
+  border: 1px solid #bedaff;
+  background: linear-gradient(135deg, #eef5ff 0%, #ffffff 100%);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+}
+.seo-bottom-cta h2 {
+  margin: 0 0 6px;
+  font-size: 20px;
+  color: var(--ink);
+}
+.seo-bottom-cta p {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ink-2);
+  max-width: 620px;
+}
+
 @media (max-width: 680px) {
   .seo-hero { padding: 24px 18px; }
   .seo-section { padding: 20px 18px; }
   .seo-live-card { padding: 16px; }
+  .seo-bottom-cta { padding: 20px 18px; }
   .seo-nav { display: none; }
 }

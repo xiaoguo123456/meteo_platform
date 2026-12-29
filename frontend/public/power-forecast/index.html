@@ -102,11 +102,11 @@
       <h1>中国新能源风光功率预测、葵花-9 卫星云图与 29 省电力现货平台</h1>
       <p>打通「<strong>4 大全球数值天气预报 → 葵花-9 卫星实况与辐射反演 → 全国 17,842 场站风光功率预测与爬坡预警 → 29 省日前/实时现货电价 → 虚拟电厂 / 独立储能收益测算</strong>」全链路，为新能源功率预测工程师、电力交易员、电站运维与科研团队提供免费在线看板与国内直连气象 API。</p>
       <div class="seo-actions">
-        <a class="btn-primary" href="/#outlook">查看全国新能源态势</a>
+        <a class="btn-primary" href="/#grid-map">打开全国电力全景图</a>
+        <a class="btn-secondary" href="/#outlook">全国新能源态势 &amp; 场站数据集下载</a>
         <a class="btn-secondary" href="/#station">单站多模型功率预测</a>
         <a class="btn-secondary" href="/#price">查询 29 省现货电价</a>
         <a class="btn-secondary" href="/#vpp">虚拟电厂储能测算</a>
-        <a class="btn-secondary" href="/#observation">葵花-9 卫星云图</a>
         <a class="btn-secondary" href="/#api-playground?tab=forecast">气象 API 在线调试</a>
       </div>
     </section>
@@ -124,6 +124,8 @@
         <a href="/#api-ai" style="font-size:13.5px;font-weight:500;">3 秒领 Token 调用 API / MCP →</a>
       </div>
       <div class="seo-live-list" id="pf-live-box">
+        <div class="seo-live-item"><strong>全国 25,145 条新能源场站与分布式光伏全量数据集（CSV / GeoJSON / JSON）</strong><a href="/#outlook">登录免费一键下载 →</a></div>
+        <div class="seo-live-item"><strong>全国电力全景图：8 大电网区 · 72 条跨区输电通道 · 72h 风光消纳与电价推演</strong><a href="/#grid-map">进入全景图 →</a></div>
         <div class="seo-live-item"><strong>现货电价接口：GET /api/v1/meteo/spot-price</strong><span>覆盖 29 省日前 / 实时分时出清电价</span></div>
         <div class="seo-live-item"><strong>功率预测接口：GET /api/v1/meteo/power-forecast</strong><span>支持全国七大区域聚合或任意单站 14 天风光出力</span></div>
       </div>
@@ -240,8 +242,20 @@ qc-meteo archive --city 甘肃酒泉 --start 2025-01-01 --end 2025-03-31 \
       </details>
       <details>
         <summary>做光伏/风电功率预测毕业设计或算法竞赛，能免费调用这些气象数据吗？</summary>
-        <p>完全可以。网站在线调试免登录可用，批量拉取 API、使用 <code>pip install qc-meteo</code> 导出 ERA5 CSV 或对接 Remote MCP 仅需邮箱注册领取免费个人 Token，国内直连无需翻墙，也无需在欧中 CDS 排队等待。</p>
+        <p>完全可以。网站在线调试免登录可用，批量拉取 API、使用 <code>pip install qc-meteo</code> 导出 ERA5 CSV、免费下载全量新能源场站数据集或对接 Remote MCP 仅需邮箱注册，国内节点直连稳定访问，也无需在欧中 CDS 排队等待。</p>
       </details>
+    </section>
+
+    <section class="seo-bottom-cta" aria-label="进入新能源功率与电力交易平台">
+      <div>
+        <h2>立即体验电力全景图、29 省现货电价或免费下载全量场站数据集</h2>
+        <p>从全球四模型气象到全国 17,842 集中式场站 + 分布式光伏台账、跨区输电通道推演与储能套利测算，全链路免费开放。</p>
+      </div>
+      <div class="seo-actions">
+        <a class="btn-primary" href="/#grid-map">打开全国电力全景图</a>
+        <a class="btn-secondary" href="/#outlook">免费下载全量场站数据集</a>
+        <a class="btn-secondary" href="/#api-ai">领取 API / MCP Token</a>
+      </div>
     </section>
   </main>
 

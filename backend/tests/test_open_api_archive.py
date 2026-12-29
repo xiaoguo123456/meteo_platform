@@ -192,6 +192,112 @@ class OpenApiArchiveOptimizationTests(unittest.TestCase):
         self.assertIn("timeout=70", script)
         self.assertIn("socket.timeout", script)
 
+    def test_archive_never_bloats_ram_cache_and_caches_recent_on_disk(self) -> None:
+        from datetime import date, timedelta
+
+        calls = 0
+
+        async def fake_get(url: str, params: dict, timeout: httpx.Timeout):
+            nonlocal calls
+            calls += 1
+            s = params["start_date"]
+            times = [f"{s}T{h:02d}:00" for h in range(24)]
+            return httpx.Response(200, json={"hourly": {"time": times, "temperature_2m": [8.0] * 24}})
+
+        fake_client = MagicMock()
+        fake_client.get = AsyncMock(side_effect=fake_get)
+        recent_start = (date.today() - timedelta(days=2)).isoformat()
+        recent_end = date.today().isoformat()
+        with patch.object(open_api_service, "_http_client", return_value=fake_client):
+            # 1. 定稿历史长跨度（>120 天）：走磁盘缓存且严禁写入内存 _CACHE
+            d1, hit1, _ = asyncio.run(
+                open_api_service.fetch_archive(
+                    latitude=38.128,
+                    longitude=116.515,
+                    start_date="2024-01-01",
+                    end_date="2024-12-31",
+                    models="era5_seamless",
+                )
+            )
+            self.assertFalse(hit1)
+            self.assertEqual(len(open_api_service._CACHE), 0)
+            self.assertGreaterEqual(len(d1["hourly"]["time"]), 24)
+
+            d2, hit2, _ = asyncio.run(
+                open_api_service.fetch_archive(
+                    latitude=38.128,
+                    longitude=116.515,
+                    start_date="2024-01-01",
+                    end_date="2024-12-31",
+                    models="era5_seamless",
+                )
+            )
+            self.assertTrue(hit2)
+            self.assertEqual(len(open_api_service._CACHE), 0)
+            self.assertEqual(len(d2["hourly"]["time"]), len(d1["hourly"]["time"]))
+
+            # 2. 近期未定稿数据：走 1 小时磁盘缓存，同样不占内存 _CACHE
+            before_recent = calls
+            _, rhit1, _ = asyncio.run(
+                open_api_service.fetch_archive(
+                    latitude=31.23,
+                    longitude=121.47,
+                    start_date=recent_start,
+                    end_date=recent_end,
+                    models="era5",
+                )
+            )
+            _, rhit2, _ = asyncio.run(
+                open_api_service.fetch_archive(
+                    latitude=31.23,
+                    longitude=121.47,
+                    start_date=recent_start,
+                    end_date=recent_end,
+                    models="era5",
+                )
+            )
+            self.assertFalse(rhit1)
+            self.assertTrue(rhit2)
+            self.assertEqual(calls, before_recent + 1)
+            self.assertEqual(len(open_api_service._CACHE), 0)
+
+    def test_v1_archive_dedicated_rate_limit_and_exemptions(self) -> None:
+        from app.open_api import store as open_api_store
+
+        orig_rpm = open_api_store.ARCHIVE_RPM_LIMIT
+        orig_daily = open_api_store.ARCHIVE_DAILY_LIMIT
+        open_api_store.reset_rate_limit_state()
+        try:
+            open_api_store.ARCHIVE_RPM_LIMIT = 2
+            open_api_store.ARCHIVE_DAILY_LIMIT = 3
+
+            ok1, _, h1 = open_api_store.check_archive_rate_limit(101)
+            ok2, _, _ = open_api_store.check_archive_rate_limit(101)
+            ok3, err3, h3 = open_api_store.check_archive_rate_limit(101)
+            self.assertTrue(ok1 and ok2)
+            self.assertFalse(ok3)
+            self.assertEqual(h1.get("X-RateLimit-Archive-Limit-Minute"), "2")
+            self.assertIn("Retry-After", h3)
+            self.assertIn("ERA5", err3 or "")
+
+            # 清空分钟桶后测试日限额（此前已用 2 次，第 3 次通过，第 4 次触发日上限）
+            open_api_store._rpm_buckets.clear()
+            ok_day3, _, _ = open_api_store.check_archive_rate_limit(101)
+            ok_day4, err_day4, h_day4 = open_api_store.check_archive_rate_limit(101)
+            self.assertTrue(ok_day3)
+            self.assertFalse(ok_day4)
+            self.assertEqual(h_day4.get("X-RateLimit-Archive-Remaining-Day"), "0")
+            self.assertIn("2000" if orig_daily == 2000 and False else "上限", err_day4 or "")
+
+            # 管理员与 -1 白名单免限流
+            for _ in range(5):
+                self.assertTrue(open_api_store.check_archive_rate_limit(101, is_admin=True)[0])
+                self.assertTrue(open_api_store.check_archive_rate_limit(101, custom_daily_limit=-1)[0])
+        finally:
+            open_api_store.ARCHIVE_RPM_LIMIT = orig_rpm
+            open_api_store.ARCHIVE_DAILY_LIMIT = orig_daily
+            open_api_store.reset_rate_limit_state()
+
 
 if __name__ == "__main__":
     unittest.main()

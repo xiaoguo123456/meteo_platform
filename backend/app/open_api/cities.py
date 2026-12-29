@@ -17,7 +17,7 @@ _ETHNIC_AUTONOMOUS_RE = re.compile(
     r"(?:(?:维吾尔|哈萨克|柯尔克孜|乌孜别克|塔吉克|鄂温克|鄂伦春|俄罗斯|达斡尔|塔塔尔|土家|蒙古|朝鲜|布依|哈尼|傈僳|高山|拉祜|东乡|纳西|景颇|仫佬|布朗|撒拉|毛南|仡佬|锡伯|阿昌|普米|德昂|保安|裕固|独龙|赫哲|门巴|珞巴|基诺|汉|满|蒙|回|藏|壮|苗|彝|侗|瑶|白|傣|黎|佤|畲|水|羌|怒|京|土)族?)+自治[区州县旗]$"
 )
 
-# 常见开发区 / 功能区别名映射（避免用户查“亦庄”“雄安”等高频地名返回 404）
+# 常见开发区 / 功能区 / 撤区并区历史地名映射（避免用户查“亦庄”“雄安”“塘沽”等高频地名返回 404）
 AREA_ALIASES: dict[str, str] = {
     "亦庄": "北京大兴",
     "北京亦庄": "北京大兴",
@@ -25,12 +25,24 @@ AREA_ALIASES: dict[str, str] = {
     "雄安新区": "容城",
     "横琴": "珠海香洲",
     "前海": "深圳南山",
+    "蛇口": "深圳南山",
     "张江": "上海浦东",
+    "陆家嘴": "上海浦东",
     "中关村": "北京海淀",
     "光谷": "武汉洪山",
     "天府新区": "成都双流",
+    "郑东新区": "郑州金水",
+    "苏州工业园区": "苏州",
     "滨海": "天津滨海新区",
+    "塘沽": "天津滨海新区",
+    "天津塘沽": "天津滨海新区",
+    "汉沽": "天津滨海新区",
+    "天津汉沽": "天津滨海新区",
+    "大港": "天津滨海新区",
+    "天津大港": "天津滨海新区",
 }
+
+_ADMIN_BOUNDARY_RE = re.compile(r"(?:省|市|区|县|旗|盟|新区|自治州|自治区)")
 
 # 常见行政区划后缀（按长度降序，用于核对词干与消歧）
 ADMIN_SUFFIXES = (
@@ -241,15 +253,24 @@ def search_cities(query: str, limit: int = 10) -> list[dict[str, Any]]:
         matched.sort(key=lambda x: (-x["rank"], x["adcode"]))
         return [_format_city(x) for x in matched[:limit]]
 
-    # 2. 单字省份简称（如 京/沪/津/渝）及高频功能区别名（如 亦庄/雄安）
-    if len(raw) == 1 and raw in PROVINCE_SHORT:
-        raw = PROVINCE_SHORT[raw]
-    elif raw in AREA_ALIASES:
-        raw = AREA_ALIASES[raw]
-
-    # 清理标点空格
-    tokens = [t for t in re.split(r"[\s,，/·\-]+", raw) if t]
+    # 2. 清理中英文标点与空格（兼容 "重庆.九龙坡"、"广东/深圳"、"北京·海淀" 等格式）
+    tokens = [t for t in re.split(r"[\s,，.。、/·|:：>\-]+", raw) if t]
     joined = "".join(tokens)
+    if not joined:
+        return []
+
+    # 3. 单字省份简称（如 京/沪/津/渝）及高频功能区/历史区划别名（如 亦庄/雄安/塘沽/塘沽区）
+    if len(joined) == 1 and joined in PROVINCE_SHORT:
+        raw = PROVINCE_SHORT[joined]
+        tokens = [raw]
+        joined = raw
+    else:
+        alias_hit = AREA_ALIASES.get(raw) or AREA_ALIASES.get(joined) or AREA_ALIASES.get(_strip_suffix(joined))
+        if alias_hit:
+            raw = alias_hit
+            tokens = [t for t in re.split(r"[\s,，.。、/·|:：>\-]+", raw) if t]
+            joined = "".join(tokens)
+
     joined_low = joined.lower()
     is_ascii = joined_low.isascii()
 
@@ -345,6 +366,26 @@ def search_cities(query: str, limit: int = 10) -> list[dict[str, Any]]:
             if not is_ascii and joined == "朝阳" and it["adm1"] == "北京市":
                 final_score += 5.0
             scored.append((final_score, it))
+
+    # G. 层级地名兜底：当用户输入“省/市/区 + 街道/镇/片区”（如“天津市滨海新区塘沽”、“北京市海淀区中关村”）
+    # 且前序未命中时，按最长行政前缀回退到所属区县，同时保持纯非行政 POI（如“万菱汇”“太古汇”）继续返回空
+    if not scored and not is_ascii and len(cleaned_chain) >= 4 and _ADMIN_BOUNDARY_RE.search(joined):
+        best_prefix_len = 0
+        prefix_hits: list[tuple[int, dict[str, Any]]] = []
+        for it in items:
+            candidates_prefix = {it["compact_zh"], f"{it['adm1_core']}{it['name_core']}", f"{it['adm2_core']}{it['name_core']}"}
+            matched_len = 0
+            for pref in candidates_prefix:
+                if len(pref) >= 3 and cleaned_chain.startswith(pref):
+                    matched_len = max(matched_len, len(pref))
+            if matched_len > 0:
+                prefix_hits.append((matched_len, it))
+                if matched_len > best_prefix_len:
+                    best_prefix_len = matched_len
+        for mlen, it in prefix_hits:
+            # 越长的前缀（精确到区县而非只到省/市）权重越高；同长度下优先非地级中心（具体区县）
+            specificity_bonus = 0.0 if it["is_prefecture_center"] else 3.0
+            scored.append((60.0 + mlen * 6.0 + specificity_bonus + it["rank"] * 1.5, it))
 
     scored.sort(key=lambda x: (-x[0], -x[1]["rank"], len(x[1]["compact_zh"]), x[1]["adcode"]))
     return [_format_city(it) for _, it in scored[: max(1, min(limit, 50))]]

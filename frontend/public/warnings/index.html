@@ -79,6 +79,13 @@
       <div class="seo-live-list" id="warn-live-list">
         <div class="seo-live-item"><strong>支持按省 / 市 / 区县 / 6 位 adcode 与红橙黄蓝等级实时筛选</strong><span>每 5 分钟自动更新</span></div>
       </div>
+      <div class="seo-live-foot">
+        <span>想查自己所在城市/区县的生效预警全文与防御指南？</span>
+        <div class="seo-live-foot-links">
+          <a href="/#api-playground?tab=warnings">打开全国预警筛选面板 →</a>
+          <a href="/#api-ai">领 Token 接入告警机器人 →</a>
+        </div>
+      </div>
     </section>
 
     <script>
@@ -138,8 +145,19 @@
       </div>
     </section>
 
-    <section class="seo-section" style="margin-top:20px;">
-      <h2>调用示例</h2>
+    <div class="seo-token-banner" role="note" style="margin-top:20px;">
+      <div>
+        <strong>复制下方预警接口前，先 3 秒领取你的免费个人 Token</strong>
+        <span>无需企业审核，支持直接对接飞书 / 钉钉 / 企业微信预警机器人、物流调度与场站防灾巡检。</span>
+      </div>
+      <a class="btn-primary" href="/#api-ai" style="white-space:nowrap;">免费领 Token →</a>
+    </div>
+
+    <section class="seo-section">
+      <div class="seo-section-head">
+        <h2>调用示例</h2>
+        <a href="/#api-playground?tab=warnings">免登录在线构造参数试调 →</a>
+      </div>
       <h3>1. 查询全国所有红色/橙色高级别预警</h3>
       <pre><code>curl -s "https://meteo.weishenai.cn/api/v1/meteo/warnings?level=orange&amp;limit=30" \
   -H "Authorization: Bearer qc_live_YOUR_TOKEN"</code></pre>
@@ -155,6 +173,17 @@ qc-meteo warnings --level orange --limit 20
 
 # 查看指定省份大风预警
 qc-meteo warnings --province 山东 --type 大风</code></pre>
+    </section>
+
+    <section class="seo-bottom-cta" aria-label="立即开始使用气象预警 API">
+      <div>
+        <h2>立即在线查询全国实时预警，或免费接入你的告警系统</h2>
+        <p>覆盖省 / 市 / 县三级行政区穿透匹配与完整官方防御指南，每 5 分钟自动同步中央气象台主源 + WMO CAP 灾备源。</p>
+      </div>
+      <div class="seo-actions">
+        <a class="btn-primary" href="/#api-playground?tab=warnings">打开全国预警实时面板</a>
+        <a class="btn-secondary" href="/#api-ai">3 秒领专属 API Token</a>
+      </div>
     </section>
   </main>
 

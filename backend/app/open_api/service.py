@@ -11,6 +11,7 @@ import math
 from pathlib import Path
 import time
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import httpx
 
@@ -20,7 +21,8 @@ from .catalog import ALLOWED_DAILY, ALLOWED_HOURLY, MODEL_ALIAS_MAP, MODELS, PRE
 logger = logging.getLogger(__name__)
 
 CACHE_TTL_SECONDS = 1800.0
-MAX_CACHE_ENTRIES = 2048
+MAX_CACHE_ENTRIES = 512
+MAX_RAM_CACHE_CELLS = 40_000
 MAX_POINTS_PER_REQUEST = 10
 MAX_ELEVATION_POINTS = 100
 MAX_FORECAST_DAYS = 16
@@ -29,7 +31,9 @@ MAX_ARCHIVE_DAYS = 366
 ARCHIVE_CHUNK_THRESHOLD_DAYS = 120
 ARCHIVE_CHUNK_DAYS = 92
 ARCHIVE_DISK_CACHE_TTL_SECONDS = 86400.0 * 7
-ARCHIVE_DISK_CACHE_MAX_FILES = 1500
+ARCHIVE_RECENT_DISK_CACHE_TTL_SECONDS = 3600.0
+ARCHIVE_DISK_CACHE_MAX_FILES = 2000
+ARCHIVE_MAX_CONCURRENT_UPSTREAM = 6
 
 UPSTREAM_CONNECT_TIMEOUT = 8.0
 UPSTREAM_DEFAULT_TIMEOUT = 25.0
@@ -74,6 +78,17 @@ ARCHIVE_MODELS: set[str] = {
 _CACHE: dict[str, tuple[float, float, float, Any]] = {}
 _INFLIGHT: dict[str, asyncio.Task[Any]] = {}
 _HTTP_CLIENT: httpx.AsyncClient | None = None
+_ARCHIVE_SEMS: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakKeyDictionary()
+
+
+def _archive_upstream_sem() -> asyncio.Semaphore:
+    """按当前事件循环懒初始化全局 ERA5 上游并发信号量，避免多路 ETL 占满 2 核容器。"""
+    loop = asyncio.get_running_loop()
+    sem = _ARCHIVE_SEMS.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(ARCHIVE_MAX_CONCURRENT_UPSTREAM)
+        _ARCHIVE_SEMS[loop] = sem
+    return sem
 
 
 def _http_client() -> httpx.AsyncClient:
@@ -173,7 +188,32 @@ def _cache_get_swr(key: str) -> tuple[Any | None, bool]:
     return data, age > soft
 
 
+def _estimate_payload_cells(data: Any) -> int:
+    """O(字段数) 估算响应数组体量，防止超大响应滞留进程内存触发 OOM。"""
+    if isinstance(data, list):
+        return sum(_estimate_payload_cells(item) for item in data[:16])
+    if not isinstance(data, dict):
+        return 1
+    total = 0
+    for sec_name in ("hourly", "daily"):
+        sec = data.get(sec_name)
+        if isinstance(sec, dict):
+            for vals in sec.values():
+                if isinstance(vals, list):
+                    total += len(vals)
+    return total
+
+
+def _is_ram_cacheable(policy_name: str, data: Any) -> bool:
+    # ERA5 历史再分析单次响应可达数百 KB JSON（Python 对象数 MB），统一只走磁盘 gzip 缓存，严禁驻留内存
+    if policy_name == "archive":
+        return False
+    return _estimate_payload_cells(data) <= MAX_RAM_CACHE_CELLS
+
+
 def _cache_set(key: str, data: Any, policy_name: str = "forecast") -> None:
+    if not _is_ram_cacheable(policy_name, data):
+        return
     now = time.monotonic()
     soft, hard = CACHE_POLICY.get(policy_name, (CACHE_TTL_SECONDS, CACHE_TTL_SECONDS * 2))
     if len(_CACHE) >= MAX_CACHE_ENTRIES:
@@ -211,16 +251,18 @@ def _disk_cache_get(cache_key: str, max_age_s: float = ARCHIVE_DISK_CACHE_TTL_SE
         return None
 
 
-def _is_persistable_archive(data: Any) -> bool:
+def _is_persistable_archive(data: Any, *, allow_short: bool = False) -> bool:
     if not isinstance(data, dict):
         return False
     hourly_times = (data.get("hourly") or {}).get("time") or []
     daily_times = (data.get("daily") or {}).get("time") or []
+    if allow_short:
+        return len(hourly_times) >= 1 or len(daily_times) >= 1
     return len(hourly_times) >= 24 or len(daily_times) >= 2
 
 
-def _disk_cache_set(cache_key: str, data: Any) -> None:
-    if not _is_persistable_archive(data):
+def _disk_cache_set(cache_key: str, data: Any, *, allow_short: bool = False) -> None:
+    if not _is_persistable_archive(data, allow_short=allow_short):
         return
     try:
         root = _archive_disk_cache_dir()
@@ -565,36 +607,34 @@ async def fetch_archive(
     summary = f"archive ({norm_lats[0]},{norm_lons[0]}) · {start_date}~{end_date}{model_suffix}"
     full_cache_key = "archive|" + "|".join(f"{k}={params[k]}" for k in sorted(params.keys()))
 
-    # 1. 先查内存缓存，再查磁盘持久化缓存（仅对已定稿的早期历史数据落盘）
+    # 1. 仅走磁盘 gzip 缓存（定稿历史数据缓存 7 天，近期 6 天内数据缓存 1 小时），严禁写入进程内存 _CACHE 防止 OOM
     settled_cutoff = date.today() - timedelta(days=6)
     is_settled = end_d <= settled_cutoff
-    mem_cached, is_stale = _cache_get_swr(full_cache_key)
-    if mem_cached is not None and not is_stale:
-        return mem_cached, True, summary
-    if is_settled:
-        disk_cached = _disk_cache_get(full_cache_key)
-        if disk_cached is not None:
-            _cache_set(full_cache_key, disk_cached, "archive")
-            return disk_cached, True, summary
+    disk_ttl = ARCHIVE_DISK_CACHE_TTL_SECONDS if is_settled else ARCHIVE_RECENT_DISK_CACHE_TTL_SECONDS
+    disk_cached = await asyncio.to_thread(_disk_cache_get, full_cache_key, disk_ttl)
+    if disk_cached is not None:
+        return disk_cached, True, summary
 
     # 2. 单点长跨度（> 120 天）自动按 92 天并行分片拉取并拼接，显著降低 60s 超时概率
+    global_sem = _archive_upstream_sem()
     if span_days > ARCHIVE_CHUNK_THRESHOLD_DAYS and len(norm_lats) == 1:
         chunks = _split_date_chunks(start_d, end_d, ARCHIVE_CHUNK_DAYS)
-        sem = asyncio.Semaphore(3)
+        req_sem = asyncio.Semaphore(3)
 
         async def _fetch_chunk(c_start: str, c_end: str) -> tuple[Any, bool]:
             c_params = {**params, "start_date": c_start, "end_date": c_end}
             c_key = "archive|" + "|".join(f"{k}={c_params[k]}" for k in sorted(c_params.keys()))
             c_end_d = date.fromisoformat(c_end)
-            if c_end_d <= settled_cutoff:
-                c_disk = _disk_cache_get(c_key)
-                if c_disk is not None:
-                    _cache_set(c_key, c_disk, "archive")
-                    return c_disk, True
-            async with sem:
-                c_data, c_hit, _ = await _proxy_get(url, c_params, "archive", summary)
-            if c_end_d <= settled_cutoff and not c_hit:
-                _disk_cache_set(c_key, c_data)
+            c_settled = c_end_d <= settled_cutoff
+            c_ttl = ARCHIVE_DISK_CACHE_TTL_SECONDS if c_settled else ARCHIVE_RECENT_DISK_CACHE_TTL_SECONDS
+            c_disk = await asyncio.to_thread(_disk_cache_get, c_key, c_ttl)
+            if c_disk is not None:
+                return c_disk, True
+            async with req_sem:
+                async with global_sem:
+                    c_data, c_hit, _ = await _proxy_get(url, c_params, "archive", summary)
+            if not c_hit:
+                await asyncio.to_thread(_disk_cache_set, c_key, c_data, allow_short=not c_settled)
             return c_data, c_hit
 
         try:
@@ -615,15 +655,14 @@ async def fetch_archive(
         all_hit = all(item[1] for item in chunk_results)
         if all(isinstance(p, dict) for p in parts):
             merged = _merge_archive_payloads(parts)
-            _cache_set(full_cache_key, merged, "archive")
-            if is_settled:
-                _disk_cache_set(full_cache_key, merged)
+            await asyncio.to_thread(_disk_cache_set, full_cache_key, merged, allow_short=not is_settled)
             return merged, all_hit, summary
         return parts[0], all_hit, summary
 
-    data, hit, out_summary = await _proxy_get(url, params, "archive", summary)
-    if is_settled and not hit:
-        _disk_cache_set(full_cache_key, data)
+    async with global_sem:
+        data, hit, out_summary = await _proxy_get(url, params, "archive", summary)
+    if not hit:
+        await asyncio.to_thread(_disk_cache_set, full_cache_key, data, allow_short=not is_settled)
     return data, hit, out_summary
 
 

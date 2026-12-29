@@ -85,6 +85,13 @@
       <div class="seo-live-list" id="skill-try-out">
         <div class="seo-live-item"><strong>点击右侧按钮，直接调用 /api/open-api/playground/weather 预览实况与预警</strong><span>零鉴权试跑</span></div>
       </div>
+      <div class="seo-live-foot">
+        <span>试查满意后，进入主应用即可一键自动填入个人 Token 并在线测试 MCP / CLI</span>
+        <div class="seo-live-foot-links">
+          <a href="/#api-ai">领取并自动生成配置 →</a>
+          <a href="/#api-playground?tab=weather">进入 Playground 查任意城市 →</a>
+        </div>
+      </div>
     </section>
 
     <script>
@@ -109,6 +116,16 @@
               row.appendChild(st);
               row.appendChild(sp);
               out.appendChild(row);
+              var nextRow = document.createElement("div");
+              nextRow.className = "seo-live-item";
+              var nextTxt = document.createElement("strong");
+              nextTxt.textContent = "想要在 Claude Code / Cursor 中用同样的数据源？";
+              var nextLink = document.createElement("a");
+              nextLink.href = "/#api-ai";
+              nextLink.textContent = "3 秒领 Token 自动填入配置 →";
+              nextRow.appendChild(nextTxt);
+              nextRow.appendChild(nextLink);
+              out.appendChild(nextRow);
             })
             .catch(function () {})
             .finally(function () {
@@ -120,7 +137,10 @@
     </script>
 
     <section class="seo-section">
-      <h2>方式一：CLI + SKILL.md（适合 Claude Code / OpenClaw / 终端 Agent）</h2>
+      <div class="seo-section-head">
+        <h2>方式一：CLI + SKILL.md（适合 Claude Code / OpenClaw / 终端 Agent）</h2>
+        <a href="/#api-ai">去领真实 Token 替换 YOUR_TOKEN →</a>
+      </div>
       <p>直接把下面这段话发给你的 AI 助手，它会自动安装 <code>qc-meteo</code> 并配置好 Token：</p>
       <pre><code>请安装晴川观象气象 CLI 与 Skill，执行：
 curl -fsSL https://meteo.weishenai.cn/api/v1/cli/install.sh | sh
@@ -129,7 +149,10 @@ curl -fsSL https://meteo.weishenai.cn/api/v1/cli/install.sh | sh
     </section>
 
     <section class="seo-section">
-      <h2>方式二：零安装 Remote MCP Server（适合 Cursor / Claude Desktop / Dify / Coze）</h2>
+      <div class="seo-section-head">
+        <h2>方式二：零安装 Remote MCP Server（适合 Cursor / Claude Desktop / Dify / Coze）</h2>
+        <a href="/#api-ai">一键复制带真实 Token 的 JSON →</a>
+      </div>
       <p>
         已收录于 <a href="https://glama.ai/mcp/connectors/cn.weishenai.meteo/qingchuan-meteo" target="_blank" rel="noopener">Glama MCP Directory</a>：
         <a href="https://glama.ai/mcp/connectors/cn.weishenai.meteo/qingchuan-meteo" target="_blank" rel="noopener" style="vertical-align:middle;display:inline-block;margin-left:6px;"><img src="https://glama.ai/mcp/connectors/cn.weishenai.meteo/qingchuan-meteo/badges/score.svg" alt="Qingchuan Meteo MCP connector" height="20" /></a>
@@ -164,6 +187,17 @@ curl -fsSL https://meteo.weishenai.cn/api/v1/cli/install.sh | sh
         </table>
       </div>
       <p style="margin-top:12px;font-size:13px;color:#4e5969;">开源与生态入口：<a href="https://github.com/xiaoguo123456/qc-meteo" target="_blank" rel="noopener">GitHub (qc-meteo)</a> · <a href="https://pypi.org/project/qc-meteo/" target="_blank" rel="noopener">PyPI</a> · <a href="https://glama.ai/mcp/connectors/cn.weishenai.meteo/qingchuan-meteo" target="_blank" rel="noopener">Glama MCP</a> · <a href="/api/v1/cli/SKILL.md" target="_blank" rel="noopener">SKILL.md</a> · <a href="/api/docs" target="_blank" rel="noopener">Swagger / OpenAPI</a></p>
+    </section>
+
+    <section class="seo-bottom-cta" aria-label="立即开始接入">
+      <div>
+        <h2>准备好给你的 AI Agent 装上气象能力了吗？</h2>
+        <p>邮箱注册 3 秒自动发放免费个人 Token，进入「AI 接入」页自动填好 CLI 与 MCP 配置，免手改 JSON，支持在线一键连通测试。</p>
+      </div>
+      <div class="seo-actions">
+        <a class="btn-primary" href="/#api-ai">免费领 Token 并生成配置</a>
+        <a class="btn-secondary" href="/#api-playground?tab=weather">先免登录在线试调</a>
+      </div>
     </section>
   </main>
 
