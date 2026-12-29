@@ -4,10 +4,43 @@ from __future__ import annotations
 
 import hashlib
 import math
+import threading
+import types
 from typing import Any
 
 from .. import site_forecast
 from .topology import assign_county_to_node, assign_station_to_node
+
+_CATALOG_LOCK = threading.Lock()
+_CATALOG_EPOCH = 0
+_CATALOG_CACHE: dict[str, Any] = {"key": None, "result": None}
+
+
+def invalidate_catalog_cache() -> None:
+    """台账或分布式数据更新时立即失效目录快检缓存。"""
+    global _CATALOG_EPOCH
+    with _CATALOG_LOCK:
+        _CATALOG_EPOCH += 1
+        _CATALOG_CACHE["key"] = None
+        _CATALOG_CACHE["result"] = None
+
+
+def _is_native_fn(fn: Any, module_suffix: str, qualname: str) -> bool:
+    return (
+        isinstance(fn, types.FunctionType)
+        and str(getattr(fn, "__module__", "")).endswith(module_suffix)
+        and getattr(fn, "__qualname__", None) == qualname
+    )
+
+
+def _is_unpatched(distributed_pv: Any, stations_store: Any) -> bool:
+    return (
+        _is_native_fn(site_forecast._all_stations, "site_forecast", "_all_stations")
+        and _is_native_fn(site_forecast.grid_stations, "site_forecast", "grid_stations")
+        and _is_native_fn(distributed_pv.all_counties_for_forecast, "distributed_pv", "all_counties_for_forecast")
+        and _is_native_fn(distributed_pv.build_county_ledger, "distributed_pv", "build_county_ledger")
+        and _is_native_fn(stations_store.list_operating_master_stations, "stations.store", "list_operating_master_stations")
+    )
 
 
 def _valid_location(row: dict[str, Any], capacity: str) -> bool:
@@ -22,6 +55,17 @@ def _valid_location(row: dict[str, Any], capacity: str) -> bool:
 def load_grid_catalog() -> tuple[list[dict[str, Any]], list[dict[str, Any]], str, dict[str, int]]:
     """同一份有效台账用于地图、装机统计与聚类，容量或预警修改也能触发缓存更新。"""
     from ..stations import distributed_pv
+    from ..stations import store as stations_store
+
+    unpatched = _is_unpatched(distributed_pv, stations_store)
+    fast_key: tuple[Any, ...] | None = None
+    if unpatched:
+        fast_key = (stations_store.db_stamp(), _CATALOG_EPOCH)
+        with _CATALOG_LOCK:
+            if _CATALOG_CACHE["key"] == fast_key and _CATALOG_CACHE["result"] is not None:
+                return _CATALOG_CACHE["result"]
+        # 跨进程 worker 落库变更时，同步刷新进程内站点缓存
+        site_forecast._maybe_refresh_synced_catalog()
 
     raw_stations = site_forecast.grid_stations()
     raw_counties = distributed_pv.all_counties_for_forecast()
@@ -46,4 +90,11 @@ def load_grid_catalog() -> tuple[list[dict[str, Any]], list[dict[str, Any]], str
         for row in rows:
             stamp.update(repr(tuple(row.get(k) for k in fields)).encode())
     stamp.update(repr(skipped).encode())
-    return stations, counties, stamp.hexdigest(), skipped
+    result = (stations, counties, stamp.hexdigest(), skipped)
+    if unpatched and fast_key is not None:
+        # 使用计算后的 db_stamp 重新确认，避免首次 ensure_seeded() 写库造成旧键残留
+        final_key = (stations_store.db_stamp(), _CATALOG_EPOCH)
+        with _CATALOG_LOCK:
+            _CATALOG_CACHE["key"] = final_key
+            _CATALOG_CACHE["result"] = result
+    return result

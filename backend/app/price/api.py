@@ -310,6 +310,7 @@ async def risk_radar_endpoint(response: Response):
 
 @router.get('/forecast')
 async def price_forecast_endpoint(
+    request: Request,
     response: Response,
     area_code: str = Query('', max_length=20),
     date: str = Query('', pattern=r'^$|' + DATE),
@@ -325,6 +326,7 @@ async def price_forecast_endpoint(
     全景图传入 include_dispatch=true 时，同时返回电价预测及其使用的调度快照。
     """
     from ..grid.price_forecast import get_spot_price_forecast
+    from ..http_cache import precompressed_json_response
 
     try:
         data = await get_spot_price_forecast(
@@ -341,5 +343,32 @@ async def price_forecast_endpoint(
         raise HTTPException(400, str(err)) from err
     except Exception as err:
         raise HTTPException(503, f'定量日前电价预测暂不可用：{err}') from err
-    response.headers['Cache-Control'] = 'no-store' if include_dispatch else 'public, max-age=120'
-    return data
+    if include_dispatch:
+        response.headers['Cache-Control'] = 'no-store'
+        return data
+    cache_key = (
+        'price_forecast',
+        area_code.strip() or '__all__',
+        data.get('target_date'),
+        model,
+        data.get('model'),
+        power_mw,
+        capacity_mwh,
+        round_trip_eff,
+        degradation_cost,
+        data.get('dispatch_generated_at'),
+        data.get('dispatch_engine_version'),
+        data.get('dispatch_limit_version'),
+        data.get('dispatch_catalog_version'),
+        data.get('province_count'),
+        store.db_stamp(),
+    )
+    return precompressed_json_response(
+        request,
+        cache_key,
+        data,
+        headers={
+            'Cache-Control': 'public, max-age=120',
+            'CDN-Cache-Control': 'max-age=180, stale-while-revalidate=180',
+        },
+    )

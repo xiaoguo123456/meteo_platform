@@ -7,7 +7,7 @@ import { loadColor } from './gridFlow';
 import { MAP_FRAME } from './panoramaMapData';
 
 // 地形由 ETOPO1 高程数据沿同一圆锥投影生成。仅载入当前页面的静态晕渲图，不存储业务快照。
-const relief = new URL('./panorama-relief.png', import.meta.url).href;
+const relief = new URL('./panorama-relief.webp', import.meta.url).href;
 
 export function buildAtlas(shapes: ChinaShapeCollection) {
   const { width, height, padX, padY } = MAP_FRAME;

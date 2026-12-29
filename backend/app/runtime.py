@@ -139,8 +139,13 @@ def start_web_tasks(supervisor: TaskSupervisor) -> None:
     """Web 进程内轻量内存预热协程（仅写进程内 RAM 缓存，不争抢磁盘/SQLite 重型写入）。"""
     from .open_api.service import open_api_warmup_loop
     from .open_api.warnings import warnings_sync_loop
+    from .province_stats import shapes as load_province_shapes
     from .site_forecast import power_outlook_loop
 
+    async def _warm_shapes_once() -> None:
+        await asyncio.to_thread(load_province_shapes)
+
+    supervisor.start("shapes_warm", _warm_shapes_once, oneshot=True)
     supervisor.start("open_api_warmup", open_api_warmup_loop)
     supervisor.start("warnings_sync", warnings_sync_loop)
     supervisor.start("power_outlook", power_outlook_loop)

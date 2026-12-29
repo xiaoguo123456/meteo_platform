@@ -28,13 +28,19 @@ class SyncTriggerPayload(BaseModel):
 
 @public_router.get("/api/stations/new-feed")
 def public_new_stations_feed(
+    request: Request,
     days: int = Query(default=30, ge=1, le=180),
     limit: int = Query(default=60, ge=1, le=120),
     type: Optional[str] = Query(default=None, pattern="^(wind|solar)$"),
-) -> JSONResponse:
+) -> Response:
     """公开用户端「每日新增场站播报」接口：返回按日分组的自动收录场站与信息来源溯源。"""
+    from ..http_cache import precompressed_json_response
+
     payload = store.list_new_stations_feed(days=days, limit=limit, stype=type)
-    return JSONResponse(
+    summary = payload.get("summary") or {}
+    return precompressed_json_response(
+        request,
+        ("stations_new_feed", store.db_stamp(), summary.get("today"), days, limit, type),
         payload,
         headers={
             "Cache-Control": "public, max-age=60, s-maxage=120, stale-while-revalidate=60",

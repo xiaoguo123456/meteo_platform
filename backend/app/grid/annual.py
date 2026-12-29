@@ -48,19 +48,43 @@ def _bundled() -> dict:
     return read_report(DEFAULT)
 
 
-def current_report(root: Path) -> dict:
-    bundled = _bundled()
+_REPORT_CACHE: dict[Path, tuple[tuple[int, int] | None, dict, dict]] = {}
+
+
+def _annual_file_stamp(root: Path) -> tuple[int, int] | None:
+    path = root / "grid_sources" / "annual.json"
     try:
-        newer = read_report(root / "grid_sources" / "annual.json")
-        if newer["year"] > bundled["year"]:
-            if any(row["mw"] != bundled["systems"][name]["mw"] for name, row in newer["systems"].items()):
-                raise ValueError("缓存与核定容量不符")
-            return newer
-    except FileNotFoundError:
-        pass
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
-        log.warning("输电年报缓存异常，使用随附年报 %s", exc)
-    return bundled
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def annual_references_stamp(root: Path) -> tuple[str, tuple[int, int] | None]:
+    """返回输电年报缓存状态戳，供 HTTP 响应预压缩缓存做键。"""
+    return (str(root), _annual_file_stamp(root))
+
+
+def current_report(root: Path) -> dict:
+    stamp = _annual_file_stamp(root)
+    hit = _REPORT_CACHE.get(root)
+    if hit is not None and hit[0] == stamp:
+        return hit[1]
+    bundled = _bundled()
+    chosen = bundled
+    if stamp is not None:
+        try:
+            newer = read_report(root / "grid_sources" / "annual.json")
+            if newer["year"] > bundled["year"]:
+                if any(row["mw"] != bundled["systems"][name]["mw"] for name, row in newer["systems"].items()):
+                    raise ValueError("缓存与核定容量不符")
+                chosen = newer
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
+            log.warning("输电年报缓存异常，使用随附年报 %s", exc)
+    _REPORT_CACHE[root] = (stamp, chosen, references(chosen))
+    return chosen
 
 
 def references(report: dict) -> dict:
@@ -80,7 +104,9 @@ def with_annual_references(payload: dict, root: Path) -> dict:
     """在响应阶段合并，避免改动求解缓存或向历史回放引入未来信息。"""
     if not payload.get("corridors"):
         return payload
-    refs = references(current_report(root))
+    current_report(root)
+    hit = _REPORT_CACHE.get(root)
+    refs = hit[2] if hit is not None else references(current_report(root))
     return {**payload, "corridors": [
         {**row, "annual": refs[row["corridor_id"]]} if row.get("corridor_id") in refs else row
         for row in payload["corridors"]

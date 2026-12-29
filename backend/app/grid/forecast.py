@@ -65,6 +65,8 @@ _DISPATCH_DISK_MAX_AGE = 21600.0
 _INVALIDATED_AT = 0.0
 _CLUSTER_CACHE: dict[str, Any] = {"stamp": None, "data": None}
 _DISPATCH_CACHE: dict[tuple[int, str], tuple[float, dict[str, Any]]] = {}
+_DISPATCH_DISK_MTIME: dict[tuple[int, str], int | None] = {}
+_ENSEMBLE_CACHE: dict[int, tuple[tuple[Any, ...], dict[str, Any]]] = {}
 _DISPATCH_INFLIGHT: dict[tuple[int, str], asyncio.Task[dict[str, Any]]] = {}
 
 # 29 个电力现货市场区域代码 -> 38 节点调度引擎节点列表（精确区分河北南网 / 蒙西 / 蒙东 / 省内送受子节点）
@@ -117,10 +119,18 @@ def invalidate_grid_dispatch_cache() -> None:
     _INVALIDATED_AT = time.time()
     _CLUSTER_CACHE.update({"stamp": None, "data": None})
     _DISPATCH_CACHE.clear()
+    _DISPATCH_DISK_MTIME.clear()
+    _ENSEMBLE_CACHE.clear()
     try:
         from .panorama import invalidate_panorama_cache
 
         invalidate_panorama_cache()
+    except Exception:
+        pass
+    try:
+        from ..http_cache import clear_http_response_cache
+
+        clear_http_response_cache()
     except Exception:
         pass
 
@@ -889,6 +899,8 @@ async def _compute_grid_dispatch(hours: int, model: str) -> dict[str, Any]:
     key = (hours, model)
     _DISPATCH_CACHE[key] = (time.monotonic(), payload)
     await asyncio.to_thread(_save_disk_cache, hours, model, payload)
+    _DISPATCH_DISK_MTIME[key] = _disk_cache_mtime(hours, model)
+    _ENSEMBLE_CACHE.pop(hours, None)
     try:
         from . import price_forecast, verification
 
@@ -901,6 +913,65 @@ async def _compute_grid_dispatch(hours: int, model: str) -> dict[str, Any]:
     except Exception as exc:
         log.warning("次日调度归档失败，%s", exc)
     return payload
+
+
+def _disk_cache_mtime(hours: int, model: str) -> int | None:
+    try:
+        return _disk_cache_path(hours, model).stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def _should_run_background_refresh() -> bool:
+    """web 角色由独立 worker 容器定时刷新落盘，避免在 Web 容器内重复抓取抢占请求 CPU。"""
+    from ..runtime import normalized_role
+
+    return normalized_role(get_settings().role) != "web"
+
+
+def _ensemble_cache_key(
+    hours: int,
+    payloads: dict[str, dict[str, Any]],
+    data_dir: Path,
+) -> tuple[Any, ...]:
+    from . import verification
+
+    members = tuple(
+        (
+            m,
+            p.get("generated_at"),
+            p.get("engine_version"),
+            p.get("limit_version"),
+            p.get("catalog_version"),
+        )
+        for m, p in sorted(payloads.items())
+    )
+    return (
+        hours,
+        members,
+        datetime.now(CST).date().isoformat(),
+        verification.db_stamp(data_dir),
+        _ENGINE_VERSION,
+    )
+
+
+def _blend_or_cached_ensemble(hours: int, payloads: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    from . import price_forecast, verification
+
+    data_dir = get_settings().data_dir
+    key = _ensemble_cache_key(hours, payloads, data_dir)
+    hit = _ENSEMBLE_CACHE.get(hours)
+    if hit is not None and hit[0] == key:
+        return hit[1]
+    w_info = verification.compute_ensemble_weights(
+        lookback_days=14,
+        engine_version=_ENGINE_VERSION,
+        data_dir=data_dir,
+    )
+    blended = price_forecast.blend_dispatch_payloads(payloads, w_info)
+    final_key = _ensemble_cache_key(hours, payloads, data_dir)
+    _ENSEMBLE_CACHE[hours] = (final_key, blended)
+    return blended
 
 
 def _start_refresh(hours: int, model: str) -> asyncio.Task[dict[str, Any]]:
@@ -922,8 +993,6 @@ def _start_refresh(hours: int, model: str) -> asyncio.Task[dict[str, Any]]:
 def cached_grid_dispatch(hours: int = 72, model: str = "ifs") -> dict[str, Any] | None:
     """毫秒级读取内存/磁盘已缓存的 72h 联合调度结果（不触发上游请求），供价格雷达等模块快速关联。"""
     if model == "ensemble":
-        from . import price_forecast, verification
-
         base_payloads = {
             m: p
             for m in ("ifs", "gfs", "aifs", "grapes")
@@ -931,26 +1000,33 @@ def cached_grid_dispatch(hours: int = 72, model: str = "ifs") -> dict[str, Any] 
         }
         if not base_payloads:
             return None
-        w_info = verification.compute_ensemble_weights(
-            lookback_days=14, engine_version=_ENGINE_VERSION, data_dir=get_settings().data_dir,
-        )
-        return price_forecast.blend_dispatch_payloads(base_payloads, w_info)
+        return _blend_or_cached_ensemble(hours, base_payloads)
     key = (hours, model)
+    disk_mtime = _disk_cache_mtime(hours, model)
+    tried_disk = False
+    if disk_mtime is not None and disk_mtime != _DISPATCH_DISK_MTIME.get(key):
+        tried_disk = True
+        disk = _load_disk_cache(hours, model)
+        _DISPATCH_DISK_MTIME[key] = disk_mtime
+        if disk:
+            _DISPATCH_CACHE[key] = (time.monotonic() - _source_age(disk), disk)
+            _ENSEMBLE_CACHE.pop(hours, None)
+            return disk
     entry = _DISPATCH_CACHE.get(key)
     if entry and (time.monotonic() - entry[0]) < _DISPATCH_DISK_MAX_AGE and _source_age(entry[1]) < _DISPATCH_DISK_MAX_AGE:
         if _current_limits(entry[1]) and (not _CLUSTER_CACHE["stamp"] or entry[1].get("catalog_version") == _CLUSTER_CACHE["stamp"]):
             return entry[1]
-    disk = _load_disk_cache(hours, model)
-    if disk:
-        _DISPATCH_CACHE[key] = (time.monotonic() - _source_age(disk), disk)
-        return disk
+    if not tried_disk:
+        disk = _load_disk_cache(hours, model)
+        _DISPATCH_DISK_MTIME[key] = disk_mtime
+        if disk:
+            _DISPATCH_CACHE[key] = (time.monotonic() - _source_age(disk), disk)
+            return disk
     return None
 
 
 async def grid_dispatch_ensemble(hours: int = 72, *, trigger_missing: bool = True) -> dict[str, Any]:
     """融合已就绪的 IFS / GFS / AIFS / GRAPES 四模式联合调度，按近 14 日因果权重输出集成预报与分歧度。"""
-    from . import price_forecast, verification
-
     hours = max(24, min(int(hours), 72))
     base_models = ("ifs", "gfs", "aifs", "grapes")
 
@@ -962,7 +1038,7 @@ async def grid_dispatch_ensemble(hours: int = 72, *, trigger_missing: bool = Tru
     if not payloads:
         payloads["ifs"] = await grid_dispatch_forecast(hours=hours, model="ifs")
 
-    if trigger_missing:
+    if trigger_missing and _should_run_background_refresh():
         for m in base_models:
             # 与后台预热周期一致。命中磁盘的过期模式也要触发更新。
             refresh_after = _DISPATCH_SOFT_TTL if m == "ifs" else _DISPATCH_SOFT_TTL * 8
@@ -973,14 +1049,7 @@ async def grid_dispatch_ensemble(hours: int = 72, *, trigger_missing: bool = Tru
                 except RuntimeError:
                     pass
 
-    w_info = await asyncio.to_thread(
-        verification.compute_ensemble_weights,
-        14,
-        engine_version=_ENGINE_VERSION,
-        data_dir=get_settings().data_dir,
-    )
-    blended = await asyncio.to_thread(price_forecast.blend_dispatch_payloads, payloads, w_info)
-    return blended
+    return await asyncio.to_thread(_blend_or_cached_ensemble, hours, payloads)
 
 
 async def grid_dispatch_forecast(hours: int = 72, model: str = "ifs") -> dict[str, Any]:
@@ -991,21 +1060,38 @@ async def grid_dispatch_forecast(hours: int = 72, model: str = "ifs") -> dict[st
         return await grid_dispatch_ensemble(hours=hours)
     model = model_norm if model_norm in site_forecast.MODEL_PARAMS else "ifs"
     key = (hours, model)
+    allow_bg_refresh = _should_run_background_refresh()
+
+    # 若 worker 已向磁盘写入更新的调度快照，优先重载磁盘，确保 web 端与 worker 保持同步
+    disk_mtime = _disk_cache_mtime(hours, model)
+    if disk_mtime is not None and disk_mtime != _DISPATCH_DISK_MTIME.get(key):
+        disk_fresh = await asyncio.to_thread(_load_disk_cache, hours, model)
+        _DISPATCH_DISK_MTIME[key] = disk_mtime
+        if disk_fresh:
+            _DISPATCH_CACHE[key] = (time.monotonic() - _source_age(disk_fresh), disk_fresh)
+            _ENSEMBLE_CACHE.pop(hours, None)
+            if _source_age(disk_fresh) >= _DISPATCH_SOFT_TTL and allow_bg_refresh:
+                bg = _start_refresh(hours, model)
+                bg.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+            return disk_fresh
 
     cached = _DISPATCH_CACHE.get(key)
     if cached and _current_limits(cached[1]) and (not _CLUSTER_CACHE["stamp"] or cached[1].get("catalog_version") == _CLUSTER_CACHE["stamp"]):
         age = max(time.monotonic() - cached[0], _source_age(cached[1]))
         if age < _DISPATCH_SOFT_TTL:
             return cached[1]
-        if age < _DISPATCH_HARD_TTL:
-            bg = _start_refresh(hours, model)
-            bg.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+        max_serve_age = _DISPATCH_HARD_TTL if allow_bg_refresh else _DISPATCH_DISK_MAX_AGE
+        if age < max_serve_age:
+            if allow_bg_refresh:
+                bg = _start_refresh(hours, model)
+                bg.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
             return cached[1]
 
     disk = await asyncio.to_thread(_load_disk_cache, hours, model)
+    _DISPATCH_DISK_MTIME[key] = disk_mtime
     if disk:
         _DISPATCH_CACHE[key] = (time.monotonic() - _source_age(disk), disk)
-        if _source_age(disk) >= _DISPATCH_SOFT_TTL:
+        if _source_age(disk) >= _DISPATCH_SOFT_TTL and allow_bg_refresh:
             bg = _start_refresh(hours, model)
             bg.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
         return disk
