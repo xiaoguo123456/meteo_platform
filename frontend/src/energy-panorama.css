@@ -139,7 +139,7 @@
 .ep-gridlines { stroke: #aabfda; stroke-opacity: .15; stroke-width: .7; stroke-dasharray: 3 5; }
 .ep-weather, .ep-features { pointer-events: none; }
 .ep-feature { pointer-events: auto; cursor: pointer; }
-.ep-relief { opacity: .227; }
+.ep-relief { opacity: .23; mix-blend-mode: hard-light; }
 .ep-provinces path, .ep-links > g[data-route], .ep-pin { cursor: pointer; }
 .ep-provinces path:is(.is-highlight, :hover) { filter: brightness(1.035) saturate(1.2); }
 .ep-map:not(.ep-zoomed) .ep-links > g:hover .ep-arc { stroke-width: 4px; }

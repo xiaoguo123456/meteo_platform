@@ -1,11 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { PointerEvent } from 'react';
 import ChinaGridMap, { type GridMapDatum } from './ChinaGridMap';
-import {
-  gridDispatchClientCache,
-  type GridDispatchPayload,
-  type SpotDispatchHour,
-} from './GridDispatchPanel';
+import { gridDispatchClientCache } from './gridDispatchCache';
+import type { GridDispatchPayload, SpotDispatchHour } from './GridDispatchPanel';
 import { fetchJson } from './net';
 
 export type PriceSlot = { start: number; end: number; label: string; day_ahead: number | null; real_time: number | null };

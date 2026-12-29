@@ -26,33 +26,98 @@ export function panoramaUrl(url: string, revision: number, retryId: number) {
   return stamp ? url + (url.includes('?') ? '&' : '?') + '_refresh=' + stamp : url;
 }
 
+type PanoramaCacheEntry = { data: unknown; storedAt: number };
+const PANORAMA_CACHE = new Map<string, PanoramaCacheEntry>();
+const PANORAMA_CACHE_MAX = 48;
+const PANORAMA_STALE_MAX_MS = 600_000;
+
+function isCacheablePanoramaUrl(url: string): boolean {
+  return !url.includes('include_dispatch=true') && !url.includes('_refresh=');
+}
+
+function freshTtlMs(url: string): number {
+  if (url.startsWith('/api/grid/panorama-assets')) return 300_000;
+  if (url.startsWith('/api/grid/panorama-weather')) return 180_000;
+  if (url.startsWith('/api/grid/verification')) return 120_000;
+  if (url.startsWith('/api/price/forecast')) return 90_000;
+  return 60_000;
+}
+
+function readPanoramaCache<T>(url: string, validate?: (data: T) => string): { data: T; fresh: boolean } | null {
+  if (!isCacheablePanoramaUrl(url)) return null;
+  const hit = PANORAMA_CACHE.get(url);
+  if (!hit) return null;
+  const age = Date.now() - hit.storedAt;
+  if (age >= PANORAMA_STALE_MAX_MS) {
+    PANORAMA_CACHE.delete(url);
+    return null;
+  }
+  const value = hit.data as T;
+  if (validate && validate(value)) {
+    PANORAMA_CACHE.delete(url);
+    return null;
+  }
+  return { data: value, fresh: age < freshTtlMs(url) };
+}
+
+function writePanoramaCache(url: string, data: unknown) {
+  if (!isCacheablePanoramaUrl(url)) return;
+  if (PANORAMA_CACHE.has(url)) PANORAMA_CACHE.delete(url);
+  PANORAMA_CACHE.set(url, { data, storedAt: Date.now() });
+  while (PANORAMA_CACHE.size > PANORAMA_CACHE_MAX) {
+    const oldest = PANORAMA_CACHE.keys().next().value;
+    if (oldest !== undefined) PANORAMA_CACHE.delete(oldest);
+  }
+}
+
 /** 按查询键隔离请求，换模式或换时刻的当帧就移除旧值，避免旧请求晚到覆盖新图层。 */
 export function usePanoramaData<T>(url: string | null, revision = 0, delay = 0, validate?: (data: T) => string) {
   const [retryId, setRetryId] = useState(0);
   const key = JSON.stringify([url, revision, retryId]);
-  const [state, setState] = useState<{ key: string; data: T | null; error: string } | null>(null);
+  const forceFresh = revision > 0 || retryId > 0;
+  const initialHit = url && !forceFresh ? readPanoramaCache<T>(url, validate) : null;
+  const [state, setState] = useState<{ key: string; data: T | null; error: string } | null>(() =>
+    initialHit ? { key, data: initialHit.data, error: '' } : null,
+  );
   useEffect(() => {
     if (!url) { setState(null); return; }
+    const hit = !forceFresh ? readPanoramaCache<T>(url, validate) : null;
+    if (hit) {
+      setState({ key, data: hit.data, error: '' });
+      if (hit.fresh) return;
+    }
     const abort = new AbortController();
     const start = window.setTimeout(() => {
-      fetchJson<T>(panoramaUrl(url, revision, retryId), { signal: abort.signal, timeout: 35000, retries: 1, cache: 'no-cache' }).then(data => {
+      fetchJson<T>(panoramaUrl(url, revision, retryId), {
+        signal: abort.signal,
+        timeout: 35000,
+        retries: 1,
+        ...(forceFresh ? { cache: 'no-cache' as const } : {}),
+      }).then(data => {
         if (data == null) throw new Error('接口返回空内容');
         const issue = validate?.(data);
         if (issue) throw new Error(issue);
+        writePanoramaCache(url, data);
         if (!abort.signal.aborted) setState({ key, data, error: '' });
       }).catch(e => {
-        if (!abort.signal.aborted) setState({ key, data: null, error: e instanceof Error ? e.message : '加载失败' });
+        // SWR 后台刷新失败时保留已展示的可用缓存，避免页面突然白屏报错
+        if (!abort.signal.aborted && !hit) {
+          setState({ key, data: null, error: e instanceof Error ? e.message : '加载失败' });
+        }
       });
-    }, delay);
+    }, hit ? 0 : delay);
     return () => { window.clearTimeout(start); abort.abort(); };
-  }, [key, url, delay, revision, retryId, validate]);
+  }, [key, url, delay, revision, retryId, forceFresh, validate]);
   const replace = useCallback((data: T) => {
+    if (url) writePanoramaCache(url, data);
     setState(prev => prev?.key === key ? { key, data, error: '' } : prev);
-  }, [key]);
+  }, [key, url]);
+  const resolvedData = state?.key === key ? state.data : initialHit?.data ?? null;
+  const resolvedError = state?.key === key ? state.error : '';
   return {
     replace,
-    data: state?.key === key ? state.data : null,
-    error: state?.key === key ? state.error : '',
+    data: resolvedData,
+    error: resolvedError,
     retry: () => setRetryId(Date.now()),
   };
 }
@@ -73,7 +138,7 @@ export function validatePriceBatch(pair: PriceBatch, model: PanoramaModelId, day
 export function usePanoramaPrice(grid: GridDispatchPayload | null, replaceGrid: (grid: GridDispatchPayload) => void,
   model: PanoramaModelId, day: string | null, revision: number, replay: boolean) {
   const url = day && grid ? '/api/price/forecast?model=' + model + '&date=' + day : null;
-  const price = usePanoramaData<SpotForecastResponse>(url, revision, 100, validateForecast);
+  const price = usePanoramaData<SpotForecastResponse>(url, revision, 0, validateForecast);
   const mismatch = !!(grid && price.data && (price.data.target_date !== day || !matchesDispatch(grid, price.data)));
   const validate = useCallback((pair: PriceBatch) =>
     grid && day ? validatePriceBatch(pair, model, day, grid) : '缺少调度或交易日', [model, day, grid]);

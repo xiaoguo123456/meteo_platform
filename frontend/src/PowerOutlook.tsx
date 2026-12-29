@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { gwFromKw, gwFromMw, powerLabel } from './outlookPower';
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import { fetchJson } from './net';
 import DistributedPvPanel, { type DistributedPvPayload } from './DistributedPvPanel';
-import GridDispatchPanel, { gridDispatchClientCache, type GridDispatchPayload } from './GridDispatchPanel';
+import { gridDispatchClientCache } from './gridDispatchCache';
+import type { GridDispatchPayload } from './GridDispatchPanel';
 import NewStationsFeed, { type NewStationsFeedResponse } from './NewStationsFeed';
 import PowerOutlookMap, { type OutlookCatalogPoint, type ProvinceForecast } from './PowerOutlookMap';
 import StationDatasetModal, { type DatasetScopeId } from './StationDatasetModal';
@@ -15,6 +16,8 @@ import {
 } from './RegionalTrendPanel';
 import './power-outlook.css';
 import './power-outlook-map.css';
+
+const GridDispatchPanel = lazy(() => import('./GridDispatchPanel'));
 
 type PowerPoint = {
   time: string;
@@ -338,7 +341,52 @@ const regionForProvince = (province: string) =>
 
 const regionOrder = ['西北', '华北', '东北', '华东', '华中', '华南', '西南', '其他'];
 
-type CatalogPointResponse = { station_count: number; stations: OutlookCatalogPoint[] };
+type CompactStationRow = [string, string, number, number, 0 | 1, number, number, number];
+type CatalogPointResponse =
+  | { station_count: number; stations: OutlookCatalogPoint[] }
+  | {
+      format: 'compact';
+      station_count: number;
+      provinces: string[];
+      cities: string[];
+      rows: CompactStationRow[];
+    };
+
+function unpackCatalogPoints(body: CatalogPointResponse | null | undefined): OutlookCatalogPoint[] {
+  if (!body) return [];
+  if ('rows' in body && Array.isArray(body.rows)) {
+    const provinces = body.provinces || [];
+    const cities = body.cities || [];
+    return body.rows.map((row) => ({
+      id: row[0],
+      short_name: row[1],
+      province: provinces[row[2]] ?? '',
+      city: cities[row[3]] ?? '',
+      type: row[4] === 0 ? 'wind' : 'solar',
+      latitude: row[5],
+      longitude: row[6],
+      capacity_kw: row[7],
+    }));
+  }
+  return 'stations' in body && Array.isArray(body.stations) ? body.stations : [];
+}
+
+type TimedCache<T> = { data: T; storedAt: number };
+let outlookClientCache: TimedCache<Outlook> | null = null;
+let catalogPointsClientCache: TimedCache<OutlookCatalogPoint[]> | null = null;
+let newFeedClientCache: TimedCache<NewStationsFeedResponse> | null = null;
+
+const OUTLOOK_FRESH_MS = 60_000;
+const CATALOG_FRESH_MS = 300_000;
+const FEED_FRESH_MS = 120_000;
+const OUTLOOK_STALE_MAX_MS = 600_000;
+
+function readTimedCache<T>(entry: TimedCache<T> | null, freshMs: number): { data: T; fresh: boolean } | null {
+  if (!entry) return null;
+  const age = Date.now() - entry.storedAt;
+  if (age >= OUTLOOK_STALE_MAX_MS) return null;
+  return { data: entry.data, fresh: age < freshMs };
+}
 
 const forwardRamp = (series: PowerPoint[], index: number) => {
   if (!series.length) return 0;
@@ -422,13 +470,26 @@ export default function PowerOutlook({
   onRequireLogin?: () => void;
   onAuthExpired?: () => void;
 } = {}) {
-  const [data, setData] = useState<Outlook | null>(null);
-  const [catalogPoints, setCatalogPoints] = useState<OutlookCatalogPoint[]>([]);
-  const [loading, setLoading] = useState(true);
+  const initialOutlook = readTimedCache(outlookClientCache, OUTLOOK_FRESH_MS);
+  const initialCatalog = readTimedCache(catalogPointsClientCache, CATALOG_FRESH_MS);
+  const initialFeed = readTimedCache(newFeedClientCache, FEED_FRESH_MS);
+
+  const [data, setData] = useState<Outlook | null>(() => initialOutlook?.data ?? null);
+  const [catalogPoints, setCatalogPoints] = useState<OutlookCatalogPoint[]>(() => initialCatalog?.data ?? []);
+  const [loading, setLoading] = useState(() => !initialOutlook);
   const [error, setError] = useState('');
   const [retryKey, setRetryKey] = useState(0);
   const [timeIndex, setTimeIndex] = useState(0);
-  const [selectedRegion, setSelectedRegion] = useState('');
+  const [selectedRegion, setSelectedRegion] = useState(() => {
+    if (!initialOutlook) return '';
+    const regions = summarizeRegions(
+      initialOutlook.data.stations,
+      0,
+      initialOutlook.data.regions,
+      initialOutlook.data.provinces,
+    );
+    return regions[0]?.region || '';
+  });
   const [scope, setScope] = useState<OutlookScope>('all');
   const [activeTab, setActiveTab] = useState<OutlookTab>('overview');
   const [trendTab, setTrendTab] = useState<TrendTab>('regional');
@@ -436,8 +497,8 @@ export default function PowerOutlook({
   const [alertFlash, setAlertFlash] = useState(false);
   const [datasetModalOpen, setDatasetModalOpen] = useState(false);
   const [datasetInitialScope, setDatasetInitialScope] = useState<DatasetScopeId>('all');
-  const [feedData, setFeedData] = useState<NewStationsFeedResponse | null>(null);
-  const [feedLoading, setFeedLoading] = useState(true);
+  const [feedData, setFeedData] = useState<NewStationsFeedResponse | null>(() => initialFeed?.data ?? null);
+  const [feedLoading, setFeedLoading] = useState(() => !initialFeed);
   const [dispatchData, setDispatchData] = useState<GridDispatchPayload | null>(
     () => gridDispatchClientCache.get('72:ifs') ?? null,
   );
@@ -446,16 +507,25 @@ export default function PowerOutlook({
   const flashTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    const cached = retryKey === 0 ? readTimedCache(outlookClientCache, OUTLOOK_FRESH_MS) : null;
+    if (cached) {
+      setData(cached.data);
+      setLoading(false);
+      if (cached.fresh) return;
+    } else {
+      setLoading(true);
+    }
     const abort = new AbortController();
-    setLoading(true);
     setError('');
     fetchJson<Outlook>('/api/power-outlook?hours=24&limit=12', {
       signal: abort.signal,
       timeout: 60000,
       retries: 2,
+      ...(retryKey > 0 ? { cache: 'no-cache' as const } : {}),
     })
       .then((body) => {
         if (!body) throw new Error('新能源态势接口返回为空');
+        outlookClientCache = { data: body, storedAt: Date.now() };
         const initialRegions = summarizeRegions(body.stations, 0, body.regions, body.provinces);
         setData(body);
         setTimeIndex(0);
@@ -464,7 +534,7 @@ export default function PowerOutlook({
         );
       })
       .catch((e) => {
-        if (!abort.signal.aborted) setError(e instanceof Error ? e.message : '新能源态势读取失败');
+        if (!abort.signal.aborted && !cached) setError(e instanceof Error ? e.message : '新能源态势读取失败');
       })
       .finally(() => {
         if (!abort.signal.aborted) setLoading(false);
@@ -477,51 +547,74 @@ export default function PowerOutlook({
       setDispatchData(gridDispatchClientCache.get('72:ifs') ?? null);
       return;
     }
+    // 默认概览页先让路给主态势接口和地图，主数据就绪后再空闲补拉调度横幅；切入调度 Tab 则立即拉取
+    if (activeTab !== 'dispatch' && !data) return;
     const abort = new AbortController();
-    fetchJson<GridDispatchPayload>('/api/grid/dispatch?hours=72&model=ifs', {
-      signal: abort.signal,
-      timeout: 45000,
-      retries: 1,
-    })
-      .then((body) => {
-        if (!abort.signal.aborted && body) {
-          gridDispatchClientCache.set('72:ifs', body);
-          setDispatchData(body);
-        }
+    const delayMs = activeTab === 'dispatch' ? 0 : 250;
+    const timer = window.setTimeout(() => {
+      fetchJson<GridDispatchPayload>('/api/grid/dispatch?hours=72&model=ifs', {
+        signal: abort.signal,
+        timeout: 45000,
+        retries: 1,
       })
-      .catch(() => {});
-    return () => abort.abort();
-  }, [retryKey]);
+        .then((body) => {
+          if (!abort.signal.aborted && body) {
+            gridDispatchClientCache.set('72:ifs', body);
+            setDispatchData(body);
+          }
+        })
+        .catch(() => {});
+    }, delayMs);
+    return () => {
+      window.clearTimeout(timer);
+      abort.abort();
+    };
+  }, [retryKey, activeTab, data]);
 
   useEffect(() => {
+    const cached = readTimedCache(catalogPointsClientCache, CATALOG_FRESH_MS);
+    if (cached) {
+      setCatalogPoints(cached.data);
+      if (cached.fresh) return;
+    }
     const abort = new AbortController();
-    fetchJson<CatalogPointResponse>('/api/power-outlook/stations', {
+    fetchJson<CatalogPointResponse>('/api/power-outlook/stations?format=compact', {
       signal: abort.signal,
       timeout: 25000,
       retries: 2,
     })
       .then((body) => {
-        if (!abort.signal.aborted) setCatalogPoints(body?.stations || []);
+        const unpacked = unpackCatalogPoints(body);
+        if (unpacked.length) catalogPointsClientCache = { data: unpacked, storedAt: Date.now() };
+        if (!abort.signal.aborted) setCatalogPoints(unpacked);
       })
       .catch(() => {
-        if (!abort.signal.aborted) setCatalogPoints([]);
+        if (!abort.signal.aborted && !cached) setCatalogPoints([]);
       });
     return () => abort.abort();
   }, []);
 
   useEffect(() => {
+    const cached = readTimedCache(newFeedClientCache, FEED_FRESH_MS);
+    if (cached) {
+      setFeedData(cached.data);
+      setFeedLoading(false);
+      if (cached.fresh) return;
+    } else {
+      setFeedLoading(true);
+    }
     const abort = new AbortController();
-    setFeedLoading(true);
     fetchJson<NewStationsFeedResponse>('/api/stations/new-feed?days=30&limit=60', {
       signal: abort.signal,
       timeout: 15000,
       retries: 1,
     })
       .then((body) => {
+        if (body) newFeedClientCache = { data: body, storedAt: Date.now() };
         if (!abort.signal.aborted) setFeedData(body ?? null);
       })
       .catch(() => {
-        if (!abort.signal.aborted) setFeedData(null);
+        if (!abort.signal.aborted && !cached) setFeedData(null);
       })
       .finally(() => {
         if (!abort.signal.aborted) setFeedLoading(false);
@@ -905,7 +998,9 @@ export default function PowerOutlook({
 
           {activeTab === 'dispatch' && (
             <div className="outlook-tab-panel" role="tabpanel" aria-label="全国8大电网区动态消纳与跨区调度模块">
-              <GridDispatchPanel initialData={dispatchData} />
+              <Suspense fallback={<div className="outlook-loading">正在加载全国 8 大电网动态调度看板...</div>}>
+                <GridDispatchPanel initialData={dispatchData} />
+              </Suspense>
             </div>
           )}
 

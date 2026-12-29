@@ -5,6 +5,7 @@ import GridVerificationCard from './GridVerificationCard';
 import WatershedDemMap, { type HydroBasinDemItem } from './WatershedDemMap';
 import TradingBriefingModal from './TradingBriefingModal';
 import { corridorAt, HIGH_LOADING_PCT } from './gridFlow';
+import { gridDispatchClientCache } from './gridDispatchCache';
 import './grid-dispatch.css';
 
 export type DispatchSeriesPoint = {
@@ -361,7 +362,7 @@ const BASIN_TO_NODE: Record<string, string> = {
 };
 
 // 跨组件轻量客户端缓存，切 Tab 零闪烁
-export const gridDispatchClientCache = new Map<string, GridDispatchPayload>();
+export { gridDispatchClientCache };
 
 const fmtTime = (iso: string | undefined) =>
   iso
