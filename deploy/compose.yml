@@ -1,7 +1,10 @@
 name: qingchuan
 services:
   backend:
-    build: ../backend
+    build:
+      context: ../backend
+      args:
+        QC_METEO_VERSION: ${QC_METEO_VERSION:-}
     restart: unless-stopped
     ports:
       - "127.0.0.1:18001:8000"

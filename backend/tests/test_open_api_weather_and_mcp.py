@@ -342,6 +342,24 @@ class WeatherAndMcpRegressionTests(unittest.TestCase):
         self.assertTrue(resp.json()["result"]["isError"])
         self.assertEqual(recorded["status_code"], 400)
 
+    def test_cli_distribution_endpoints_reflect_public_origin(self) -> None:
+        hdrs = {"x-forwarded-proto": "https", "x-forwarded-host": "meteo.example.cn"}
+
+        r_cli = self.client.get("/api/v1/cli/qc-meteo", headers=hdrs)
+        self.assertEqual(r_cli.status_code, 200)
+        self.assertIn('DEFAULT_BASE_URL = "https://meteo.example.cn"', r_cli.text)
+        self.assertIn("def run_mcp_stdio(", r_cli.text)
+
+        r_sh = self.client.get("/api/v1/cli/install.sh", headers=hdrs)
+        self.assertEqual(r_sh.status_code, 200)
+        self.assertIn("BASE_URL='https://meteo.example.cn'", r_sh.text)
+        self.assertIn("/api/v1/cli/SKILL.md", r_sh.text)
+
+        r_skill = self.client.get("/api/v1/cli/SKILL.md", headers=hdrs)
+        self.assertEqual(r_skill.status_code, 200)
+        self.assertIn("https://meteo.example.cn/api/v1/cli/install.sh", r_skill.text)
+        self.assertIn("name: qingchuan-meteo", r_skill.text)
+
 
 if __name__ == "__main__":
     unittest.main()
