@@ -253,9 +253,17 @@ class CliAndSeoHygieneTests(unittest.TestCase):
         self.assertIn("--detail", script)
         self.assertIn("--list-dates", script)
         self.assertIn("_spot_price_to_csv", script)
+        self.assertIn("def run_mcp_stdio(", script)
+        self.assertIn("def cmd_mcp(", script)
+
+        custom_script = cli_assets.render_cli_script("https://custom.meteo.example/")
+        self.assertIn('DEFAULT_BASE_URL = "https://custom.meteo.example"', custom_script)
 
         install_sh = cli_assets.render_install_sh("https://meteo.weishenai.cn")
         self.assertIn('export PATH=\\"\\$HOME/.local/bin:\\$PATH\\"', install_sh)
+        self.assertIn("/api/v1/cli/qc-meteo", install_sh)
+        self.assertIn("/api/v1/cli/SKILL.md", install_sh)
+        self.assertIn(".agents/skills/qingchuan-meteo", install_sh)
 
         skill = cli_assets.render_skill_md("https://meteo.weishenai.cn")
         self.assertIn("--list-dates", skill)
