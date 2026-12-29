@@ -143,11 +143,11 @@ async function compressScreenshotFile(file: File): Promise<CompressedShot> {
 /** 晴川观象原创吉祥物「晴小川」：融合白云、暖阳与旋转小风车元素，支持眨眼、眼神跟随与拖拽动态表情 */
 function QingChuanMascot({
   mood,
-  eyeOffset,
+  faceRef,
   tiltDeg,
 }: {
   mood: MascotMood;
-  eyeOffset: { x: number; y: number };
+  faceRef: React.RefObject<SVGGElement>;
   tiltDeg: number;
 }) {
   const isHappy = mood === 'hover' || mood === 'celebrate';
@@ -225,8 +225,8 @@ function QingChuanMascot({
           />
         </g>
 
-        {/* 表情区（随鼠标眼神轻移） */}
-        <g transform={`translate(${eyeOffset.x.toFixed(1)}, ${eyeOffset.y.toFixed(1)})`}>
+        {/* 表情区（通过 DOM ref 直接驱动眼神轻移，避免 60Hz 触发 React 重渲染） */}
+        <g ref={faceRef} transform="translate(0, 0)">
           {/* 腮红 */}
           <ellipse cx="30.5" cy="49.5" rx="4.4" ry="2.6" fill="#FF9CAB" opacity={isHappy ? '0.78' : '0.52'} />
           <ellipse cx="65.5" cy="49.5" rx="4.4" ry="2.6" fill="#FF9CAB" opacity={isHappy ? '0.78' : '0.52'} />
@@ -293,7 +293,6 @@ export default function FeedbackWidget({ page, email, globeOffset }: Props) {
   const [isDraggingDock, setIsDraggingDock] = useState(false);
   const [isHoveringDock, setIsHoveringDock] = useState(false);
   const [tiltDeg, setTiltDeg] = useState(0);
-  const [eyeOffset, setEyeOffset] = useState({ x: 0, y: 0 });
   const [popoverPlace, setPopoverPlace] = useState<{ side: 'left' | 'right'; vertical: 'above' | 'below' }>({
     side: 'right',
     vertical: 'above',
@@ -301,6 +300,7 @@ export default function FeedbackWidget({ page, email, globeOffset }: Props) {
 
   const rootRef = useRef<HTMLDivElement>(null);
   const dockRef = useRef<HTMLButtonElement>(null);
+  const faceRef = useRef<SVGGElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dragRef = useRef<{
@@ -336,35 +336,44 @@ export default function FeedbackWidget({ page, email, globeOffset }: Props) {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // 桌面端轻量眼神跟随指针（仅在未打开弹窗且非拖拽态，节流避免多余渲染）
+  // 桌面端轻量眼神跟随指针：直接写入 SVG <g> transform，零 React 重渲染
   useEffect(() => {
+    const resetFace = () => {
+      faceRef.current?.setAttribute('transform', 'translate(0, 0)');
+    };
     if (open || isDraggingDock) {
-      setEyeOffset({ x: 0, y: 0 });
+      resetFace();
       return;
     }
     let rafId = 0;
+    let lastClientX = 0;
+    let lastClientY = 0;
     const onPointerMove = (e: PointerEvent) => {
-      if (e.pointerType !== 'mouse' || rafId) return;
+      if (e.pointerType !== 'mouse' || document.hidden) return;
+      lastClientX = e.clientX;
+      lastClientY = e.clientY;
+      if (rafId) return;
       rafId = window.requestAnimationFrame(() => {
         rafId = 0;
         const rect = dockRef.current?.getBoundingClientRect();
-        if (!rect) return;
+        const face = faceRef.current;
+        if (!rect || !face) return;
         const cx = rect.left + rect.width / 2;
         const cy = rect.top + 32;
-        const dx = e.clientX - cx;
-        const dy = e.clientY - cy;
+        const dx = lastClientX - cx;
+        const dy = lastClientY - cy;
         const dist = Math.hypot(dx, dy) || 1;
         const strength = Math.min(1, dist / 220);
-        setEyeOffset({
-          x: (dx / dist) * 2.2 * strength,
-          y: (dy / dist) * 1.5 * strength,
-        });
+        const ox = (dx / dist) * 2.2 * strength;
+        const oy = (dy / dist) * 1.5 * strength;
+        face.setAttribute('transform', `translate(${ox.toFixed(1)}, ${oy.toFixed(1)})`);
       });
     };
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     return () => {
       window.removeEventListener('pointermove', onPointerMove);
       if (rafId) window.cancelAnimationFrame(rafId);
+      resetFace();
     };
   }, [open, isDraggingDock]);
 
@@ -571,7 +580,7 @@ export default function FeedbackWidget({ page, email, globeOffset }: Props) {
     <>
       <div
         ref={rootRef}
-        className={`fb-root ${globeOffset ? 'fb-globe-offset' : ''} ${dockPos ? 'fb-custom-pos' : ''} ${isDraggingDock ? 'fb-dragging' : ''}`}
+        className={`fb-root ${open ? 'fb-open' : ''} ${globeOffset ? 'fb-globe-offset' : ''} ${dockPos ? 'fb-custom-pos' : ''} ${isDraggingDock ? 'fb-dragging' : ''}`}
         style={rootStyle}
       >
         {open && (
@@ -764,7 +773,7 @@ export default function FeedbackWidget({ page, email, globeOffset }: Props) {
           {!open && !isDraggingDock && (
             <span className="fb-dock-hint" aria-hidden="true">可拖动 · 点我反馈</span>
           )}
-          <QingChuanMascot mood={mood} eyeOffset={eyeOffset} tiltDeg={tiltDeg} />
+          <QingChuanMascot mood={mood} faceRef={faceRef} tiltDeg={tiltDeg} />
           <span className="fb-pill">
             {open ? (
               <svg className="fb-pill-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">

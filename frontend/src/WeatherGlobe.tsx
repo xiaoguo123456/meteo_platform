@@ -107,25 +107,42 @@ export default function WeatherGlobe({grid,animated,onViewChange,onPoint,satelli
   fetchJson('/coastline.geojson',{signal:boundaryAbort.signal,timeout:20000,retries:2}).then(c=>{if(!disposed){coast=c;drawMap();}}).catch(()=>{});
   fetchJson('/api/boundaries/provinces',{signal:boundaryAbort.signal,timeout:20000,retries:2}).then(c=>{if(!disposed){provinces=c;drawMap();}}).catch(()=>{if(!disposed&&!boundaryAbort.signal.aborted)setRenderError('中国省界加载失败');});
   let drag:{x:number;y:number;r:[number,number,number]}|null=null;
-  const down=(e:PointerEvent)=>{container.setPointerCapture(e.pointerId);drag={x:e.clientX,y:e.clientY,r:[...rotation]};};
+  let syncAnimation:()=>void=()=>{};
+  const reducedMotion=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches??false;
+  const down=(e:PointerEvent)=>{container.setPointerCapture(e.pointerId);drag={x:e.clientX,y:e.clientY,r:[...rotation]};syncAnimation();};
   const move=(e:PointerEvent)=>{if(!drag)return;rotation=[drag.r[0]+(e.clientX-drag.x)*.3,Math.max(-85,Math.min(85,drag.r[1]-(e.clientY-drag.y)*.3)),0];rebuild();};
-  const up=(e:PointerEvent)=>{if(drag&&e.type==='pointerup'&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<5&&displayed){const rect=container.getBoundingClientRect(),px=e.clientX-rect.left,py=e.clientY-rect.top;const activeRadius=displayed.width===width&&displayed.height===height?displayed.radius:radius;if(Math.hypot(px-width/2,py-height/2)<=activeRadius){const projected=geoOrthographic().rotate(displayed.rotation).translate([width/2,height/2]).scale(activeRadius).clipAngle(90);const p=projected.invert!([px,py]);if(p)pointCallback.current(p);}}drag=null;clearTimeout(rebuildTimer);request();};const wheel=(e:WheelEvent)=>{e.preventDefault();zoom=Math.max(.65,Math.min(3,zoom*Math.exp(-e.deltaY*.001)));rebuild();};
+  const up=(e:PointerEvent)=>{if(drag&&e.type==='pointerup'&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<5&&displayed){const rect=container.getBoundingClientRect(),px=e.clientX-rect.left,py=e.clientY-rect.top;const activeRadius=displayed.width===width&&displayed.height===height?displayed.radius:radius;if(Math.hypot(px-width/2,py-height/2)<=activeRadius){const projected=geoOrthographic().rotate(displayed.rotation).translate([width/2,height/2]).scale(activeRadius).clipAngle(90);const p=projected.invert!([px,py]);if(p)pointCallback.current(p);}}drag=null;clearTimeout(rebuildTimer);request();syncAnimation();};const wheel=(e:WheelEvent)=>{e.preventDefault();zoom=Math.max(.65,Math.min(3,zoom*Math.exp(-e.deltaY*.001)));rebuild();};
   const keydown=(e:KeyboardEvent)=>{if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','+','=','-'].includes(e.key)){e.preventDefault();if(e.key==='ArrowLeft')rotation[0]-=8;if(e.key==='ArrowRight')rotation[0]+=8;if(e.key==='ArrowUp')rotation[1]=Math.min(85,rotation[1]+8);if(e.key==='ArrowDown')rotation[1]=Math.max(-85,rotation[1]-8);if(e.key==='+'||e.key==='=')zoom=Math.min(3,zoom*1.15);if(e.key==='-')zoom=Math.max(.65,zoom/1.15);rebuild();}};
   container.addEventListener('keydown',keydown);
   container.addEventListener('pointerdown',down);container.addEventListener('pointermove',move);container.addEventListener('pointerup',up);container.addEventListener('pointercancel',up);container.addEventListener('wheel',wheel,{passive:false});
-  const tick=(now:number)=>{frame=requestAnimationFrame(tick);if(now-last<33)return;last=now;if(!enabled.current){ctx.clearRect(0,0,width,height);return;}if(!vectors||drag)return;
+  const tick=(now:number)=>{
+   frame=0;
+   if(disposed||!enabled.current||!vectors||drag||document.hidden||reducedMotion){if(!enabled.current)ctx.clearRect(0,0,width,height);return;}
+   frame=requestAnimationFrame(tick);
+   if(now-last<33)return;last=now;
    const started=performance.now();
    ctx.globalCompositeOperation='destination-in';ctx.fillStyle='rgba(0,0,0,.96)';ctx.fillRect(0,0,width,height);ctx.globalCompositeOperation='source-over';
    const buckets:Array<number[]>=Array.from({length:8},()=>[]);
    for(const p of particles){if(p.age++>100)respawn(p);const i=(Math.floor(p.y)*width+Math.floor(p.x))*3;const u=vectors[i],v=vectors[i+1],s=vectors[i+2];if(!Number.isFinite(s)){p.age=101;continue;}const x=p.x+u,y=p.y+v,j=(Math.floor(y)*width+Math.floor(x))*3;if(x<0||x>=width||y<0||y>=height||!Number.isFinite(vectors[j])){p.age=101;continue;}buckets[Math.min(7,Math.floor(s/5))].push(p.x,p.y,x,y);p.x=x;p.y=y;}
    buckets.forEach((b,i)=>{ctx.beginPath();ctx.strokeStyle=`rgba(${160+i*10},${195+i*7},${195+i*7},.65)`;ctx.lineWidth=.8;for(let j=0;j<b.length;j+=4){ctx.moveTo(b[j],b[j+1]);ctx.lineTo(b[j+2],b[j+3]);}ctx.stroke();});
    measuredFrames++;measuredCost+=performance.now()-started;if(now-measureStart>=2000){container.dataset.fps=(measuredFrames*1000/(now-measureStart)).toFixed(1);container.dataset.frameCostMs=(measuredCost/measuredFrames).toFixed(2);measuredFrames=0;measuredCost=0;measureStart=now;}
-  };frame=requestAnimationFrame(tick);
-  redraw.current=drawMap;
-  return()=>{boundaryAbort.abort();view.current={zoom,rotation};disposed=true;redraw.current=()=>{};redrawBase.current=()=>{};updateColorize.current=()=>{};focusGlobe.current=()=>{};clearTimeout(rebuildTimer);cancelAnimationFrame(frame);worker.terminate();observer.disconnect();window.removeEventListener('resize',resize);container.removeEventListener('keydown',keydown);container.removeEventListener('pointerdown',down);container.removeEventListener('pointermove',move);container.removeEventListener('pointerup',up);container.removeEventListener('pointercancel',up);container.removeEventListener('wheel',wheel);};
+  };
+  syncAnimation=()=>{
+   const shouldRun=!disposed&&enabled.current&&!!vectors&&!drag&&!document.hidden&&!reducedMotion;
+   if(!enabled.current)ctx.clearRect(0,0,width,height);
+   if(shouldRun&&!frame){last=0;frame=requestAnimationFrame(tick);}
+   else if(!shouldRun&&frame){cancelAnimationFrame(frame);frame=0;}
+  };
+  const onVis=()=>syncAnimation();
+  document.addEventListener('visibilitychange',onVis);
+  const prevOnMsg=worker.onmessage;
+  worker.onmessage=(ev)=>{prevOnMsg?.call(worker,ev);syncAnimation();};
+  redraw.current=()=>{drawMap();syncAnimation();};
+  return()=>{boundaryAbort.abort();view.current={zoom,rotation};disposed=true;redraw.current=()=>{};redrawBase.current=()=>{};updateColorize.current=()=>{};focusGlobe.current=()=>{};clearTimeout(rebuildTimer);if(frame)cancelAnimationFrame(frame);frame=0;worker.terminate();observer.disconnect();document.removeEventListener('visibilitychange',onVis);window.removeEventListener('resize',resize);container.removeEventListener('keydown',keydown);container.removeEventListener('pointerdown',down);container.removeEventListener('pointermove',move);container.removeEventListener('pointerup',up);container.removeEventListener('pointercancel',up);container.removeEventListener('wheel',wheel);};
  },[]);
  useEffect(()=>{updateGrid.current(grid);},[grid]);
  useEffect(()=>{updateSatellite.current(satellite);},[satellite]);
+ useEffect(()=>{enabled.current=animated;redraw.current();},[animated]);
  useEffect(()=>{highlightRef.current=highlight;redraw.current();},[highlight]);
  useEffect(()=>{fillRef.current=provinceFill;redrawBase.current();},[provinceFill]);
  useEffect(()=>{colorizeRef.current=colorize;updateColorize.current(colorize);},[colorize]);

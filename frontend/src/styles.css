@@ -38,6 +38,18 @@
   --font-sans: "PingFang SC", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
   --font-mono: "DIN Alternate", "SF Pro Display", -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
 
+  /* 全站统一层级阶梯：浮窗 < 顶栏 < 下拉 < 抽屉 < 功能弹窗 < 登录弹窗 < 大图预览 < 门户下拉 */
+  --z-sticky: 10;
+  --z-fab: 90;
+  --z-topbar: 100;
+  --z-dropdown: 110;
+  --z-drawer-backdrop: 115;
+  --z-drawer: 120;
+  --z-modal: 1200;
+  --z-auth: 1300;
+  --z-lightbox: 1400;
+  --z-portal: 1500;
+
   color: var(--text-1);
   background: var(--bg-page);
   font-family: var(--font-sans);
@@ -66,7 +78,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
   align-items: center;
   gap: 36px;
   padding: 0 28px;
-  z-index: 20;
+  z-index: var(--z-topbar);
   background: rgba(255, 255, 255, 0.92);
   border-bottom: 1px solid var(--border-default);
   backdrop-filter: blur(16px);
@@ -142,7 +154,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
   visibility: hidden;
   transform: translateY(4px);
   transition: opacity .15s ease, transform .15s ease, visibility .15s ease;
-  z-index: 40;
+  z-index: var(--z-dropdown);
 }
 .nav-group:not(.suppressed):hover .nav-dropdown,
 .nav-group.open .nav-dropdown {
@@ -266,7 +278,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .auth-modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 50;
+  z-index: var(--z-auth);
   display: grid;
   place-items: center;
   padding: 20px;
@@ -874,7 +886,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
     display: block;
     position: fixed;
     inset: 60px 0 0 0;
-    z-index: 29;
+    z-index: var(--z-drawer-backdrop);
     background: rgba(29, 33, 41, 0.28);
     backdrop-filter: blur(2px);
   }
@@ -886,7 +898,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
     top: 60px;
     left: 0;
     right: 0;
-    z-index: 30;
+    z-index: var(--z-drawer);
     max-height: calc(100dvh - 60px);
     overflow-y: auto;
     padding: 14px 16px 20px;
@@ -1112,7 +1124,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 
 .qc-select-menu {
   position: fixed;
-  z-index: 9999;
+  z-index: var(--z-portal);
   display: flex;
   flex-direction: column;
   background: var(--bg-surface);

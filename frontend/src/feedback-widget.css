@@ -2,10 +2,14 @@
   position: fixed;
   right: 22px;
   bottom: 20px;
-  z-index: 45;
+  z-index: var(--z-fab, 90);
   pointer-events: none;
   user-select: none;
   -webkit-user-select: none;
+}
+
+.fb-root.fb-open {
+  z-index: 1150;
 }
 
 .fb-root.fb-globe-offset {
@@ -692,7 +696,7 @@ body:has(.ep-shell.is-focus) .fb-root {
 .fb-lightbox {
   position: fixed;
   inset: 0;
-  z-index: 90;
+  z-index: var(--z-lightbox, 1400);
   background: rgba(15, 23, 42, 0.72);
   backdrop-filter: blur(4px);
   display: flex;

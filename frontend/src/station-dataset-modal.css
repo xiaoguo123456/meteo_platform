@@ -1,8 +1,8 @@
-/* 新能源场站数据集下载弹窗 — 沿用晴川观象浅色工作台编辑感（z-index 45，位于全站登录弹窗 50 之下） */
+/* 新能源场站数据集下载弹窗 — 沿用晴川观象浅色工作台编辑感（位于功能弹窗层 --z-modal，始终低于全站登录弹窗 --z-auth） */
 .sdm-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 45;
+  z-index: var(--z-modal, 1200);
   display: grid;
   place-items: center;
   padding: 20px;

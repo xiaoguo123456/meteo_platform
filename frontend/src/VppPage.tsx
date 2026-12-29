@@ -286,6 +286,14 @@ const yuan=(v:number)=>v.toLocaleString('zh-CN',{maximumFractionDigits:0});
 const vppOverviewCache=new Map<string,Overview>();
 const vppItemsCache=new Map<string,Item[]>();
 
+export function clearVppClientCaches(){
+  vppOverviewCache.clear();
+  vppItemsCache.clear();
+}
+if(typeof window!=='undefined'){
+  window.addEventListener('qc:logout',clearVppClientCaches);
+}
+
 function Economics({plant,summary,strategy,onOpenEdit}:{plant:Plant;summary:Summary;strategy:Strategy;onOpenEdit:()=>void}){
   const e=summary.econ,p=plant.params;
   if(!e||!summary.days)return null;
@@ -600,7 +608,24 @@ function VppApp({email,onLogout,tabBar}:{email:string;onLogout:()=>void;tabBar?:
   const plant=data?.plants.find(p=>p.id===selected)??data?.plants[0]??null;
   const cur=plant?.strategies[strategy];
   const computing=!!data?.plants.some(p=>STRATEGIES.some(st=>!p.strategies[st].summary.days)&&!startDate&&!endDate);
-  useEffect(()=>{const timer=setTimeout(()=>setTick(t=>t+1),computing?3000:5*60000);return()=>clearTimeout(timer);},[tick,computing]);
+  const fastPollsRef=useRef(0);
+  useEffect(()=>{if(!computing)fastPollsRef.current=0;},[computing]);
+  useEffect(()=>{
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    const schedule=()=>{
+      clearTimeout(timer);
+      if(document.hidden)return;
+      const delay=computing?Math.min(30000,3000*Math.pow(1.6,Math.min(fastPollsRef.current,5))):5*60000;
+      timer=setTimeout(()=>{
+        if(computing)fastPollsRef.current+=1;
+        setTick(t=>t+1);
+      },delay);
+    };
+    schedule();
+    const onVis=()=>{if(!document.hidden){setTick(t=>t+1);}else{clearTimeout(timer);}};
+    document.addEventListener('visibilitychange',onVis);
+    return()=>{clearTimeout(timer);document.removeEventListener('visibilitychange',onVis);};
+  },[tick,computing]);
   useEffect(()=>{const cached=vppOverviewCache.get(overviewKey);if(cached)setData(cached);const abort=new AbortController();
     fetchJson<Overview>('/api/vpp/overview'+(rangeQs?`?${rangeQs}`:''),{signal:abort.signal,timeout:30000}).then(v=>{vppOverviewCache.set(overviewKey,v);setData(v);setError('');}).catch(e=>{if(abort.signal.aborted)return;if(e instanceof RequestError&&e.status===401)onLogout();else setError(e.message);});
     return()=>abort.abort();},[tick,rangeQs,overviewKey]);

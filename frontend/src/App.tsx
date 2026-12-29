@@ -5,6 +5,7 @@ import PointForecast, { type ProvinceOutline } from './PointForecast';
 import type { ForecastFocus } from './priceForecastData';
 import type { OpenApiTab } from './OpenApiPage';
 import AuthModal from './AuthModal';
+import ErrorBoundary from './ErrorBoundary';
 import FeedbackWidget from './FeedbackWidget';
 import WeatherGlobe, { type FocusTarget, type ProvinceShapes } from './WeatherGlobe';
 import { ESRI_CREDIT } from './basemap';
@@ -183,11 +184,18 @@ function WeatherApp({observationMode,onOpenStation}:{observationMode:boolean;onO
  const provinceFill=useMemo(()=>byProvince&&shapes&&provinceValues&&provinceValues.field===field?{shapes,colors:Object.fromEntries(Object.entries(provinceValues.values).map(([code,v])=>[code,`rgba(${fieldColor(field,v[0]*colorScale).join(',')},.9)`]))}:null,[byProvince,shapes,provinceValues,field,colorScale]);
  const ranking=byProvince&&shapes&&provinceValues&&provinceValues.field===field?shapes.features.filter(f=>provinceValues.values[f.properties.code]).map(f=>({...f.properties,value:provinceValues.values[f.properties.code][0]})).sort((a,b)=>rankOrder==='high'?b.value-a.value:a.value-b.value).slice(0,5):[];
  // 各省对比时点地图直接打开所点省份的省平均；点到境外或海上仍看单点。先定位再打开，避免面板先闪一下单点。
+ const locateAbortRef=useRef<AbortController|null>(null);
+ useEffect(()=>()=>locateAbortRef.current?.abort(),[]);
  const handlePoint=(p:[number,number])=>{
   if(observationMode)return;
   setPointLabel(null);
+  locateAbortRef.current?.abort();
   if(!byProvince){setPoint(p);return;}
-  fetchJson<{code:string}|null>(`/api/provinces/locate?longitude=${p[0]}&latitude=${p[1]}`).then(value=>{setPoint(p);setProvince(value?.code??null);}).catch(()=>setPoint(p));
+  const abort=new AbortController();
+  locateAbortRef.current=abort;
+  fetchJson<{code:string}|null>(`/api/provinces/locate?longitude=${p[0]}&latitude=${p[1]}`,{signal:abort.signal})
+   .then(value=>{if(!abort.signal.aborted){setPoint(p);setProvince(value?.code??null);}})
+   .catch(()=>{if(!abort.signal.aborted)setPoint(p);});
  };
  const handleLocateSearch=(lon:number,lat:number,label:string)=>{
   setProvince(null);
@@ -392,11 +400,17 @@ export default function App(){
    }
   }catch{/* 忽略埋点异常 */}
  },[mode]);
- const openAuth=(nextMode:'login'|'register'='login')=>{setAuthMode(nextMode);setAuthOpen(true);};
+ const openAuth=useCallback((nextMode:'login'|'register'='login')=>{setAuthMode(nextMode);setAuthOpen(true);},[]);
+ const handleAuthExpired=useCallback(()=>{
+  setUserEmail(null);
+  setIsAdmin(false);
+  window.dispatchEvent(new Event('qc:logout'));
+ },[]);
  const handleLogout=async()=>{
   await fetch('/api/auth/logout',{method:'POST'}).catch(()=>{});
   setUserEmail(null);
   setIsAdmin(false);
+  window.dispatchEvent(new Event('qc:logout'));
  };
  const navigate=(next:PageMode,fromGroup?:string,forecast?:ForecastFocus)=>{
   setForecastFocus(forecast);
@@ -537,12 +551,14 @@ export default function App(){
     ))}
    </nav>
   </>}
-  {isGlobe?<WeatherApp key={homeKey} observationMode={mode==='observation'} onOpenStation={jumpToStation}/>:isGridMap?<Suspense fallback={<div className="module-loading" style={{minHeight:'100dvh',justifyContent:'center'}}><span/>正在加载电力全景图…</div>}>
+  {isGlobe?<ErrorBoundary scope="page" resetKey={mode}><WeatherApp key={homeKey} observationMode={mode==='observation'} onOpenStation={jumpToStation}/></ErrorBoundary>:isGridMap?<ErrorBoundary scope="page" resetKey={mode}><Suspense fallback={<div className="module-loading" style={{minHeight:'100dvh',justifyContent:'center'}}><span/>正在加载电力全景图…</div>}>
    <EnergyPanoramaPage onOpenStation={jumpToStation} onOpenPrice={focus=>navigate('price',undefined,focus)} onOpenVpp={()=>navigate('vpp')} onOpenOutlook={()=>navigate('outlook')}/>
-  </Suspense>:<div className="page-body">
-   <Suspense fallback={<div className="module-loading"><span/>正在加载页面…</div>}>
-    {mode==='admin'?<AdminPage email={userEmail} isAdmin={isAdmin} onRequireLogin={()=>openAuth('login')} onBackHome={()=>navigate('home')}/>:isApi?<OpenApiPage tab={apiTab} email={userEmail} onNavigateTab={t=>navigate(`api-${t}` as PageMode)} onRequireLogin={()=>openAuth('login')} onAuthExpired={()=>{setUserEmail(null);setIsAdmin(false);}}/>:mode==='vpp'?<VppPage email={userEmail} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={()=>{setUserEmail(null);setIsAdmin(false);}}/>:mode==='price'?<PricePage forecastFocus={forecastFocus}/>:mode==='outlook'?<PowerOutlook onOpenStation={jumpToStation} email={userEmail} onRequireLogin={()=>openAuth('login')} onAuthExpired={()=>{setUserEmail(null);setIsAdmin(false);}}/>:<StationForecast email={userEmail} onRequireLogin={()=>openAuth('login')} onAuthExpired={()=>{setUserEmail(null);setIsAdmin(false);}}/>}
-   </Suspense>
+  </Suspense></ErrorBoundary>:<div className="page-body">
+   <ErrorBoundary scope="page" resetKey={mode}>
+    <Suspense fallback={<div className="module-loading"><span/>正在加载页面…</div>}>
+     {mode==='admin'?<AdminPage email={userEmail} isAdmin={isAdmin} onRequireLogin={()=>openAuth('login')} onBackHome={()=>navigate('home')}/>:isApi?<OpenApiPage tab={apiTab} email={userEmail} onNavigateTab={t=>navigate(`api-${t}` as PageMode)} onRequireLogin={()=>openAuth('login')} onAuthExpired={handleAuthExpired}/>:mode==='vpp'?<VppPage email={userEmail} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={handleAuthExpired}/>:mode==='price'?<PricePage forecastFocus={forecastFocus}/>:mode==='outlook'?<PowerOutlook onOpenStation={jumpToStation} email={userEmail} onRequireLogin={()=>openAuth('login')} onAuthExpired={handleAuthExpired}/>:<StationForecast email={userEmail} onRequireLogin={()=>openAuth('login')} onAuthExpired={handleAuthExpired}/>}
+    </Suspense>
+   </ErrorBoundary>
   </div>}
   {mode!=='admin'&&<FeedbackWidget page={mode} email={userEmail} globeOffset={isGlobe}/>}
   <AuthModal open={authOpen} initialMode={authMode} onClose={()=>setAuthOpen(false)} onSuccess={(em,adm)=>{setUserEmail(em);setIsAdmin(Boolean(adm));}}/>

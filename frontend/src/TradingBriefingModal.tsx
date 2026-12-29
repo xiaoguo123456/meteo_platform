@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { fetchJson } from './net';
 import './price.css';
 
@@ -93,10 +93,13 @@ export default function TradingBriefingModal({
   const [showMd, setShowMd] = useState(false);
   const [copied, setCopied] = useState(false);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', onKey);
     const abort = new AbortController();
@@ -120,7 +123,7 @@ export default function TradingBriefingModal({
       window.removeEventListener('keydown', onKey);
       abort.abort();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 

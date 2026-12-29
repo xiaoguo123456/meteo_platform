@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import AdminDownloadsTab, { type DownloadStatsData } from './AdminDownloadsTab';
 import AdminFeedbackTab, { type FeedbackListResponse } from './AdminFeedbackTab';
 import AdminStationsTab from './AdminStationsTab';
@@ -90,7 +90,7 @@ const NAV_GROUPS: NavGroupDef[] = [
       {
         id: 'feedback',
         label: '用户反馈',
-        subtitle: '站内小晴助手提交的报错、数据纠错与需求分诊',
+        subtitle: '站内晴小川提交的报错、数据纠错与需求分诊',
         icon: <IconFeedback size={16} />,
       },
     ],
@@ -151,6 +151,7 @@ export default function AdminPage({
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [users, setUsers] = useState<{ total: number; items: UserRow[] } | null>(null);
   const [userQuery, setUserQuery] = useState('');
+  const [debouncedUserQuery, setDebouncedUserQuery] = useState('');
   const [userSort, setUserSort] = useState<'recent' | 'api' | 'active'>('recent');
   const [apiStats, setApiStats] = useState<ApiStatsData | null>(null);
   const [downloadStats, setDownloadStats] = useState<DownloadStatsData | null>(null);
@@ -159,6 +160,12 @@ export default function AdminPage({
   const [stationRefreshNonce, setStationRefreshNonce] = useState(0);
   const [feedbackRefreshNonce, setFeedbackRefreshNonce] = useState(0);
   const [openFeedbackCount, setOpenFeedbackCount] = useState(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedUserQuery(userQuery), 280);
+    return () => window.clearTimeout(timer);
+  }, [userQuery]);
 
   const setTab = useCallback((next: AdminTab) => {
     setTabState(next);
@@ -203,44 +210,59 @@ export default function AdminPage({
       setUpdatedAt(fmtClockNow());
       return;
     }
+    loadAbortRef.current?.abort();
+    const abort = new AbortController();
+    loadAbortRef.current = abort;
     setLoading(true);
     setError('');
     try {
       if (tab === 'overview') {
-        const res = await fetchJson<OverviewData>(`/api/admin/overview?days=${days}`, { cache: 'no-store' });
-        setOverview(res);
+        const res = await fetchJson<OverviewData>(`/api/admin/overview?days=${days}`, {
+          cache: 'no-store',
+          signal: abort.signal,
+        });
+        if (!abort.signal.aborted) setOverview(res);
       } else if (tab === 'users') {
-        const qs = new URLSearchParams({ q: userQuery, sort: userSort, limit: '200' });
+        const qs = new URLSearchParams({ q: debouncedUserQuery, sort: userSort, limit: '200' });
         const res = await fetchJson<{ total: number; items: UserRow[] }>(`/api/admin/users?${qs}`, {
           cache: 'no-store',
+          signal: abort.signal,
         });
-        setUsers(res);
+        if (!abort.signal.aborted) setUsers(res);
       } else if (tab === 'api') {
         const res = await fetchJson<ApiStatsData>(
           `/api/admin/api-stats?days=${days}&errors_only=${errorsOnly ? 'true' : 'false'}`,
-          { cache: 'no-store' },
+          { cache: 'no-store', signal: abort.signal },
         );
-        setApiStats(res);
+        if (!abort.signal.aborted) setApiStats(res);
       } else if (tab === 'downloads') {
         const res = await fetchJson<DownloadStatsData>(
           `/api/admin/stations/dataset-downloads?days=${days}&limit=80`,
-          { cache: 'no-store' },
+          { cache: 'no-store', signal: abort.signal },
         );
-        setDownloadStats(res);
+        if (!abort.signal.aborted) setDownloadStats(res);
       } else if (tab === 'system') {
-        const res = await fetchJson<SystemData>('/api/admin/system', { cache: 'no-store' });
-        setSystem(res);
+        const res = await fetchJson<SystemData>('/api/admin/system', {
+          cache: 'no-store',
+          signal: abort.signal,
+        });
+        if (!abort.signal.aborted) setSystem(res);
       }
-      setUpdatedAt(fmtClockNow());
+      if (!abort.signal.aborted) setUpdatedAt(fmtClockNow());
     } catch (e) {
-      setError(e instanceof Error ? e.message : '加载后台数据失败');
+      if (!abort.signal.aborted) {
+        setError(e instanceof Error ? e.message : '加载后台数据失败');
+      }
     } finally {
-      setLoading(false);
+      if (!abort.signal.aborted) setLoading(false);
     }
-  }, [isAdmin, tab, days, userQuery, userSort, errorsOnly]);
+  }, [isAdmin, tab, days, debouncedUserQuery, userSort, errorsOnly]);
 
   useEffect(() => {
     void loadData();
+    return () => {
+      loadAbortRef.current?.abort();
+    };
   }, [loadData]);
 
   if (email === undefined) {

@@ -205,28 +205,43 @@ export default function AdminStationsTab({
   const [quotaTokens, setQuotaTokens] = useState('100000000');
   const [quotaSaving, setQuotaSaving] = useState(false);
 
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const loadInFlightRef = useRef(false);
+
   const loadAll = useCallback(
     async (silent = false) => {
+      if (silent && loadInFlightRef.current) return;
+      loadAbortRef.current?.abort();
+      const abort = new AbortController();
+      loadAbortRef.current = abort;
+      loadInFlightRef.current = true;
       if (!silent) setLoading(true);
       try {
         const [ov, cand, logRes] = await Promise.all([
-          fetchJson<StationSyncOverview>('/api/admin/stations/sync-overview', { cache: 'no-store' }),
+          fetchJson<StationSyncOverview>('/api/admin/stations/sync-overview', { cache: 'no-store', signal: abort.signal }),
           fetchJson<{ items: AuditRecordRow[] }>(
             `/api/admin/stations/candidates?status=${statusFilter}&limit=100`,
-            { cache: 'no-store' },
+            { cache: 'no-store', signal: abort.signal },
           ),
-          fetchJson<{ items: SyncLogRow[] }>('/api/admin/stations/logs?limit=160', { cache: 'no-store' }).catch(
-            () => ({ items: [] }),
-          ),
+          fetchJson<{ items: SyncLogRow[] }>('/api/admin/stations/logs?limit=160', {
+            cache: 'no-store',
+            signal: abort.signal,
+          }).catch(() => ({ items: [] })),
         ]);
+        if (abort.signal.aborted) return;
         setOverview(ov);
         setRecords(cand.items || []);
         setLogs(logRes.items || []);
         setError('');
       } catch (e) {
-        setError(e instanceof Error ? e.message : '加载场站同步数据失败');
+        if (!abort.signal.aborted) {
+          setError(e instanceof Error ? e.message : '加载场站同步数据失败');
+        }
       } finally {
-        if (!silent) setLoading(false);
+        if (loadAbortRef.current === abort) {
+          loadInFlightRef.current = false;
+        }
+        if (!silent && !abort.signal.aborted) setLoading(false);
       }
     },
     [statusFilter],
@@ -234,14 +249,26 @@ export default function AdminStationsTab({
 
   useEffect(() => {
     void loadAll();
+    return () => {
+      loadAbortRef.current?.abort();
+      loadInFlightRef.current = false;
+    };
   }, [loadAll, refreshNonce]);
 
   useEffect(() => {
     if (!overview?.sync_running) return;
-    const timer = window.setInterval(() => {
-      void loadAll(true);
-    }, 2500);
-    return () => window.clearInterval(timer);
+    const poll = () => {
+      if (!document.hidden) void loadAll(true);
+    };
+    const timer = window.setInterval(poll, 3000);
+    const onVis = () => {
+      if (!document.hidden) void loadAll(true);
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, [overview?.sync_running, loadAll]);
 
   const logAutoFollowRef = useRef(true);

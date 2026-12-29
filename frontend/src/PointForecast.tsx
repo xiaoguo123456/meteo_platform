@@ -42,14 +42,16 @@ export default function PointForecast({point,pointLabel,initialField,model,run,a
  },[url,retry]);
  const spec=fields[field];if(!spec)return null;
  const provinceName=data?.name||provinces.find(p=>p.code===province)?.name||'';
- const finite=data?.points.flatMap(p=>[p.value,p.min,p.max]).filter((v):v is number=>v!=null)??[],lo=finite.length?Math.min(...finite):0,hi=finite.length?Math.max(...finite):1;
- const start=data?Date.parse(data.points[0].time):0,end=data?Date.parse(data.points[data.points.length-1].time):1;
+ const points=data?.points??[];
+ const hasPoints=points.length>0;
+ const finite=points.flatMap(p=>[p.value,p.min,p.max]).filter((v):v is number=>v!=null),lo=finite.length?Math.min(...finite):0,hi=finite.length?Math.max(...finite):1;
+ const start=hasPoints?Date.parse(points[0].time):0,end=hasPoints?Date.parse(points[points.length-1].time):1;
  const x=(t:string)=>45+450*(Date.parse(t)-start)/Math.max(1,end-start),y=(v:number)=>140-110*(v-lo)/Math.max(1,hi-lo);
- let pen=false;const path=data?.points.map(p=>{if(p.value===null){pen=false;return '';}const d=`${pen?'L':'M'}${x(p.time)},${y(p.value)}`;pen=true;return d;}).join(' ');
+ let pen=false;const path=points.map(p=>{if(p.value===null){pen=false;return '';}const d=`${pen?'L':'M'}${x(p.time)},${y(p.value)}`;pen=true;return d;}).join(' ');
  // 最高—最低范围按连续有值的时段分段闭合，缺测处断开。
  const band:string[]=[];let segment:Point[]=[];const flush=()=>{if(segment.length>1)band.push(`M${segment.map(p=>`${x(p.time)},${y(p.max!)}`).join('L')}L${[...segment].reverse().map(p=>`${x(p.time)},${y(p.min!)}`).join('L')}Z`);segment=[];};
- if(province)data?.points.forEach(p=>{if(p.min!=null&&p.max!=null)segment.push(p);else flush();});flush();
- const selected=hover!==null?data?.points[hover]:null;
+ if(province)points.forEach(p=>{if(p.min!=null&&p.max!=null)segment.push(p);else flush();});flush();
+ const selected=hover!==null?points[hover]:null;
  const value=(v:number|null|undefined)=>v==null?'缺测':`${v.toFixed(field==='precipitation'?2:1)} ${spec.unit}`;
  return <aside className="point-panel" role="dialog" aria-label={province?'省平均预报':'单点预报'}>
   <div className="point-heading"><strong>{province?`${provinceName} · ${scopeLabel(provinceName)}`:(pointLabel?`${pointLabel}（${point[0].toFixed(2)}°E, ${point[1].toFixed(2)}°N）`:`${point[0].toFixed(3)}°E / ${point[1].toFixed(3)}°N`)}</strong><button aria-label="关闭预报面板" onClick={onClose}>×</button></div>
@@ -57,13 +59,13 @@ export default function PointForecast({point,pointLabel,initialField,model,run,a
    {province&&provinces.length>0&&<CustomSelect size="sm" searchable searchPlaceholder="搜索省份…" ariaLabel="选择省份" value={province} onChange={onProvince} options={provinces.map(p=>({value:p.code,label:p.name}))} align="right"/>}</div>}
   <div className="point-fields"><div className="choice-row">{available.map(id=><button key={id} className={`choice ${id===field?'active':''}`} onClick={()=>setField(id)}>{fields[id].label}</button>)}</div><button className={`choice compare-toggle ${compare?'active':''}`} aria-pressed={compare} onClick={()=>onCompare(!compare)}>四模型对比</button></div>
   <div className="run-readout">{compare?'GFS · GRAPES · IFS · AIFS 各取最新起报 · 北京时间':`${model.toUpperCase()} · 起报 ${time(run)} · 北京时间`}</div>
-  {compare?<ModelCompare point={point} province={province} field={field}/>:error?<p className="point-error" role={error.includes('正在后台计算')?'status':'alert'}>{error}<button className="choice" onClick={()=>setRetry(v=>v+1)}>重试</button></p>:!data?<p role="status">{province?'正在读取省平均预报…':'正在读取单点预报…'}</p>:<>
-   <div className="run-readout">{province?`${data.level} · ${data.nearest?'面积小于网格，取最近格点':`面积加权平均 · ${data.cells} 个格点（${data.resolution}°）`}`:`${data.level} · 最近网格 ${data.grid_longitude!.toFixed(3)}°, ${data.grid_latitude!.toFixed(3)}°`}</div>
-   <svg viewBox="0 0 520 180" role="img" aria-label={`${spec.label}${province?'省平均':''}预报折线图`} onPointerMove={e=>{const rect=e.currentTarget.getBoundingClientRect(),t=start+((e.clientX-rect.left)/rect.width*520-45)/450*(end-start);let nearest=0;data.points.forEach((p,i)=>{if(Math.abs(Date.parse(p.time)-t)<Math.abs(Date.parse(data.points[nearest].time)-t))nearest=i;});setHover(nearest);}}>
+  {compare?<ModelCompare point={point} province={province} field={field}/>:error?<p className="point-error" role={error.includes('正在后台计算')?'status':'alert'}>{error}<button className="choice" onClick={()=>setRetry(v=>v+1)}>重试</button></p>:!data?<p role="status">{province?'正在读取省平均预报…':'正在读取单点预报…'}</p>:!hasPoints?<p className="point-error" role="status">当前时刻暂无有效预报点位数据</p>:<>
+   <div className="run-readout">{province?`${data.level} · ${data.nearest?'面积小于网格，取最近格点':`面积加权平均 · ${data.cells} 个格点（${data.resolution}°）`}`:`${data.level}${data.grid_longitude!=null&&data.grid_latitude!=null?` · 最近网格 ${data.grid_longitude.toFixed(3)}°, ${data.grid_latitude.toFixed(3)}°`:''}`}</div>
+   <svg viewBox="0 0 520 180" role="img" aria-label={`${spec.label}${province?'省平均':''}预报折线图`} onPointerMove={e=>{if(!points.length)return;const rect=e.currentTarget.getBoundingClientRect(),t=start+((e.clientX-rect.left)/rect.width*520-45)/450*(end-start);let nearest=0;points.forEach((p,i)=>{if(Math.abs(Date.parse(p.time)-t)<Math.abs(Date.parse(points[nearest].time)-t))nearest=i;});setHover(nearest);}}>
     {[lo,(lo+hi)/2,hi].map((v,i)=><g key={i}><path d={`M45 ${y(v)}H495`} stroke="#e5e6eb"/><text x="1" y={y(v)+4} fontSize="11" fill="#86909c">{v.toFixed(1)}</text></g>)}
     {band.map((d,i)=><path key={i} d={d} fill="#165dff" fillOpacity=".14" stroke="none"/>)}
     <path d={path} stroke="#165dff" strokeWidth="2" fill="none"/>
-    <text x="45" y="166" fontSize="11" fill="#86909c">{time(data.points[0].time)}</text><text x="495" y="166" textAnchor="end" fontSize="11" fill="#86909c">{time(data.points[data.points.length-1].time)}</text>
+    <text x="45" y="166" fontSize="11" fill="#86909c">{time(points[0].time)}</text><text x="495" y="166" textAnchor="end" fontSize="11" fill="#86909c">{time(points[points.length-1].time)}</text>
     {selected&&<path d={`M${x(selected.time)} 30V140`} stroke="#94bfff" strokeDasharray="3 3"/>}
     {selected&&selected.value!==null&&<circle cx={x(selected.time)} cy={y(selected.value)} r="4" fill="#165dff"/>}
    </svg>

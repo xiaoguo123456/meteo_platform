@@ -1700,7 +1700,7 @@
 .admin-modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1200;
+  z-index: var(--z-modal, 1200);
   background: rgba(15, 23, 42, 0.42);
   backdrop-filter: blur(3px);
   -webkit-backdrop-filter: blur(3px);
@@ -1935,7 +1935,7 @@
     transform: translateX(-100%);
     transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
     box-shadow: 0 18px 48px rgba(15, 23, 42, 0.18);
-    z-index: 40;
+    z-index: var(--z-drawer, 120);
   }
   .admin-sidebar.is-mobile-open {
     transform: translateX(0);
@@ -1948,7 +1948,7 @@
     position: fixed;
     inset: 60px 0 0 0;
     background: rgba(15, 23, 42, 0.32);
-    z-index: 35;
+    z-index: var(--z-drawer-backdrop, 115);
   }
   .admin-icon-btn.admin-mobile-menu-btn {
     display: inline-flex;

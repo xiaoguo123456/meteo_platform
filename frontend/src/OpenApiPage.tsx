@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import './open-api.css';
 import { RequestError, fetchJson, mutateJson } from './net';
 import OpenApiPlayground from './OpenApiPlayground';
@@ -128,6 +128,9 @@ export default function OpenApiPage({
   const [tokenLoading, setTokenLoading] = useState(false);
   const [tokenError, setTokenError] = useState('');
   const [tokenRetry, setTokenRetry] = useState(0);
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const onAuthExpiredRef = useRef(onAuthExpired);
+  onAuthExpiredRef.current = onAuthExpired;
 
   // 登录后自动获取或创建用户唯一专属 Token
   useEffect(() => {
@@ -146,7 +149,7 @@ export default function OpenApiPage({
       .catch((e) => {
         if (abort.signal.aborted) return;
         if (e instanceof RequestError && e.status === 401) {
-          onAuthExpired();
+          onAuthExpiredRef.current();
           return;
         }
         setTokenError(e instanceof Error ? e.message : 'Token 读取失败');
@@ -157,10 +160,23 @@ export default function OpenApiPage({
     return () => {
       abort.abort();
     };
-  }, [email, onAuthExpired, tokenRetry]);
+  }, [email, tokenRetry]);
+
+  useEffect(() => {
+    if (!resetConfirmOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !tokenLoading) setResetConfirmOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [resetConfirmOpen, tokenLoading]);
 
   const handleResetToken = useCallback(async () => {
-    if (!window.confirm('重置后原 Token 将立即失效，确定重新生成专属 Token？')) return;
+    setResetConfirmOpen(true);
+  }, []);
+
+  const confirmResetToken = useCallback(async () => {
+    setResetConfirmOpen(false);
     setTokenLoading(true);
     setTokenError('');
     try {
@@ -168,14 +184,14 @@ export default function OpenApiPage({
       if (body?.token) setUserToken(body.token);
     } catch (e) {
       if (e instanceof RequestError && e.status === 401) {
-        onAuthExpired();
+        onAuthExpiredRef.current();
         return;
       }
       setTokenError(e instanceof Error ? e.message : '重置 Token 失败');
     } finally {
       setTokenLoading(false);
     }
-  }, [onAuthExpired]);
+  }, []);
 
   return (
     <div className="openapi-shell">
@@ -209,6 +225,41 @@ export default function OpenApiPage({
           />
         )}
       </div>
+      {resetConfirmOpen && (
+        <div
+          className="oa-modal-mask"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="oa-reset-token-title"
+          onClick={() => !tokenLoading && setResetConfirmOpen(false)}
+        >
+          <div className="oa-modal" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+              <strong id="oa-reset-token-title" style={{ fontSize: 16, color: '#1D2129' }}>重新生成专属 API Token</strong>
+              <button
+                type="button"
+                className="oa-btn oa-btn-sm"
+                aria-label="关闭"
+                style={{ padding: '2px 8px' }}
+                onClick={() => setResetConfirmOpen(false)}
+              >
+                ×
+              </button>
+            </div>
+            <p style={{ margin: '0 0 18px', fontSize: 13.5, lineHeight: 1.65, color: '#4E5969' }}>
+              重置后原 Token 将立即失效，已配置的 CLI / MCP / 脚本需替换为新 Token。确定立即重新生成吗？
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+              <button type="button" className="oa-btn oa-btn-sm" onClick={() => setResetConfirmOpen(false)}>
+                取消
+              </button>
+              <button type="button" className="oa-btn oa-btn-primary oa-btn-sm" onClick={() => void confirmResetToken()}>
+                确认重置
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
