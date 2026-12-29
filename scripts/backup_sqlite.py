@@ -77,7 +77,7 @@ def run_backup(
     data_dir: Path,
     dest_dir: Path,
     *,
-    keep_days: int = 14,
+    keep_days: int = 3,
     remote_uri: str = "",
 ) -> Path:
     data_dir = data_dir.resolve()
@@ -185,8 +185,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--keep-days",
         type=int,
-        default=int(os.getenv("BACKUP_KEEP_DAYS", "14")),
-        help="本地备份保留天数（默认 14 天）",
+        default=int(os.getenv("BACKUP_KEEP_DAYS", "3")),
+        help="本地备份保留天数（默认 3 天）",
     )
     parser.add_argument(
         "--remote-uri",

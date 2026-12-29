@@ -8,6 +8,7 @@ import sqlite3
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -234,8 +235,20 @@ class RuntimeAndBackupTests(unittest.TestCase):
                 conn.close()
             (data_dir / "site_stations.json").write_text("[]", encoding="utf-8")
 
-            archive = mod.run_backup(data_dir, dest_dir, keep_days=7)
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            stale = dest_dir / "qingchuan-backup-20200101T000000Z.tar.gz"
+            stale.write_bytes(b"old")
+            old_ts = time.time() - 4 * 86400
+            os.utime(stale, (old_ts, old_ts))
+            recent = dest_dir / "qingchuan-backup-20261228T000000Z.tar.gz"
+            recent.write_bytes(b"recent")
+            recent_ts = time.time() - 1 * 86400
+            os.utime(recent, (recent_ts, recent_ts))
+
+            archive = mod.run_backup(data_dir, dest_dir)
             self.assertTrue(archive.exists())
+            self.assertFalse(stale.exists())
+            self.assertTrue(recent.exists())
             with tarfile.open(archive, "r:gz") as tar:
                 names = tar.getnames()
             self.assertIn("vpp/vpp.sqlite", names)
