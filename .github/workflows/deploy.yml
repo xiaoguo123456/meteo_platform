@@ -257,6 +257,10 @@ jobs:
           TAVILY_API_KEYS: ${{ secrets.TAVILY_API_KEYS }}
           PRICE_ADMIN_KEY: ${{ secrets.PRICE_ADMIN_KEY }}
           ADMIN_EMAILS: ${{ secrets.ADMIN_EMAILS }}
+          BACKUP_REMOTE_URI: ${{ secrets.BACKUP_REMOTE_URI }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
         run: |
           set -eu
           : "${DEPLOY_PORT:=22}"
@@ -273,17 +277,25 @@ jobs:
             if [ -n "${TAVILY_API_KEYS:-}" ]; then printf 'TAVILY_API_KEYS=%s\n' "$TAVILY_API_KEYS" >> /tmp/qingchuan-deploy.env; fi
             if [ -n "${PRICE_ADMIN_KEY:-}" ]; then printf 'PRICE_ADMIN_KEY=%s\n' "$PRICE_ADMIN_KEY" >> /tmp/qingchuan-deploy.env; fi
             if [ -n "${ADMIN_EMAILS:-}" ]; then printf 'ADMIN_EMAILS=%s\n' "$ADMIN_EMAILS" >> /tmp/qingchuan-deploy.env; fi
+            if [ -n "${BACKUP_REMOTE_URI:-}" ]; then printf 'BACKUP_REMOTE_URI=%s\n' "$BACKUP_REMOTE_URI" >> /tmp/qingchuan-deploy.env; fi
+            if [ -n "${R2_ACCESS_KEY_ID:-}" ] && [ -n "${R2_SECRET_ACCESS_KEY:-}" ] && [ -n "${R2_ENDPOINT:-}" ]; then
+              printf '[r2]\ntype = s3\nprovider = Cloudflare\naccess_key_id = %s\nsecret_access_key = %s\nendpoint = %s\nacl = private\nno_check_bucket = true\n' \
+                "$R2_ACCESS_KEY_ID" "$R2_SECRET_ACCESS_KEY" "$R2_ENDPOINT" > /tmp/qingchuan-rclone.conf
+            fi
             printf '%s' "$GHCR_TOKEN" > /tmp/qingchuan-ghcr.token
           )
           scp -i ~/.ssh/deploy_key -P "$DEPLOY_PORT" /tmp/qingchuan-release.tgz "$DEPLOY_USER@$DEPLOY_HOST:/tmp/qingchuan-release.tgz"
-          scp -i ~/.ssh/deploy_key -P "$DEPLOY_PORT" /tmp/qingchuan-deploy.env "$DEPLOY_USER@$DEPLOY_HOST:/tmp/qingchuan-deploy.env"
-          scp -i ~/.ssh/deploy_key -P "$DEPLOY_PORT" /tmp/qingchuan-ghcr.token "$DEPLOY_USER@$DEPLOY_HOST:/tmp/qingchuan-ghcr.token"
+          scp -p -i ~/.ssh/deploy_key -P "$DEPLOY_PORT" /tmp/qingchuan-deploy.env "$DEPLOY_USER@$DEPLOY_HOST:/tmp/qingchuan-deploy.env"
+          scp -p -i ~/.ssh/deploy_key -P "$DEPLOY_PORT" /tmp/qingchuan-ghcr.token "$DEPLOY_USER@$DEPLOY_HOST:/tmp/qingchuan-ghcr.token"
+          if [ -s /tmp/qingchuan-rclone.conf ]; then
+            scp -p -i ~/.ssh/deploy_key -P "$DEPLOY_PORT" /tmp/qingchuan-rclone.conf "$DEPLOY_USER@$DEPLOY_HOST:/tmp/qingchuan-rclone.conf"
+          fi
           # 以 sudo 执行，部署账号既可以是 root，也可以是有免密 sudo 的普通用户（如 ubuntu）。
           ssh -i ~/.ssh/deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" \
             "sudo DEPLOY_PATH='$DEPLOY_PATH' BACKEND_IMAGE='$BACKEND_IMAGE' GHCR_USER='$GHCR_USER' QC_METEO_VERSION='${QC_METEO_VERSION:-}' bash -se" <<'EOF'
           set -eu
           cleanup_remote() {
-            rm -f /tmp/qingchuan-ghcr.token /tmp/qingchuan-deploy.env /tmp/qingchuan-release.tgz /tmp/qingchuan-power-outlook.json
+            rm -f /tmp/qingchuan-ghcr.token /tmp/qingchuan-deploy.env /tmp/qingchuan-rclone.conf /tmp/qingchuan-release.tgz /tmp/qingchuan-power-outlook.json
             docker logout ghcr.io >/dev/null 2>&1 || true
           }
           trap cleanup_remote EXIT
@@ -533,7 +545,17 @@ jobs:
           curl -fsS --max-time 5 http://127.0.0.1:8091/api/health >/dev/null
           curl -fsS --max-time 220 'http://127.0.0.1:8091/api/power-outlook?hours=24' >/tmp/qingchuan-power-outlook.json
 
-          # 9. 安装并启用每日 SQLite 在线备份 systemd 定时器（幂等）
+          # 9. 安装并启用每日 SQLite 在线备份 systemd 定时器与 R2 异地同步（幂等）
+          if [ -s /tmp/qingchuan-rclone.conf ]; then
+            if ! command -v rclone >/dev/null 2>&1; then
+              apt-get update
+              DEBIAN_FRONTEND=noninteractive apt-get install -y rclone
+            fi
+            install -d -m 700 /root/.config/rclone
+            install -m 600 /tmp/qingchuan-rclone.conf /root/.config/rclone/rclone.conf
+            rm -f /tmp/qingchuan-rclone.conf
+            echo "[backup] 已更新 /root/.config/rclone/rclone.conf (mode 600)"
+          fi
           if command -v systemctl >/dev/null 2>&1 && [ -f deploy/systemd/qingchuan-backup.service ]; then
             sed "s|/opt/qingchuan|${DEPLOY_PATH}|g" deploy/systemd/qingchuan-backup.service > /etc/systemd/system/qingchuan-backup.service
             install -D -m 644 deploy/systemd/qingchuan-backup.timer /etc/systemd/system/qingchuan-backup.timer
@@ -541,6 +563,18 @@ jobs:
             install -d -m 700 /var/backups/qingchuan
             systemctl daemon-reload
             systemctl enable --now qingchuan-backup.timer || true
+            REMOTE_URI="$(grep -E '^BACKUP_REMOTE_URI=' deploy/.env 2>/dev/null | tail -n 1 | cut -d= -f2- || true)"
+            if [ -n "$REMOTE_URI" ] && command -v rclone >/dev/null 2>&1 && [ -f /root/.config/rclone/rclone.conf ]; then
+              if [ -z "$(rclone --config /root/.config/rclone/rclone.conf lsf "$REMOTE_URI" 2>/dev/null || true)" ]; then
+                echo "[backup] R2 远端目录尚无归档，立即触发一次在线热备并验证上传..."
+                if ! systemctl start qingchuan-backup.service; then
+                  echo "[backup] 首次异地备份触发失败，最近日志：" >&2
+                  journalctl -u qingchuan-backup.service -n 20 --no-pager >&2 || true
+                fi
+              fi
+              echo "[backup] R2 远端最新归档列表："
+              rclone --config /root/.config/rclone/rclone.conf lsl "$REMOTE_URI" 2>/dev/null | tail -n 5 || echo "[backup] 远端归档列表读取失败，请检查 rclone 配置" >&2
+            fi
           fi
 
           # 10. 清理悬空镜像与限制 systemd-journald 日志容量
@@ -557,4 +591,4 @@ jobs:
 
       - name: 清理临时凭据与构建包
         if: always()
-        run: rm -f ~/.ssh/deploy_key /tmp/qingchuan-release.tgz /tmp/qingchuan-deploy.env /tmp/qingchuan-ghcr.token
+        run: rm -f ~/.ssh/deploy_key /tmp/qingchuan-release.tgz /tmp/qingchuan-deploy.env /tmp/qingchuan-rclone.conf /tmp/qingchuan-ghcr.token
