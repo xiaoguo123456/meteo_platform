@@ -1,4 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
+import CustomSelect, { type CustomSelectOption } from './CustomSelect';
+import { IconSearch } from './admin/AdminIcons';
+import { AdminConfirmModal } from './admin/AdminModal';
+import { fmtDateTime } from './admin/types';
 import { fetchJson, mutateJson } from './net';
 
 export type FeedbackStatus = 'open' | 'planned' | 'resolved' | 'archived';
@@ -48,12 +52,19 @@ const STATUS_FILTERS: { id: 'all' | FeedbackStatus; label: string }[] = [
   { id: 'archived', label: '已归档' },
 ];
 
-const CATEGORY_FILTERS: { id: 'all' | FeedbackCategory; label: string }[] = [
-  { id: 'all', label: '全部类型' },
-  { id: 'bug', label: '问题报错' },
-  { id: 'data', label: '数据纠错' },
-  { id: 'feature', label: '功能建议' },
-  { id: 'quota', label: '提额与合作' },
+const CATEGORY_OPTIONS: CustomSelectOption[] = [
+  { value: 'all', label: '全部类型' },
+  { value: 'bug', label: '问题报错', dotColor: '#f53f3f' },
+  { value: 'data', label: '数据纠错', dotColor: '#ff7d00' },
+  { value: 'feature', label: '功能建议', dotColor: '#165dff' },
+  { value: 'quota', label: '提额与合作', dotColor: '#722ed1' },
+];
+
+const ITEM_STATUS_OPTIONS: CustomSelectOption[] = [
+  { value: 'open', label: '待处理', dotColor: '#ff7d00' },
+  { value: 'planned', label: '计划中', dotColor: '#165dff' },
+  { value: 'resolved', label: '已解决', dotColor: '#00b42a' },
+  { value: 'archived', label: '已归档', dotColor: '#8490a3' },
 ];
 
 const CATEGORY_BADGE: Record<FeedbackCategory, string> = {
@@ -69,24 +80,6 @@ const STATUS_BADGE: Record<FeedbackStatus, string> = {
   resolved: 'admin-badge-green',
   archived: 'admin-badge-gray',
 };
-
-function fmtDateTime(iso?: string | null): string {
-  if (!iso) return '—';
-  try {
-    return new Intl.DateTimeFormat('zh-CN', {
-      timeZone: 'Asia/Shanghai',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    })
-      .format(new Date(iso))
-      .replace(/\//g, '-');
-  } catch {
-    return iso.slice(0, 16);
-  }
-}
 
 export default function AdminFeedbackTab({
   refreshNonce,
@@ -104,6 +97,7 @@ export default function AdminFeedbackTab({
   const [busyId, setBusyId] = useState<number | null>(null);
   const [noteDrafts, setNoteDrafts] = useState<Record<number, string>>({});
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<FeedbackItem | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -153,14 +147,14 @@ export default function AdminFeedbackTab({
     }
   };
 
-  const deleteItem = async (item: FeedbackItem) => {
-    if (!window.confirm(`确认删除反馈 #${item.id} 吗？附带的截图也会一并清理。`)) {
-      return;
-    }
+  const confirmDeleteItem = async () => {
+    if (!deleteTarget) return;
+    const item = deleteTarget;
     setBusyId(item.id);
     setError('');
     try {
       await mutateJson(`/api/admin/feedback/${item.id}`, { method: 'DELETE', timeout: 15000 });
+      setDeleteTarget(null);
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : '删除失败');
@@ -178,7 +172,7 @@ export default function AdminFeedbackTab({
       <div className="admin-kpi-grid admin-kpi-grid-4">
         <div className="admin-kpi">
           <span className="admin-kpi-label">待处理反馈</span>
-          <span className="admin-kpi-val" style={{ color: summary.open > 0 ? '#d25f00' : undefined }}>
+          <span className="admin-kpi-val" style={{ color: summary.open > 0 ? '#c75b00' : undefined }}>
             {summary.open}
           </span>
           <span className="admin-kpi-sub">计划中 {summary.planned} 条</span>
@@ -190,7 +184,9 @@ export default function AdminFeedbackTab({
         </div>
         <div className="admin-kpi">
           <span className="admin-kpi-label">已解决</span>
-          <span className="admin-kpi-val">{summary.resolved}</span>
+          <span className="admin-kpi-val" style={{ color: '#008a24' }}>
+            {summary.resolved}
+          </span>
           <span className="admin-kpi-sub">已归档 {summary.archived} 条</span>
         </div>
         <div className="admin-kpi">
@@ -202,10 +198,11 @@ export default function AdminFeedbackTab({
 
       <div className="admin-card">
         <div className="admin-fb-toolbar">
-          <div className="admin-range">
+          <div className="admin-range" role="group" aria-label="按反馈状态筛选">
             {STATUS_FILTERS.map((sf) => (
               <button
                 key={sf.id}
+                type="button"
                 className={statusFilter === sf.id ? 'active' : ''}
                 onClick={() => setStatusFilter(sf.id)}
               >
@@ -216,24 +213,28 @@ export default function AdminFeedbackTab({
           </div>
 
           <div className="admin-fb-filters">
-            <select
-              className="admin-select"
+            <CustomSelect
+              className="admin-fb-cat-select"
+              ariaLabel="按反馈类型筛选"
+              highlightActive={catFilter !== 'all'}
+              searchable={false}
+              menuMinWidth={154}
               value={catFilter}
-              onChange={(e) => setCatFilter(e.target.value as 'all' | FeedbackCategory)}
-            >
-              {CATEGORY_FILTERS.map((cf) => (
-                <option key={cf.id} value={cf.id}>
-                  {cf.label}
-                </option>
-              ))}
-            </select>
-            <input
-              type="search"
-              className="admin-input"
-              placeholder="搜索反馈内容、邮箱、页面或备注…"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(v) => setCatFilter(v as 'all' | FeedbackCategory)}
+              options={CATEGORY_OPTIONS}
             />
+            <div className="admin-search-box">
+              <span className="admin-search-ico">
+                <IconSearch size={14} />
+              </span>
+              <input
+                type="search"
+                className="admin-input"
+                placeholder="搜索反馈内容、邮箱、页面或备注…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
           </div>
         </div>
 
@@ -246,14 +247,12 @@ export default function AdminFeedbackTab({
               const noteDirty = draft.trim() !== item.admin_note.trim();
               const isBusy = busyId === item.id;
               return (
-                <article key={item.id} className="admin-fb-item">
+                <article key={item.id} className={`admin-fb-item${item.status === 'open' ? ' is-open' : ''}`}>
                   <div className="admin-fb-top">
                     <div className="admin-fb-badges">
                       <span className="admin-fb-id">#{item.id}</span>
-                      <span className={`admin-badge ${CATEGORY_BADGE[item.category]}`}>
-                        {item.category_label}
-                      </span>
-                      <span className={`admin-badge ${STATUS_BADGE[item.status]}`}>
+                      <span className={`admin-badge ${CATEGORY_BADGE[item.category]}`}>{item.category_label}</span>
+                      <span className={`admin-badge admin-badge-dot ${STATUS_BADGE[item.status]}`}>
                         {item.status_label}
                       </span>
                       <span className="admin-fb-page" title={item.page_url || item.page}>
@@ -282,7 +281,7 @@ export default function AdminFeedbackTab({
                     <span>提交人：{item.user_email || '匿名游客'}</span>
                     {item.contact && <span>联系方式：{item.contact}</span>}
                     {item.viewport && <span>视口：{item.viewport}</span>}
-                    {item.ip && <span>IP：{item.ip}</span>}
+                    {item.ip && <span className="admin-mono">IP：{item.ip}</span>}
                     {item.page_url && (
                       <span className="admin-fb-url" title={item.page_url}>
                         路径：{item.page_url}
@@ -291,17 +290,17 @@ export default function AdminFeedbackTab({
                   </div>
 
                   <div className="admin-fb-actions">
-                    <select
-                      className="admin-select admin-fb-status-select"
+                    <CustomSelect
+                      className="admin-fb-status-select"
+                      size="sm"
+                      ariaLabel={`修改反馈 #${item.id} 状态`}
+                      searchable={false}
+                      menuMinWidth={132}
                       value={item.status}
                       disabled={isBusy}
-                      onChange={(e) => void updateItem(item.id, { status: e.target.value as FeedbackStatus })}
-                    >
-                      <option value="open">待处理</option>
-                      <option value="planned">计划中</option>
-                      <option value="resolved">已解决</option>
-                      <option value="archived">已归档</option>
-                    </select>
+                      onChange={(v) => void updateItem(item.id, { status: v as FeedbackStatus })}
+                      options={ITEM_STATUS_OPTIONS}
+                    />
 
                     <input
                       type="text"
@@ -326,7 +325,7 @@ export default function AdminFeedbackTab({
                       type="button"
                       className="admin-btn admin-btn-danger"
                       disabled={isBusy}
-                      onClick={() => void deleteItem(item)}
+                      onClick={() => setDeleteTarget(item)}
                     >
                       删除
                     </button>
@@ -339,6 +338,20 @@ export default function AdminFeedbackTab({
           <div className="admin-empty">当前筛选条件下暂无用户反馈</div>
         )}
       </div>
+
+      <AdminConfirmModal
+        open={Boolean(deleteTarget)}
+        title="确认删除用户反馈"
+        description={
+          <>
+            确认删除反馈 <strong>#{deleteTarget?.id}</strong> 吗？该条反馈及附带的截图文件都会一并清理且无法恢复。
+          </>
+        }
+        confirmLabel="确认删除"
+        busy={deleteTarget ? busyId === deleteTarget.id : false}
+        onConfirm={() => void confirmDeleteItem()}
+        onClose={() => setDeleteTarget(null)}
+      />
 
       {lightboxUrl && (
         <div className="fb-lightbox" role="dialog" aria-label="反馈截图大图" onClick={() => setLightboxUrl(null)}>

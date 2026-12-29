@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import AdminStationsCatalogBrowser from './AdminStationsCatalogBrowser';
+import CustomSelect from './CustomSelect';
+import { fmtCompactNum, fmtDateTime, fmtLogTime } from './admin/types';
 import { fetchJson, mutateJson } from './net';
 
 type SyncRunRow = {
@@ -171,45 +173,6 @@ const PRECISION_LABELS: Record<string, { label: string; tone: string }> = {
   none: { label: '未定位', tone: 'red' },
   unknown: { label: '未知', tone: 'gray' },
 };
-
-function fmtDateTime(iso?: string | null): string {
-  if (!iso) return '—';
-  try {
-    return new Intl.DateTimeFormat('zh-CN', {
-      timeZone: 'Asia/Shanghai',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    })
-      .format(new Date(iso))
-      .replace(/\//g, '-');
-  } catch {
-    return iso.slice(0, 16);
-  }
-}
-
-function fmtLogTime(iso?: string | null): string {
-  if (!iso) return '--:--:--';
-  try {
-    return new Intl.DateTimeFormat('zh-CN', {
-      timeZone: 'Asia/Shanghai',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false,
-    }).format(new Date(iso));
-  } catch {
-    return iso.slice(11, 19) || '--:--:--';
-  }
-}
-
-function fmtCompactNum(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-  return String(n);
-}
 
 export default function AdminStationsTab({
   refreshNonce = 0,
@@ -569,21 +532,30 @@ export default function AdminStationsTab({
                 </div>
               )}
               <div className="admin-row-actions">
+                {modelsInfo && modelsInfo.models.length > 0 && (
+                  <CustomSelect
+                    ariaLabel="从网关可用模型中选择"
+                    placeholder="从网关模型列表选择…"
+                    searchable
+                    searchPlaceholder="搜索模型名…"
+                    menuMinWidth={240}
+                    value={modelsInfo.models.includes(selectedModel) ? selectedModel : ''}
+                    onChange={(v) => {
+                      setSelectedModel(v);
+                      setModelTestMsg(null);
+                    }}
+                    options={modelsInfo.models.map((m) => ({ value: m, label: m }))}
+                  />
+                )}
                 <input
                   className="admin-input"
-                  list="station-llm-models"
-                  placeholder="可直接输入任意模型名（如 deepseek-flash）或从下拉选择"
+                  placeholder="或手动输入任意模型名（如 deepseek-flash）"
                   value={selectedModel}
                   onChange={(e) => {
                     setSelectedModel(e.target.value);
                     setModelTestMsg(null);
                   }}
                 />
-                <datalist id="station-llm-models">
-                  {(modelsInfo?.models || []).map((m) => (
-                    <option key={m} value={m} />
-                  ))}
-                </datalist>
                 <button
                   className="admin-btn"
                   disabled={modelTesting || !selectedModel.trim()}

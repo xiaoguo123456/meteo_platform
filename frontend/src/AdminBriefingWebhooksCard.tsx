@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
+import CustomSelect, { type CustomSelectOption } from './CustomSelect';
+import { AdminConfirmModal } from './admin/AdminModal';
 import { fetchJson, mutateJson } from './net';
 
 type WebhookRow = {
@@ -35,6 +37,23 @@ const CHANNEL_LABEL: Record<WebhookRow['channel_type'], string> = {
   generic_json: '通用 JSON Webhook',
 };
 
+const CHANNEL_OPTIONS: CustomSelectOption[] = [
+  { value: 'feishu', label: '飞书群机器人', dotColor: '#165dff' },
+  { value: 'dingtalk', label: '钉钉机器人', dotColor: '#0089ff' },
+  { value: 'wecom', label: '企业微信机器人', dotColor: '#00b42a' },
+  { value: 'generic_json', label: '通用 JSON', dotColor: '#722ed1' },
+];
+
+const HOUR_OPTIONS: CustomSelectOption[] = Array.from({ length: 24 }, (_, h) => {
+  const s = String(h).padStart(2, '0');
+  return { value: String(h), label: `${s} 时` };
+});
+
+const MINUTE_OPTIONS: CustomSelectOption[] = Array.from({ length: 60 }, (_, m) => {
+  const s = String(m).padStart(2, '0');
+  return { value: String(m), label: `${s} 分` };
+});
+
 export default function AdminBriefingWebhooksCard() {
   const [hooks, setHooks] = useState<WebhookRow[]>([]);
   const [logs, setLogs] = useState<PushLogRow[]>([]);
@@ -46,6 +65,8 @@ export default function AdminBriefingWebhooksCard() {
   const [pushMinute, setPushMinute] = useState(0);
   const [saving, setSaving] = useState(false);
   const [testingId, setTestingId] = useState<number | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<WebhookRow | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   const load = useCallback(async () => {
@@ -90,7 +111,7 @@ export default function AdminBriefingWebhooksCard() {
       });
       setName('');
       setUrl('');
-      setNotice({ ok: true, text: 'Webhook 通道已保存，将按设定北京时间每日自动推送 08:00 交易晨报' });
+      setNotice({ ok: true, text: 'Webhook 通道已保存，将按设定北京时间每日自动推送盘前交易晨报' });
       await load();
     } catch (e) {
       setNotice({ ok: false, text: (e as Error).message });
@@ -121,14 +142,19 @@ export default function AdminBriefingWebhooksCard() {
     }
   };
 
-  const handleDelete = async (id: number) => {
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
     setNotice(null);
     try {
-      await mutateJson(`/api/admin/briefing/webhooks/${id}`, { method: 'DELETE', timeout: 15000 });
+      await mutateJson(`/api/admin/briefing/webhooks/${deleteTarget.id}`, { method: 'DELETE', timeout: 15000 });
+      setDeleteTarget(null);
       setNotice({ ok: true, text: '已删除 Webhook 推送通道' });
       await load();
     } catch (e) {
       setNotice({ ok: false, text: (e as Error).message });
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -150,11 +176,11 @@ export default function AdminBriefingWebhooksCard() {
   };
 
   return (
-    <div className="admin-card" style={{ marginTop: 16 }}>
+    <div className="admin-card">
       <div className="admin-card-head">
         <div>
           <h2 className="admin-card-title">每日 08:00 盘前交易晨报 · Webhook 自动推送管理</h2>
-          <p style={{ margin: '4px 0 0', fontSize: 12, color: '#86909c' }}>
+          <p className="admin-card-desc">
             支持飞书 / 钉钉 / 企业微信 / 通用 JSON Webhook（强制 HTTPS + SSRF 防护 + 地址自动脱敏，每日幂等推送绝不重发）
           </p>
         </div>
@@ -164,69 +190,59 @@ export default function AdminBriefingWebhooksCard() {
       </div>
 
       {notice && (
-        <div
-          style={{
-            marginBottom: 12,
-            padding: '8px 12px',
-            borderRadius: 6,
-            fontSize: 12,
-            background: notice.ok ? '#e8ffea' : '#ffece8',
-            color: notice.ok ? '#009a29' : '#cb272d',
-          }}
-        >
+        <div className={notice.ok ? 'admin-notice' : 'admin-error'} style={{ marginBottom: 12 }}>
           {notice.text}
         </div>
       )}
 
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 14, alignItems: 'center' }}>
+      <div className="admin-webhook-form">
         <input
           className="admin-input"
-          style={{ width: 150 }}
           placeholder="通道名称（如 交易团队飞书）"
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
-        <select
-          className="admin-input"
-          style={{ width: 140 }}
+        <CustomSelect
+          ariaLabel="选择推送通道类型"
+          searchable={false}
+          menuMinWidth={168}
           value={channelType}
-          onChange={(e) => setChannelType(e.target.value as WebhookRow['channel_type'])}
-        >
-          <option value="feishu">飞书群机器人</option>
-          <option value="dingtalk">钉钉机器人</option>
-          <option value="wecom">企业微信机器人</option>
-          <option value="generic_json">通用 JSON</option>
-        </select>
+          onChange={(v) => setChannelType(v as WebhookRow['channel_type'])}
+          options={CHANNEL_OPTIONS}
+        />
         <input
           className="admin-input"
-          style={{ flex: 1, minWidth: 220 }}
           placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..."
           value={url}
           onChange={(e) => setUrl(e.target.value)}
         />
-        <label style={{ fontSize: 12, color: '#4e5969', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-          推送时间
-          <input
-            type="number"
-            min={0}
-            max={23}
-            className="admin-input"
-            style={{ width: 54 }}
-            value={pushHour}
-            onChange={(e) => setPushHour(Number(e.target.value))}
+        <div className="admin-webhook-time">
+          <span>每日</span>
+          <CustomSelect
+            className="admin-webhook-time-select"
+            size="sm"
+            ariaLabel="推送小时"
+            searchable
+            searchPlaceholder="搜小时…"
+            menuMinWidth={96}
+            value={String(pushHour)}
+            onChange={(v) => setPushHour(Number(v))}
+            options={HOUR_OPTIONS}
           />
-          :
-          <input
-            type="number"
-            min={0}
-            max={59}
-            className="admin-input"
-            style={{ width: 54 }}
-            value={pushMinute}
-            onChange={(e) => setPushMinute(Number(e.target.value))}
+          <span>:</span>
+          <CustomSelect
+            className="admin-webhook-time-select"
+            size="sm"
+            ariaLabel="推送分钟"
+            searchable
+            searchPlaceholder="搜分钟…"
+            menuMinWidth={96}
+            value={String(pushMinute)}
+            onChange={(v) => setPushMinute(Number(v))}
+            options={MINUTE_OPTIONS}
           />
-          CST
-        </label>
+          <span>CST</span>
+        </div>
         <button type="button" className="admin-btn admin-btn-primary" onClick={() => void handleCreate()} disabled={saving}>
           {saving ? '保存中…' : '新增推送通道'}
         </button>
@@ -248,34 +264,42 @@ export default function AdminBriefingWebhooksCard() {
             {hooks.length > 0 ? (
               hooks.map((h) => (
                 <tr key={h.id}>
-                  <td><strong>{h.name}</strong></td>
-                  <td>{CHANNEL_LABEL[h.channel_type]}</td>
-                  <td style={{ fontFamily: 'monospace', fontSize: 11 }}>{h.url_masked}</td>
-                  <td>{String(h.push_hour).padStart(2, '0')}:{String(h.push_minute).padStart(2, '0')} CST</td>
                   <td>
-                    <span className={`admin-badge ${h.enabled ? 'admin-badge-green' : 'admin-badge-gray'}`}>
+                    <strong>{h.name}</strong>
+                  </td>
+                  <td>{CHANNEL_LABEL[h.channel_type]}</td>
+                  <td className="admin-mono">{h.url_masked}</td>
+                  <td className="admin-mono">
+                    {String(h.push_hour).padStart(2, '0')}:{String(h.push_minute).padStart(2, '0')} CST
+                  </td>
+                  <td>
+                    <span className={`admin-badge admin-badge-dot ${h.enabled ? 'admin-badge-green' : 'admin-badge-gray'}`}>
                       {h.enabled ? '已启用' : '已暂停'}
                     </span>
                     {h.last_sent_date && (
-                      <small style={{ marginLeft: 6, color: '#86909c' }}>
+                      <span className="admin-sub-val" style={{ marginLeft: 8 }}>
                         已发 {h.last_sent_date} ({h.last_status || 'ok'})
-                      </small>
+                      </span>
                     )}
                   </td>
                   <td>
-                    <div style={{ display: 'flex', gap: 6 }}>
+                    <div className="admin-row-actions">
                       <button
                         type="button"
-                        className="admin-btn"
+                        className="admin-btn admin-btn-xs"
                         disabled={testingId === h.id}
                         onClick={() => void handleTest(h.id)}
                       >
                         {testingId === h.id ? '发送中…' : '测试推送'}
                       </button>
-                      <button type="button" className="admin-btn" onClick={() => void handleToggle(h)}>
+                      <button type="button" className="admin-btn admin-btn-xs" onClick={() => void handleToggle(h)}>
                         {h.enabled ? '暂停' : '启用'}
                       </button>
-                      <button type="button" className="admin-btn" onClick={() => void handleDelete(h.id)}>
+                      <button
+                        type="button"
+                        className="admin-btn admin-btn-xs admin-btn-danger"
+                        onClick={() => setDeleteTarget(h)}
+                      >
                         删除
                       </button>
                     </div>
@@ -285,7 +309,7 @@ export default function AdminBriefingWebhooksCard() {
             ) : (
               <tr>
                 <td colSpan={6} className="admin-empty">
-                  {loading ? '加载中…' : '暂未配置盘前晨报 Webhook，可在上方添加飞书/钉钉/企业微信机器人地址'}
+                  {loading ? '加载中…' : '暂未配置盘前晨报 Webhook，可在上方添加飞书 / 钉钉 / 企业微信机器人地址'}
                 </td>
               </tr>
             )}
@@ -294,8 +318,10 @@ export default function AdminBriefingWebhooksCard() {
       </div>
 
       {logs.length > 0 && (
-        <div style={{ marginTop: 14 }}>
-          <div style={{ fontSize: 12, fontWeight: 600, color: '#4e5969', marginBottom: 6 }}>最近推送记录</div>
+        <div className="admin-section-divider">
+          <div className="admin-field-label" style={{ marginBottom: 8 }}>
+            最近推送记录
+          </div>
           <div className="admin-table-wrap">
             <table className="admin-table">
               <thead>
@@ -312,13 +338,13 @@ export default function AdminBriefingWebhooksCard() {
                   <tr key={lg.id}>
                     <td>{lg.sent_at}</td>
                     <td>{lg.webhook_name}</td>
-                    <td>{lg.target_date}</td>
+                    <td className="admin-mono">{lg.target_date}</td>
                     <td>{lg.trigger_type === 'scheduled' ? '定时 08:00' : '手动测试'}</td>
                     <td>
-                      <span className={`admin-badge ${lg.ok ? 'admin-badge-green' : 'admin-badge-gray'}`}>
+                      <span className={`admin-badge admin-badge-dot ${lg.ok ? 'admin-badge-green' : 'admin-badge-red'}`}>
                         {lg.ok ? '成功' : '失败'}
                       </span>{' '}
-                      <small style={{ color: '#4e5969' }}>{lg.message}</small>
+                      <span className="admin-sub-val">{lg.message}</span>
                     </td>
                   </tr>
                 ))}
@@ -327,6 +353,20 @@ export default function AdminBriefingWebhooksCard() {
           </div>
         </div>
       )}
+
+      <AdminConfirmModal
+        open={Boolean(deleteTarget)}
+        title="确认删除推送通道"
+        description={
+          <>
+            确认删除晨报推送通道 <strong>{deleteTarget?.name}</strong> 吗？删除后将不再每日自动推送盘前交易晨报。
+          </>
+        }
+        confirmLabel="确认删除"
+        busy={deleting}
+        onConfirm={() => void confirmDelete()}
+        onClose={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }

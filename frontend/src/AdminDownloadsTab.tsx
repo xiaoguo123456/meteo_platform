@@ -1,4 +1,6 @@
 import { useMemo, useState } from 'react';
+import { IconSearch } from './admin/AdminIcons';
+import { fmtBytes, fmtDateTime } from './admin/types';
 
 export type DownloadStatsData = {
   days: number;
@@ -54,32 +56,6 @@ export type DownloadStatsData = {
 };
 
 type ChartMetric = 'downloads' | 'unique_users';
-
-function fmtBytes(bytes: number): string {
-  if (!bytes || bytes <= 0) return '0 B';
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
-  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(2)} MB`;
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${bytes} B`;
-}
-
-function fmtDateTime(iso?: string | null): string {
-  if (!iso) return '—';
-  try {
-    return new Intl.DateTimeFormat('zh-CN', {
-      timeZone: 'Asia/Shanghai',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    })
-      .format(new Date(iso))
-      .replace(/\//g, '-');
-  } catch {
-    return iso.slice(0, 16);
-  }
-}
 
 function fmtDelta(today: number, yesterday: number): string {
   if (yesterday === 0) return today > 0 ? `较昨日 +${today}` : '昨日无下载';
@@ -453,12 +429,18 @@ export default function AdminDownloadsTab({ data }: { data: DownloadStatsData })
       <div className="admin-card">
         <div className="admin-card-head">
           <h2 className="admin-card-title">最近下载明细流水（最多 80 条）</h2>
-          <input
-            className="admin-input"
-            placeholder="筛选邮箱、数据集、格式、省份或 IP…"
-            value={logQuery}
-            onChange={(e) => setLogQuery(e.target.value)}
-          />
+          <div className="admin-search-box">
+            <span className="admin-search-ico">
+              <IconSearch size={14} />
+            </span>
+            <input
+              type="search"
+              className="admin-input"
+              placeholder="筛选邮箱、数据集、格式、省份或 IP…"
+              value={logQuery}
+              onChange={(e) => setLogQuery(e.target.value)}
+            />
+          </div>
         </div>
         <div className="admin-table-wrap">
           <table className="admin-table">
