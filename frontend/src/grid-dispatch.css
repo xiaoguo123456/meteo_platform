@@ -980,58 +980,6 @@
   padding: 2px 4px;
 }
 
-/* PowerOutlook 概览页上的轻量联动入口条 */
-.outlook-dispatch-ribbon {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
-  margin-bottom: 16px;
-  padding: 11px 16px;
-  border-radius: 10px;
-  border: 1px solid #d4e3ff;
-  background: linear-gradient(90deg, #f5f9ff 0%, #ffffff 100%);
-  box-shadow: var(--shadow-sm);
-}
-
-.outlook-dispatch-ribbon-left {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  font-size: 12.5px;
-  color: var(--text-2);
-}
-
-.outlook-dispatch-ribbon-tag {
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--brand);
-  color: #fff;
-  font-size: 10.5px;
-  font-weight: 600;
-}
-
-.outlook-dispatch-ribbon-left b {
-  font-family: var(--font-mono);
-  color: var(--text-1);
-}
-
-.outlook-dispatch-ribbon-btn {
-  padding: 6px 13px;
-  border-radius: 7px;
-  background: var(--brand);
-  color: #fff;
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.outlook-dispatch-ribbon-btn:hover {
-  filter: brightness(1.06);
-}
-
 /* 18 大流域水情 & 核电基荷卡 */
 .gd-hn-card {
   margin-bottom: 0;
