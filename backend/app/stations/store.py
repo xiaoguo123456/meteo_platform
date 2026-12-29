@@ -24,6 +24,36 @@ ROOT = DEFAULT_ROOT
 
 _init_lock = threading.Lock()
 _initialized_paths: set[Path] = set()
+_cache_lock = threading.Lock()
+_WRITE_EPOCH = 0
+_NEW_FEED_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
+_NEW_FEED_CACHE_MAX = 32
+
+
+def _bump_write_epoch() -> None:
+    global _WRITE_EPOCH
+    with _cache_lock:
+        _WRITE_EPOCH += 1
+        _NEW_FEED_CACHE.clear()
+
+
+def db_stamp() -> tuple[str, int, int, int, int, int]:
+    """返回 stations.sqlite 与 WAL 的文件状态及进程内写版本号，供上层毫秒级判定缓存新鲜度。"""
+    path = db_path()
+    wal = path.with_name(path.name + "-wal")
+    try:
+        st1 = path.stat() if path.exists() else None
+        st2 = wal.stat() if wal.exists() else None
+        return (
+            str(path.resolve()),
+            st1.st_mtime_ns if st1 else 0,
+            st1.st_size if st1 else 0,
+            st2.st_mtime_ns if st2 else 0,
+            st2.st_size if st2 else 0,
+            _WRITE_EPOCH,
+        )
+    except OSError:
+        return (str(path), 0, 0, 0, 0, _WRITE_EPOCH)
 
 
 def now_iso() -> str:
@@ -48,6 +78,8 @@ def db() -> Iterator[sqlite3.Connection]:
     try:
         yield conn
         conn.commit()
+        if conn.total_changes:
+            _bump_write_epoch()
     except Exception:
         conn.rollback()
         raise
@@ -89,6 +121,8 @@ def initialize() -> None:
                     updated_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_stations_master_status ON stations_master(status);
+                CREATE INDEX IF NOT EXISTS idx_stations_master_status_created
+                    ON stations_master(status, created_at DESC, updated_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_stations_master_province ON stations_master(province, type);
 
                 CREATE TABLE IF NOT EXISTS station_candidates (
@@ -121,6 +155,7 @@ def initialize() -> None:
                     reviewed_at TEXT
                 );
                 CREATE INDEX IF NOT EXISTS idx_candidates_status ON station_candidates(review_status, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_candidates_name_status ON station_candidates(name, review_status, id DESC);
 
                 CREATE TABLE IF NOT EXISTS source_documents (
                     url_hash TEXT PRIMARY KEY,
@@ -2558,61 +2593,101 @@ def list_new_stations_feed(days: int = 30, limit: int = 60, stype: str | None = 
     """面向公开用户端的「每日新增场站播报」数据集：按北京时间日期分组，附带完整场站参数与信息来源溯源。"""
     initialize()
     lim = max(1, min(limit, 120))
+    window_days = max(1, min(days, 180))
     now_cn = datetime.now(SHANGHAI_TZ)
     today_str = now_cn.strftime("%Y-%m-%d")
     week_cutoff = (now_cn - timedelta(days=6)).strftime("%Y-%m-%d")
-    window_cutoff = (now_cn - timedelta(days=max(1, min(days, 180)) - 1)).strftime("%Y-%m-%d")
+    window_cutoff = (now_cn - timedelta(days=window_days - 1)).strftime("%Y-%m-%d")
 
-    with db() as c:
-        rows = c.execute(
-            """
-            SELECT m.id, m.name, m.short_name, m.type, m.capacity_kw, m.latitude, m.longitude,
-                   m.province, m.city, m.district, m.owner_name, m.source, m.source_url,
-                   m.source_title, m.raw_excerpt, m.coord_precision, m.confidence,
-                   m.sources_json, m.created_at, m.updated_at,
-                   (SELECT c1.source_title FROM station_candidates c1
-                    WHERE c1.name = m.name AND c1.review_status IN ('auto_merged', 'approved')
-                    ORDER BY c1.id DESC LIMIT 1) AS cand_title,
-                   (SELECT c2.raw_excerpt FROM station_candidates c2
-                    WHERE c2.name = m.name AND c2.review_status IN ('auto_merged', 'approved')
-                    ORDER BY c2.id DESC LIMIT 1) AS cand_excerpt
-            FROM stations_master m
-            WHERE m.status = 'operating'
-            ORDER BY m.created_at DESC, m.updated_at DESC
-            """
-        ).fetchall()
-        last_run = c.execute(
-            "SELECT finished_at FROM sync_runs WHERE status = 'ok' AND finished_at IS NOT NULL ORDER BY id DESC LIMIT 1"
-        ).fetchone()
+    cache_key = (db_stamp(), today_str, window_days, lim, stype if stype in {"wind", "solar"} else None)
+    with _cache_lock:
+        cached = _NEW_FEED_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
 
     today_count = 0
     today_kw = 0.0
     week_count = 0
     week_kw = 0.0
-    total_count = len(rows)
+    total_count = 0
     total_kw = 0.0
-    filtered_items: list[dict[str, Any]] = []
+    picked_rows: list[tuple[sqlite3.Row, str, float]] = []
 
-    for r in rows:
-        cap_kw = float(r["capacity_kw"] or 0.0)
-        total_kw += cap_kw
-        day = _iso_to_cn_day(r["created_at"] or r["updated_at"])
-        if day == today_str:
-            today_count += 1
-            today_kw += cap_kw
-        if day >= week_cutoff:
-            week_count += 1
-            week_kw += cap_kw
-        if stype in {"wind", "solar"} and r["type"] != stype:
-            continue
-        if day < window_cutoff and len(filtered_items) >= 20:
-            continue
+    with db() as c:
+        # 1. 轻量汇总在运场站总数与今日/近7日统计（只取 3 列，无关联子查询）
+        for sr in c.execute(
+            "SELECT capacity_kw, created_at, updated_at FROM stations_master WHERE status = 'operating'"
+        ):
+            total_count += 1
+            cap_kw = float(sr["capacity_kw"] or 0.0)
+            total_kw += cap_kw
+            day = _iso_to_cn_day(sr["created_at"] or sr["updated_at"])
+            if day == today_str:
+                today_count += 1
+                today_kw += cap_kw
+            if day >= week_cutoff:
+                week_count += 1
+                week_kw += cap_kw
+
+        # 2. 按索引倒序仅拾取前 lim 条展示记录，避免对上万条场站逐行反查 candidate 表
+        type_clause = " AND m.type = ?" if stype in {"wind", "solar"} else ""
+        type_params: tuple[Any, ...] = (stype,) if stype in {"wind", "solar"} else ()
+        cursor = c.execute(
+            f"""
+            SELECT m.id, m.name, m.short_name, m.type, m.capacity_kw, m.latitude, m.longitude,
+                   m.province, m.city, m.district, m.owner_name, m.source, m.source_url,
+                   m.source_title, m.raw_excerpt, m.coord_precision, m.confidence,
+                   m.sources_json, m.created_at, m.updated_at
+            FROM stations_master m
+            WHERE m.status = 'operating'{type_clause}
+            ORDER BY m.created_at DESC, m.updated_at DESC
+            """,
+            type_params,
+        )
+        for r in cursor:
+            day = _iso_to_cn_day(r["created_at"] or r["updated_at"])
+            if day < window_cutoff and len(picked_rows) >= 20:
+                continue
+            picked_rows.append((r, day, float(r["capacity_kw"] or 0.0)))
+            if len(picked_rows) >= lim:
+                break
+        cursor.close()
+
+        # 3. 仅对缺失标题或摘录的少量待展示场站（<= 120 条）走索引批量回填一次 candidate 溯源
+        missing_names = sorted({
+            r["name"] for r, _, _ in picked_rows
+            if r["name"] and (not r["source_title"] or not r["raw_excerpt"])
+        })
+        cand_by_name: dict[str, tuple[str, str]] = {}
+        if missing_names:
+            placeholders = ",".join("?" for _ in missing_names)
+            for cr in c.execute(
+                f"""
+                SELECT name, source_title, raw_excerpt
+                FROM station_candidates
+                WHERE review_status IN ('auto_merged', 'approved')
+                  AND name IN ({placeholders})
+                ORDER BY id DESC
+                """,
+                missing_names,
+            ):
+                cname = cr["name"]
+                if cname not in cand_by_name:
+                    cand_by_name[cname] = (cr["source_title"] or "", cr["raw_excerpt"] or "")
+
+        last_run = c.execute(
+            "SELECT finished_at FROM sync_runs WHERE status = 'ok' AND finished_at IS NOT NULL ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+
+    sliced: list[dict[str, Any]] = []
+    for r, day, cap_kw in picked_rows:
         try:
             sources_list = json.loads(r["sources_json"] or "[]")
         except ValueError:
             sources_list = []
         src_code = r["source"] or "manual_llm"
-        filtered_items.append(
+        cand_title, cand_excerpt = cand_by_name.get(r["name"], ("", ""))
+        sliced.append(
             {
                 "id": r["id"],
                 "name": r["name"],
@@ -2631,8 +2706,8 @@ def list_new_stations_feed(days: int = 30, limit: int = 60, stype: str | None = 
                 "source": src_code,
                 "source_label": SOURCE_PUBLIC_LABELS.get(src_code, "公开来源自动收录"),
                 "source_url": r["source_url"] or "",
-                "source_title": r["source_title"] or r["cand_title"] or "",
-                "raw_excerpt": r["raw_excerpt"] or r["cand_excerpt"] or "",
+                "source_title": r["source_title"] or cand_title or "",
+                "raw_excerpt": r["raw_excerpt"] or cand_excerpt or "",
                 "sources": sources_list,
                 "added_day": day,
                 "created_at": r["created_at"],
@@ -2640,7 +2715,6 @@ def list_new_stations_feed(days: int = 30, limit: int = 60, stype: str | None = 
             }
         )
 
-    sliced = filtered_items[:lim]
     by_day_map: dict[str, dict[str, Any]] = {}
     for item in sliced:
         d = item["added_day"]
@@ -2657,7 +2731,7 @@ def list_new_stations_feed(days: int = 30, limit: int = 60, stype: str | None = 
         grp["items"].append(item)
 
     by_day = [by_day_map[k] for k in sorted(by_day_map.keys(), reverse=True)]
-    return {
+    result = {
         "summary": {
             "today": today_str,
             "today_count": today_count,
@@ -2671,6 +2745,11 @@ def list_new_stations_feed(days: int = 30, limit: int = 60, stype: str | None = 
         "by_day": by_day,
         "items": sliced,
     }
+    with _cache_lock:
+        if len(_NEW_FEED_CACHE) >= _NEW_FEED_CACHE_MAX:
+            _NEW_FEED_CACHE.pop(next(iter(_NEW_FEED_CACHE)))
+        _NEW_FEED_CACHE[cache_key] = result
+    return result
 
 
 def upsert_distributed_pv_provinces(

@@ -23,10 +23,22 @@ from .schemas import BoundaryCollection, FieldManifest, ModelSummary
 from .satellite_service import latest_himawari, local_image_bounds, station_image
 from .spatial_provider import SpatialDataError
 from .weather_service import WeatherDataError, get_weather_grid, get_weather_particles
-from .site_forecast import SiteCreate, _station, close_site_http_client, create_station, forecast as site_forecast, list_station_points, list_stations, power_outlook, satellite_radiation
+from .site_forecast import (
+    SiteCreate,
+    _station,
+    close_site_http_client,
+    create_station,
+    forecast as site_forecast,
+    list_station_points,
+    list_station_points_compact,
+    list_stations,
+    power_outlook,
+    satellite_radiation,
+)
+from .http_cache import precompressed_json_response
 from .open_api import store as open_api_store
 from .open_api.service import close_http_client
-from .grid.annual import with_annual_references
+from .grid.annual import annual_references_stamp, with_annual_references
 from .grid.forecast import grid_dispatch_forecast
 from .vpp import auth as vpp_auth
 from .vpp import store as vpp_store
@@ -219,11 +231,20 @@ def site_stations(
 
 
 @app.get("/api/power-outlook/stations")
-def power_outlook_stations() -> dict[str, object]:
+def power_outlook_stations(
+    request: Request,
+    format: str = Query(default="full", pattern="^(full|compact)$"),
+):
     """返回全量新能源站点轻量坐标，前端只做密度聚合，不触发逐站预测。"""
-    from fastapi.responses import JSONResponse
-    return JSONResponse(
-        list_station_points(),
+    from .site_forecast import _maybe_refresh_synced_catalog
+    from .stations import store as stations_store
+
+    _maybe_refresh_synced_catalog()
+    payload = list_station_points_compact() if format == "compact" else list_station_points()
+    return precompressed_json_response(
+        request,
+        ("power_outlook_stations", format, stations_store.db_stamp(), payload.get("station_count"), id(payload)),
+        payload,
         headers={
             "Cache-Control": "public, max-age=300, s-maxage=1800, stale-while-revalidate=600",
             "CDN-Cache-Control": "max-age=1800, stale-while-revalidate=600",
@@ -320,28 +341,53 @@ async def site_satellite_data(request: Request, station_id: str = "ningxia-solar
 
 @app.get("/api/power-outlook")
 async def power_outlook_data(
+    request: Request,
     hours: int = Query(default=24, ge=6, le=48),
     limit: int = Query(default=12, ge=1, le=24),
-) -> dict[str, object]:
+):
     """新能源态势：聚合全量站点的多模型区域功率区间和爬坡预警。"""
     try:
-        return await power_outlook(hours=hours, limit=limit)
+        payload = await power_outlook(hours=hours, limit=limit)
     except (ValueError, RuntimeError, httpx.HTTPError) as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
+    return precompressed_json_response(
+        request,
+        ("power_outlook", hours, limit, payload.get("generated_at"), payload.get("station_count")),
+        payload,
+        headers={
+            "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=300",
+            "CDN-Cache-Control": "max-age=300, stale-while-revalidate=300",
+        },
+    )
 
 
 @app.get("/api/grid/dispatch")
 async def grid_dispatch_data(
+    request: Request,
     hours: int = Query(default=72, ge=24, le=72),
     model: str = Query(default="ifs", pattern="^(ensemble|ifs|gfs|aifs|grapes)$"),
-) -> dict[str, object]:
+):
     """全国 8 区、38 节点、72 通道的 24 至 72 小时消纳与潮流推演，支持单模型和多模型融合。"""
-    from fastapi.responses import JSONResponse
-
     try:
         payload = await grid_dispatch_forecast(hours=hours, model=model)
-        return JSONResponse(
-            with_annual_references(payload, settings.data_dir),
+        meta = payload.get("ensemble_meta") or {}
+        cache_key = (
+            "grid_dispatch",
+            hours,
+            model,
+            payload.get("model"),
+            payload.get("generated_at"),
+            payload.get("engine_version"),
+            payload.get("limit_version"),
+            payload.get("catalog_version"),
+            tuple(sorted((meta.get("source_times") or {}).items())),
+            tuple(sorted((meta.get("weights") or {}).items())),
+            annual_references_stamp(settings.data_dir),
+        )
+        return precompressed_json_response(
+            request,
+            cache_key,
+            lambda: with_annual_references(payload, settings.data_dir),
             headers={
                 "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=300",
                 "CDN-Cache-Control": "max-age=300, stale-while-revalidate=300",
@@ -396,13 +442,14 @@ async def grid_trading_briefing(
 
 
 @app.get("/api/grid/panorama-assets")
-async def grid_panorama_assets() -> dict[str, object]:
+async def grid_panorama_assets(request: Request):
     """电力全景图全量风光场站、县域分布式光伏、大型水电站与核电基地紧凑台账。"""
-    from fastapi.responses import JSONResponse
     from .grid.panorama import get_panorama_assets
 
     payload = await asyncio.to_thread(get_panorama_assets)
-    return JSONResponse(
+    return precompressed_json_response(
+        request,
+        ("panorama_assets", payload.get("catalog_version")),
         payload,
         headers={
             "Cache-Control": "public, max-age=300, s-maxage=900, stale-while-revalidate=900",
@@ -573,10 +620,19 @@ def locate_province(longitude: float, latitude: float):
     return locate(longitude, latitude)
 
 @app.get('/api/provinces/shapes')
-def province_shapes():
-    from fastapi.responses import JSONResponse
+def province_shapes(request: Request):
     from .province_stats import shapes
-    return JSONResponse(shapes(), headers={'Cache-Control': 'public, max-age=86400'})
+
+    payload = shapes()
+    return precompressed_json_response(
+        request,
+        ('provinces_shapes', id(payload), len(payload.get('features', ()))),
+        payload,
+        headers={
+            'Cache-Control': 'public, max-age=86400, s-maxage=86400, stale-while-revalidate=86400',
+            'CDN-Cache-Control': 'max-age=86400, stale-while-revalidate=86400',
+        },
+    )
 
 @app.get('/api/province-map/{model_id}')
 async def province_values(model_id: str, field: str, run_time: str, valid_time: str):

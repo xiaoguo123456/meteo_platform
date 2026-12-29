@@ -18,7 +18,7 @@ from typing import Any
 import numpy as np
 
 from .. import forecast_cache
-from .catalog import load_grid_catalog
+from .catalog import invalidate_catalog_cache, load_grid_catalog
 from ..spatial_provider import MODEL_GRIDS, MODEL_SPATIAL_NAMES, SpatialDataError, model_fields
 from ..wind_grid import field_spec
 from .hydro_nuclear import MAJOR_HYDRO_STATIONS, NUCLEAR_BASES
@@ -45,6 +45,7 @@ _MODEL_FALLBACK_ORDER = ("ifs", "aifs", "gfs", "grapes")
 def invalidate_panorama_cache() -> None:
     """场站目录或分布式台账更新时清空全景图资产缓存。"""
     _ASSETS_CACHE.update({"stamp": None, "data": None})
+    invalidate_catalog_cache()
 
 
 def _clean_float(val: Any, digits: int = 2) -> float | None:

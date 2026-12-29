@@ -233,6 +233,7 @@ def reload_station_catalog() -> None:
     _synced_rows.cache_clear()
     _custom_rows.cache_clear()
     list_station_points.cache_clear()
+    list_station_points_compact.cache_clear()
     _POWER_OUTLOOK_CACHE.clear()
     try:
         from .grid.forecast import invalidate_grid_dispatch_cache
@@ -306,6 +307,51 @@ def list_station_points() -> dict[str, Any]:
     return {"station_count": len(points), "stations": points}
 
 
+@lru_cache(maxsize=1)
+def list_station_points_compact() -> dict[str, Any]:
+    """返回全量站点的紧凑元组+字典编码索引，显著缩减传输与前端 JSON 解析开销。"""
+    base = list_station_points()
+    provinces: list[str] = []
+    prov_idx: dict[str, int] = {}
+    cities: list[str] = []
+    city_idx: dict[str, int] = {}
+    rows: list[list[Any]] = []
+    for st in base["stations"]:
+        prov = st["province"]
+        pi = prov_idx.get(prov)
+        if pi is None:
+            pi = len(provinces)
+            prov_idx[prov] = pi
+            provinces.append(prov)
+        city = st["city"]
+        ci = city_idx.get(city)
+        if ci is None:
+            ci = len(cities)
+            city_idx[city] = ci
+            cities.append(city)
+        cap_kw = round(float(st["capacity_kw"] or 0.0), 1)
+        if cap_kw.is_integer():
+            cap_kw = int(cap_kw)
+        rows.append([
+            st["id"],
+            st["short_name"],
+            pi,
+            ci,
+            0 if st["type"] == "wind" else 1,
+            round(float(st["latitude"]), 4),
+            round(float(st["longitude"]), 4),
+            cap_kw,
+        ])
+    return {
+        "format": "compact",
+        "station_count": len(rows),
+        "schema": ["id", "short_name", "province_idx", "city_idx", "type_code", "latitude", "longitude", "capacity_kw"],
+        "provinces": provinces,
+        "cities": cities,
+        "rows": rows,
+    }
+
+
 _CUSTOM_WRITE_LOCK = threading.Lock()
 _MAX_CUSTOM_STATIONS = 500
 _LAST_STATIONS_DB_STAMP: tuple[int, int, int, int] | None = None
@@ -339,6 +385,7 @@ def _maybe_refresh_synced_catalog() -> bool:
     _LAST_STATIONS_DB_STAMP = stamp
     _synced_rows.cache_clear()
     list_station_points.cache_clear()
+    list_station_points_compact.cache_clear()
     return True
 
 
@@ -384,6 +431,7 @@ def create_station(payload: SiteCreate) -> dict[str, Any]:
             raise
         _custom_rows.cache_clear()
         list_station_points.cache_clear()
+        list_station_points_compact.cache_clear()
         _POWER_OUTLOOK_CACHE.clear()
     return row
 

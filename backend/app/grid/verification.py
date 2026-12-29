@@ -56,6 +56,9 @@ _TRACEABLE_SCORE = f"""
     )
 """
 _INITIALIZED_PATHS: set[Path] = set()
+_WEIGHTS_WRITE_EPOCH = 0
+_WEIGHTS_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
+_WEIGHTS_CACHE_MAX = 32
 
 
 def _db_path(data_dir: Path | None = None) -> Path:
@@ -63,8 +66,28 @@ def _db_path(data_dir: Path | None = None) -> Path:
     return base / "grid_verification.sqlite"
 
 
+def db_stamp(data_dir: Path | None = None) -> tuple[str, int, int, int, int, int]:
+    """返回复盘库与 WAL 的磁盘状态及进程内写版本戳，供多模型融合缓存复用。"""
+    path = _db_path(data_dir)
+    wal = path.with_name(path.name + "-wal")
+    try:
+        st1 = path.stat() if path.exists() else None
+        st2 = wal.stat() if wal.exists() else None
+        return (
+            str(path.resolve()),
+            st1.st_mtime_ns if st1 else 0,
+            st1.st_size if st1 else 0,
+            st2.st_mtime_ns if st2 else 0,
+            st2.st_size if st2 else 0,
+            _WEIGHTS_WRITE_EPOCH,
+        )
+    except OSError:
+        return (str(path), 0, 0, 0, 0, _WEIGHTS_WRITE_EPOCH)
+
+
 @contextmanager
 def _db(data_dir: Path | None = None):
+    global _WEIGHTS_WRITE_EPOCH
     path = _db_path(data_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=15)
@@ -74,6 +97,9 @@ def _db(data_dir: Path | None = None):
     try:
         yield conn
         conn.commit()
+        if conn.total_changes:
+            _WEIGHTS_WRITE_EPOCH += 1
+            _WEIGHTS_CACHE.clear()
     except Exception:
         conn.rollback()
         raise
@@ -542,6 +568,17 @@ def compute_ensemble_weights(
         ref_day = ref_dt.isoformat()
     cutoff = (ref_dt - timedelta(days=max(7, int(lookback_days)))).isoformat()
 
+    cache_key = (db_stamp(data_dir), int(lookback_days), ref_day, engine_version)
+    cached = _WEIGHTS_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    def _store_and_return(res: dict[str, Any]) -> dict[str, Any]:
+        if len(_WEIGHTS_CACHE) >= _WEIGHTS_CACHE_MAX:
+            _WEIGHTS_CACHE.pop(next(iter(_WEIGHTS_CACHE)))
+        _WEIGHTS_CACHE[cache_key] = res
+        return res
+
     with _db(data_dir) as c:
         rows = [
             dict(r)
@@ -564,13 +601,13 @@ def compute_ensemble_weights(
     # 仅在所有可比模式都报出定量电价时引入 MAE 惩罚，不能让缺报者占优。
     missing_prices = {(r["target_date"], r["area_code"]) for r in rows if r["price_mae"] is None}
     if not rows:
-        return {
+        return _store_and_return({
             "weights": dict(_PRIOR_MODEL_WEIGHTS),
             "source": "prior",
             "evaluated_days": 0,
             "lookback_days": lookback_days,
             "model_scores": {},
-        }
+        })
 
     model_scores: dict[str, dict[str, Any]] = {}
     raw_skills: dict[str, float] = {}
@@ -603,13 +640,13 @@ def compute_ensemble_weights(
         }
 
     if len(raw_skills) < 2:
-        return {
+        return _store_and_return({
             "weights": dict(_PRIOR_MODEL_WEIGHTS),
             "source": "prior",
             "evaluated_days": max(day_counts, default=0),
             "lookback_days": lookback_days,
             "model_scores": model_scores,
-        }
+        })
 
     # Softmax 温度 tau = 0.08 将技巧差距转化为稳健权重，再按评估天数向物理先验收缩
     mean_skill = sum(raw_skills.values()) / len(raw_skills)
@@ -635,13 +672,13 @@ def compute_ensemble_weights(
     diff = round(1.0 - sum(final_w.values()), 4)
     final_w["ifs"] = round(final_w["ifs"] + diff, 4)
 
-    return {
+    return _store_and_return({
         "weights": final_w,
         "source": "d1_rolling_14d" if eff_days >= 7 else "prior_blended",
         "evaluated_days": eff_days,
         "lookback_days": lookback_days,
         "model_scores": model_scores,
-    }
+    })
 
 
 def load_historical_snapshots(
