@@ -23,8 +23,11 @@ DEFAULT_ADMIN_EMAILS = '2312582607@qq.com'
 
 
 def admin_emails() -> set[str]:
-    raw = os.getenv('ADMIN_EMAILS', DEFAULT_ADMIN_EMAILS)
-    return {e.strip().lower() for e in raw.split(',') if e.strip()}
+    raw = (os.getenv('ADMIN_EMAILS') or '').strip()
+    emails = {e.strip().lower() for e in raw.split(',') if e.strip()}
+    if not emails:
+        emails = {e.strip().lower() for e in DEFAULT_ADMIN_EMAILS.split(',') if e.strip()}
+    return emails
 
 
 def is_admin_email(email: str) -> bool:

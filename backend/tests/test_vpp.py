@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import tempfile
 import unittest
 from datetime import datetime
@@ -794,6 +795,20 @@ class AccountTests(unittest.TestCase):
         store.create_plant(a, PARAMS, 'now'); store.create_plant(b, PARAMS, 'now')
         self.assertEqual({p['user_id'] for p in store.plants()}, {a, b})
         self.assertEqual([p['user_id'] for p in store.plants(a)], [a])
+
+    def test_admin_emails_fallback_when_env_empty(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('ADMIN_EMAILS', None)
+            self.assertIn('2312582607@qq.com', auth.admin_emails())
+            self.assertTrue(auth.is_admin_email('2312582607@qq.com'))
+        for blank in ('', '   ', ' , , '):
+            with patch.dict(os.environ, {'ADMIN_EMAILS': blank}):
+                self.assertIn('2312582607@qq.com', auth.admin_emails())
+                self.assertTrue(auth.is_admin_email('2312582607@qq.com'))
+        with patch.dict(os.environ, {'ADMIN_EMAILS': ' Admin@Example.COM , ops@example.com '}):
+            self.assertEqual(auth.admin_emails(), {'admin@example.com', 'ops@example.com'})
+            self.assertTrue(auth.is_admin_email('admin@example.com'))
+            self.assertFalse(auth.is_admin_email('2312582607@qq.com'))
 
 
 def sqlite_ids():
