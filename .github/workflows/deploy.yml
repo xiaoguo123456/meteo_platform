@@ -11,14 +11,106 @@ on:
         default: ''
   repository_dispatch:
     types: [qc-meteo-published]
+  schedule:
+    # 每 6 小时免密巡检 PyPI 上的 qc-meteo 是否有新版 1.x；仅检测到更新时才触发增量部署。
+    - cron: '17 */6 * * *'
 
 concurrency:
   group: 晴川观象生产部署
   cancel-in-progress: false
 
 jobs:
+  gate:
+    name: 检查部署触发条件
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should_deploy: ${{ steps.decide.outputs.should_deploy }}
+      qc_meteo_version: ${{ steps.decide.outputs.qc_meteo_version }}
+    steps:
+      - name: 判断是否需要部署及目标 qc-meteo 版本
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REQUESTED_VERSION: ${{ github.event.client_payload.version || inputs.qc_meteo_version || '' }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import urllib.request
+
+          event_name = os.environ.get("EVENT_NAME", "")
+          requested = os.environ.get("REQUESTED_VERSION", "").strip()
+          gh_out = os.environ["GITHUB_OUTPUT"]
+
+          def emit(should_deploy: bool, version: str = "") -> None:
+              with open(gh_out, "a", encoding="utf-8") as fh:
+                  fh.write(f"should_deploy={'true' if should_deploy else 'false'}\n")
+                  fh.write(f"qc_meteo_version={version}\n")
+
+          def fetch_text(url: str, timeout: int = 12) -> str:
+              req = urllib.request.Request(url, headers={"User-Agent": "QingchuanDeployGate/1.0"})
+              with urllib.request.urlopen(req, timeout=timeout) as resp:
+                  return resp.read().decode("utf-8", errors="replace")
+
+          def parse_stable_v1(ver: str):
+              m = re.fullmatch(r"1\.(\d+)\.(\d+)", ver.strip())
+              return (1, int(m.group(1)), int(m.group(2))) if m else None
+
+          def latest_pypi_v1() -> tuple[tuple[int, int, int], str] | None:
+              pypi_data = json.loads(fetch_text("https://pypi.org/pypi/qc-meteo/json"))
+              candidates = []
+              for ver, files in (pypi_data.get("releases") or {}).items():
+                  parsed = parse_stable_v1(ver)
+                  if parsed and files and not all(f.get("yanked") for f in files):
+                      candidates.append((parsed, ver))
+              return max(candidates) if candidates else None
+
+          if event_name != "schedule":
+              target = requested
+              if not target:
+                  try:
+                      latest = latest_pypi_v1()
+                      if latest:
+                          target = latest[1]
+                  except Exception as exc:
+                      print(f"[gate] PyPI lookup skipped on {event_name} ({exc}); using requirements.txt default.")
+              print(f"[gate] event={event_name} target_qc_meteo={target or '(default)'} -> deploy")
+              emit(True, target)
+              raise SystemExit(0)
+
+          try:
+              latest = latest_pypi_v1()
+              if not latest:
+                  print("[gate] No stable 1.x qc-meteo release found on PyPI; skipping.")
+                  emit(False)
+                  raise SystemExit(0)
+              latest_tuple, latest_ver = latest
+
+              live_script = fetch_text("https://meteo.weishenai.cn/api/v1/cli/qc-meteo")
+              m_live = re.search(r'^CLI_VERSION\s*=\s*"([^"]+)"', live_script, re.MULTILINE)
+              live_ver = m_live.group(1) if m_live else ""
+              live_tuple = parse_stable_v1(live_ver) if live_ver else None
+
+              if live_tuple is None:
+                  print(f"[gate] Could not parse live CLI_VERSION ({live_ver!r}); skipping to avoid false deploy.")
+                  emit(False)
+              elif latest_tuple > live_tuple:
+                  print(f"[gate] New qc-meteo detected on PyPI: {live_ver} -> {latest_ver}; triggering deploy.")
+                  emit(True, latest_ver)
+              else:
+                  print(f"[gate] Live qc-meteo is already up to date ({live_ver} >= {latest_ver}); skipping.")
+                  emit(False)
+          except Exception as exc:
+              print(f"[gate] Schedule check failed ({exc}); skipping deploy.")
+              emit(False)
+          PY
+
   deploy:
     name: 构建并部署到单机服务器
+    needs: gate
+    if: ${{ needs.gate.outputs.should_deploy == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -29,7 +121,7 @@ jobs:
       # 新服务器不跑 Open-Meteo，站点预测经白名单访问老服务器；见 docs/deployment.md。
       # 设在 Variables 或 Secrets 均可。
       OPEN_METEO_ORIGIN: ${{ vars.OPEN_METEO_ORIGIN || secrets.OPEN_METEO_ORIGIN }}
-      QC_METEO_VERSION: ${{ github.event.client_payload.version || inputs.qc_meteo_version || '' }}
+      QC_METEO_VERSION: ${{ needs.gate.outputs.qc_meteo_version }}
     steps:
       - name: 拉取代码
         uses: actions/checkout@v4
