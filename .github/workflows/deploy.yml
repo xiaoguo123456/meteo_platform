@@ -279,7 +279,7 @@ jobs:
             if [ -n "${ADMIN_EMAILS:-}" ]; then printf 'ADMIN_EMAILS=%s\n' "$ADMIN_EMAILS" >> /tmp/qingchuan-deploy.env; fi
             if [ -n "${BACKUP_REMOTE_URI:-}" ]; then printf 'BACKUP_REMOTE_URI=%s\n' "$BACKUP_REMOTE_URI" >> /tmp/qingchuan-deploy.env; fi
             if [ -n "${R2_ACCESS_KEY_ID:-}" ] && [ -n "${R2_SECRET_ACCESS_KEY:-}" ] && [ -n "${R2_ENDPOINT:-}" ]; then
-              printf '[r2]\ntype = s3\nprovider = Cloudflare\naccess_key_id = %s\nsecret_access_key = %s\nendpoint = %s\nacl = private\nno_check_bucket = true\n' \
+              printf '[r2]\ntype = s3\nprovider = Cloudflare\naccess_key_id = %s\nsecret_access_key = %s\nendpoint = %s\nno_check_bucket = true\nupload_cutoff = 100M\n' \
                 "$R2_ACCESS_KEY_ID" "$R2_SECRET_ACCESS_KEY" "$R2_ENDPOINT" > /tmp/qingchuan-rclone.conf
             fi
             printf '%s' "$GHCR_TOKEN" > /tmp/qingchuan-ghcr.token
@@ -512,6 +512,43 @@ jobs:
           ls -1dt "$RELEASES_DIR"/release-* 2>/dev/null | tail -n +4 | xargs -r rm -rf
 
           # 7. 部署全套 Nginx 限流、安全头、反代与站点配置并校验 nginx -t
+          reload_or_restart_nginx() {
+            nginx -t
+            if ! systemctl is-active --quiet nginx; then
+              systemctl enable --now nginx
+              return 0
+            fi
+            # 若监听套接字仍停留在通配 *:8091，SIGHUP reload 无法收窄为 127.0.0.1:8091，直接 restart。
+            if ss -tln 2>/dev/null | grep -Eq '(\*|0\.0\.0\.0|\[::\]):8091[[:space:]]'; then
+              echo "[nginx] 检测到旧通配 8091 监听套接字，执行 systemctl restart nginx 以切换为本机回环绑定"
+              systemctl restart nginx
+              return 0
+            fi
+            MASTER_PID="$(systemctl show -p MainPID --value nginx 2>/dev/null || true)"
+            BEFORE_WORKERS=""
+            if [ -n "$MASTER_PID" ] && [ "$MASTER_PID" != "0" ]; then
+              BEFORE_WORKERS="$(pgrep -P "$MASTER_PID" 2>/dev/null | sort | paste -sd ',' - || true)"
+            fi
+            systemctl reload nginx
+            ROTATED=0
+            for _ in 1 2 3 4 5 6; do
+              sleep 0.5
+              AFTER_WORKERS=""
+              if [ -n "$MASTER_PID" ] && [ "$MASTER_PID" != "0" ]; then
+                AFTER_WORKERS="$(pgrep -P "$MASTER_PID" 2>/dev/null | sort | paste -sd ',' - || true)"
+              fi
+              if [ -z "$BEFORE_WORKERS" ] || [ -z "$AFTER_WORKERS" ] || [ "$BEFORE_WORKERS" != "$AFTER_WORKERS" ]; then
+                ROTATED=1
+                break
+              fi
+            done
+            if [ "$ROTATED" -ne 1 ]; then
+              echo "[nginx] systemctl reload 未轮换 worker（可能存在静默 bind 冲突），回退执行 systemctl restart nginx"
+              systemctl restart nginx
+            fi
+            systemctl is-active --quiet nginx
+          }
+
           install -D -m 644 deploy/nginx/qingchuan-http.conf /etc/nginx/conf.d/qingchuan-rate-limit.conf
           install -D -m 644 deploy/nginx/qingchuan-security-headers.conf /etc/nginx/snippets/qingchuan-security-headers.conf
           install -D -m 644 deploy/nginx/qingchuan-proxy-common.conf /etc/nginx/snippets/qingchuan-proxy-common.conf
@@ -519,9 +556,7 @@ jobs:
           install -D -m 644 deploy/nginx/qingchuan.conf /etc/nginx/sites-available/qingchuan
           ln -sfn /etc/nginx/sites-available/qingchuan /etc/nginx/sites-enabled/qingchuan
           rm -f /etc/nginx/sites-enabled/default
-          nginx -t
-          systemctl enable --now nginx
-          systemctl reload nginx
+          reload_or_restart_nginx
 
           # 证书续期校验与 HTTPS 配置
           certbot certonly --webroot -w /var/www/qingchuan -d meteo.weishenai.cn --cert-name meteo.weishenai.cn --non-interactive --agree-tos --register-unsafely-without-email --keep-until-expiring \
@@ -538,8 +573,7 @@ jobs:
           else
             rm -f /etc/nginx/sites-enabled/qingchuan-https
           fi
-          nginx -t
-          systemctl reload nginx
+          reload_or_restart_nginx
 
           # 8. 通过本机回环 Nginx 复核端到端健康与预热新能源态势缓存
           curl -fsS --max-time 5 http://127.0.0.1:8091/api/health >/dev/null

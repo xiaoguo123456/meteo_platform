@@ -290,7 +290,10 @@ def _guard_internal_site_endpoint(request: Request, endpoint: str) -> tuple[bool
                 raise HTTPException(status_code=429, detail=err_msg, headers=tok_headers)
 
     ok, err_msg, rate_headers = open_api_store.check_internal_site_rate_limit(
-        client_key, endpoint, authenticated=authenticated
+        client_key,
+        endpoint,
+        authenticated=authenticated,
+        user_agent=request.headers.get("user-agent") or "",
     )
     if not ok:
         raise HTTPException(status_code=429, detail=err_msg, headers=rate_headers)

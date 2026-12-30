@@ -1143,5 +1143,8 @@ async def grid_dispatch_loop() -> None:
             raise
         except Exception as exc:
             log.warning("grid_dispatch_loop warmup skipped: %s", exc)
+        from ..runtime import trim_process_memory
+
+        trim_process_memory()
         tick += 1
         await asyncio.sleep(_DISPATCH_SOFT_TTL)

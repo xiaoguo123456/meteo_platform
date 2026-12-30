@@ -25,7 +25,7 @@ x-backend-env: &backend-env
   METEO_OPEN_METEO_SATELLITE_MODEL: jma_jaxa_himawari
   METEO_PUBLIC_ORIGIN: ${METEO_PUBLIC_ORIGIN:-https://meteo.weishenai.cn}
   WEATHER_FORECAST_CACHE: /data/forecasts
-  WEATHER_DOWNLOAD_CONCURRENCY: "4"
+  WEATHER_DOWNLOAD_CONCURRENCY: "2"
   WEATHER_S3_BLOCK_SIZE: "262144"
   WEATHER_POLL_SECONDS: "300"
   METEO_DATA_DIR: /data
@@ -48,6 +48,8 @@ x-backend-env: &backend-env
   STATIONS_LLM_DAILY_TOKENS: ${STATIONS_LLM_DAILY_TOKENS:-100000000}
   OPENBLAS_NUM_THREADS: "1"
   OMP_NUM_THREADS: "1"
+  # 限制多线程 asyncio.to_thread 下 glibc malloc arena 数量，避免 NumPy/eccodes 释放后的堆碎片滞留触发 cgroup OOM
+  MALLOC_ARENA_MAX: "2"
 
 services:
   backend:

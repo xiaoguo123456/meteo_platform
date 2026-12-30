@@ -165,7 +165,11 @@ def _guard_public_price_endpoint(request: Request, endpoint: str) -> dict[str, s
                 client_key = f"tok:{actor['user_id']}"
 
     ok, err_msg, rate_headers = open_api_store.check_public_endpoint_rate_limit(
-        client_key, endpoint, authenticated=authenticated, is_admin=is_admin
+        client_key,
+        endpoint,
+        authenticated=authenticated,
+        is_admin=is_admin,
+        user_agent=request.headers.get("user-agent") or "",
     )
     if not ok:
         raise HTTPException(status_code=429, detail=err_msg, headers=rate_headers)

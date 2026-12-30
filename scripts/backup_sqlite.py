@@ -151,14 +151,15 @@ def run_backup(
 
 
 def _upload_remote(archive_path: Path, remote_uri: str) -> None:
+    target = f"{remote_uri.rstrip('/')}/{archive_path.name}"
     if remote_uri.startswith("s3://") and shutil.which("aws"):
-        target = f"{remote_uri.rstrip('/')}/{archive_path.name}"
         subprocess.run(["aws", "s3", "cp", str(archive_path), target, "--only-show-errors"], check=True)
         log.info("已同步至 S3: %s", target)
         return
     if shutil.which("rclone"):
-        subprocess.run(["rclone", "copy", str(archive_path), remote_uri], check=True)
-        log.info("已通过 rclone 同步至: %s", remote_uri)
+        # 使用 copyto 直接写入目标对象键，避免旧版 rclone copy 先执行 Mkdir/桶检查触发 R2 501 NotImplemented
+        subprocess.run(["rclone", "copyto", str(archive_path), target], check=True)
+        log.info("已通过 rclone 同步至: %s", target)
         return
     log.warning("已配置 BACKUP_REMOTE_URI=%s，但宿主机未安装 aws/rclone，跳过异地同步", remote_uri)
 

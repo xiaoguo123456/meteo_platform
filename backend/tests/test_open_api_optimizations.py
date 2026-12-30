@@ -796,6 +796,88 @@ class BatchABCOptimizationsTests(unittest.TestCase):
             self.assertEqual(res["run_time"], "2026-12-28T00:00:00+00:00")
             self.assertEqual(res["ready_steps"], 4)
 
+    def test_cross_ip_script_ua_scraping_guard_and_anonymous_dpv_limit_cap(self) -> None:
+        open_api_store.reset_rate_limit_state()
+        try:
+            # 1. 匿名请求 distributed-pv/projects?limit=300 返回 403，前端合法的 limit=150 放行
+            with patch("app.stations.distributed_pv.get_projects", return_value={"total": 0, "items": []}):
+                r_over = self.client.get(
+                    "/api/distributed-pv/projects",
+                    params={"province": "浙江省", "limit": 300},
+                    headers={"X-Real-IP": "198.51.100.101"},
+                )
+                self.assertEqual(r_over.status_code, 403)
+                self.assertIn("/api/stations/dataset/download", r_over.json().get("detail", ""))
+
+                r_ok = self.client.get(
+                    "/api/distributed-pv/projects",
+                    params={"province": "浙江省", "limit": 150},
+                    headers={"X-Real-IP": "198.51.100.102"},
+                )
+                self.assertEqual(r_ok.status_code, 200)
+
+                # 持有效 Token 时允许 limit=300
+                with patch.object(
+                    open_api_store,
+                    "identify_token_actor",
+                    return_value={"user_id": 19, "email": "dev@example.com", "is_admin": False},
+                ):
+                    r_auth = self.client.get(
+                        "/api/distributed-pv/projects",
+                        params={"province": "浙江省", "limit": 300},
+                        headers={"Authorization": "Bearer qc_live_ok", "X-Real-IP": "198.51.100.103"},
+                    )
+                    self.assertEqual(r_auth.status_code, 200)
+
+                # 2. 代理池轮换不同 IP 但使用非浏览器脚本 UA（如 QingchuanClient/1.0），跨 IP 共享匿名脚本配额触发 429
+                blocked = False
+                for i in range(15):
+                    r_scrape = self.client.get(
+                        "/api/distributed-pv/projects",
+                        params={"province": "浙江省", "limit": 80},
+                        headers={
+                            "X-Real-IP": f"198.51.101.{i + 1}",
+                            "User-Agent": "QingchuanClient/1.0",
+                        },
+                    )
+                    if r_scrape.status_code == 429:
+                        blocked = True
+                        self.assertIn("/api/stations/dataset/download", r_scrape.json().get("detail", ""))
+                        break
+                self.assertTrue(blocked, "跨 IP 轮换的匿名脚本 UA 应在 10 RPM 内被拦截")
+
+                # 3. 真实浏览器 UA 跨不同 IP 访问互不影响
+                chrome_ua = (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
+                )
+                for i in range(12):
+                    r_browser = self.client.get(
+                        "/api/distributed-pv/projects",
+                        params={"province": "江苏省", "limit": 80},
+                        headers={"X-Real-IP": f"198.51.102.{i + 1}", "User-Agent": chrome_ua},
+                    )
+                    self.assertEqual(r_browser.status_code, 200)
+
+                # 4. 已鉴权用户即使使用自定义 UA 也不受匿名脚本桶限制
+                with patch.object(
+                    open_api_store,
+                    "identify_token_actor",
+                    return_value={"user_id": 21, "email": "pro@example.com", "is_admin": False},
+                ):
+                    r_tok_script = self.client.get(
+                        "/api/distributed-pv/projects",
+                        params={"province": "江苏省", "limit": 80},
+                        headers={
+                            "Authorization": "Bearer qc_live_pro",
+                            "X-Real-IP": "198.51.103.1",
+                            "User-Agent": "QingchuanClient/1.0",
+                        },
+                    )
+                    self.assertEqual(r_tok_script.status_code, 200)
+        finally:
+            open_api_store.reset_rate_limit_state()
+
 
 if __name__ == "__main__":
     unittest.main()

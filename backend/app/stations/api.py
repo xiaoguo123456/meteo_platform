@@ -205,8 +205,11 @@ def public_distributed_pv_overview() -> JSONResponse:
     )
 
 
-def _guard_public_station_endpoint(request: Request, endpoint: str) -> dict[str, str]:
-    """对分布式光伏省/县/项目明细接口执行轻量 IP 防遍历限流，引导批量需求走登录数据集下载。"""
+ANONYMOUS_DISTRIBUTED_PROJECTS_MAX_LIMIT = 150
+
+
+def _guard_public_station_endpoint(request: Request, endpoint: str) -> tuple[dict[str, str], bool]:
+    """对分布式光伏省/县/项目明细接口执行 IP 与匿名脚本双维度防遍历限流，引导批量需求走登录数据集下载。"""
     authenticated = False
     is_admin = False
     client_key = f"ip:{vpp_auth.client_ip(request)}"
@@ -230,11 +233,15 @@ def _guard_public_station_endpoint(request: Request, endpoint: str) -> dict[str,
                 client_key = f"tok:{actor['user_id']}"
 
     ok, err_msg, rate_headers = open_api_store.check_public_endpoint_rate_limit(
-        client_key, endpoint, authenticated=authenticated, is_admin=is_admin
+        client_key,
+        endpoint,
+        authenticated=authenticated,
+        is_admin=is_admin,
+        user_agent=request.headers.get("user-agent") or "",
     )
     if not ok:
         raise HTTPException(status_code=429, detail=err_msg, headers=rate_headers)
-    return rate_headers
+    return rate_headers, authenticated
 
 
 @public_router.get("/api/distributed-pv/counties")
@@ -246,7 +253,7 @@ def public_distributed_pv_counties(
     limit: int = Query(default=0, ge=0, le=3000),
 ) -> JSONResponse:
     """独立分布式光伏省→市→县三级下钻接口（含各县 WGS-84 中心坐标与 24h 实时预测出力，不混入集中式场站）。"""
-    rate_headers = _guard_public_station_endpoint(request, "distributed-pv-counties")
+    rate_headers, _ = _guard_public_station_endpoint(request, "distributed-pv-counties")
     county_fc = site_forecast.cached_county_forecasts(24)
     payload = distributed_pv.get_counties(
         province=province,
@@ -275,7 +282,13 @@ def public_distributed_pv_projects(
     limit: int = Query(default=80, ge=1, le=300),
 ) -> JSONResponse:
     """独立分布式光伏有名有坐标工商业/屋顶项目明细接口（严格与集中式场站隔离，供省/县下钻展示）。"""
-    rate_headers = _guard_public_station_endpoint(request, "distributed-pv-projects")
+    rate_headers, authenticated = _guard_public_station_endpoint(request, "distributed-pv-projects")
+    if not authenticated and limit > ANONYMOUS_DISTRIBUTED_PROJECTS_MAX_LIMIT:
+        msg = (
+            f"匿名查询分布式光伏项目明细单次上限为 {ANONYMOUS_DISTRIBUTED_PROJECTS_MAX_LIMIT} 条；"
+            "如需批量获取全量独立分布式光伏项目明细，请免费登录后通过「场站数据集下载」(/api/stations/dataset/download) 一键导出 CSV/GeoJSON"
+        )
+        return JSONResponse({"error": True, "reason": msg, "detail": msg}, status_code=403, headers=rate_headers)
     payload = distributed_pv.get_projects(
         province=province,
         adcode=adcode,

@@ -315,6 +315,8 @@ async def vpp_loop():
             await run_once()
         except Exception:
             log.exception('虚拟电厂任务异常')
+        from ..runtime import trim_process_memory
+        trim_process_memory()
         await asyncio.sleep(POLL_SECONDS)
 
 
