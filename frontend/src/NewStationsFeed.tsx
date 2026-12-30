@@ -165,10 +165,20 @@ function fmtDayHeading(day: string, today: string): string {
   }
 }
 
+function formatMw(mw: number): string {
+  if (!Number.isFinite(mw)) return '—';
+  const abs = Math.abs(mw);
+  const maxDigits = abs > 0 && abs < 1 ? 2 : abs >= 1000 ? 0 : 1;
+  return mw.toLocaleString('zh-CN', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: maxDigits,
+  });
+}
+
 function fmtCapacity(mw: number, unit: 'GW' | 'MW'): string {
   if (!Number.isFinite(mw)) return '—';
   if (unit === 'GW') return `${gwFromMw(mw)} GW`;
-  return mw >= 100 ? `${mw.toFixed(0)} MW` : `${mw.toFixed(1)} MW`;
+  return `${formatMw(mw)} MW`;
 }
 
 function fmtRegion(item: Pick<NewStationItem, 'province' | 'city' | 'district'>): string {
@@ -247,7 +257,8 @@ function StationDetailModal({
               <div className="nsf-param-box">
                 <span>装机容量</span>
                 <strong>
-                  {capacityUnit === 'GW' ? gwFromMw(station.capacity_mw) : station.capacity_mw.toFixed(1)} <small>{capacityUnit}</small>
+                  {capacityUnit === 'GW' ? gwFromMw(station.capacity_mw) : formatMw(station.capacity_mw)}{' '}
+                  <small>{capacityUnit}</small>
                 </strong>
                 {capacityUnit === 'MW' && <em>{Math.round(station.capacity_kw).toLocaleString('zh-CN')} kW</em>}
               </div>
@@ -484,7 +495,7 @@ export default function NewStationsFeed({
                   新增 <b>+{grp.count}</b> 座
                   {grp.wind_count > 0 && ` · 风电 ${grp.wind_count}`}
                   {grp.solar_count > 0 && ` · 光伏 ${grp.solar_count}`}
-                  {` · ${capacityUnit === 'GW' ? gwFromMw(grp.capacity_mw) : grp.capacity_mw.toFixed(1)} ${capacityUnit}`}
+                  {` · ${fmtCapacity(grp.capacity_mw, capacityUnit)}`}
                 </span>
               </div>
               <div className="nsf-list">

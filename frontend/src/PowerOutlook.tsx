@@ -679,18 +679,6 @@ export default function PowerOutlook({
     ? `集中式 ${sr.centralized_stations.toLocaleString('zh-CN')} 站按场站坐标（${sr.centralized_grid_cells.toLocaleString('zh-CN')} 格点）+ 独立分布式 ${sr.distributed_counties.toLocaleString('zh-CN')} 县按县中心（${sr.distributed_grid_cells.toLocaleString('zh-CN')} 格点）四模型集合`
     : '集中式大场站按坐标 + 独立 2,846 县分布式光伏四模型集合、区域贡献与爬坡预警';
 
-  const centralizedCount = sr?.centralized_stations ?? (catalogPoints.length || data?.station_count || 0);
-  const feedSummary = feedData?.summary;
-  const broadcastBadge = feedSummary
-    ? feedSummary.today_count > 0
-      ? `今日 +${feedSummary.today_count}`
-      : feedSummary.week_count > 0
-        ? `近7日 +${feedSummary.week_count}`
-        : feedSummary.total_synced_count > 0
-          ? `累计 +${feedSummary.total_synced_count}`
-          : ''
-    : '';
-
   const handleScopeChange = (next: OutlookScope) => {
     setScope(next);
     if (next === 'distributed' && dpv) {
@@ -918,11 +906,6 @@ export default function PowerOutlook({
                 onClick={() => setActiveTab('overview')}
               >
                 <span className="outlook-module-tab-label">态势总览</span>
-                {centralizedCount > 0 && (
-                  <span className="outlook-module-badge">
-                    {centralizedCount.toLocaleString('zh-CN')} 站
-                  </span>
-                )}
               </button>
 
               <button
@@ -933,11 +916,6 @@ export default function PowerOutlook({
                 onClick={() => setActiveTab('dispatch')}
               >
                 <span className="outlook-module-tab-label">消纳与跨区调度</span>
-                <span className="outlook-module-badge">
-                  {dispatchData
-                    ? `8 大电网 · 利用率 ${dispatchData.national.summary.re_util_pct.toFixed(1)}%`
-                    : '8 大电网 · 72h'}
-                </span>
               </button>
 
               {dpv && (
@@ -949,9 +927,6 @@ export default function PowerOutlook({
                   onClick={() => setActiveTab('distributed')}
                 >
                   <span className="outlook-module-tab-label">分布式光伏台账</span>
-                  <span className="outlook-module-badge">
-                    {dpv.total_distributed_gw.toFixed(1)} GW · {(dpv.county_count ?? 2846).toLocaleString('zh-CN')} 县
-                  </span>
                 </button>
               )}
 
@@ -964,7 +939,6 @@ export default function PowerOutlook({
               >
                 <i className="outlook-module-live-dot" aria-hidden="true" />
                 <span className="outlook-module-tab-label">新增场站播报</span>
-                {broadcastBadge && <span className="outlook-module-badge">{broadcastBadge}</span>}
               </button>
             </div>
 
@@ -1050,7 +1024,7 @@ export default function PowerOutlook({
 
               <div className="outlook-compact-feed-wrap">
                 <NewStationsFeed
-                  capacityUnit="GW"
+                  capacityUnit="MW"
                   variant="compact"
                   initialData={feedData}
                   initialLoading={feedLoading}
@@ -1327,7 +1301,7 @@ export default function PowerOutlook({
           {activeTab === 'broadcast' && (
             <div className="outlook-tab-panel" role="tabpanel" aria-label="每日新增场站播报模块">
               <NewStationsFeed
-                capacityUnit="GW"
+                capacityUnit="MW"
                 variant="full"
                 initialData={feedData}
                 initialLoading={feedLoading}

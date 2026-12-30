@@ -549,35 +549,6 @@ export default function PowerOutlookMap({
     );
   }, []);
 
-  const focusRegionView = useCallback(
-    (regionName: string) => {
-      if (!geo || !regionName) return;
-      let minX = Infinity;
-      let minY = Infinity;
-      let maxX = -Infinity;
-      let maxY = -Infinity;
-      for (const p of geo.mainPaths) {
-        if (regionForProvince(p.name) !== regionName) continue;
-        const [[x0, y0], [x1, y1]] = p.bounds;
-        minX = Math.min(minX, x0);
-        minY = Math.min(minY, y0);
-        maxX = Math.max(maxX, x1);
-        maxY = Math.max(maxY, y1);
-      }
-      if (Number.isFinite(minX)) {
-        setFocusedProvCode(null);
-        zoomToBounds(
-          [
-            [minX, minY],
-            [maxX, maxY],
-          ],
-          2.6,
-        );
-      }
-    },
-    [geo, zoomToBounds],
-  );
-
   const resetView = useCallback(() => {
     setView({ zoom: 1, panX: 0, panY: 0 });
     setFocusedProvCode(null);
@@ -950,8 +921,8 @@ export default function PowerOutlookMap({
           ))}
         </div>
 
-        <div className="outlook-atlas-tools-right">
-          {layerMode !== 'stations' && (
+        {layerMode !== 'stations' && (
+          <div className="outlook-atlas-tools-right">
             <button
               type="button"
               className={`outlook-atlas-chip ${showStationsOverlay ? 'active' : ''}`}
@@ -960,18 +931,8 @@ export default function PowerOutlookMap({
             >
               场站点阵
             </button>
-          )}
-          {selectedRegion && (
-            <button
-              type="button"
-              className="outlook-atlas-chip"
-              onClick={() => focusRegionView(selectedRegion)}
-              title={`缩放聚焦${selectedRegion}大区`}
-            >
-              聚焦{selectedRegion}
-            </button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       {/* 固定高度常驻态势读数栏（36px 恒定高度，悬停切换 0px 回流抖动） */}

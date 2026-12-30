@@ -763,23 +763,6 @@ button.dpv-source-link {
   box-shadow: 0 1px 3px rgba(210, 95, 0, .14);
 }
 
-.outlook-module-badge {
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: rgba(15, 23, 42, .06);
-  color: var(--text-2);
-  font: 500 11px/1.4 var(--font-mono);
-  font-variant-numeric: tabular-nums;
-}
-.outlook-module-tab.active .outlook-module-badge {
-  background: var(--brand-soft);
-  color: var(--brand);
-}
-.outlook-module-tab.is-dpv.active .outlook-module-badge {
-  background: #ffe8c2;
-  color: #b45309;
-}
-
 .outlook-module-live-dot {
   width: 7px;
   height: 7px;
@@ -1624,7 +1607,6 @@ button.dpv-source-link {
   .outlook-workbench-bar { position: static; padding: 8px; gap: 10px; }
   .outlook-module-tabs { width: 100%; }
   .outlook-module-tab { flex: 1 1 auto; justify-content: center; padding: 6px 8px; font-size: 12px; }
-  .outlook-module-badge { display: none; }
   .outlook-inline-time-end { display: none; }
   .outlook-trend-head-right { width: 100%; }
   .outlook-trend-tabs { width: 100%; }
