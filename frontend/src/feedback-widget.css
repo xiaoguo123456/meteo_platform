@@ -731,12 +731,366 @@ body:has(.ep-shell.is-focus) .fb-root {
   font-weight: 500;
 }
 
+/* 悬浮按钮未读回复红点角标 */
+.fb-unread-badge {
+  position: absolute;
+  top: -7px;
+  right: -5px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #f53f3f;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+  border: 2px solid #ffffff;
+  box-shadow: 0 3px 10px rgba(245, 63, 63, 0.45);
+  animation: fbUnreadPulse 2.2s ease-in-out infinite;
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes fbUnreadPulse {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow: 0 3px 10px rgba(245, 63, 63, 0.45);
+  }
+  50% {
+    transform: scale(1.08);
+    box-shadow: 0 3px 14px rgba(245, 63, 63, 0.65);
+  }
+}
+
+/* 登录用户「提交反馈 / 我的反馈」双页签 */
+.fb-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 8px 16px;
+  background: var(--bg-page, #f7f8fa);
+  border-bottom: 1px solid var(--border-light, #f2f3f5);
+}
+
+.fb-tab {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-2, #4e5969);
+  font-size: 12.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: all 0.14s ease;
+}
+
+.fb-tab:hover {
+  color: var(--brand, #165dff);
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.fb-tab.active {
+  background: #ffffff;
+  color: var(--brand, #165dff);
+  border-color: var(--border-default, #e5e6eb);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+}
+
+.fb-tab-dot {
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #f53f3f;
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 17px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.fb-tab-count {
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-subtle, #eef1f6);
+  color: var(--text-3, #86909c);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 17px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 我的反馈列表 */
+.fb-mine {
+  padding: 12px 14px 14px;
+}
+
+.fb-mine-state,
+.fb-mine-empty {
+  padding: 28px 14px;
+  text-align: center;
+  color: var(--text-3, #86909c);
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.fb-mine-state.is-error p {
+  margin: 0;
+  color: var(--danger, #f53f3f);
+}
+
+.fb-mine-empty p {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-1, #1d2129);
+}
+
+.fb-mine-empty span {
+  font-size: 12px;
+  color: var(--text-3, #86909c);
+}
+
+.fb-mine-go-btn,
+.fb-mine-retry {
+  margin-top: 6px;
+  flex: none;
+  padding: 0 18px;
+}
+
+.fb-mine-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fb-mine-card {
+  border: 1px solid var(--border-default, #e5e6eb);
+  border-radius: 10px;
+  padding: 11px 12px;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fb-mine-card.is-fresh {
+  border-color: #9ec0ff;
+  box-shadow: 0 4px 14px rgba(22, 93, 255, 0.08);
+}
+
+.fb-mine-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.fb-mine-badges {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.fb-mine-id {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-3, #86909c);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.fb-mine-cat {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: var(--bg-page, #f2f3f5);
+  color: var(--text-2, #4e5969);
+  font-weight: 500;
+}
+
+.fb-mine-status {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 5px;
+  font-weight: 600;
+}
+
+.fb-mine-status.is-open {
+  background: #fff3e6;
+  color: #c75b00;
+}
+
+.fb-mine-status.is-planned {
+  background: #e8f3ff;
+  color: #165dff;
+}
+
+.fb-mine-status.is-resolved {
+  background: #e8ffea;
+  color: #008a24;
+}
+
+.fb-mine-status.is-archived {
+  background: #f2f3f5;
+  color: #6b7280;
+}
+
+.fb-mine-time {
+  font-size: 11px;
+  color: var(--text-3, #86909c);
+  font-variant-numeric: tabular-nums;
+}
+
+.fb-mine-msg {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-1, #1d2129);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.fb-mine-shot-link {
+  align-self: flex-start;
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-default, #e5e6eb);
+  background: var(--bg-page, #f7f8fa);
+  color: var(--brand, #165dff);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.fb-mine-shot-link:hover {
+  border-color: var(--brand-border, #bedaff);
+  background: var(--brand-soft, #e8f3ff);
+}
+
+.fb-mine-reply {
+  background: #f2f7ff;
+  border: 1px solid #d4e4ff;
+  border-left: 3px solid var(--brand, #165dff);
+  border-radius: 8px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.fb-mine-reply-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-3, #86909c);
+}
+
+.fb-mine-reply-head strong {
+  color: var(--brand, #165dff);
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.fb-mine-new-pill {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #f53f3f;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+}
+
+.fb-mine-reply-body {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.62;
+  color: var(--text-1, #1d2129);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.fb-mine-pending {
+  font-size: 11.5px;
+  color: var(--text-3, #86909c);
+  background: var(--bg-page, #f7f8fa);
+  border-radius: 6px;
+  padding: 6px 9px;
+}
+
+/* 未登录提交引导卡片 */
+.fb-login-gate {
+  padding: 24px 18px 20px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.fb-login-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--brand-soft, #e8f3ff);
+  color: var(--brand, #165dff);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 2px;
+}
+
+.fb-login-icon svg {
+  width: 22px;
+  height: 22px;
+}
+
+.fb-login-gate h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-1, #1d2129);
+}
+
+.fb-login-gate p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-2, #4e5969);
+  line-height: 1.55;
+}
+
+.fb-login-actions {
+  margin-top: 10px;
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .fb-mascot,
   .fb-mascot-blades,
   .fb-mascot-sun,
   .fb-mascot-eyes,
-  .fb-mascot-sparkles {
+  .fb-mascot-sparkles,
+  .fb-unread-badge {
     animation: none !important;
   }
 }
@@ -768,6 +1122,15 @@ body:has(.ep-shell.is-focus) .fb-root {
   .fb-pill-icon {
     width: 14px;
     height: 14px;
+  }
+
+  .fb-unread-badge {
+    top: -6px;
+    right: -4px;
+    min-width: 18px;
+    height: 18px;
+    font-size: 10px;
+    line-height: 16px;
   }
 
   .fb-dock-hint {

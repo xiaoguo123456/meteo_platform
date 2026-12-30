@@ -1,9 +1,36 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { mutateJson } from './net';
+import { RequestError, fetchJson, mutateJson } from './net';
 import './feedback-widget.css';
 
 type Category = 'bug' | 'data' | 'feature' | 'quota';
+type FeedbackTab = 'submit' | 'mine';
+type FeedbackStatus = 'open' | 'planned' | 'resolved' | 'archived';
 type MascotMood = 'idle' | 'hover' | 'dragging' | 'open' | 'celebrate';
+
+type MyFeedbackItem = {
+  id: number;
+  category: Category;
+  category_label: string;
+  message: string;
+  page: string;
+  page_label: string;
+  has_screenshot: boolean;
+  screenshot_url: string | null;
+  status: FeedbackStatus;
+  status_label: string;
+  admin_reply: string;
+  replied_at: string;
+  reply_read_at: string;
+  unread: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+type MyFeedbackResponse = {
+  total: number;
+  unread_count: number;
+  items: MyFeedbackItem[];
+};
 
 type CompressedShot = {
   dataUrl: string;
@@ -22,7 +49,26 @@ type Props = {
   page: string;
   email?: string | null;
   globeOffset?: boolean;
+  onRequireLogin?: () => void;
+  onRequireRegister?: () => void;
+  onAuthExpired?: () => void;
 };
+
+function formatFbTime(iso: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(5, 16).replace('T', ' ');
+  const parts = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(d);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
+  return `${get('month')}-${get('day')} ${get('hour')}:${get('minute')}`;
+}
 
 const POS_STORAGE_KEY = 'qc_fb_dock_pos_v1';
 const EDGE_PAD = 12;
@@ -273,8 +319,16 @@ function QingChuanMascot({
   );
 }
 
-export default function FeedbackWidget({ page, email, globeOffset }: Props) {
+export default function FeedbackWidget({
+  page,
+  email,
+  globeOffset,
+  onRequireLogin,
+  onRequireRegister,
+  onAuthExpired,
+}: Props) {
   const [open, setOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<FeedbackTab>('submit');
   const [category, setCategory] = useState<Category>('feature');
   const [message, setMessage] = useState('');
   const [contact, setContact] = useState('');
@@ -283,10 +337,19 @@ export default function FeedbackWidget({ page, email, globeOffset }: Props) {
   const [shot, setShot] = useState<CompressedShot | null>(null);
   const [shotBusy, setShotBusy] = useState(false);
   const [draggingFile, setDraggingFile] = useState(false);
-  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [submittedId, setSubmittedId] = useState<number | null>(null);
+
+  // 登录用户的站内反馈与未读回复状态
+  const [myItems, setMyItems] = useState<MyFeedbackItem[]>([]);
+  const [myTotal, setMyTotal] = useState(0);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [myLoading, setMyLoading] = useState(false);
+  const [myLoaded, setMyLoaded] = useState(false);
+  const [myError, setMyError] = useState('');
+  const [sessionNewIds, setSessionNewIds] = useState<number[]>([]);
 
   // 吉祥物位置、拖拽与微交互状态
   const [dockPos, setDockPos] = useState<DockPos | null>(() => readSavedPos());
@@ -303,6 +366,9 @@ export default function FeedbackWidget({ page, email, globeOffset }: Props) {
   const faceRef = useRef<SVGGElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const myFetchSeqRef = useRef(0);
+  const lastMyFetchAtRef = useRef(0);
+  const markingReadRef = useRef(false);
   const dragRef = useRef<{
     pointerId: number;
     startClientX: number;
@@ -316,12 +382,126 @@ export default function FeedbackWidget({ page, email, globeOffset }: Props) {
   } | null>(null);
   const swallowNextClickRef = useRef(false);
 
-  // 登录邮箱就绪且用户尚未手改联系方式时自动预填
-  useEffect(() => {
-    if (!contactTouched && email) {
-      setContact(email);
+  const loadMyFeedback = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!email) return;
+    const seq = ++myFetchSeqRef.current;
+    if (!opts?.silent) {
+      setMyLoading(true);
+      setMyError('');
     }
-  }, [email, contactTouched]);
+    try {
+      const res = await fetchJson<MyFeedbackResponse>('/api/feedback/mine?limit=50', {
+        cache: 'no-store',
+        retries: opts?.silent ? 0 : 1,
+        timeout: 12000,
+      });
+      if (seq !== myFetchSeqRef.current) return;
+      lastMyFetchAtRef.current = Date.now();
+      setMyItems(res.items || []);
+      setMyTotal(res.total || 0);
+      setUnreadCount(res.unread_count || 0);
+      setMyLoaded(true);
+      setMyError('');
+    } catch (err) {
+      if (seq !== myFetchSeqRef.current) return;
+      if (!opts?.silent) {
+        setMyError(err instanceof Error ? err.message : '加载我的反馈失败');
+      }
+    } finally {
+      if (seq === myFetchSeqRef.current && !opts?.silent) {
+        setMyLoading(false);
+      }
+    }
+  }, [email]);
+
+  const markUnreadRead = useCallback(async (items: MyFeedbackItem[]) => {
+    if (!email || markingReadRef.current) return;
+    const unreadIds = items.filter((it) => it.unread).map((it) => it.id);
+    if (!unreadIds.length) return;
+    markingReadRef.current = true;
+    const unreadSet = new Set(unreadIds);
+    setSessionNewIds((prev) => Array.from(new Set([...prev, ...unreadIds])));
+    setMyItems((prev) => prev.map((it) => (unreadSet.has(it.id) ? { ...it, unread: false } : it)));
+    setUnreadCount((prev) => Math.max(0, prev - unreadIds.length));
+    try {
+      const res = await mutateJson<{ ok: boolean; unread_count: number }>('/api/feedback/mine/read', {
+        method: 'POST',
+        body: { ids: unreadIds },
+        timeout: 10000,
+      });
+      if (typeof res.unread_count === 'number') {
+        setUnreadCount(res.unread_count);
+      }
+    } catch {
+      // 忽略瞬时网络波动，下次打开时重新同步
+    } finally {
+      markingReadRef.current = false;
+    }
+  }, [email]);
+
+  // 登录态切换：自动预填联系方式、拉取未读回复，或登出后清理缓存
+  useEffect(() => {
+    if (email) {
+      if (!contactTouched) {
+        setContact(email);
+      }
+      void loadMyFeedback({ silent: true });
+    } else {
+      myFetchSeqRef.current += 1;
+      lastMyFetchAtRef.current = 0;
+      setMyItems([]);
+      setMyTotal(0);
+      setUnreadCount(0);
+      setMyLoaded(false);
+      setMyError('');
+      setSessionNewIds([]);
+      setActiveTab('submit');
+      if (!contactTouched) {
+        setContact('');
+      }
+    }
+  }, [email, contactTouched, loadMyFeedback]);
+
+  // 登录用户切回标签页或驻留期间定时检查新回复红点
+  useEffect(() => {
+    if (!email) return;
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastMyFetchAtRef.current > 60_000) {
+        void loadMyFeedback({ silent: true });
+      }
+    };
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && !open) {
+        void loadMyFeedback({ silent: true });
+      }
+    }, 180_000);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [email, open, loadMyFeedback]);
+
+  // 切换到「我的反馈」时拉取最新列表
+  useEffect(() => {
+    if (open && activeTab === 'mine' && email) {
+      void loadMyFeedback({ silent: false });
+    }
+  }, [open, activeTab, email, loadMyFeedback]);
+
+  // 用户在「我的反馈」看到未读回复后自动标记已读（等待最新列表返回，避免竞态回弹）
+  useEffect(() => {
+    if (open && activeTab === 'mine' && email && !myLoading && myItems.some((it) => it.unread)) {
+      void markUnreadRead(myItems);
+    }
+  }, [open, activeTab, email, myLoading, myItems, markUnreadRead]);
+
+  // 收起弹窗后清空本次会话的「新回复」临时高亮
+  useEffect(() => {
+    if (!open && sessionNewIds.length > 0) {
+      setSessionNewIds([]);
+    }
+  }, [open, sessionNewIds.length]);
 
   // 窗口缩放时自动把被拖走过的吉祥物限制回可见区域内
   useEffect(() => {
@@ -396,11 +576,11 @@ export default function FeedbackWidget({ page, email, globeOffset }: Props) {
   }, [open, dockPos, syncPopoverPlacement]);
 
   useEffect(() => {
-    if (open && submittedId === null) {
+    if (open && email && activeTab === 'submit' && submittedId === null) {
       const id = window.setTimeout(() => textareaRef.current?.focus(), 60);
       return () => window.clearTimeout(id);
     }
-  }, [open, submittedId]);
+  }, [open, email, activeTab, submittedId]);
 
   const handleImageFile = useCallback(async (file: File | null | undefined) => {
     if (!file) return;
@@ -416,15 +596,22 @@ export default function FeedbackWidget({ page, email, globeOffset }: Props) {
     }
   }, []);
 
-  // 弹窗展开时支持全局 Ctrl+V / ⌘V 直接粘贴剪贴板截图
+  // Esc 收起预览大图或弹窗
   useEffect(() => {
-    if (!open || submittedId !== null) return;
+    if (!open && !previewImageUrl) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (previewOpen) setPreviewOpen(false);
+        if (previewImageUrl) setPreviewImageUrl(null);
         else setOpen(false);
       }
     };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, previewImageUrl]);
+
+  // 处于「提交反馈」表单时支持全局 Ctrl+V / ⌘V 直接粘贴剪贴板截图
+  useEffect(() => {
+    if (!open || !email || activeTab !== 'submit' || submittedId !== null) return;
     const onPaste = (e: ClipboardEvent) => {
       const items = e.clipboardData?.items;
       if (!items) return;
@@ -440,13 +627,9 @@ export default function FeedbackWidget({ page, email, globeOffset }: Props) {
         }
       }
     };
-    window.addEventListener('keydown', onKeyDown);
     window.addEventListener('paste', onPaste);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('paste', onPaste);
-    };
-  }, [open, submittedId, previewOpen, handleImageFile]);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [open, email, activeTab, submittedId, handleImageFile]);
 
   // 拖拽手势：支持自由拖动到屏幕任意位置，并与点击展开干净区分
   const onDockPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -516,13 +699,23 @@ export default function FeedbackWidget({ page, email, globeOffset }: Props) {
   const onDockClick = () => {
     if (swallowNextClickRef.current) return;
     syncPopoverPlacement();
-    setOpen((v) => !v);
+    setOpen((prev) => {
+      const next = !prev;
+      if (next && email && unreadCount > 0) {
+        setActiveTab('mine');
+      }
+      return next;
+    });
   };
 
   const currentCat = CATEGORIES.find((c) => c.id === category) ?? CATEGORIES[2];
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!email) {
+      onRequireLogin?.();
+      return;
+    }
     const trimmed = message.trim();
     if (trimmed.length < 2) {
       setError('请至少输入 2 个字的反馈内容');
@@ -549,22 +742,23 @@ export default function FeedbackWidget({ page, email, globeOffset }: Props) {
       setSubmittedId(res.id || 0);
       setMessage('');
       setShot(null);
-      setPreviewOpen(false);
+      setPreviewImageUrl(null);
+      void loadMyFeedback({ silent: true });
     } catch (err) {
-      setError(err instanceof Error ? err.message : '提交失败，请稍后重试');
+      if (err instanceof RequestError && err.status === 401) {
+        setError('登录状态已失效，请重新登录后再提交');
+        onAuthExpired?.();
+      } else {
+        setError(err instanceof Error ? err.message : '提交失败，请稍后重试');
+      }
     } finally {
       setSubmitting(false);
     }
   };
 
-  const resetForMore = () => {
-    setSubmittedId(null);
-    setError('');
-  };
-
   const mood: MascotMood = isDraggingDock
     ? 'dragging'
-    : submittedId !== null && open
+    : submittedId !== null && open && activeTab === 'submit'
       ? 'celebrate'
       : open
         ? 'open'
@@ -575,6 +769,8 @@ export default function FeedbackWidget({ page, email, globeOffset }: Props) {
   const rootStyle: React.CSSProperties | undefined = dockPos
     ? { left: dockPos.x, top: dockPos.y, right: 'auto', bottom: 'auto' }
     : undefined;
+
+  const unreadLabel = unreadCount > 9 ? '9+' : String(unreadCount);
 
   return (
     <>
@@ -592,7 +788,9 @@ export default function FeedbackWidget({ page, email, globeOffset }: Props) {
             <header className="fb-head">
               <div>
                 <h2 className="fb-title">问题反馈与建议</h2>
-                <p className="fb-subtitle">每条反馈都会直达开发者</p>
+                <p className="fb-subtitle">
+                  {email ? '提交后可在此直接查看开发者站内回复' : '登录后提交，便于接收开发者站内回复'}
+                </p>
               </div>
               <button
                 type="button"
@@ -606,7 +804,158 @@ export default function FeedbackWidget({ page, email, globeOffset }: Props) {
               </button>
             </header>
 
-            {submittedId !== null ? (
+            {email && (
+              <div className="fb-tabs" role="tablist" aria-label="反馈窗口页签">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'submit'}
+                  className={`fb-tab ${activeTab === 'submit' ? 'active' : ''}`}
+                  onClick={() => setActiveTab('submit')}
+                >
+                  提交反馈
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'mine'}
+                  className={`fb-tab ${activeTab === 'mine' ? 'active' : ''}`}
+                  onClick={() => setActiveTab('mine')}
+                >
+                  <span>我的反馈</span>
+                  {unreadCount > 0 ? (
+                    <span className="fb-tab-dot" aria-label={`${unreadCount} 条未读回复`}>
+                      {unreadLabel}
+                    </span>
+                  ) : myTotal > 0 ? (
+                    <span className="fb-tab-count">{myTotal}</span>
+                  ) : null}
+                </button>
+              </div>
+            )}
+
+            {!email ? (
+              email === undefined ? (
+                <div className="fb-mine-state">正在检查登录状态…</div>
+              ) : (
+                <div className="fb-login-gate">
+                  <div className="fb-login-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none">
+                      <path
+                        d="M5 6.8A2.8 2.8 0 0 1 7.8 4h8.4A2.8 2.8 0 0 1 19 6.8v6.9a2.8 2.8 0 0 1-2.8 2.8h-4.7l-3.8 3a.6.6 0 0 1-.97-.47V16.5H7.8A2.8 2.8 0 0 1 5 13.7V6.8Z"
+                        stroke="currentColor"
+                        strokeWidth="1.8"
+                        strokeLinejoin="round"
+                      />
+                      <path d="M9 9.5h6M9 12.7h3.8" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+                    </svg>
+                  </div>
+                  <h3>登录后即可提交反馈</h3>
+                  <p>为确保每一条问题都能收到开发者回复，请先登录账号。回复后这里会亮起红点提醒，可随时查看跟进进度。</p>
+                  <div className="fb-login-actions">
+                    <button
+                      type="button"
+                      className="fb-btn-primary"
+                      onClick={() => onRequireLogin?.()}
+                    >
+                      立即登录
+                    </button>
+                    {onRequireRegister && (
+                      <button
+                        type="button"
+                        className="fb-btn-secondary"
+                        onClick={() => onRequireRegister()}
+                      >
+                        免费注册
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )
+            ) : activeTab === 'mine' ? (
+              <div className="fb-mine">
+                {myLoading && !myLoaded ? (
+                  <div className="fb-mine-state">正在加载你的反馈记录…</div>
+                ) : myError ? (
+                  <div className="fb-mine-state is-error">
+                    <p>{myError}</p>
+                    <button
+                      type="button"
+                      className="fb-btn-secondary fb-mine-retry"
+                      onClick={() => void loadMyFeedback({ silent: false })}
+                    >
+                      重新加载
+                    </button>
+                  </div>
+                ) : myItems.length === 0 ? (
+                  <div className="fb-mine-empty">
+                    <p>你还没有提交过反馈</p>
+                    <span>发现数据偏差或想要新功能？随时告诉我们</span>
+                    <button
+                      type="button"
+                      className="fb-btn-primary fb-mine-go-btn"
+                      onClick={() => {
+                        setSubmittedId(null);
+                        setActiveTab('submit');
+                      }}
+                    >
+                      去提一条反馈
+                    </button>
+                  </div>
+                ) : (
+                  <div className="fb-mine-list">
+                    {myItems.map((item) => {
+                      const isFreshReply = Boolean(item.admin_reply) && (item.unread || sessionNewIds.includes(item.id));
+                      return (
+                        <article key={item.id} className={`fb-mine-card${isFreshReply ? ' is-fresh' : ''}`}>
+                          <div className="fb-mine-card-head">
+                            <div className="fb-mine-badges">
+                              <span className="fb-mine-id">#{item.id}</span>
+                              <span className="fb-mine-cat">{item.category_label}</span>
+                              <span className={`fb-mine-status is-${item.status}`}>{item.status_label}</span>
+                            </div>
+                            <time className="fb-mine-time">{formatFbTime(item.created_at)}</time>
+                          </div>
+
+                          <p className="fb-mine-msg">{item.message}</p>
+
+                          {item.has_screenshot && item.screenshot_url && (
+                            <button
+                              type="button"
+                              className="fb-mine-shot-link"
+                              onClick={() => setPreviewImageUrl(item.screenshot_url)}
+                            >
+                              查看我附带的截图
+                            </button>
+                          )}
+
+                          {item.admin_reply ? (
+                            <div className="fb-mine-reply">
+                              <div className="fb-mine-reply-head">
+                                <strong>
+                                  开发者回复
+                                  {isFreshReply && <span className="fb-mine-new-pill">新回复</span>}
+                                </strong>
+                                {item.replied_at && <time>{formatFbTime(item.replied_at)}</time>}
+                              </div>
+                              <p className="fb-mine-reply-body">{item.admin_reply}</p>
+                            </div>
+                          ) : (
+                            <div className="fb-mine-pending">
+                              {item.status === 'planned'
+                                ? '已列入处理计划，完成后会在此同步回复你'
+                                : item.status === 'resolved'
+                                  ? '已标记处理完成'
+                                  : '已收到，开发者查看后会直接在这里回复你'}
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : submittedId !== null ? (
               <div className="fb-success">
                 <div className="fb-success-icon" aria-hidden="true">
                   <svg viewBox="0 0 24 24" fill="none">
@@ -614,10 +963,17 @@ export default function FeedbackWidget({ page, email, globeOffset }: Props) {
                   </svg>
                 </div>
                 <h3>已收到你的反馈{submittedId > 0 ? ` (#${submittedId})` : ''}</h3>
-                <p>感谢帮助晴川观象变得更好，我们会尽快查看跟进。</p>
+                <p>开发者回复后，这里会亮起红点提醒，可在「我的反馈」直接查看。</p>
                 <div className="fb-success-actions">
-                  <button type="button" className="fb-btn-secondary" onClick={resetForMore}>
-                    继续反馈
+                  <button
+                    type="button"
+                    className="fb-btn-secondary"
+                    onClick={() => {
+                      setSubmittedId(null);
+                      setActiveTab('mine');
+                    }}
+                  >
+                    查看我的反馈
                   </button>
                   <button type="button" className="fb-btn-primary" onClick={() => { setOpen(false); setSubmittedId(null); }}>
                     完成关闭
@@ -700,7 +1056,7 @@ export default function FeedbackWidget({ page, email, globeOffset }: Props) {
                         type="button"
                         className="fb-shot-thumb-btn"
                         title="点击查看大图"
-                        onClick={() => setPreviewOpen(true)}
+                        onClick={() => setPreviewImageUrl(shot.dataUrl)}
                       >
                         <img src={shot.dataUrl} alt="待提交截图预览" className="fb-shot-thumb" />
                       </button>
@@ -758,10 +1114,16 @@ export default function FeedbackWidget({ page, email, globeOffset }: Props) {
         <button
           ref={dockRef}
           type="button"
-          className={`fb-dock ${open ? 'open' : ''} ${isDraggingDock ? 'dragging' : ''}`}
+          className={`fb-dock ${open ? 'open' : ''} ${isDraggingDock ? 'dragging' : ''} ${!open && unreadCount > 0 ? 'has-unread' : ''}`}
           aria-expanded={open}
-          aria-label={open ? '收起反馈建议窗口（可拖动移动）' : '打开反馈建议窗口（可拖动移动）'}
-          title="点击提交反馈 · 按住可拖动移动"
+          aria-label={
+            open
+              ? '收起反馈建议窗口（可拖动移动）'
+              : unreadCount > 0
+                ? `打开反馈建议窗口，有 ${unreadCount} 条未读回复（可拖动移动）`
+                : '打开反馈建议窗口（可拖动移动）'
+          }
+          title={unreadCount > 0 ? `有 ${unreadCount} 条新回复 · 点击查看` : '点击提交反馈 · 按住可拖动移动'}
           onPointerDown={onDockPointerDown}
           onPointerMove={onDockPointerMove}
           onPointerUp={finishDrag}
@@ -771,7 +1133,9 @@ export default function FeedbackWidget({ page, email, globeOffset }: Props) {
           onClick={onDockClick}
         >
           {!open && !isDraggingDock && (
-            <span className="fb-dock-hint" aria-hidden="true">可拖动 · 点我反馈</span>
+            <span className="fb-dock-hint" aria-hidden="true">
+              {unreadCount > 0 ? `有 ${unreadCount} 条新回复 · 点我查看` : '可拖动 · 点我反馈'}
+            </span>
           )}
           <QingChuanMascot mood={mood} faceRef={faceRef} tiltDeg={tiltDeg} />
           <span className="fb-pill">
@@ -791,20 +1155,25 @@ export default function FeedbackWidget({ page, email, globeOffset }: Props) {
               </svg>
             )}
             <span className="fb-pill-label">{open ? '收起反馈' : '反馈建议'}</span>
+            {!open && unreadCount > 0 && (
+              <span className="fb-unread-badge" aria-hidden="true">
+                {unreadLabel}
+              </span>
+            )}
           </span>
         </button>
       </div>
 
-      {previewOpen && shot && (
+      {previewImageUrl && (
         <div
           className="fb-lightbox"
           role="dialog"
           aria-label="截图预览"
-          onClick={() => setPreviewOpen(false)}
+          onClick={() => setPreviewImageUrl(null)}
         >
           <div className="fb-lightbox-inner" onClick={(e) => e.stopPropagation()}>
-            <img src={shot.dataUrl} alt="截图大图预览" />
-            <button type="button" className="fb-lightbox-close" onClick={() => setPreviewOpen(false)}>
+            <img src={previewImageUrl} alt="截图大图预览" />
+            <button type="button" className="fb-lightbox-close" onClick={() => setPreviewImageUrl(null)}>
               关闭预览
             </button>
           </div>

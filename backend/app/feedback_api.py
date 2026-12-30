@@ -105,13 +105,22 @@ def initialize() -> None:
                     screenshot_name TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL DEFAULT 'open',
                     admin_note TEXT NOT NULL DEFAULT '',
+                    admin_reply TEXT NOT NULL DEFAULT '',
+                    replied_at TEXT NOT NULL DEFAULT '',
+                    reply_read_at TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_site_feedback_status_id
                     ON site_feedback(status, id DESC);
+                CREATE INDEX IF NOT EXISTS idx_site_feedback_user_id
+                    ON site_feedback(user_id, id DESC);
                 """
             )
+            cols = {str(r[1]) for r in c.execute("PRAGMA table_info(site_feedback)").fetchall()}
+            for col in ("admin_reply", "replied_at", "reply_read_at"):
+                if col not in cols:
+                    c.execute(f"ALTER TABLE site_feedback ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
         _initialized.add(target)
 
 
@@ -229,11 +238,27 @@ class FeedbackSubmitPayload(BaseModel):
 class FeedbackUpdatePayload(BaseModel):
     status: Optional[Literal["open", "planned", "resolved", "archived"]] = None
     admin_note: Optional[str] = Field(default=None, max_length=500)
+    admin_reply: Optional[str] = Field(default=None, max_length=2000)
+
+
+class FeedbackMarkReadPayload(BaseModel):
+    ids: Optional[list[int]] = Field(default=None, max_length=200)
+
+
+def _is_reply_unread(admin_reply: str, replied_at: str, reply_read_at: str) -> bool:
+    if not (admin_reply or "").strip() or not (replied_at or "").strip():
+        return False
+    if not (reply_read_at or "").strip():
+        return True
+    return reply_read_at < replied_at
 
 
 def _serialize_item(r: Any) -> dict[str, Any]:
     page_key = (r["page"] or "").strip()
     has_shot = bool((r["screenshot_name"] or "").strip())
+    reply_text = (r["admin_reply"] or "").strip()
+    replied_at = (r["replied_at"] or "").strip()
+    reply_read_at = (r["reply_read_at"] or "").strip()
     return {
         "id": int(r["id"]),
         "category": r["category"],
@@ -253,6 +278,39 @@ def _serialize_item(r: Any) -> dict[str, Any]:
         "status": r["status"],
         "status_label": STATUS_LABELS.get(r["status"], r["status"]),
         "admin_note": r["admin_note"] or "",
+        "admin_reply": reply_text,
+        "replied_at": replied_at,
+        "reply_read_at": reply_read_at,
+        "has_reply": bool(reply_text),
+        "reply_unread": _is_reply_unread(reply_text, replied_at, reply_read_at),
+        "can_reply": r["user_id"] is not None,
+        "created_at": r["created_at"],
+        "updated_at": r["updated_at"],
+    }
+
+
+def _serialize_user_item(r: Any) -> dict[str, Any]:
+    """面向提交用户本人的脱敏视图，严格不返回 admin_note / IP / UA 等内部字段。"""
+    page_key = (r["page"] or "").strip()
+    has_shot = bool((r["screenshot_name"] or "").strip())
+    reply_text = (r["admin_reply"] or "").strip()
+    replied_at = (r["replied_at"] or "").strip()
+    reply_read_at = (r["reply_read_at"] or "").strip()
+    return {
+        "id": int(r["id"]),
+        "category": r["category"],
+        "category_label": CATEGORY_LABELS.get(r["category"], r["category"]),
+        "message": r["message"],
+        "page": page_key,
+        "page_label": VALID_PAGES.get(page_key, page_key or "未记录"),
+        "has_screenshot": has_shot,
+        "screenshot_url": f"/api/feedback/mine/{int(r['id'])}/screenshot" if has_shot else None,
+        "status": r["status"],
+        "status_label": STATUS_LABELS.get(r["status"], r["status"]),
+        "admin_reply": reply_text,
+        "replied_at": replied_at,
+        "reply_read_at": reply_read_at,
+        "unread": _is_reply_unread(reply_text, replied_at, reply_read_at),
         "created_at": r["created_at"],
         "updated_at": r["updated_at"],
     }
@@ -263,8 +321,9 @@ def submit_feedback(
     payload: FeedbackSubmitPayload,
     request: Request,
     response: Response,
+    user=Depends(vpp_auth.current_user),
 ) -> dict[str, Any]:
-    """公开用户反馈提交入口（登录/游客均可提交，可选附带 1 张压缩截图）。"""
+    """登录用户反馈提交入口（可选附带 1 张压缩截图，支持管理员站内回复）。"""
     vpp_auth.private(response)
 
     # 隐藏蜜罐拦截自动化垃圾表单
@@ -275,16 +334,9 @@ def submit_feedback(
     if len(msg) < 2:
         raise HTTPException(status_code=422, detail="请至少输入 2 个字的反馈内容")
 
-    user_id: int | None = None
-    user_email = ""
-    is_admin = False
-    try:
-        user = vpp_auth.current_user(request)
-        user_id = int(user["id"])
-        user_email = str(user["email"])
-        is_admin = bool(user.get("is_admin"))
-    except HTTPException:
-        pass
+    user_id = int(user["id"])
+    user_email = str(user["email"])
+    is_admin = bool(user.get("is_admin"))
 
     ip = vpp_auth.client_ip(request)
     _check_submit_rate_limit(ip, is_admin=is_admin)
@@ -337,6 +389,137 @@ def submit_feedback(
     return {"ok": True, "id": fb_id, "has_screenshot": bool(screenshot_name)}
 
 
+def _serve_screenshot_file(shot_name: str) -> FileResponse:
+    shot_path = _safe_screenshot_path(shot_name)
+    if shot_path is None:
+        raise HTTPException(status_code=404, detail="截图文件不存在")
+
+    ext = shot_path.suffix.lower().lstrip(".")
+    media_type = {
+        "webp": "image/webp",
+        "png": "image/png",
+        "jpg": "image/jpeg",
+        "jpeg": "image/jpeg",
+    }.get(ext, "application/octet-stream")
+    return FileResponse(
+        shot_path,
+        media_type=media_type,
+        headers={
+            "Cache-Control": "private, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Encoding": "identity",
+        },
+    )
+
+
+@router.get("/api/feedback/mine")
+def list_my_feedback(
+    response: Response,
+    limit: int = Query(50, ge=1, le=100),
+    user=Depends(vpp_auth.current_user),
+) -> dict[str, Any]:
+    """登录用户查看自己提交过的反馈及管理员站内回复，返回未读回复数。"""
+    vpp_auth.private(response)
+    initialize()
+    uid = int(user["id"])
+    with vpp_store.db() as c:
+        rows = c.execute(
+            "SELECT * FROM site_feedback WHERE user_id = ? ORDER BY id DESC",
+            (uid,),
+        ).fetchall()
+
+    items: list[dict[str, Any]] = []
+    unread_count = 0
+    for idx, r in enumerate(rows):
+        if _is_reply_unread(r["admin_reply"] or "", r["replied_at"] or "", r["reply_read_at"] or ""):
+            unread_count += 1
+        if idx < limit:
+            items.append(_serialize_user_item(r))
+
+    return {
+        "total": len(rows),
+        "unread_count": unread_count,
+        "items": items,
+    }
+
+
+@router.post("/api/feedback/mine/read")
+def mark_my_feedback_read(
+    response: Response,
+    payload: Optional[FeedbackMarkReadPayload] = None,
+    user=Depends(vpp_auth.current_user),
+) -> dict[str, Any]:
+    """将当前登录用户的未读管理员回复标记为已读。"""
+    vpp_auth.private(response)
+    initialize()
+    uid = int(user["id"])
+    now_iso = _now_utc().isoformat(timespec="seconds")
+
+    with vpp_store.db() as c:
+        marked = 0
+        if payload is not None and payload.ids is not None:
+            clean_ids = sorted({int(x) for x in payload.ids if isinstance(x, int) and x > 0})
+            if clean_ids:
+                placeholders = ",".join("?" for _ in clean_ids)
+                cur = c.execute(
+                    f"""
+                    UPDATE site_feedback
+                    SET reply_read_at = CASE WHEN ? < replied_at THEN replied_at ELSE ? END
+                    WHERE user_id = ?
+                      AND id IN ({placeholders})
+                      AND admin_reply != ''
+                      AND replied_at != ''
+                      AND (reply_read_at = '' OR reply_read_at < replied_at)
+                    """,
+                    (now_iso, now_iso, uid, *clean_ids),
+                )
+                marked = cur.rowcount
+        else:
+            cur = c.execute(
+                """
+                UPDATE site_feedback
+                SET reply_read_at = CASE WHEN ? < replied_at THEN replied_at ELSE ? END
+                WHERE user_id = ?
+                  AND admin_reply != ''
+                  AND replied_at != ''
+                  AND (reply_read_at = '' OR reply_read_at < replied_at)
+                """,
+                (now_iso, now_iso, uid),
+            )
+            marked = cur.rowcount
+
+        remaining = c.execute(
+            """
+            SELECT COUNT(*) FROM site_feedback
+            WHERE user_id = ?
+              AND admin_reply != ''
+              AND replied_at != ''
+              AND (reply_read_at = '' OR reply_read_at < replied_at)
+            """,
+            (uid,),
+        ).fetchone()[0]
+
+    return {"ok": True, "marked": int(marked), "unread_count": int(remaining)}
+
+
+@router.get("/api/feedback/mine/{feedback_id}/screenshot")
+def get_my_feedback_screenshot(
+    feedback_id: int,
+    user=Depends(vpp_auth.current_user),
+) -> FileResponse:
+    """登录用户查看自己提交的反馈截图。"""
+    initialize()
+    uid = int(user["id"])
+    with vpp_store.db() as c:
+        row = c.execute(
+            "SELECT screenshot_name FROM site_feedback WHERE id = ? AND user_id = ?",
+            (feedback_id, uid),
+        ).fetchone()
+    if not row or not (row["screenshot_name"] or "").strip():
+        raise HTTPException(status_code=404, detail="截图不存在")
+    return _serve_screenshot_file(row["screenshot_name"])
+
+
 @router.get("/api/admin/feedback")
 def admin_list_feedback(
     response: Response,
@@ -355,12 +538,22 @@ def admin_list_feedback(
     with vpp_store.db() as c:
         rows = c.execute("SELECT * FROM site_feedback ORDER BY id DESC").fetchall()
 
-    counts = {"total": len(rows), "open": 0, "planned": 0, "resolved": 0, "archived": 0, "today": 0}
+    counts = {
+        "total": len(rows),
+        "open": 0,
+        "planned": 0,
+        "resolved": 0,
+        "archived": 0,
+        "today": 0,
+        "replied": 0,
+    }
     filtered: list[dict[str, Any]] = []
     for r in rows:
         st = r["status"]
         if st in counts:
             counts[st] += 1
+        if (r["admin_reply"] or "").strip():
+            counts["replied"] += 1
         try:
             dt = datetime.fromisoformat(r["created_at"].replace("Z", "+00:00"))
             if dt.tzinfo is None:
@@ -383,6 +576,7 @@ def admin_list_feedback(
                     item["user_email"],
                     item["page_label"],
                     item["admin_note"],
+                    item["admin_reply"],
                 )
             ).lower()
             if q_clean not in hay:
@@ -403,7 +597,7 @@ def admin_update_feedback(
     response: Response,
     _admin=Depends(vpp_auth.require_admin),
 ) -> dict[str, Any]:
-    """管理员更新反馈处理状态与内部备注。"""
+    """管理员更新反馈处理状态、内部备注及面向登录用户的站内回复。"""
     vpp_auth.private(response)
     initialize()
     with vpp_store.db() as c:
@@ -412,10 +606,47 @@ def admin_update_feedback(
             raise HTTPException(status_code=404, detail="反馈记录不存在")
         next_status = payload.status if payload.status is not None else row["status"]
         next_note = payload.admin_note.strip() if payload.admin_note is not None else row["admin_note"]
+        next_reply = (row["admin_reply"] or "").strip()
+        next_replied_at = (row["replied_at"] or "").strip()
+        next_reply_read_at = (row["reply_read_at"] or "").strip()
         now_iso = _now_utc().isoformat(timespec="seconds")
+
+        if payload.admin_reply is not None:
+            cleaned_reply = payload.admin_reply.strip()
+            if cleaned_reply and row["user_id"] is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="该反馈为匿名游客提交，未关联账号，无法发送站内回复",
+                )
+            if cleaned_reply != next_reply:
+                next_reply = cleaned_reply
+                if cleaned_reply:
+                    next_replied_at = now_iso
+                    next_reply_read_at = ""
+                else:
+                    next_replied_at = ""
+                    next_reply_read_at = ""
+
         c.execute(
-            "UPDATE site_feedback SET status = ?, admin_note = ?, updated_at = ? WHERE id = ?",
-            (next_status, next_note, now_iso, feedback_id),
+            """
+            UPDATE site_feedback
+            SET status = ?,
+                admin_note = ?,
+                admin_reply = ?,
+                replied_at = ?,
+                reply_read_at = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                next_status,
+                next_note,
+                next_reply,
+                next_replied_at,
+                next_reply_read_at,
+                now_iso,
+                feedback_id,
+            ),
         )
         updated = c.execute("SELECT * FROM site_feedback WHERE id = ?", (feedback_id,)).fetchone()
     return {"ok": True, "item": _serialize_item(updated)}
@@ -455,23 +686,4 @@ def admin_get_feedback_screenshot(
         row = c.execute("SELECT screenshot_name FROM site_feedback WHERE id = ?", (feedback_id,)).fetchone()
     if not row or not (row["screenshot_name"] or "").strip():
         raise HTTPException(status_code=404, detail="该反馈未附带截图")
-    shot_path = _safe_screenshot_path(row["screenshot_name"])
-    if shot_path is None:
-        raise HTTPException(status_code=404, detail="截图文件不存在")
-
-    ext = shot_path.suffix.lower().lstrip(".")
-    media_type = {
-        "webp": "image/webp",
-        "png": "image/png",
-        "jpg": "image/jpeg",
-        "jpeg": "image/jpeg",
-    }.get(ext, "application/octet-stream")
-    return FileResponse(
-        shot_path,
-        media_type=media_type,
-        headers={
-            "Cache-Control": "private, max-age=3600",
-            "X-Content-Type-Options": "nosniff",
-            "Content-Encoding": "identity",
-        },
-    )
+    return _serve_screenshot_file(row["screenshot_name"])

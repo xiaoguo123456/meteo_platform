@@ -560,7 +560,7 @@ export default function App(){
     </Suspense>
    </ErrorBoundary>
   </div>}
-  {mode!=='admin'&&<FeedbackWidget page={mode} email={userEmail} globeOffset={isGlobe}/>}
+  {mode!=='admin'&&<FeedbackWidget page={mode} email={userEmail} globeOffset={isGlobe} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={handleAuthExpired}/>}
   <AuthModal open={authOpen} initialMode={authMode} onClose={()=>setAuthOpen(false)} onSuccess={(em,adm)=>{setUserEmail(em);setIsAdmin(Boolean(adm));}}/>
  </>;
 }

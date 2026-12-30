@@ -27,6 +27,12 @@ export type FeedbackItem = {
   status: FeedbackStatus;
   status_label: string;
   admin_note: string;
+  admin_reply: string;
+  replied_at: string;
+  reply_read_at: string;
+  has_reply: boolean;
+  reply_unread: boolean;
+  can_reply: boolean;
   created_at: string;
   updated_at: string;
 };
@@ -39,6 +45,7 @@ export type FeedbackListResponse = {
     resolved: number;
     archived: number;
     today: number;
+    replied?: number;
   };
   total: number;
   items: FeedbackItem[];
@@ -96,6 +103,9 @@ export default function AdminFeedbackTab({
   const [error, setError] = useState('');
   const [busyId, setBusyId] = useState<number | null>(null);
   const [noteDrafts, setNoteDrafts] = useState<Record<number, string>>({});
+  const [replyOpen, setReplyOpen] = useState<Record<number, boolean>>({});
+  const [replyDrafts, setReplyDrafts] = useState<Record<number, string>>({});
+  const [resolveOnReply, setResolveOnReply] = useState<Record<number, boolean>>({});
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<FeedbackItem | null>(null);
 
@@ -119,6 +129,13 @@ export default function AdminFeedbackTab({
         }
         return next;
       });
+      setReplyDrafts((prev) => {
+        const next: Record<number, string> = {};
+        for (const it of res.items) {
+          next[it.id] = prev[it.id] !== undefined ? prev[it.id] : it.admin_reply || '';
+        }
+        return next;
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : '加载用户反馈失败');
     } finally {
@@ -130,7 +147,10 @@ export default function AdminFeedbackTab({
     void load();
   }, [load, refreshNonce]);
 
-  const updateItem = async (id: number, patch: { status?: FeedbackStatus; admin_note?: string }) => {
+  const updateItem = async (
+    id: number,
+    patch: { status?: FeedbackStatus; admin_note?: string; admin_reply?: string },
+  ): Promise<boolean> => {
     setBusyId(id);
     setError('');
     try {
@@ -139,12 +159,41 @@ export default function AdminFeedbackTab({
         body: patch,
         timeout: 15000,
       });
+      if (patch.admin_reply !== undefined) {
+        const cleaned = patch.admin_reply.trim();
+        setReplyDrafts((prev) => ({ ...prev, [id]: cleaned }));
+        setReplyOpen((prev) => ({ ...prev, [id]: false }));
+      }
       await load();
+      return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : '更新反馈失败');
+      return false;
     } finally {
       setBusyId(null);
     }
+  };
+
+  const openReplyEditor = (item: FeedbackItem) => {
+    setReplyDrafts((prev) => ({
+      ...prev,
+      [item.id]: prev[item.id] !== undefined ? prev[item.id] : item.admin_reply || '',
+    }));
+    setResolveOnReply((prev) => ({
+      ...prev,
+      [item.id]: item.status === 'open',
+    }));
+    setReplyOpen((prev) => ({ ...prev, [item.id]: true }));
+  };
+
+  const submitReply = async (item: FeedbackItem) => {
+    const text = (replyDrafts[item.id] ?? item.admin_reply ?? '').trim();
+    if (!text) return;
+    const markResolved = Boolean(resolveOnReply[item.id]) && item.status !== 'resolved';
+    await updateItem(item.id, {
+      admin_reply: text,
+      ...(markResolved ? { status: 'resolved' } : {}),
+    });
   };
 
   const confirmDeleteItem = async () => {
@@ -163,7 +212,7 @@ export default function AdminFeedbackTab({
     }
   };
 
-  const summary = data?.summary ?? { total: 0, open: 0, planned: 0, resolved: 0, archived: 0, today: 0 };
+  const summary = data?.summary ?? { total: 0, open: 0, planned: 0, resolved: 0, archived: 0, today: 0, replied: 0 };
 
   return (
     <>
@@ -180,7 +229,7 @@ export default function AdminFeedbackTab({
         <div className="admin-kpi">
           <span className="admin-kpi-label">今日新增</span>
           <span className="admin-kpi-val">{summary.today}</span>
-          <span className="admin-kpi-sub">含匿名与登录用户</span>
+          <span className="admin-kpi-sub">登录用户提交 · 均支持站内回复</span>
         </div>
         <div className="admin-kpi">
           <span className="admin-kpi-label">已解决</span>
@@ -192,7 +241,7 @@ export default function AdminFeedbackTab({
         <div className="admin-kpi">
           <span className="admin-kpi-label">累计收到</span>
           <span className="admin-kpi-val">{summary.total}</span>
-          <span className="admin-kpi-sub">支持文字与截图附件</span>
+          <span className="admin-kpi-sub">已站内回复 {summary.replied ?? 0} 条</span>
         </div>
       </div>
 
@@ -230,7 +279,7 @@ export default function AdminFeedbackTab({
               <input
                 type="search"
                 className="admin-input"
-                placeholder="搜索反馈内容、邮箱、页面或备注…"
+                placeholder="搜索反馈内容、回复、邮箱、页面或备注…"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
@@ -246,6 +295,11 @@ export default function AdminFeedbackTab({
               const draft = noteDrafts[item.id] ?? item.admin_note;
               const noteDirty = draft.trim() !== item.admin_note.trim();
               const isBusy = busyId === item.id;
+              const isReplying = Boolean(replyOpen[item.id]);
+              const replyDraft = replyDrafts[item.id] ?? item.admin_reply ?? '';
+              const replyTrimmed = replyDraft.trim();
+              const replyChanged = replyTrimmed !== (item.admin_reply || '').trim();
+              const canSendReply = Boolean(replyTrimmed) && (replyChanged || (Boolean(resolveOnReply[item.id]) && item.status !== 'resolved'));
               return (
                 <article key={item.id} className={`admin-fb-item${item.status === 'open' ? ' is-open' : ''}`}>
                   <div className="admin-fb-top">
@@ -255,6 +309,11 @@ export default function AdminFeedbackTab({
                       <span className={`admin-badge admin-badge-dot ${STATUS_BADGE[item.status]}`}>
                         {item.status_label}
                       </span>
+                      {item.has_reply && (
+                        <span className={`admin-badge ${item.reply_unread ? 'admin-badge-blue' : 'admin-badge-green'}`}>
+                          {item.reply_unread ? '已回复 · 待查看' : '已回复 · 已读'}
+                        </span>
+                      )}
                       <span className="admin-fb-page" title={item.page_url || item.page}>
                         {item.page_label}
                       </span>
@@ -277,8 +336,107 @@ export default function AdminFeedbackTab({
                     )}
                   </div>
 
+                  {item.has_reply && !isReplying && (
+                    <div className="admin-fb-reply-sent">
+                      <div className="admin-fb-reply-sent-head">
+                        <div className="admin-fb-reply-sent-title">
+                          <strong>站内回复（用户可见）</strong>
+                          <span>{fmtDateTime(item.replied_at)}</span>
+                          <span className={`admin-fb-read-tag${item.reply_unread ? ' is-unread' : ''}`}>
+                            {item.reply_unread
+                              ? '用户未读'
+                              : `用户已读${item.reply_read_at ? ` · ${fmtDateTime(item.reply_read_at)}` : ''}`}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="admin-btn admin-btn-xs"
+                          disabled={isBusy}
+                          onClick={() => openReplyEditor(item)}
+                        >
+                          编辑回复
+                        </button>
+                      </div>
+                      <p className="admin-fb-reply-text">{item.admin_reply}</p>
+                    </div>
+                  )}
+
+                  {item.can_reply && isReplying && (
+                    <div className="admin-fb-reply-editor">
+                      <div className="admin-fb-reply-editor-head">
+                        <strong>站内回复给 {item.user_email}</strong>
+                        <span>发送后用户将在右下角「反馈建议 → 我的反馈」收到未读红点提醒</span>
+                      </div>
+                      <textarea
+                        className="admin-fb-reply-textarea"
+                        rows={4}
+                        maxLength={2000}
+                        disabled={isBusy}
+                        value={replyDraft}
+                        placeholder="输入给用户的回复内容（支持换行，Ctrl+Enter / ⌘+Enter 快捷发送）…"
+                        onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                        onKeyDown={(e) => {
+                          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !isBusy && canSendReply) {
+                            e.preventDefault();
+                            void submitReply(item);
+                          }
+                        }}
+                      />
+                      <div className="admin-fb-reply-editor-foot">
+                        <div className="admin-fb-reply-editor-left">
+                          {item.status !== 'resolved' && (
+                            <label className="admin-fb-reply-check">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(resolveOnReply[item.id])}
+                                disabled={isBusy}
+                                onChange={(e) =>
+                                  setResolveOnReply((prev) => ({ ...prev, [item.id]: e.target.checked }))
+                                }
+                              />
+                              <span>同时标记为「已解决」</span>
+                            </label>
+                          )}
+                          <span className="admin-fb-reply-count">{replyDraft.length} / 2000</span>
+                        </div>
+                        <div className="admin-fb-reply-editor-btns">
+                          {item.has_reply && (
+                            <button
+                              type="button"
+                              className="admin-btn admin-btn-danger admin-btn-xs"
+                              disabled={isBusy}
+                              onClick={() => void updateItem(item.id, { admin_reply: '' })}
+                            >
+                              撤回回复
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="admin-btn"
+                            disabled={isBusy}
+                            onClick={() => {
+                              setReplyDrafts((prev) => ({ ...prev, [item.id]: item.admin_reply || '' }));
+                              setReplyOpen((prev) => ({ ...prev, [item.id]: false }));
+                            }}
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            className="admin-btn admin-btn-primary"
+                            disabled={isBusy || !canSendReply}
+                            onClick={() => void submitReply(item)}
+                          >
+                            {isBusy ? '发送中…' : item.has_reply ? '更新回复' : '发送站内回复'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="admin-fb-meta">
                     <span>提交人：{item.user_email || '匿名游客'}</span>
+                    {!item.can_reply && <span className="admin-fb-guest-tip">未登录提交 · 仅支持按联系方式回复</span>}
                     {item.contact && <span>联系方式：{item.contact}</span>}
                     {item.viewport && <span>视口：{item.viewport}</span>}
                     {item.ip && <span className="admin-mono">IP：{item.ip}</span>}
@@ -302,6 +460,23 @@ export default function AdminFeedbackTab({
                       options={ITEM_STATUS_OPTIONS}
                     />
 
+                    {item.can_reply && (
+                      <button
+                        type="button"
+                        className={`admin-btn${!item.has_reply && !isReplying ? ' admin-btn-primary' : ''}`}
+                        disabled={isBusy}
+                        onClick={() => {
+                          if (isReplying) {
+                            setReplyOpen((prev) => ({ ...prev, [item.id]: false }));
+                          } else {
+                            openReplyEditor(item);
+                          }
+                        }}
+                      >
+                        {isReplying ? '收起回复' : item.has_reply ? '修改回复' : '回复用户'}
+                      </button>
+                    )}
+
                     <input
                       type="text"
                       className="admin-input admin-fb-note-input"
@@ -314,7 +489,7 @@ export default function AdminFeedbackTab({
 
                     <button
                       type="button"
-                      className="admin-btn admin-btn-primary"
+                      className="admin-btn"
                       disabled={isBusy || !noteDirty}
                       onClick={() => void updateItem(item.id, { admin_note: draft })}
                     >
