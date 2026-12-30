@@ -19,6 +19,7 @@ MAX_PLANTS = 5
 STRATEGY = r'^(fixed|bid|rolling)$'
 _background = set()
 _overview_cache: dict[tuple, dict] = {}
+_detail_cache: dict[tuple, dict] = {}
 
 
 class ModelChoice(BaseModel):
@@ -79,11 +80,23 @@ def overview(start: str = Query('', pattern=r'^$|^\d{4}-\d{2}-\d{2}$'),
              end: str = Query('', pattern=r'^$|^\d{4}-\d{2}-\d{2}$'),
              user=Depends(current_user)):
     store.initialize()
-    from ..price import store as price_store
     today_str = service.beijing_now().date().isoformat()
-    cache_key = (user['id'], start, end, store.db_stamp(), price_store.db_stamp(), today_str, service.STATUS.get('last_run_at'), service.STATUS.get('error'))
-    if cache_key in _overview_cache:
-        return _overview_cache[cache_key]
+    cache_key = (
+        user['id'],
+        start,
+        end,
+        store.user_overview_version(user['id']),
+        prices.content_stamp(),
+        today_str,
+    )
+    status_sig = (service.STATUS.get('last_run_at'), service.STATUS.get('error'))
+    cached = _overview_cache.get(cache_key)
+    if cached is not None:
+        if cached['status_sig'] != status_sig:
+            payload = {**cached['data'], 'status': dict(service.STATUS)}
+            cached['status_sig'] = status_sig
+            cached['bytes'] = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        return Response(content=cached['bytes'], media_type='application/json', headers={'Cache-Control': 'no-store'})
     days = prices.load()
     raw_ledgers = [(plant, {name: service.ledger(plant['id'], days, today=today_str, strategy=name) for name in service.STRATEGIES}) for plant in store.plants(user['id'])]
     all_settled = sorted({i['date'] for _, by in raw_ledgers for items in by.values() for i in items if i['status'] == 'settled'})
@@ -96,17 +109,19 @@ def overview(start: str = Query('', pattern=r'^$|^\d{4}-\d{2}-\d{2}$'),
     shared = set.intersection(*dates) if dates else set()
     plants = [{**plant, 'strategies': {name: {'compare': service.summarize([i for i in items if i['date'] in shared], plant['params']),
                                               'summary': service.summarize(items, plant['params']),
-                                              'live': service.summarize([i for i in items if i['kind'] == 'live'], plant['params'])}
+                                              'live': service.summarize([i for i in items if i['kind'] == 'live'], plant['params']),
+                                              'items': items}
                                        for name, items in by.items()}}
               for plant, by in ledgers]
     result = {'plants': plants, 'models': [{'id': k, 'name': v} for k, v in forecast.MODELS.items()],
               'active_model': store.active_model(user['id']), 'accuracy': service.accuracy(today=today_str), 'rolling_accuracy': service.rolling_accuracy(today=today_str),
               'data': service.coverage(days, today=today_str), 'date_range': {'first': all_settled[0] if all_settled else None, 'last': all_settled[-1] if all_settled else None},
-              'ensemble': ensemble.status(), 'status': service.STATUS, 'email': user['email']}
+              'ensemble': ensemble.status(), 'status': dict(service.STATUS), 'email': user['email']}
+    raw_bytes = json.dumps(result, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
     if len(_overview_cache) > 32:
         _overview_cache.clear()
-    _overview_cache[cache_key] = result
-    return result
+    _overview_cache[cache_key] = {'data': result, 'status_sig': status_sig, 'bytes': raw_bytes}
+    return Response(content=raw_bytes, media_type='application/json', headers={'Cache-Control': 'no-store'})
 
 
 @router.get('/forecast')
@@ -137,8 +152,25 @@ def detail(plant_id: int, strategy: str = Query('fixed', pattern=STRATEGY),
            end: str = Query('', pattern=r'^$|^\d{4}-\d{2}-\d{2}$'),
            user=Depends(current_user)):
     found(plant_id, user)
-    items = [i for i in service.ledger(plant_id, strategy=strategy) if _in_range(i['date'], start, end)]
-    return {'items': items}
+    today_str = service.beijing_now().date().isoformat()
+    cache_key = (
+        plant_id,
+        strategy,
+        start,
+        end,
+        store.plant_ledger_version(plant_id, strategy),
+        prices.content_stamp(),
+        today_str,
+    )
+    cached = _detail_cache.get(cache_key)
+    if cached is not None:
+        return Response(content=cached, media_type='application/json', headers={'Cache-Control': 'no-store'})
+    items = [i for i in service.ledger(plant_id, today=today_str, strategy=strategy) if _in_range(i['date'], start, end)]
+    raw_bytes = json.dumps({'items': items}, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    if len(_detail_cache) > 64:
+        _detail_cache.clear()
+    _detail_cache[cache_key] = raw_bytes
+    return Response(content=raw_bytes, media_type='application/json', headers={'Cache-Control': 'no-store'})
 
 
 @router.get('/plants/{plant_id}/day')
@@ -153,7 +185,8 @@ def day(plant_id: int, date: str = Query(pattern=r'^\d{4}-\d{2}-\d{2}$'), strate
         predicted = c.execute('SELECT * FROM forecasts WHERE target_date=? AND model=?', (date, plan['model'])).fetchone()
     if not predicted:
         raise HTTPException(404, '该日期暂无对应模型预测数据，请稍后刷新')
-    actual = prices.load().get(date)
+    days = prices.load()
+    actual = days.get(date)
     charge, discharge = json.loads(plan['charge']), json.loads(plan['discharge'])
     da_charge, da_discharge = list(charge), list(discharge)
     raw_meta = json.loads(plan['meta']) if plan['meta'] else {}
@@ -165,17 +198,27 @@ def day(plant_id: int, date: str = Query(pattern=r'^\d{4}-\d{2}-\d{2}$'), strate
     params_key = json.dumps(params, sort_keys=True)
     # 阶梯报价：日前价公布、这一天结束后，显示按实际日前价出清的充放电，而不是预期出清。
     if strategy == 'bid' and bid_meta and date < today_iso and actual and prices.complete(actual['day_ahead']):
-        charge, discharge = (list(x) for x in service.cleared_schedule(tuple(actual['day_ahead']), params_key, json.dumps(bid_meta, sort_keys=True)))
+        cached_sched = service.settled_schedule(plant_id, plan, actual, days=days)
+        if cached_sched is not None:
+            charge, discharge = list(cached_sched[0]), list(cached_sched[1])
+        else:
+            charge, discharge = (list(x) for x in service.cleared_schedule(tuple(actual['day_ahead']), params_key, json.dumps(bid_meta, sort_keys=True)))
         cleared = True
     elif strategy == 'rolling' and actual and prices.complete(actual['day_ahead']):
-        saved_spread = raw_meta.get('dart_spread') if isinstance(raw_meta, dict) else None
-        prior = tuple(saved_spread) if saved_spread else tuple(rolling.slot_spread_prior(prices.load(), date, lag=2))
         if date < today_iso and prices.complete(actual['real_time']):
-            charge, discharge = (list(x) for x in service.rolling_schedule(
-                tuple(actual['day_ahead']), tuple(actual['real_time']), tuple(da_charge), tuple(da_discharge), params_key, init_soc, prior
-            ))
+            cached_sched = service.settled_schedule(plant_id, plan, actual, days=days)
+            if cached_sched is not None:
+                charge, discharge = list(cached_sched[0]), list(cached_sched[1])
+            else:
+                saved_spread = raw_meta.get('dart_spread') if isinstance(raw_meta, dict) else None
+                prior = tuple(saved_spread) if saved_spread else tuple(rolling.slot_spread_prior(days, date, lag=2))
+                charge, discharge = (list(x) for x in service.rolling_schedule(
+                    tuple(actual['day_ahead']), tuple(actual['real_time']), tuple(da_charge), tuple(da_discharge), params_key, init_soc, prior
+                ))
             cleared = True
         elif date == today_iso:
+            saved_spread = raw_meta.get('dart_spread') if isinstance(raw_meta, dict) else None
+            prior = tuple(saved_spread) if saved_spread else tuple(rolling.slot_spread_prior(days, date, lag=2))
             k_known = service.known_slots(actual['real_time'], now_dt)
             charge, discharge = optimize.reoptimize_intraday(
                 actual['day_ahead'], actual['real_time'], da_charge, da_discharge, params,
@@ -265,9 +308,8 @@ def _demo_params(preset: str, policy: bool) -> dict:
 
 def _build_demo_state(preset: str, policy: bool, model: str) -> dict:
     store.initialize()
-    from ..price import store as price_store
     today_str = service.beijing_now().date().isoformat()
-    cache_key = (preset, bool(policy), model, store.db_stamp(), price_store.db_stamp(), today_str)
+    cache_key = (preset, bool(policy), model, store.forecasts_version(), prices.content_stamp(), today_str)
     if cache_key in _demo_plan_cache:
         return _demo_plan_cache[cache_key]
 

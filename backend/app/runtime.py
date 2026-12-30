@@ -141,11 +141,16 @@ def start_web_tasks(supervisor: TaskSupervisor) -> None:
     from .open_api.warnings import warnings_sync_loop
     from .province_stats import shapes as load_province_shapes
     from .site_forecast import power_outlook_loop
+    from .vpp.service import warm_readonly_caches as warm_vpp_readonly
 
     async def _warm_shapes_once() -> None:
         await asyncio.to_thread(load_province_shapes)
 
+    async def _warm_vpp_once() -> None:
+        await asyncio.to_thread(warm_vpp_readonly)
+
     supervisor.start("shapes_warm", _warm_shapes_once, oneshot=True)
+    supervisor.start("vpp_warm", _warm_vpp_once, oneshot=True)
     supervisor.start("open_api_warmup", open_api_warmup_loop)
     supervisor.start("warnings_sync", warnings_sync_loop)
     supervisor.start("power_outlook", power_outlook_loop)

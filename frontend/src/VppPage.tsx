@@ -17,7 +17,7 @@ type Summary={days:number;live_days:number;revenue:number;aux_income:number;subs
 type Strategy='fixed'|'bid'|'rolling';
 type BidTier={share:number;pc:number|null;pd:number|null;idle:boolean};
 type Bid={pc:number|null;pd:number|null;tiers?:BidTier[];expected:number;scenarios:number;source:'ensemble'|'history'|'point';idle:boolean};
-type Plant={id:number;params:Params;strategies:Record<Strategy,{summary:Summary;compare:Summary;live:Summary}>};
+type Plant={id:number;params:Params;strategies:Record<Strategy,{summary:Summary;compare:Summary;live:Summary;items?:Item[]}>};
 type Accuracy={days:number;mae:Record<ModelId,number|null>};
 type Overview={active_model:ModelId;plants:Plant[];models:{id:ModelId;name:string}[];accuracy:{day_ahead:Accuracy;real_time:Accuracy};rolling_accuracy:RollingAccuracy;ensemble:{days:number;first:string|null;last:string|null};data:{first:string|null;last:string|null;days:number;missing:string[];incomplete:string[]};date_range?:{first:string|null;last:string|null};status:{last_run_at:string|null;error:string};email:string};
 type RollingAccuracy={days:number;buckets:string[];models:Record<ModelId,Record<string,{mae:number;day_before_mae:number}|null>>};
@@ -627,19 +627,37 @@ function VppApp({email,onLogout,tabBar}:{email:string;onLogout:()=>void;tabBar?:
     return()=>{clearTimeout(timer);document.removeEventListener('visibilitychange',onVis);};
   },[tick,computing]);
   useEffect(()=>{const cached=vppOverviewCache.get(overviewKey);if(cached)setData(cached);const abort=new AbortController();
-    fetchJson<Overview>('/api/vpp/overview'+(rangeQs?`?${rangeQs}`:''),{signal:abort.signal,timeout:30000}).then(v=>{vppOverviewCache.set(overviewKey,v);setData(v);setError('');}).catch(e=>{if(abort.signal.aborted)return;if(e instanceof RequestError&&e.status===401)onLogout();else setError(e.message);});
+    fetchJson<Overview>('/api/vpp/overview'+(rangeQs?`?${rangeQs}`:''),{signal:abort.signal,timeout:30000}).then(v=>{
+      vppOverviewCache.set(overviewKey,v);
+      for(const p of v.plants){
+        for(const st of STRATEGIES){
+          const bundled=p.strategies[st]?.items;
+          if(bundled)vppItemsCache.set(`${p.id}|${st}|${rangeQs}`,bundled);
+        }
+      }
+      setData(v);setError('');
+    }).catch(e=>{if(abort.signal.aborted)return;if(e instanceof RequestError&&e.status===401)onLogout();else setError(e.message);});
     return()=>abort.abort();},[tick,rangeQs,overviewKey]);
   const itemsKey=plant?`${plant.id}|${strategy}|${rangeQs}`:'';
-  useEffect(()=>{const cached=itemsKey?vppItemsCache.get(itemsKey):undefined;setItems(cached??[]);setDate('');setDay(null);},[plant?.id,strategy,rangeQs,itemsKey]);
-  useEffect(()=>{if(!plant)return;const abort=new AbortController();
+  const bundledItems=cur?.items;
+  useEffect(()=>{
+    const cached=itemsKey?vppItemsCache.get(itemsKey):undefined;
+    setItems(cached??[]);setDate('');setDay(null);
+  },[plant?.id,strategy,rangeQs,itemsKey]);
+  useEffect(()=>{
+    if(bundledItems!==undefined){setItems(bundledItems);return;}
+    if(!plant)return;
+    const abort=new AbortController();
     fetchJson<{items:Item[]}>(`/api/vpp/plants/${plant.id}?strategy=${strategy}${rangeQs?`&${rangeQs}`:''}`,{signal:abort.signal,timeout:30000}).then(v=>{vppItemsCache.set(itemsKey,v.items);setItems(v.items);}).catch(()=>{});
-    return()=>abort.abort();},[plant?.id,strategy,tick,rangeQs,itemsKey]);
-  const shown=items.some(i=>i.date===date)?date:items[items.length-1]?.date??'';
+    return()=>abort.abort();
+  },[plant?.id,strategy,tick,rangeQs,itemsKey,bundledItems]);
+  const activeItems=bundledItems??items;
+  const shown=activeItems.some(i=>i.date===date)?date:activeItems[activeItems.length-1]?.date??'';
   useEffect(()=>{if(!plant||!shown){setDay(null);return;}const abort=new AbortController();
     fetchJson<DayDetail>(`/api/vpp/plants/${plant.id}/day?date=${shown}&strategy=${strategy}`,{signal:abort.signal}).then(setDay).catch(()=>{});
     return()=>abort.abort();},[plant?.id,shown,strategy,tick]);
   const modelName=(id:ModelId)=>data?.models.find(m=>m.id===id)?.name??id;
-  const index=items.findIndex(i=>i.date===shown),item=items[index];
+  const index=activeItems.findIndex(i=>i.date===shown),item=activeItems[index];
 
   const toggleNew=()=>setEditing(e=>e==='new'?null:'new');
   const activeMae=data?.accuracy.day_ahead.mae[data.active_model],naiveMae=data?.accuracy.day_ahead.mae.naive;
@@ -675,7 +693,7 @@ function VppApp({email,onLogout,tabBar}:{email:string;onLogout:()=>void;tabBar?:
     </header>
     {tabBar}
 
-    {!data?<div className="price-empty">{error||'读取中…'}</div>:<>
+    {!data?(error?<div className="price-error"><span>{error}</span><button type="button" onClick={()=>{setError('');setTick(t=>t+1);}}>重试</button></div>:<div className="price-empty">读取中…</div>):<>
       {data.status.error&&<p className="vpp-error" role="status">{data.status.error}</p>}
 
       {/* 表单放在页面最顶部，点击“新建虚拟电厂”或“修改参数”立刻在首屏可见，不再藏在预测大图下面。 */}
@@ -744,8 +762,8 @@ function VppApp({email,onLogout,tabBar}:{email:string;onLogout:()=>void;tabBar?:
           </dl>
 
           <ProfitAdvantage summary={cur.summary} strategy={strategy} modelName={modelName(data.active_model)} plant={plant} onSwitchPureSpot={switchPureSpot} switching={switchingSpot}/>
-          <DailyBars items={items} selectedDate={shown} onSelectDate={setDate} idleDay={plant.params.aux_price*plant.params.power_mw*24}/>
-          {!items.length&&<div className="price-chart-empty">{startDate||endDate?'所选时间区间内暂无已结算记录，请放宽日期或点击「全部」。':'正在用历史真实电价回放，通常几秒内出结果（页面会自动刷新）。'}</div>}
+          <DailyBars items={activeItems} selectedDate={shown} onSelectDate={setDate} idleDay={plant.params.aux_price*plant.params.power_mw*24}/>
+          {!activeItems.length&&<div className="price-chart-empty">{startDate||endDate?'所选时间区间内暂无已结算记录，请放宽日期或点击「全部」。':'正在用历史真实电价回放，通常几秒内出结果（页面会自动刷新）。'}</div>}
         </section>}
 
         {/* 2. 所有电厂与三种策略横向对比 */}
@@ -774,9 +792,9 @@ function VppApp({email,onLogout,tabBar}:{email:string;onLogout:()=>void;tabBar?:
         {/* 4. 逐日充放电曲线与账本 */}
         {plant&&item&&<section className="price-card">
           <div className="price-section-head"><h2>{shortDate(item.date)}的充放电计划 <Kind kind={item.kind}/></h2>
-            <div className="vpp-switch"><button disabled={index<=0} onClick={()=>setDate(items[index-1].date)}>前一天</button>
-              <CustomSelect size="sm" searchable searchPlaceholder="搜索日期…" ariaLabel="选择日期" align="right" value={shown} onChange={setDate} options={[...items].reverse().map(i=>({value:i.date,label:i.date}))} />
-              <button disabled={index>=items.length-1} onClick={()=>setDate(items[index+1].date)}>后一天</button></div></div>
+            <div className="vpp-switch"><button disabled={index<=0} onClick={()=>setDate(activeItems[index-1].date)}>前一天</button>
+              <CustomSelect size="sm" searchable searchPlaceholder="搜索日期…" ariaLabel="选择日期" align="right" value={shown} onChange={setDate} options={[...activeItems].reverse().map(i=>({value:i.date,label:i.date}))} />
+              <button disabled={index>=activeItems.length-1} onClick={()=>setDate(activeItems[index+1].date)}>后一天</button></div></div>
           <dl className="price-stats vpp-stats">
             <div><dt>状态</dt><dd className="text">{statusText(item)}</dd></div>
             <div><dt>预计利润</dt><dd>{money(item.expected)}<small>元</small></dd></div>
@@ -791,11 +809,11 @@ function VppApp({email,onLogout,tabBar}:{email:string;onLogout:()=>void;tabBar?:
               {day.bid&&` 阶梯报价：${bidText(day.bid)}；情景 ${day.bid.scenarios} 个（${SOURCE_TEXT[day.bid.source]}）。${day.cleared?'充放电为按实际日前价出清的结果。':'充放电为按预测价的预期出清，实际出清要等日前价公布。'}`}</p></>:<div className="price-chart-empty">读取中…</div>}
         </section>}
 
-        {plant&&items.length>0&&<section className="price-card">
+        {plant&&activeItems.length>0&&<section className="price-card">
           <div className="price-section-head"><h2>逐日账本</h2><span>利润已扣电池损耗，点击日期可看当天充放电曲线</span></div>
           <div className="price-table-wrap vpp-ledger"><table className="price-table vpp-table">
             <thead><tr><th>日期</th><th>类型</th><th>采用预测</th><th>预计</th><th>实际</th><th>理论上限</th><th>状态</th></tr></thead>
-            <tbody>{[...items].reverse().map(i=><tr key={i.date} className={i.date===shown?'selected':''}>
+            <tbody>{[...activeItems].reverse().map(i=><tr key={i.date} className={i.date===shown?'selected':''}>
               <td><button onClick={()=>setDate(i.date)}>{i.date}</button></td><td><Kind kind={i.kind}/></td><td>{modelName(i.model)}</td><td>{money(i.expected)}</td>
               <td className={(i.profit??0)<0?'negative':''}>{money(i.profit)}</td><td>{money(i.optimal)}</td><td>{statusText(i)}</td></tr>)}</tbody>
           </table></div>

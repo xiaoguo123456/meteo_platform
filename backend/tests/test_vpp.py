@@ -684,6 +684,133 @@ class FlowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             api.PlantParams(**{**PARAMS, 'soc_min': 0.9, 'soc_max': 0.92})
 
+    def test_reoptimize_intraday_mip_mutex_under_high_subsidy(self):
+        # 高放电补贴使单时段同充同放边际成本为负时，稀疏 MIP 兜底仍须保证充放严格互斥。
+        sub_params = {**PARAMS, 'discharge_subsidy': 300.0}
+        da = [200.0]*48 + [500.0]*48
+        rt = [200.0]*40 + [800.0]*16 + [350.0]*40
+        c_da, d_da = optimize.solve(da, sub_params)
+        self.assertTrue(all(min(c, d) == 0.0 for c, d in zip(c_da, d_da)))
+        c_rt, d_rt = optimize.reoptimize_intraday(da, rt, c_da, d_da, sub_params)
+        self.assertTrue(all(min(c, d) == 0.0 for c, d in zip(c_rt, d_rt)))
+        self.assertGreater(sum(d_rt), 0.0)
+
+    def test_persistent_settlement_cache_survives_ram_clear_and_invalidates_on_price_change(self):
+        days = self.wavy(14)
+        user = self.uid
+        store.set_active_model(user, 'naive')
+        plant = store.create_plant(user, PARAMS, 'now')
+        with patch.object(weather, 'load', lambda: self.sky(days)):
+            service.make_forecasts(at('2026-11-15T10:00:00'))
+            service.make_plans(at('2026-11-15T10:00:00'))
+        warmed = service.warm_settlements(current=at('2026-11-15T12:00:00'))
+        self.assertGreater(warmed, 0)
+        self.assertEqual(service.warm_settlements(current=at('2026-11-15T12:00:00')), 0)
+
+        app = FastAPI()
+        app.dependency_overrides[auth.current_user] = lambda: {'id': user, 'email': 'a@x.com'}
+        app.include_router(api.router)
+        client = TestClient(app)
+
+        # 模拟 web 容器重启：清空全部进程内 LRU 与响应缓存，再请求 overview 与 /day，不得触发任何 LP 求解
+        service.best_profit.cache_clear()
+        service.cleared_schedule.cache_clear()
+        service.rolling_schedule.cache_clear()
+        service.classic_spot_profit.cache_clear()
+        service.naive_spot_profit.cache_clear()
+        api._overview_cache.clear()
+        api._detail_cache.clear()
+
+        def forbid(*args, **kwargs):
+            raise AssertionError('持久化结算缓存命中时不应重新触发 LP 求解')
+
+        with (
+            patch.object(service, 'beijing_now', lambda: at('2026-11-15T12:00:00')),
+            patch.object(optimize, 'solve', forbid),
+            patch.object(optimize, 'reoptimize_intraday', forbid),
+            patch.object(bid, 'clear_bid', forbid),
+        ):
+            ov = client.get('/api/vpp/overview').json()
+            bundled_roll = ov['plants'][0]['strategies']['rolling']['items']
+            self.assertEqual(len([i for i in bundled_roll if i['status'] == 'settled']), len(days) - 2)
+            self.assertEqual(len(bundled_roll), len(days) - 1)
+            det = client.get(f'/api/vpp/plants/{plant}', params={'strategy': 'rolling'}).json()['items']
+            self.assertEqual(bundled_roll, det)
+            day_roll = client.get(f'/api/vpp/plants/{plant}/day', params={'date': days[10], 'strategy': 'rolling'}).json()
+            self.assertTrue(day_roll['cleared'])
+            day_bid = client.get(f'/api/vpp/plants/{plant}/day', params={'date': days[10], 'strategy': 'bid'}).json()
+            self.assertTrue(day_bid['cleared'])
+
+        # 某历史日实时价修正（预出清 -> 终版），指纹自动变化并重算该日利润
+        target_day = days[10]
+        before_profit = next(i['profit'] for i in bundled_roll if i['date'] == target_day)
+        da_vals = prices.load()[target_day]['day_ahead']
+        self.add_day(target_day, da_vals, real_time=[100.0]*48 + [950.0]*48, fetched=f'{target_day}T23:55:00+08:00')
+        with patch.object(service, 'beijing_now', lambda: at('2026-11-15T12:00:00')):
+            ov_after = client.get('/api/vpp/overview').json()
+        after_profit = next(i['profit'] for i in ov_after['plants'][0]['strategies']['rolling']['items'] if i['date'] == target_day)
+        self.assertNotAlmostEqual(before_profit, after_profit, places=2)
+
+        # 修改参数清理回放结算缓存，删除电厂清空全部结算缓存
+        store.update_plant(user, plant, {**PARAMS, 'power_mw': 2.0}, 'later')
+        with store.db() as c:
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM settlements WHERE plant_id=?', (plant,)).fetchone()[0], 0)
+        service.make_plans(at('2026-11-15T10:00:00'), plant_id=plant, strategies=('fixed',))
+        service.warm_settlements(plant_id=plant, strategies=('fixed',), current=at('2026-11-15T12:00:00'))
+        store.delete_plant(user, plant)
+        with store.db() as c:
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM settlements WHERE plant_id=?', (plant,)).fetchone()[0], 0)
+
+    def test_vpp_caches_immune_to_unrelated_sessions_analytics_and_other_provinces(self):
+        days = self.wavy(14)
+        user = self.uid
+        store.set_active_model(user, 'naive')
+        plant = store.create_plant(user, PARAMS, 'now')
+        with patch.object(weather, 'load', lambda: self.sky(days)):
+            service.make_forecasts(at('2026-11-15T10:00:00'))
+            service.make_plans(at('2026-11-15T10:00:00'))
+            service.make_rolling(at('2026-11-15T10:00:00'))
+
+        app = FastAPI()
+        app.dependency_overrides[auth.current_user] = lambda: {'id': user, 'email': 'a@x.com'}
+        app.include_router(api.router)
+        app.include_router(api.demo_router)
+        client = TestClient(app)
+
+        api._overview_cache.clear()
+        api._demo_plan_cache.clear()
+        with patch.object(service, 'beijing_now', lambda: at('2026-11-15T12:00:00')):
+            first_ov = client.get('/api/vpp/overview').json()
+            first_demo = client.get('/api/vpp/demo/overview').json()
+            first_days_obj = prices.load()
+
+            # 写入无关表：sessions（用户登录）、自定义 PV 表（网站访问）、广东电价（外省电价）
+            with store.db() as c:
+                c.execute("INSERT INTO sessions VALUES('tok_unrelated', ?, 'now', 'later')", (user,))
+                c.execute("CREATE TABLE IF NOT EXISTS site_pv_daily(day TEXT, pv INTEGER)")
+                c.execute("INSERT INTO site_pv_daily VALUES('2026-11-15', 1)")
+            with price_store.db() as c:
+                c.executemany(
+                    "INSERT OR REPLACE INTO clear_price_curve(area_code,trade_date,slot_end,raw_time,day_ahead,real_time,fetched_at) VALUES(?,?,?,?,?,?,?)",
+                    [('440000000000', days[-1], (j+1)*15, '', 350.0, 360.0, '2026-11-15T23:30:00+08:00') for j in range(96)],
+                )
+
+            # 江苏价格缓存对象保持同一实例，overview 与 demo/overview 直接命中内存缓存不重算 ledger
+            self.assertIs(prices.load(), first_days_obj)
+            with patch.object(service, 'ledger', side_effect=AssertionError('无关写入不应击穿 overview 缓存')), \
+                 patch.object(service, 'settle', side_effect=AssertionError('无关写入不应击穿 demo 缓存')):
+                second_ov = client.get('/api/vpp/overview').json()
+                second_demo = client.get('/api/vpp/demo/overview').json()
+            self.assertEqual(second_ov['plants'], first_ov['plants'])
+            self.assertEqual(second_demo['plants'], first_demo['plants'])
+
+            # 更新江苏电价后缓存应立刻感知并刷新
+            self.add_day(days[-1], STEP[::-1], fetched='2026-11-15T23:59:00+08:00')
+            self.assertIsNot(prices.load(), first_days_obj)
+            third_ov = client.get('/api/vpp/overview').json()
+            self.assertNotEqual(third_ov['plants'][0]['strategies']['fixed']['summary']['revenue'],
+                                first_ov['plants'][0]['strategies']['fixed']['summary']['revenue'])
+
 
 class AccountTests(unittest.TestCase):
     def setUp(self):

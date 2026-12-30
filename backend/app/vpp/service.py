@@ -1,16 +1,20 @@
 """定时流程：补气象 → 各模型预测电价 → 按采用的预测为各电厂锁定计划；以及记账汇总。"""
+from array import array
 import asyncio
+import hashlib
 import json
 import logging
+import random
+import sqlite3
 import threading
 import zlib
 from datetime import datetime, timedelta
 from functools import lru_cache
 
-from ..price import store as price_store
-import random
+import numpy as np
 
 from ..price import fetcher as price_fetcher
+from ..price import store as price_store
 from . import bid, ensemble, forecast, optimize, prices, rolling, store, weather
 
 # 江苏日前申报 D-1 日 10:30 截止：北京时间 9:00–10:30 之间生成的次日计划才算实盘锁定。
@@ -86,6 +90,8 @@ def make_forecasts(current=None):
                            json.dumps(value['real_time']), value['train_days']))
             done.add((target, model))
             created += 1
+    if created:
+        store.invalidate_version_cache()
     return created
 
 
@@ -125,6 +131,29 @@ def make_plans(current=None, plant_id=None, strategies=('rolling', 'fixed', 'bid
                 ep_meta = json.loads(ep['meta']) if ep['meta'] else {}
                 carry_socs[d] = ep_meta.get('end_soc', params['soc_min'])
 
+            params_text = json.dumps(params, ensure_ascii=False)
+            created_iso = current.isoformat(timespec='seconds')
+            batch_limit = 60 if strategy in ('fixed', 'rolling') else 10
+            pending = []
+            aborted = False
+
+            def flush_pending():
+                nonlocal created, aborted
+                if not pending:
+                    return
+                with store.db() as c:
+                    # 计算期间电厂可能被删除、改参数，或换了模型，写入前核对。
+                    saved = c.execute('SELECT params FROM plants WHERE id=?', (plant['id'],)).fetchone()
+                    chosen = c.execute('SELECT model FROM users WHERE id=?', (plant['user_id'],)).fetchone()
+                    if not saved or json.loads(saved[0]) != params or not chosen or chosen[0] != model:
+                        aborted = True
+                        pending.clear()
+                        return
+                    c.executemany('''INSERT OR IGNORE INTO plans(plant_id,target_date,strategy,kind,created_at,model,params,charge,discharge,price,market,meta)
+                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)''', pending)
+                created += len(pending)
+                pending.clear()
+
             for target_date in missing_dates:
                 row = all_forecasts[target_date]
                 kind = row['kind']
@@ -162,17 +191,18 @@ def make_plans(current=None, plant_id=None, strategies=('rolling', 'fixed', 'bid
                     errors, deviations = scenario_inputs(target_date, model)
                     charge, discharge, info = bid.plan(price, errors, deviations, zlib.crc32(f"{target_date}{model}".encode()), params)
                     meta = json.dumps(info)
-                with store.db() as c:
-                    # 计算期间电厂可能被删除、改参数，或换了模型，写入前核对。
-                    saved = c.execute('SELECT params FROM plants WHERE id=?', (plant['id'],)).fetchone()
-                    chosen = c.execute('SELECT model FROM users WHERE id=?', (plant['user_id'],)).fetchone()
-                    if not saved or json.loads(saved[0]) != params or not chosen or chosen[0] != model:
+                pending.append((
+                    plant['id'], target_date, strategy, kind, created_iso, model,
+                    params_text, json.dumps(charge), json.dumps(discharge), row['day_ahead'], 'day_ahead', meta,
+                ))
+                if len(pending) >= batch_limit:
+                    flush_pending()
+                    if aborted:
                         break
-                    c.execute('''INSERT OR IGNORE INTO plans(plant_id,target_date,strategy,kind,created_at,model,params,charge,discharge,price,market,meta)
-                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)''',
-                              (plant['id'], target_date, strategy, kind, current.isoformat(timespec='seconds'), model,
-                               json.dumps(params, ensure_ascii=False), json.dumps(charge), json.dumps(discharge), row['day_ahead'], 'day_ahead', meta))
-                created += 1
+            if not aborted:
+                flush_pending()
+    if created:
+        store.invalidate_version_cache()
     return created
 
 
@@ -217,13 +247,20 @@ def make_rolling(current=None):
         value = rolling.predict(days, sky, day, rolling.CUTOFF_GRID)
         if value:
             save(day, 'replay', value, rolling.CUTOFF_GRID)
+    if created:
+        store.invalidate_version_cache()
     return created
 
 
 def compute():
     with LOCK:
         store.initialize()
-        return {'forecasts': make_forecasts(), 'plans': make_plans(), 'rolling': make_rolling()}
+        return {
+            'forecasts': make_forecasts(),
+            'plans': make_plans(),
+            'rolling': make_rolling(),
+            'settlements': warm_settlements(),
+        }
 
 
 async def refresh_today(current):
@@ -322,11 +359,55 @@ def naive_spot_profit(predicted_naive, actual_price, params_text):
     return None if res is None else res['profit']
 
 
-def settle(row, days, today, naive_forecasts=None):
-    """一天的账。当天及以后只有预计值；过去的日子：
-    - fixed：按日前计划严格执行，以实际日前价结算（兼容旧版 real_time 计划）；
-    - bid：按两段式阶梯报价和实际日前价出清后结算；
-    - rolling：日前计划按实际日前价结算，日内滚动调整后的实际执行与日前计划的差额按实际实时价结算。"""
+SETTLE_CACHE_VERSION = 'v1'
+
+
+def _curve_bytes(values):
+    if values is None:
+        return b''
+    try:
+        return array('d', values).tobytes()
+    except TypeError:
+        return ','.join('' if v is None else repr(float(v)) for v in values).encode('ascii')
+
+
+def _needs_fallback_prior(row):
+    return row['strategy'] == 'rolling' and '"dart_spread"' not in (row['meta'] or '')
+
+
+def _settlement_fingerprint(row, day, prior_fallback=None, naive_curve=None):
+    h = hashlib.blake2b(digest_size=16)
+    strategy = row['strategy']
+    basis = row['market']
+    for text in (
+        SETTLE_CACHE_VERSION,
+        row['target_date'],
+        strategy,
+        row['kind'],
+        row['created_at'],
+        row['model'],
+        basis,
+        row['params'],
+        row['charge'],
+        row['discharge'],
+        row['price'],
+        row['meta'] or '',
+        day.get('fetched_at') or '',
+    ):
+        h.update(text.encode('utf-8'))
+        h.update(b'\x1f')
+    h.update(_curve_bytes(day.get('day_ahead')) if (strategy in ('bid', 'rolling') or basis == 'day_ahead') else b'')
+    h.update(b'\x1f')
+    h.update(_curve_bytes(day.get('real_time')) if (strategy == 'rolling' or basis == 'real_time') else b'')
+    h.update(b'\x1f')
+    h.update(_curve_bytes(prior_fallback) if prior_fallback is not None else b'')
+    h.update(b'\x1f')
+    h.update(_curve_bytes(naive_curve) if naive_curve is not None else b'')
+    return h.hexdigest()
+
+
+def _settle_full(row, days, today, naive_forecasts=None, prior_fallback=None):
+    """结算单日计划并返回 (item, exec_schedule)。exec_schedule 仅在 bid/rolling 已结算时非空，供 /day 复用。"""
     params = json.loads(row['params'])
     charge, discharge, planned = (json.loads(row[k]) for k in ('charge', 'discharge', 'price'))
     strategy = row['strategy']
@@ -344,29 +425,37 @@ def settle(row, days, today, naive_forecasts=None):
     day = days.get(row['target_date'])
     if row['target_date'] >= today:
         item['status'] = 'planned'
-        return item
+        return item, None
     params_key = json.dumps(params, sort_keys=True)
+    exec_sched = None
     if strategy == 'bid':
         if not (day and prices.complete(day['day_ahead'])):
             item['status'] = 'missing'
-            return item
+            return item, None
         charge, discharge = cleared_schedule(tuple(day['day_ahead']), params_key, json.dumps(meta, sort_keys=True))
         item.update(charge_mwh=sum(charge), discharge_mwh=sum(discharge))
         actual = optimize.value(day['day_ahead'], charge, discharge, params)
+        exec_sched = {'charge': list(charge), 'discharge': list(discharge)}
     elif strategy == 'rolling':
         if not (day and prices.complete(day['day_ahead']) and prices.complete(day['real_time'])):
             item['status'] = 'missing'
-            return item
+            return item, None
         saved_spread = meta.get('dart_spread') if isinstance(meta, dict) else None
-        prior = tuple(saved_spread) if saved_spread else tuple(rolling.slot_spread_prior(days, row['target_date'], lag=2))
+        if saved_spread:
+            prior = tuple(saved_spread)
+        elif prior_fallback is not None:
+            prior = tuple(prior_fallback)
+        else:
+            prior = tuple(rolling.slot_spread_prior(days, row['target_date'], lag=2))
         c_rt, d_rt = rolling_schedule(tuple(day['day_ahead']), tuple(day['real_time']), tuple(charge), tuple(discharge), params_key, init_soc, prior)
         item.update(charge_mwh=sum(c_rt), discharge_mwh=sum(d_rt))
         actual = optimize.value_dual(day['day_ahead'], day['real_time'], charge, discharge, c_rt, d_rt, params)
+        exec_sched = {'charge': list(c_rt), 'discharge': list(d_rt)}
     else:
         actual = optimize.value(day[basis], charge, discharge, params) if day else None
     if actual is None:
         item['status'] = 'missing'
-        return item
+        return item, None
     # 日前价公布后不再变化；涉及实时价结算时，当天 23 点前拉到的可能含预出清值。
     uses_rt = basis == 'real_time' or strategy == 'rolling'
     item.update(status='settled', preliminary=uses_rt and prices.preliminary(row['target_date'], day['fetched_at']), **actual)
@@ -377,7 +466,15 @@ def settle(row, days, today, naive_forecasts=None):
         naive_curve = (naive_forecasts or {}).get(row['target_date'])
         if naive_curve is not None:
             item['naive_profit'] = naive_spot_profit(naive_curve, price_tuple, params_key)
-    return item
+    return item, exec_sched
+
+
+def settle(row, days, today, naive_forecasts=None):
+    """一天的账。当天及以后只有预计值；过去的日子：
+    - fixed：按日前计划严格执行，以实际日前价结算（兼容旧版 real_time 计划）；
+    - bid：按两段式阶梯报价和实际日前价出清后结算；
+    - rolling：日前计划按实际日前价结算，日内滚动调整后的实际执行与日前计划的差额按实际实时价结算。"""
+    return _settle_full(row, days, today, naive_forecasts=naive_forecasts)[0]
 
 
 _naive_cache = {'stamp': None, 'value': None}
@@ -386,7 +483,7 @@ _rolling_accuracy_cache: dict[tuple, dict] = {}
 
 
 def _naive_map():
-    stamp = store.db_stamp()
+    stamp = store.forecasts_version()
     if _naive_cache['stamp'] == stamp and _naive_cache['value'] is not None:
         return _naive_cache['value']
     with store.db() as c:
@@ -397,13 +494,119 @@ def _naive_map():
     return val
 
 
-def ledger(plant_id, days=None, today=None, strategy='fixed'):
+def settled_schedule(plant_id, plan_row, actual_day, days=None):
+    """从持久化结算缓存读取历史已结算日的实际执行曲线 (charge, discharge)，未命中或指纹变化返回 None。"""
+    if actual_day is None:
+        return None
+    naive_curve = _naive_map().get(plan_row['target_date'])
+    prior_fb = None
+    if _needs_fallback_prior(plan_row):
+        days = prices.load() if days is None else days
+        prior_fb = rolling.slot_spread_prior(days, plan_row['target_date'], lag=2)
+    fp = _settlement_fingerprint(plan_row, actual_day, prior_fallback=prior_fb, naive_curve=naive_curve)
+    with store.db() as c:
+        cached = c.execute(
+            'SELECT fingerprint, exec_json FROM settlements WHERE plant_id=? AND target_date=? AND strategy=?',
+            (plant_id, plan_row['target_date'], plan_row['strategy']),
+        ).fetchone()
+    if cached and cached['fingerprint'] == fp and cached['exec_json']:
+        payload = json.loads(cached['exec_json'])
+        return payload['charge'], payload['discharge']
+    return None
+
+
+def _ledger_internal(plant_id, days=None, today=None, strategy='fixed', naive_map=None):
     days = prices.load() if days is None else days
     today = today or beijing_now().date().isoformat()
+    naive_map = _naive_map() if naive_map is None else naive_map
     with store.db() as c:
         rows = c.execute('SELECT * FROM plans WHERE plant_id=? AND strategy=? ORDER BY target_date', (plant_id, strategy)).fetchall()
+        cached_rows = c.execute(
+            'SELECT target_date, fingerprint, item_json FROM settlements WHERE plant_id=? AND strategy=?',
+            (plant_id, strategy),
+        ).fetchall()
+    cached = {r['target_date']: (r['fingerprint'], r['item_json']) for r in cached_rows}
+    items = []
+    to_save = []
+    now_iso = None
+    for r in rows:
+        tdate = r['target_date']
+        day = days.get(tdate)
+        if tdate < today and day is not None:
+            naive_curve = naive_map.get(tdate)
+            prior_fb = rolling.slot_spread_prior(days, tdate, lag=2) if _needs_fallback_prior(r) else None
+            fp = _settlement_fingerprint(r, day, prior_fallback=prior_fb, naive_curve=naive_curve)
+            hit = cached.get(tdate)
+            if hit is not None and hit[0] == fp:
+                items.append(json.loads(hit[1]))
+                continue
+            item, exec_sched = _settle_full(r, days, today, naive_forecasts=naive_map, prior_fallback=prior_fb)
+            items.append(item)
+            if item['status'] == 'settled':
+                if now_iso is None:
+                    now_iso = beijing_now().isoformat(timespec='seconds')
+                to_save.append((
+                    plant_id,
+                    tdate,
+                    strategy,
+                    fp,
+                    int(bool(item['preliminary'])),
+                    json.dumps(item, ensure_ascii=False),
+                    json.dumps(exec_sched) if exec_sched is not None else '',
+                    now_iso,
+                ))
+        else:
+            items.append(settle(r, days, today, naive_forecasts=naive_map))
+    if to_save:
+        try:
+            with store.db() as c:
+                c.executemany(
+                    '''INSERT OR REPLACE INTO settlements
+                       (plant_id,target_date,strategy,fingerprint,preliminary,item_json,exec_json,updated_at)
+                       VALUES(?,?,?,?,?,?,?,?)''',
+                    to_save,
+                )
+        except sqlite3.OperationalError as exc:
+            log.warning('写入持久化结算缓存跳过：%r', exc)
+    return items, len(to_save)
+
+
+def ledger(plant_id, days=None, today=None, strategy='fixed'):
+    items, _ = _ledger_internal(plant_id, days=days, today=today, strategy=strategy)
+    return items
+
+
+def warm_settlements(plant_id=None, strategies=STRATEGIES, current=None):
+    """在后台 worker 或新建/修改电厂后批量预计算并落盘所有历史已结算日，消除 web 首屏冷算。"""
+    current = current or beijing_now()
+    today = current.date().isoformat()
+    days = prices.load()
     naive_map = _naive_map()
-    return [settle(r, days, today, naive_forecasts=naive_map) for r in rows]
+    target_plants = [p for p in store.plants() if plant_id is None or p['id'] == plant_id]
+    saved = 0
+    for plant in target_plants:
+        for strategy in strategies:
+            _, wrote = _ledger_internal(plant['id'], days=days, today=today, strategy=strategy, naive_map=naive_map)
+            saved += wrote
+    return saved
+
+
+def warm_readonly_caches():
+    """Web 进程启动时的轻量只读内存预热（不写 SQLite），让首次访问即可命中电价与误差统计内存缓存。"""
+    vpp_db = store.ROOT / 'vpp.sqlite'
+    price_db = price_store.ROOT / 'price.sqlite'
+    if not vpp_db.exists() or not price_db.exists():
+        return
+    try:
+        store.initialize()
+        price_store.initialize()
+        today = beijing_now().date().isoformat()
+        prices.load()
+        _naive_map()
+        accuracy(today=today)
+        rolling_accuracy(today=today)
+    except Exception as exc:
+        log.warning('VPP 只读内存预热跳过：%r', exc)
 
 
 TARGET_YEARS = 10
@@ -531,12 +734,11 @@ def accuracy(days=None, today=None):
     cache_key = None
     if use_cache:
         days = prices.load()
-        from ..price import store as price_store
-        cache_key = (store.db_stamp(), price_store.db_stamp(), today)
+        cache_key = (store.forecasts_version(), prices.content_stamp(), today)
         if cache_key in _accuracy_cache:
             return _accuracy_cache[cache_key]
     with store.db() as c:
-        rows = c.execute('SELECT target_date,model,day_ahead,real_time FROM forecasts').fetchall()
+        rows = c.execute('SELECT target_date,model,day_ahead,real_time FROM forecasts WHERE target_date<?', (today,)).fetchall()
     table = {}
     for r in rows:
         table.setdefault(r['target_date'], {})[r['model']] = r
@@ -544,10 +746,14 @@ def accuracy(days=None, today=None):
     for kind in forecast.TARGETS:
         shared = [d for d, v in table.items() if d < today and len(v) == len(forecast.MODELS)
                   and d in days and prices.complete(days[d][kind])]
+        if not shared:
+            result[kind] = {'days': 0, 'mae': {model: None for model in forecast.MODELS}}
+            continue
+        actual_mat = np.array([days[d][kind] for d in shared], dtype=float)
         scores = {}
         for model in forecast.MODELS:
-            errors = [abs(p - a) for d in shared for p, a in zip(json.loads(table[d][model][kind]), days[d][kind])]
-            scores[model] = sum(errors)/len(errors) if errors else None
+            pred_mat = np.array([json.loads(table[d][model][kind]) for d in shared], dtype=float)
+            scores[model] = float(np.abs(pred_mat - actual_mat).mean())
         result[kind] = {'days': len(shared), 'mae': scores}
     if cache_key is not None:
         if len(_accuracy_cache) > 8:
@@ -597,30 +803,58 @@ def rolling_accuracy(days=None, today=None):
     cache_key = None
     if use_cache:
         days = prices.load()
-        from ..price import store as price_store
-        cache_key = (store.db_stamp(), price_store.db_stamp(), today)
+        cache_key = (store.rolling_version(), store.forecasts_version(), prices.content_stamp(), today)
         if cache_key in _rolling_accuracy_cache:
             return _rolling_accuracy_cache[cache_key]
+    actual_arrs = {
+        d: np.asarray(v['real_time'], dtype=float)
+        for d, v in days.items()
+        if d < today and prices.complete(v['real_time'])
+    }
     with store.db() as c:
         rows = c.execute('SELECT target_date,model,cutoff,price FROM rolling WHERE target_date<?', (today,)).fetchall()
-        day_before = {(r[0], r[1]): json.loads(r[2]) for r in c.execute('SELECT target_date,model,real_time FROM forecasts')}
-    sums, dates = {}, set()
-    for r in rows:
-        actual, early = (days.get(r['target_date']) or {}).get('real_time'), day_before.get((r['target_date'], r['model']))
-        if not prices.complete(actual) or early is None:
+        fc_rows = c.execute('SELECT target_date,model,real_time FROM forecasts WHERE target_date<?', (today,)).fetchall()
+    early_cumsum = {}
+    for d, m, rt_text in fc_rows:
+        act = actual_arrs.get(d)
+        if act is None:
             continue
-        dates.add(r['target_date'])
-        k, price = r['cutoff'], json.loads(r['price'])
-        for j in range(k, prices.SLOTS):
-            step = j - k + 1
-            label = next(name for low, high, name in rolling.BUCKETS if low <= step <= high)
-            item = sums.setdefault((r['model'], label), [0, 0.0, 0.0])
-            item[0] += 1
-            item[1] += abs(price[j] - actual[j])
-            item[2] += abs(early[j] - actual[j])
+        cs = np.empty(prices.SLOTS + 1, dtype=float)
+        cs[0] = 0.0
+        np.cumsum(np.abs(np.asarray(json.loads(rt_text), dtype=float) - act), out=cs[1:])
+        early_cumsum[(d, m)] = cs
+    sums, dates = {}, set()
+    buckets = rolling.BUCKETS
+    slots = prices.SLOTS
+    for r in rows:
+        d = r['target_date']
+        act = actual_arrs.get(d)
+        if act is None:
+            continue
+        m = r['model']
+        ec = early_cumsum.get((d, m))
+        if ec is None:
+            continue
+        dates.add(d)
+        k = r['cutoff']
+        rem = slots - k
+        if rem <= 0:
+            continue
+        roll_diff = np.abs(np.asarray(json.loads(r['price'])[k:], dtype=float) - act[k:])
+        for low, high, name in buckets:
+            s0 = low - 1
+            s1 = rem if rem < high else high
+            if s0 < s1:
+                item = sums.get((m, name))
+                if item is None:
+                    item = [0, 0.0, 0.0]
+                    sums[(m, name)] = item
+                item[0] += s1 - s0
+                item[1] += float(roll_diff[s0:s1].sum())
+                item[2] += float(ec[k + s1] - ec[k + s0])
     result = {m: {name: ({'mae': sums[(m, name)][1]/sums[(m, name)][0], 'day_before_mae': sums[(m, name)][2]/sums[(m, name)][0]}
-                         if (m, name) in sums else None) for _, _, name in rolling.BUCKETS} for m in forecast.MODELS}
-    output = {'days': len(dates), 'buckets': [name for _, _, name in rolling.BUCKETS], 'models': result}
+                         if (m, name) in sums else None) for _, _, name in buckets} for m in forecast.MODELS}
+    output = {'days': len(dates), 'buckets': [name for _, _, name in buckets], 'models': result}
     if cache_key is not None:
         if len(_rolling_accuracy_cache) > 8:
             _rolling_accuracy_cache.clear()
