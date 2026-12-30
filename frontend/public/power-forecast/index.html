@@ -73,106 +73,100 @@
   <header class="seo-header">
     <div class="seo-header-inner">
       <a class="seo-brand" href="/"><img src="/favicon.svg" alt="晴川观象" />晴川观象</a>
-      <nav class="seo-nav" aria-label="专题导航">
+      <nav class="seo-nav" aria-label="栏目导航">
         <a href="/power-forecast/" class="active">功率预测</a>
-        <a href="/spot-price/">29 省现货电价</a>
-        <a href="/vpp-storage/">虚拟电厂与储能</a>
+        <a href="/spot-price/">现货电价</a>
+        <a href="/vpp-storage/">储能套利</a>
         <a href="/trading-briefing/">交易晨报</a>
-        <a href="/weather-api/">城市天气 API</a>
+        <a href="/weather-api/">城市天气</a>
         <a href="/warnings/">气象预警</a>
-        <a href="/nwp-api/">数值预报 / ERA5</a>
-        <a href="/ai-skill/">AI Skill / MCP</a>
+        <a href="/nwp-api/">数值预报</a>
+        <a href="/ai-skill/">AI 接入</a>
       </nav>
-      <a class="seo-cta-sm" href="/#outlook">进入新能源态势</a>
+      <a class="seo-cta-sm" href="/#outlook">打开看板</a>
     </div>
   </header>
 
   <main class="seo-main">
-    <div class="seo-breadcrumb"><a href="/">首页</a> / 新能源风光功率预测</div>
+    <div class="seo-breadcrumb"><a href="/">首页</a><span>/</span><span>新能源功率预测</span></div>
 
     <section class="seo-hero">
-      <span class="seo-badge">4 大数值气象模式 × 17,842 风光场站 × 葵花-9 卫星反演 × 免费数据集与 API</span>
-      <h1>中国新能源风电光伏功率预测平台与免费气象数据 API</h1>
-      <p>打通「<strong>ECMWF IFS / AIFS / GFS / GRAPES 四模式气象 → 葵花-9 卫星辐射反演 → 全国 17,842 集中式场站 + 分布式光伏 7 大区域聚合出力与 6h 爬坡预警 → 单站近 14 天多模型对比</strong>」全流程，并直接联动 <a href="/spot-price/">29 省电力现货电价</a>、<a href="/vpp-storage/">虚拟电厂与独立储能套利测算</a> 及 <a href="/trading-briefing/">每日盘前交易晨报</a>。</p>
+      <span class="seo-badge">新能源功率预测</span>
+      <h1>中国新能源风电光伏功率预测平台与气象数据 API</h1>
+      <p>融合 ECMWF IFS / AIFS、NOAA GFS 与 CMA GRAPES 四套数值模式及葵花-9 卫星云图，覆盖全国 17,842 集中式场站与分布式光伏台账，提供七大区域出力聚合、6 小时爬坡预警、单站 14 天对比及免费开放 API。</p>
       <div class="seo-actions">
-        <a class="btn-primary" href="/#outlook">打开全国新能源态势 &amp; 数据集下载</a>
-        <a class="btn-secondary" href="/#station">单站多模型功率预测</a>
-        <a class="btn-secondary" href="/#observation">葵花-9 实时卫星云图</a>
-        <a class="btn-secondary" href="/#grid-map">全国电力全景图</a>
-        <a class="btn-secondary" href="/#api-playground?tab=power-forecast">功率预测 API 在线试调</a>
+        <a class="btn-primary" href="/#outlook">进入全国新能源态势</a>
+        <a class="btn-secondary" href="/#station">单站多模型预测</a>
+        <a class="btn-secondary" href="/#api-playground?tab=power-forecast">在线调试 API</a>
       </div>
     </section>
 
-    <section class="seo-stats" aria-label="新能源功率预测核心规模">
-      <div class="seo-stat"><strong>17,842</strong><span>全国集中式风电 / 光伏场站聚合</span></div>
-      <div class="seo-stat"><strong>25,145 条</strong><span>集中式 + 分布式光伏全量数据集下载</span></div>
-      <div class="seo-stat"><strong>4 大 NWP</strong><span>IFS / AIFS / GFS / GRAPES 同台对比</span></div>
-      <div class="seo-stat"><strong>51 成员</strong><span>ECMWF 集合预报 P10 / P50 / P90 区间</span></div>
-    </section>
-
-    <section class="seo-live-card" aria-label="新能源功率预测数据与电力交易联动入口">
-      <div class="seo-live-head">
-        <h2 class="seo-live-title"><span class="seo-live-dot" aria-hidden="true"></span>功率预测 API、全量场站数据集与电力现货专栏已全面开放</h2>
-        <a href="/#api-ai" style="font-size:13.5px;font-weight:500;">3 秒领 Token 调用 API / MCP →</a>
-      </div>
-      <div class="seo-live-list">
-        <div class="seo-live-item"><strong>全国 25,145 条新能源场站与分布式光伏全量数据集（CSV / GeoJSON / JSON）</strong><a href="/#outlook">登录免费一键下载 →</a></div>
-        <div class="seo-live-item"><strong>功率预测接口：GET /api/v1/meteo/power-forecast &amp; /api/v1/meteo/stations</strong><span>支持 7 大区域聚合、6h 爬坡预警或任意单站 14 天风光出力</span></div>
-        <div class="seo-live-item"><strong>延伸专题：全国 29 省电力现货日前 / 实时出清电价与分省 24h 行情</strong><a href="/spot-price/">查看 29 省现货电价 →</a></div>
-        <div class="seo-live-item"><strong>延伸专题：每日 08:00 盘前交易晨报 &amp; 虚拟电厂 / 独立储能套利测算</strong><span><a href="/trading-briefing/">盘前交易晨报 →</a> · <a href="/vpp-storage/">储能套利排行 →</a></span></div>
-      </div>
+    <section class="seo-stats" aria-label="核心规模">
+      <div class="seo-stat"><strong>17,842</strong><span>全国集中式风电 / 光伏场站</span></div>
+      <div class="seo-stat"><strong>25,145 条</strong><span>集中式与分布式台账数据集</span></div>
+      <div class="seo-stat"><strong>4 大 NWP</strong><span>IFS / AIFS / GFS / GRAPES</span></div>
+      <div class="seo-stat"><strong>51 成员</strong><span>ECMWF 集合预报 P10 / P50 / P90</span></div>
     </section>
 
     <section class="seo-section">
-      <h2>新能源功率预测核心能力矩阵</h2>
+      <h2>核心能力</h2>
       <div class="seo-grid">
         <div class="seo-card">
-          <h3>全国七大区域新能源态势与爬坡预警</h3>
-          <p>按真实省界聚合西北、华北、东北、华东、华中、华南、西南七大区域风光出力 P10/P50/P90 区间、四模式一致性及未来 6 小时 ≥8% 装机爬坡预警。<a href="/#outlook">进入全国态势 →</a></p>
+          <h3>七大区域态势与爬坡预警</h3>
+          <p>按省界聚合西北、华北、东北、华东、华中、华南、西南风光出力区间与四模式一致性，未来 6 小时出力变动超过装机 8% 自动触发爬坡预警。</p>
+          <a class="seo-card-link" href="/#outlook">进入全国态势 →</a>
         </div>
         <div class="seo-card">
-          <h3>单站 14 天多模型风电 / 光伏功率对比</h3>
-          <p>支持检索全国 17,842 场站或自定义新增经纬度与装机容量，横向对比 ECMWF IFS / AIFS / GFS / GRAPES 过去 7 天回溯与未来 7 天预测功率曲线。<a href="/#station">打开单站预测 →</a></p>
+          <h3>单站 14 天多模型对比</h3>
+          <p>支持检索全国 17,842 座场站或自定义经纬度与装机容量，横向对比过去 7 天回溯与未来 7 天四模式风电、光伏功率曲线。</p>
+          <a class="seo-card-link" href="/#station">打开单站预测 →</a>
         </div>
         <div class="seo-card">
-          <h3>葵花-9 号卫星云图与辐射反演</h3>
-          <p>实时渲染东亚与中国区域白天真彩色与夜间红外增强云图，并在单站页叠加葵花卫星反演短波辐射与数值模式辐射曲线，辅助光伏超短期云团过境研判。<a href="/#observation">打开卫星云图 →</a></p>
+          <h3>葵花-9 卫星云图与辐射反演</h3>
+          <p>实时呈现东亚与中国区域白天真彩色与夜间红外增强云图，单站视图同步叠加卫星反演短波辐射与数值模式曲线。</p>
+          <a class="seo-card-link" href="/#observation">查看卫星云图 →</a>
         </div>
         <div class="seo-card">
-          <h3>全国电力全景图与消纳 / 现货联动</h3>
-          <p>将风光功率预测直接注入 8 大电网区、72 条跨区输电通道、18 大水电流域 90m-DEM 来水模型，推演 72 小时风光弃电率、电网拥堵与 29 省现货电价。<a href="/#grid-map">打开电力全景图 →</a></p>
+          <h3>全国电力全景与现货联动</h3>
+          <p>将风光出力预测耦合 8 大电网区、72 条跨区输电通道与 18 大水电流域来水模型，推演 72 小时风光消纳与 29 省现货电价。</p>
+          <a class="seo-card-link" href="/#grid-map">打开电力全景图 →</a>
         </div>
       </div>
     </section>
 
     <section class="seo-section">
-      <h2>面向功率预测算法、电站运维与电力交易的典型场景</h2>
+      <h2>适用场景与数据入口</h2>
       <div class="seo-table-wrap">
         <table class="seo-table">
           <thead>
             <tr><th>业务场景</th><th>核心数据源与能力</th><th>直达入口</th></tr>
           </thead>
           <tbody>
-            <tr><td><strong>风电 / 光伏功率预测算法研发与竞赛</strong></td><td>国内直连免费获取 100m 风速/风向、GHI/DNI/DHI 太阳辐射、云量、四模式分歧及 1940 至今 ERA5 逐时历史训练集</td><td><a href="/nwp-api/">数值预报 / ERA5 API →</a></td></tr>
-            <tr><td><strong>场站选址与新能源台账分析</strong></td><td>免费下载全国 17,842 集中式风电光伏场站与县域分布式光伏 25,145 条经纬度、装机容量数据集（CSV / GeoJSON）</td><td><a href="/#outlook">下载全量数据集 →</a></td></tr>
-            <tr><td><strong>电站调度与极端天气爬坡风控</strong></td><td>基于 ECMWF 51 成员集合预报（P10/P50/P90）与四模式一致性识别极端大风切机、寒潮覆冰与光伏云遮骤降风险</td><td><a href="/#station">单站多模型预测 →</a></td></tr>
-            <tr><td><strong>新能源参与电力现货申报与套利</strong></td><td>将风光出力预测与 29 省日前/实时现货电价、独立储能 HiGHS 线性规划套利测算打通，辅助发电与储能交易决策</td><td><a href="/spot-price/">29 省现货电价 →</a> · <a href="/#vpp">虚拟电厂 →</a></td></tr>
-            <tr><td><strong>AI Agent 自动化研报与巡检</strong></td><td>通过 Remote MCP（<code>/api/mcp</code>）与 <code>qc-meteo</code> CLI 让大模型检索场站、对比四模型预报并读取盘前交易晨报</td><td><a href="/ai-skill/">AI Skill / MCP 接入 →</a></td></tr>
+            <tr><td><strong>功率预测算法研发</strong></td><td>国内直连获取 100m 风速/风向、GHI/DNI/DHI 辐射、云量及 1940 至今 ERA5 逐时历史数据</td><td><a href="/nwp-api/">数值预报 / ERA5 →</a></td></tr>
+            <tr><td><strong>场站选址与台账分析</strong></td><td>免费导出全国 17,842 集中式场站与县域分布式光伏 25,145 条经纬度与装机数据集（CSV / GeoJSON）</td><td><a href="/#outlook">下载数据集 →</a></td></tr>
+            <tr><td><strong>调度与极端天气风控</strong></td><td>基于 ECMWF 51 成员集合预报与模式一致性识别大风切机、寒潮覆冰与云遮骤降风险</td><td><a href="/#station">单站多模型预测 →</a></td></tr>
+            <tr><td><strong>新能源现货申报与储能套利</strong></td><td>联动 29 省日前/实时现货电价、每日盘前交易晨报与独立储能线性规划套利测算</td><td><a href="/spot-price/">现货电价</a> · <a href="/vpp-storage/">储能套利</a></td></tr>
+            <tr><td><strong>AI Agent 自动化研报</strong></td><td>通过 Remote MCP（<code>/api/mcp</code>）与 <code>qc-meteo</code> CLI 检索场站、对比四模型预报并拉取晨报</td><td><a href="/ai-skill/">AI Skill / MCP →</a></td></tr>
           </tbody>
         </table>
       </div>
     </section>
 
     <section class="seo-section">
-      <h2>新能源功率预测与气象 API 调用示例（国内直连）</h2>
-      <p>以下接口与在线看板共用同一套免费个人 API Token（<a href="/#api-ai">邮箱注册 1 分钟领取</a>），适合直接接入 Python 功率预测 Baseline、场站监控脚本或 AI Agent。</p>
+      <div class="seo-section-head">
+        <h2>API 与 CLI 调用示例</h2>
+        <a href="/#api-ai">获取个人 API Token →</a>
+      </div>
 
-      <h3>1. 一次拉取风电/光伏场站 4 大模型的 100m 风速与 GHI/DNI/DHI 辐射</h3>
-      <pre><code>curl -s "https://meteo.weishenai.cn/api/v1/meteo/forecast?latitude=40.14&amp;longitude=94.66&amp;models=ecmwf_ifs025,ecmwf_aifs025_single,gfs_global,cma_grapes_global&amp;hourly=wind_speed_100m,wind_direction_100m,shortwave_radiation,direct_normal_irradiance,diffuse_radiation,cloud_cover&amp;forecast_days=7" \
+      <h3>1. 拉取单点 4 模型 100m 风速与 GHI / DNI / DHI 辐射</h3>
+      <pre><code>curl -sG "https://meteo.weishenai.cn/api/v1/meteo/forecast" \
+  -d "latitude=40.14" -d "longitude=94.66" -d "forecast_days=7" \
+  -d "models=ecmwf_ifs025,ecmwf_aifs025_single,gfs_global,cma_grapes_global" \
+  -d "hourly=wind_speed_100m,wind_direction_100m,shortwave_radiation,direct_normal_irradiance,diffuse_radiation,cloud_cover" \
   -H "Authorization: Bearer qc_live_YOUR_TOKEN"</code></pre>
 
-      <h3>2. 拉取全国七大区域新能源出力态势、6h 爬坡预警或单站 14 天功率预测</h3>
-      <pre><code># 按关键词或省份检索全国 17,842 风光场站目录
+      <h3>2. 检索场站目录与拉取区域 / 单站功率预测</h3>
+      <pre><code># 按关键词或省份检索场站目录
 curl -sG "https://meteo.weishenai.cn/api/v1/meteo/stations" \
   --data-urlencode "q=酒泉" -d "limit=5"
 
@@ -181,13 +175,13 @@ curl -sG "https://meteo.weishenai.cn/api/v1/meteo/power-forecast" \
   --data-urlencode "region=西北" -d "hours=24" \
   -H "Authorization: Bearer qc_live_YOUR_TOKEN"</code></pre>
 
-      <h3>3. 拉取中国区 ECMWF 51 成员集合预报分位数与多年 ERA5 逐时 CSV 训练集</h3>
-      <pre><code># 51 成员集合预报 P10/P50/P90（评估风光出力不确定性）
+      <h3>3. 拉取 51 成员集合预报与导出 ERA5 逐时训练集</h3>
+      <pre><code># ECMWF 51 成员集合预报 P10 / P50 / P90
 curl -sG "https://meteo.weishenai.cn/api/v1/meteo/ensemble" \
   --data-urlencode "city=河北张家口" -d "hourly=wind_speed_100m,shortwave_radiation" -d "forecast_days=7" \
   -H "Authorization: Bearer qc_live_YOUR_TOKEN"
 
-# 用 qc-meteo CLI 一键导出 ERA5 逐时历史气象 CSV（支持多年自动分段拼接）
+# 使用 qc-meteo CLI 导出 ERA5 历史气象 CSV
 pip install qc-meteo
 qc-meteo auth login --token qc_live_YOUR_TOKEN
 qc-meteo archive --city 甘肃酒泉 --start 2025-01-01 --end 2025-03-31 \
@@ -196,7 +190,7 @@ qc-meteo archive --city 甘肃酒泉 --start 2025-01-01 --end 2025-03-31 \
     </section>
 
     <section class="seo-section seo-faq">
-      <h2>新能源功率预测常见问题（FAQ）</h2>
+      <h2>常见问题</h2>
       <details open>
         <summary>晴川观象的新能源功率预测覆盖哪些场站？支持哪些气象数值模型？</summary>
         <p>全国新能源态势覆盖 17,842 个集中式风电与光伏场站地理分布及县域分布式光伏台账（共 25,145 条），按真实省界与西北、华北、东北、华东、华中、华南、西南七大区域聚合；同时运行 ECMWF IFS（物理模式）、ECMWF AIFS（AI 大模型）、NOAA GFS 与中国 CMA GRAPES（0.125°）四大数值模式。</p>
@@ -210,40 +204,41 @@ qc-meteo archive --city 甘肃酒泉 --start 2025-01-01 --end 2025-03-31 \
         <p>可直达 <a href="/spot-price/">29 省电力现货电价查询专栏</a> 查看各省每日日前/实时出清均价与峰谷价差，前往 <a href="/vpp-storage/">虚拟电厂与独立储能套利测算</a> 查看 29 省收益排行，或每日阅读 <a href="/trading-briefing/">08:00 盘前电力现货交易晨报</a>。</p>
       </details>
       <details>
-        <summary>做光伏/风电功率预测毕业设计或算法竞赛，能免费调用这些气象数据吗？</summary>
+        <summary>做光伏/风电功率预测研究或算法竞赛，能免费调用这些气象数据吗？</summary>
         <p>完全可以。网站在线调试免登录可用，批量拉取 API、使用 <code>pip install qc-meteo</code> 导出 ERA5 CSV、免费下载全量新能源场站数据集或对接 Remote MCP 仅需邮箱注册，国内节点直连稳定访问，也无需在欧洲气象中心 CDS 排队等待。</p>
       </details>
     </section>
 
-    <section class="seo-bottom-cta" aria-label="进入新能源功率预测与电力交易平台">
+    <section class="seo-bottom-cta" aria-label="进入平台">
       <div>
-        <h2>立即体验全国新能源态势、单站预测或免费下载 25,145 条场站数据集</h2>
-        <p>从四大全球数值气象模型到全国风光出力预测、29 省电力现货电价与独立储能套利测算，全链路免费开放。</p>
+        <h2>进入交互看板，查看全国风光态势与单站曲线</h2>
+        <p>支持四模型同台对比、6 小时爬坡预警与 25,145 条场站台账数据集免费导出。</p>
       </div>
       <div class="seo-actions">
-        <a class="btn-primary" href="/#outlook">进入全国新能源态势</a>
-        <a class="btn-secondary" href="/spot-price/">查询 29 省现货电价</a>
-        <a class="btn-secondary" href="/vpp-storage/">虚拟电厂与储能测算</a>
-        <a class="btn-secondary" href="/trading-briefing/">每日盘前交易晨报</a>
+        <a class="btn-primary" href="/#outlook">打开新能源态势</a>
+        <a class="btn-secondary" href="/spot-price/">查看 29 省现货电价</a>
       </div>
     </section>
   </main>
 
   <footer class="seo-footer">
-    <span>© 晴川观象 meteo.weishenai.cn · 气象 × 新能源功率预测 × 电力现货交易</span>
-    <div class="seo-footer-links">
-      <a href="/">全球天气态势</a>
-      <a href="/power-forecast/">新能源功率预测</a>
-      <a href="/spot-price/">29 省现货电价</a>
-      <a href="/vpp-storage/">虚拟电厂与储能</a>
-      <a href="/trading-briefing/">盘前交易晨报</a>
-      <a href="/weather-api/">城市天气 API</a>
-      <a href="/warnings/">气象预警 API</a>
-      <a href="/nwp-api/">数值预报 / ERA5</a>
-      <a href="/ai-skill/">AI Skill / MCP</a>
-      <a href="/#observation">葵花卫星</a>
-      <a href="/#vpp">虚拟电厂</a>
-      <a href="/llms.txt">llms.txt</a>
+    <div class="seo-footer-inner">
+      <div class="seo-footer-brand">
+        <strong>晴川观象</strong>
+        <span>meteo.weishenai.cn</span>
+      </div>
+      <div class="seo-footer-links">
+        <a href="/">全球态势</a>
+        <a href="/power-forecast/">功率预测</a>
+        <a href="/spot-price/">现货电价</a>
+        <a href="/vpp-storage/">储能套利</a>
+        <a href="/trading-briefing/">交易晨报</a>
+        <a href="/weather-api/">城市天气 API</a>
+        <a href="/warnings/">气象预警 API</a>
+        <a href="/nwp-api/">数值预报 / ERA5</a>
+        <a href="/ai-skill/">AI Skill / MCP</a>
+        <a href="/llms.txt">llms.txt</a>
+      </div>
     </div>
   </footer>
 

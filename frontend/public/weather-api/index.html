@@ -55,39 +55,39 @@
   <header class="seo-header">
     <div class="seo-header-inner">
       <a class="seo-brand" href="/"><img src="/favicon.svg" alt="晴川观象" />晴川观象</a>
-      <nav class="seo-nav" aria-label="专题导航">
+      <nav class="seo-nav" aria-label="栏目导航">
         <a href="/power-forecast/">功率预测</a>
-        <a href="/spot-price/">29 省现货电价</a>
-        <a href="/vpp-storage/">虚拟电厂与储能</a>
+        <a href="/spot-price/">现货电价</a>
+        <a href="/vpp-storage/">储能套利</a>
         <a href="/trading-briefing/">交易晨报</a>
-        <a href="/weather-api/" class="active">城市天气 API</a>
+        <a href="/weather-api/" class="active">城市天气</a>
         <a href="/warnings/">气象预警</a>
-        <a href="/nwp-api/">数值预报 / ERA5</a>
-        <a href="/ai-skill/">AI Skill / MCP</a>
+        <a href="/nwp-api/">数值预报</a>
+        <a href="/ai-skill/">AI 接入</a>
       </nav>
       <a class="seo-cta-sm" href="/#api-playground?tab=weather">在线调试</a>
     </div>
   </header>
 
   <main class="seo-main">
-    <div class="seo-breadcrumb"><a href="/">首页</a> / 免费中国城市天气 API</div>
+    <div class="seo-breadcrumb"><a href="/">首页</a><span>/</span><span>中国城市天气 API</span></div>
 
     <section class="seo-hero">
-      <span class="seo-badge">免费开放 · 免审核 · 支持中文模糊搜索</span>
-      <h1>免费中国城市天气 API：3,577 城覆盖 + 实时气象预警</h1>
-      <p>面向个人开发者、独立产品、IoT 设备与 AI Agent 的商业级免费天气接口。直接传城市名、区县名、拼音或 6 位国标 <code>adcode</code>，一次请求拿全实时天气、体感温度、风力等级、7~14 天日预报、逐时预报、生活指数与中央气象台实时预警。</p>
+      <span class="seo-badge">城市天气 API</span>
+      <h1>免费中国城市天气 API：3,577 城覆盖与实时预警</h1>
+      <p>直接传入城市名、区县名、拼音或 6 位国标 <code>adcode</code>，单次请求返回实时天气、体感温度、风力等级、7~14 天日预报、逐时预报、生活指数及中央气象台实时预警。</p>
       <div class="seo-actions">
-        <a class="btn-primary" href="/#api-playground?tab=weather">立即免费在线调试</a>
-        <a class="btn-secondary" href="/#api-docs">查看完整 API 文档</a>
-        <a class="btn-secondary" href="https://github.com/xiaoguo123456/qc-meteo" target="_blank" rel="noopener">GitHub 开源 CLI / Skill</a>
+        <a class="btn-primary" href="/#api-playground?tab=weather">在线调试接口</a>
+        <a class="btn-secondary" href="/#api-docs">查看完整文档</a>
+        <a class="btn-secondary" href="/#api-ai">获取个人 Token</a>
       </div>
     </section>
 
     <section class="seo-stats" aria-label="核心指标">
-      <div class="seo-stat"><strong>3,577</strong><span>覆盖全国省 / 市 / 区 / 县词库</span></div>
-      <div class="seo-stat"><strong>7 ~ 14 天</strong><span>逐日预报含日出日落与风力等级</span></div>
-      <div class="seo-stat"><strong>5 分钟</strong><span>同步中央气象台全国实时预警</span></div>
-      <div class="seo-stat"><strong>¥0</strong><span>邮箱注册即领专属 API Token</span></div>
+      <div class="seo-stat"><strong>3,577</strong><span>省 / 市 / 区 / 县词库</span></div>
+      <div class="seo-stat"><strong>7 ~ 14 天</strong><span>逐日预报含日出日落与风力</span></div>
+      <div class="seo-stat"><strong>5 分钟</strong><span>同步中央气象台实时预警</span></div>
+      <div class="seo-stat"><strong>REST / MCP</strong><span>统一 Token 免费开放</span></div>
     </section>
 
     <section class="seo-section">
@@ -95,22 +95,22 @@
       <div class="seo-table-wrap">
         <table class="seo-table">
           <thead>
-            <tr><th>接口路径</th><th>功能说明</th><th>核心参数</th></tr>
+            <tr><th>接口路径</th><th>功能说明</th><th>常用参数</th></tr>
           </thead>
           <tbody>
             <tr>
               <td><code>GET /api/v1/meteo/cities</code></td>
-              <td>全国 3,577 城模糊搜索（简称、拼音、省+市、国标 adcode、同名消歧）</td>
+              <td>全国 3,577 城模糊搜索（简称、拼音、省市组合、国标 adcode 与同名消歧）</td>
               <td><code>q=朝阳</code>, <code>limit=10</code></td>
             </tr>
             <tr>
               <td><code>GET /api/v1/meteo/weather</code></td>
-              <td>商业级中国城市天气（实时 + 体感 + 7~14天 + 24~72h + 生活指数 + 自动附带预警）</td>
-              <td><code>city=北京</code> 或 <code>adcode=110105</code> 或经纬度</td>
+              <td>城市天气实况、体感温度、7~14 天日预报、24~72h 逐时、生活指数及生效预警</td>
+              <td><code>city=北京</code> 或 <code>adcode=110105</code></td>
             </tr>
             <tr>
               <td><code>GET /api/v1/meteo/warnings</code></td>
-              <td>全国 / 省 / 市 / 县实时气象灾害预警（含详情描述与防御指南）</td>
+              <td>全国 / 省 / 市 / 县实时气象灾害预警、正文描述与官方防御指南</td>
               <td><code>city</code> / <code>adcode</code> / <code>province</code> / <code>level</code></td>
             </tr>
           </tbody>
@@ -118,25 +118,18 @@
       </div>
     </section>
 
-    <div class="seo-token-banner" role="note">
-      <div>
-        <strong>先 3 秒免费领取你的专属 API Token（免审核、免绑卡）</strong>
-        <span>进入「AI 接入」页登录后即可复制真实 Token，同时兼容 REST、Python、qc-meteo CLI 与 Remote MCP。</span>
-      </div>
-      <a class="btn-primary" href="/#api-ai" style="white-space:nowrap;">免费领 Token →</a>
-    </div>
-
     <section class="seo-section">
       <div class="seo-section-head">
-        <h2>30 秒快速调用示例</h2>
-        <a href="/#api-playground?tab=weather">免登录在线试调接口 →</a>
+        <h2>快速调用示例</h2>
+        <a href="/#api-playground?tab=weather">免登录在线试调 →</a>
       </div>
-      <h3>1. cURL 查询北京实时天气与未来 7 天预报</h3>
+
+      <h3>1. cURL 查询实时天气与未来 7 天预报</h3>
       <pre><code>curl -sG "https://meteo.weishenai.cn/api/v1/meteo/weather" \
   --data-urlencode "city=北京" -d "days=7" -d "hours=24" \
   -H "Authorization: Bearer qc_live_YOUR_TOKEN"</code></pre>
 
-      <h3>2. Python 模糊搜索城市并拉取天气</h3>
+      <h3>2. Python 请求与预警解析</h3>
       <pre><code>import requests
 
 headers = {"Authorization": "Bearer qc_live_YOUR_TOKEN"}
@@ -152,7 +145,7 @@ print(f"{r['location']['display_name']}: {now['text']} {now['temp']}°C (体感 
 for w in r.get("warnings", []):
     print(f"[预警] {w['title']} ({w['level']})")</code></pre>
 
-      <h3>3. 终端 CLI / AI Agent 一句话查询</h3>
+      <h3>3. CLI 终端一键查询</h3>
       <pre><code>curl -fsSL https://meteo.weishenai.cn/api/v1/cli/install.sh | sh
 qc-meteo auth login --token qc_live_YOUR_TOKEN
 qc-meteo weather --city 杭州</code></pre>
@@ -169,38 +162,41 @@ qc-meteo weather --city 杭州</code></pre>
         <p>支持中文简称（如“通州”“南通”）、省市组合（如“江苏南通”“辽宁朝阳”）、完整行政区划名（“朝阳市”vs“朝阳区”）、拼音（“shanghai”）以及 6 位国标行政区划码（<code>adcode=110105</code>）。</p>
       </details>
       <details>
-        <summary>除了日常天气，需要专业气象要素（100m 风速、太阳辐射、历史数据）怎么办？</summary>
+        <summary>需要 100m 风速、太阳辐射或历史再分析数据怎么办？</summary>
         <p>同一套 Token 直接打通 <a href="/nwp-api/">ECMWF IFS / AIFS / GFS / GRAPES 多模型数值预报、51 成员集合预报与 ERA5 历史再分析数据</a>，也支持直接传 <code>city=</code> 参数查询。</p>
       </details>
     </section>
 
-    <section class="seo-bottom-cta" aria-label="立即开始免费调用城市天气 API">
+    <section class="seo-bottom-cta" aria-label="开始使用">
       <div>
-        <h2>30 秒试跑你的第一条中国城市天气请求</h2>
-        <p>在线调试免登录即开即用；邮箱注册即可领取免费个人 Token，直连 3,577 城实况、未来 14 天预报与中央气象台实时预警。</p>
+        <h2>在线调试中国城市天气与预警接口</h2>
+        <p>无需登录即可在 Playground 构造参数并预览返回结果，注册邮箱可领取免费个人 Token。</p>
       </div>
       <div class="seo-actions">
-        <a class="btn-primary" href="/#api-playground?tab=weather">立即免费在线调试</a>
-        <a class="btn-secondary" href="/#api-ai">3 秒领专属 Token</a>
+        <a class="btn-primary" href="/#api-playground?tab=weather">打开在线调试</a>
+        <a class="btn-secondary" href="/#api-ai">获取个人 Token</a>
       </div>
     </section>
   </main>
 
   <footer class="seo-footer">
-    <span>© 晴川观象 meteo.weishenai.cn</span>
-    <div class="seo-footer-links">
-      <a href="/">全球天气态势</a>
-      <a href="/power-forecast/">新能源功率预测</a>
-      <a href="/spot-price/">29 省现货电价</a>
-      <a href="/vpp-storage/">虚拟电厂与储能</a>
-      <a href="/trading-briefing/">盘前交易晨报</a>
-      <a href="/weather-api/">城市天气 API</a>
-      <a href="/warnings/">气象预警 API</a>
-      <a href="/nwp-api/">数值预报 API</a>
-      <a href="/ai-skill/">AI Skill / MCP</a>
-      <a href="/#observation">葵花卫星</a>
-      <a href="/#vpp">虚拟电厂</a>
-      <a href="/llms.txt">llms.txt</a>
+    <div class="seo-footer-inner">
+      <div class="seo-footer-brand">
+        <strong>晴川观象</strong>
+        <span>meteo.weishenai.cn</span>
+      </div>
+      <div class="seo-footer-links">
+        <a href="/">全球态势</a>
+        <a href="/power-forecast/">功率预测</a>
+        <a href="/spot-price/">现货电价</a>
+        <a href="/vpp-storage/">储能套利</a>
+        <a href="/trading-briefing/">交易晨报</a>
+        <a href="/weather-api/">城市天气 API</a>
+        <a href="/warnings/">气象预警 API</a>
+        <a href="/nwp-api/">数值预报 / ERA5</a>
+        <a href="/ai-skill/">AI Skill / MCP</a>
+        <a href="/llms.txt">llms.txt</a>
+      </div>
     </div>
   </footer>
 

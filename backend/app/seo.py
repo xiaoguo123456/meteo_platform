@@ -160,13 +160,13 @@ def _render_shell(
     canonical = f"{origin}{canonical_path}"
     nav_links = (
         ("/power-forecast/", "功率预测", "power-forecast"),
-        ("/spot-price/", "29 省现货电价", "spot-price"),
-        ("/vpp-storage/", "虚拟电厂与储能", "vpp-storage"),
+        ("/spot-price/", "现货电价", "spot-price"),
+        ("/vpp-storage/", "储能套利", "vpp-storage"),
         ("/trading-briefing/", "交易晨报", "trading-briefing"),
-        ("/weather-api/", "城市天气 API", "weather-api"),
+        ("/weather-api/", "城市天气", "weather-api"),
         ("/warnings/", "气象预警", "warnings"),
-        ("/nwp-api/", "数值预报 / ERA5", "nwp-api"),
-        ("/ai-skill/", "AI Skill / MCP", "ai-skill"),
+        ("/nwp-api/", "数值预报", "nwp-api"),
+        ("/ai-skill/", "AI 接入", "ai-skill"),
     )
     nav_html = "\n        ".join(
         f'<a href="{href}"{" class=\"active\"" if key == active_nav else ""}>{label}</a>'
@@ -203,7 +203,7 @@ def _render_shell(
   <header class="seo-header">
     <div class="seo-header-inner">
       <a class="seo-brand" href="/"><img src="/favicon.svg" alt="晴川观象" />晴川观象</a>
-      <nav class="seo-nav" aria-label="专题导航">
+      <nav class="seo-nav" aria-label="栏目导航">
         {nav_html}
       </nav>
       <a class="seo-cta-sm" href="{_esc(cta_href)}">{_esc(cta_label)}</a>
@@ -215,21 +215,23 @@ def _render_shell(
   </main>
 
   <footer class="seo-footer">
-    <span>© 晴川观象 meteo.weishenai.cn · 气象 × 新能源功率预测 × 电力现货交易</span>
-    <div class="seo-footer-links">
-      <a href="/">全球天气态势</a>
-      <a href="/power-forecast/">新能源功率预测</a>
-      <a href="/spot-price/">29 省现货电价</a>
-      <a href="/vpp-storage/">虚拟电厂与储能</a>
-      <a href="/trading-briefing/">盘前交易晨报</a>
-      <a href="/weather-api/">城市天气 API</a>
-      <a href="/warnings/">气象预警 API</a>
-      <a href="/nwp-api/">数值预报 / ERA5</a>
-      <a href="/ai-skill/">AI Skill / MCP</a>
-      <a href="/#grid-map">电力全景图</a>
-      <a href="/#observation">葵花卫星</a>
-      <a href="/#vpp">储能模拟器</a>
-      <a href="/llms.txt">llms.txt</a>
+    <div class="seo-footer-inner">
+      <div class="seo-footer-brand">
+        <strong>晴川观象</strong>
+        <span>meteo.weishenai.cn</span>
+      </div>
+      <div class="seo-footer-links">
+        <a href="/">全球态势</a>
+        <a href="/power-forecast/">功率预测</a>
+        <a href="/spot-price/">现货电价</a>
+        <a href="/vpp-storage/">储能套利</a>
+        <a href="/trading-briefing/">交易晨报</a>
+        <a href="/weather-api/">城市天气 API</a>
+        <a href="/warnings/">气象预警 API</a>
+        <a href="/nwp-api/">数值预报 / ERA5</a>
+        <a href="/ai-skill/">AI Skill / MCP</a>
+        <a href="/llms.txt">llms.txt</a>
+      </div>
     </div>
   </footer>
 
@@ -599,31 +601,29 @@ def seo_spot_price_index() -> HTMLResponse:
     )
     neg_stat_text = f"{len(neg_provs)} 省出现负价" if neg_provs else "暂未触发负价"
 
-    body_html = f"""    <div class="seo-breadcrumb"><a href="/">首页</a> / 29 省电力现货电价查询</div>
+    body_html = f"""    <div class="seo-breadcrumb"><a href="/">首页</a><span>/</span><span>29 省电力现货电价</span></div>
 
     <section class="seo-hero">
-      <span class="seo-badge">中国电力现货市场 · 29 省日前 / 实时出清电价 · 免费查询与 API</span>
+      <span class="seo-badge">29 省电力现货行情</span>
       <h1>中国 29 省电力现货电价查询（{_esc(latest_date)} 日前与实时出清行情）</h1>
-      <p>晴川观象每日定时同步并历史留存<strong>全国 29 个省级/区域电网</strong>的电力现货日前与实时出清电价（元/MWh）、峰谷价差、负电价时长及光伏/风电机制价，并联动 ECMWF/GFS/GRAPES 四模式新能源出力预测与独立储能套利测算，支持在线交互查看、历史回看与免费 REST API / CLI / MCP 调用。</p>
+      <p>每日同步并历史留存全国 29 个省级/区域电网的日前与实时出清电价（元/MWh）、峰谷价差、负电价时长与光伏/风电机制价，联动四模式新能源出力预测及独立储能套利测算。</p>
       <div class="seo-actions">
-        <a class="btn-primary" href="/#price">打开 29 省现货电价交互看板</a>
-        <a class="btn-secondary" href="/#price?tab=forecast">查看明日日前电价预测</a>
-        <a class="btn-secondary" href="/trading-briefing/">阅读今日盘前交易晨报</a>
-        <a class="btn-secondary" href="/vpp-storage/">独立储能套利收益排行</a>
-        <a class="btn-secondary" href="/#api-playground?tab=spot-price">现货电价 API 试调</a>
+        <a class="btn-primary" href="/#price">打开现货电价看板</a>
+        <a class="btn-secondary" href="/#price?tab=forecast">明日日前电价预测</a>
+        <a class="btn-secondary" href="/trading-briefing/">今日盘前交易晨报</a>
       </div>
     </section>
 
     <section class="seo-stats" aria-label="核心行情指标">
-      <div class="seo-stat"><strong>29 省/区</strong><span>全国电力现货行情持续覆盖</span></div>
-      <div class="seo-stat"><strong>{_esc(latest_date)}</strong><span>最新现货出清交易日（留存 {total_days} 天）</span></div>
+      <div class="seo-stat"><strong>29 省/区</strong><span>全国电力现货行情覆盖</span></div>
+      <div class="seo-stat"><strong>{_esc(latest_date)}</strong><span>最新交易日 · 留存 {total_days} 天</span></div>
       <div class="seo-stat"><strong>{max_spread_text}</strong><span>当日最大日前峰谷价差（元/MWh）</span></div>
-      <div class="seo-stat"><strong>{len(active_provs)} / 29</strong><span>已发布均价交易区（{neg_stat_text}）</span></div>
+      <div class="seo-stat"><strong>{len(active_provs)} / 29</strong><span>已发布均价（{neg_stat_text}）</span></div>
     </section>
 
     <section class="seo-section">
       <div class="seo-section-head">
-        <h2>按省份直达现货电价详情页（分时汇总 + 近 14 日走势）</h2>
+        <h2>按省份查看分时行情与近 14 日走势</h2>
         <a href="/#grid-map">进入全国电力全景图 →</a>
       </div>
       {_render_province_grid()}
@@ -631,7 +631,7 @@ def seo_spot_price_index() -> HTMLResponse:
 
     <section class="seo-section">
       <div class="seo-section-head">
-        <h2>{_esc(latest_date)} 全国 29 省电力现货日前 / 实时出清均价与峰谷价差</h2>
+        <h2>{_esc(latest_date)} 全国 29 省日前 / 实时出清均价与峰谷价差</h2>
         <a href="/#price?tab=compare">跨省电价曲线对比 →</a>
       </div>
       <div class="seo-table-wrap">
@@ -653,13 +653,15 @@ def seo_spot_price_index() -> HTMLResponse:
           </tbody>
         </table>
       </div>
-      <p class="seo-footnote">单位：元/MWh（除以 1000 即为元/kWh）。点击省份名称进入单省 24 小时分时汇总、近 14 日历史均价与独立储能套利测算页。</p>
+      <p class="seo-footnote">单位：元/MWh（除以 1000 即为元/kWh）。点击省份名称进入单省 24 小时分时汇总与近 14 日趋势页。</p>
     </section>
 {rank_section}
 
     <section class="seo-section">
-      <h2>免费通过 API / CLI / AI MCP 获取 29 省电力现货电价</h2>
-      <p>邮箱注册即可免费领取个人 API Token（<a href="/#api-ai">1 分钟领取</a>），适合电力交易复盘脚本、储能策略回测与 AI Agent 自动晨报：</p>
+      <div class="seo-section-head">
+        <h2>API 与 CLI 调用示例</h2>
+        <a href="/#api-ai">获取个人 API Token →</a>
+      </div>
       <pre><code># 查询指定省份最新交易日日前 / 实时出清电价与峰谷价差
 curl -sG "{_esc(public_origin())}/api/v1/meteo/spot-price" \\
   --data-urlencode "province=山西" \\
@@ -671,7 +673,7 @@ qc-meteo spot-price --province 山东 --format csv --output shandong_spot.csv</c
     </section>
 
     <section class="seo-section seo-faq">
-      <h2>电力现货电价查询常见问题（FAQ）</h2>
+      <h2>常见问题</h2>
       <details open>
         <summary>晴川观象的电力现货电价覆盖哪些省份？包含哪些指标？</summary>
         <p>覆盖河北南网、山西、蒙西、蒙东、辽宁、吉林、黑龙江、上海、江苏、浙江、安徽、福建、江西、山东、河南、湖北、湖南、广东、广西、海南、重庆、四川、贵州、云南、陕西、甘肃、青海、宁夏、新疆共 29 个省级/区域电网，包含日前与实时分时出清曲线、日均价、峰谷极值、峰谷价差、负电价时长以及光伏/风电机制价。</p>
@@ -688,13 +690,12 @@ qc-meteo spot-price --province 山东 --format csv --output shandong_spot.csv</c
 
     <section class="seo-bottom-cta">
       <div>
-        <h2>进入交互看板，同屏联动 29 省现货电价、风光功率预测与储能套利</h2>
-        <p>支持 96 点曲线缩放、历史日期日历回看、四模式电价 P10/P50/P90 区间预测与独立储能两段式报价模拟。</p>
+        <h2>进入交互看板，同屏联动电价、风光出力与储能套利</h2>
+        <p>支持 96 点曲线缩放、历史日期回看、四模式电价 P10/P50/P90 区间预测与独立储能报价模拟。</p>
       </div>
       <div class="seo-actions">
         <a class="btn-primary" href="/#price">打开现货电价看板</a>
-        <a class="btn-secondary" href="/power-forecast/">新能源功率预测</a>
-        <a class="btn-secondary" href="/vpp-storage/">虚拟电厂与储能测算</a>
+        <a class="btn-secondary" href="/vpp-storage/">储能套利排行</a>
       </div>
     </section>"""
 
@@ -747,7 +748,7 @@ qc-meteo spot-price --province 山东 --format csv --output shandong_spot.csv</c
         canonical_path="/spot-price/",
         active_nav="spot-price",
         cta_href="/#price",
-        cta_label="打开现货看板",
+        cta_label="现货看板",
         body_html=body_html,
         seo_page_id="seo-spot-price",
         json_ld_items=ld,
@@ -799,25 +800,44 @@ def seo_spot_price_province(slug: str) -> HTMLResponse:
         hourly_rows.append(
             f'<tr><td>{_esc(h["hour"])}</td><td{da_cls}>{_fmt_price(h["da"])}</td><td{rt_cls}>{_fmt_price(h["rt"])}</td></tr>'
         )
+    if len(hourly_rows) > 12:
+        mid = (len(hourly_rows) + 1) // 2
+        hourly_body = f"""      <div class="seo-hourly-grid">
+        <div class="seo-table-wrap">
+          <table class="seo-table seo-table-compact">
+            <thead><tr><th>时段（北京时间）</th><th class="num">日前均价</th><th class="num">实时均价</th></tr></thead>
+            <tbody>{"".join(hourly_rows[:mid])}</tbody>
+          </table>
+        </div>
+        <div class="seo-table-wrap">
+          <table class="seo-table seo-table-compact">
+            <thead><tr><th>时段（北京时间）</th><th class="num">日前均价</th><th class="num">实时均价</th></tr></thead>
+            <tbody>{"".join(hourly_rows[mid:])}</tbody>
+          </table>
+        </div>
+      </div>"""
+    else:
+        hourly_body = f"""      <div class="seo-table-wrap">
+        <table class="seo-table seo-table-compact">
+          <thead><tr><th>时段（北京时间）</th><th class="num">日前均价</th><th class="num">实时均价</th></tr></thead>
+          <tbody>{"".join(hourly_rows)}</tbody>
+        </table>
+      </div>"""
+
     hourly_section = (
         f"""
     <section class="seo-section">
       <div class="seo-section-head">
-        <h2>{_esc(name)} {_esc(latest_date)} 分时段（24 小时汇总）出清电价（元/MWh）</h2>
-        <a href="/#price?area={_esc(code)}">查看完整 96 点交互曲线与风光联动 →</a>
+        <h2>{_esc(name)} {_esc(latest_date)} 24 小时分时出清电价（元/MWh）</h2>
+        <a href="/#price?area={_esc(code)}">查看完整 96 点交互曲线 →</a>
       </div>
-      <div class="seo-table-wrap">
-        <table class="seo-table seo-table-compact">
-          <thead><tr><th>时段（北京时间）</th><th class="num">日前时段均价</th><th class="num">实时时段均价</th></tr></thead>
-          <tbody>{"".join(hourly_rows)}</tbody>
-        </table>
-      </div>
+{hourly_body}
     </section>"""
         if hourly_rows
         else f"""
     <section class="seo-section">
-      <h2>{_esc(name)}分时出清曲线说明</h2>
-      <p>当前交易日暂无完整分时明细曲线，平台将按日持续自动同步；你可先查看下方近 14 日均价留存记录，或进入 <a href="/#price?area={_esc(code)}">现货电价交互看板</a> 切换历史交易日。</p>
+      <h2>{_esc(name)}分时出清曲线</h2>
+      <p>当前交易日暂无完整分时明细曲线，可查看下方近 14 日均价记录，或进入 <a href="/#price?area={_esc(code)}">现货电价看板</a> 切换历史交易日。</p>
     </section>"""
     )
 
@@ -839,8 +859,8 @@ def seo_spot_price_province(slug: str) -> HTMLResponse:
         f"""
     <section class="seo-section">
       <div class="seo-section-head">
-        <h2>{_esc(name)}近 {len(hist_rows)} 个交易日电力现货电价历史趋势</h2>
-        <a href="/#price?area={_esc(code)}">打开历史日历回看 →</a>
+        <h2>{_esc(name)}近 {len(hist_rows)} 个交易日出清趋势</h2>
+        <a href="/#price?area={_esc(code)}">打开历史日历 →</a>
       </div>
       <div class="seo-table-wrap">
         <table class="seo-table">
@@ -862,17 +882,17 @@ def seo_spot_price_province(slug: str) -> HTMLResponse:
         storage_card = f"""
     <section class="seo-live-card" aria-label="{_esc(name)}独立储能套利基准">
       <div class="seo-live-head">
-        <h2 class="seo-live-title"><span class="seo-live-dot" aria-hidden="true"></span>{_esc(name)}独立储能现货套利测算（近 {rank_item["valid_days"]} 日真实电价 · 全国排名 #{rank_item["rank"]}）</h2>
-        <a href="/#vpp" style="font-size:13.5px;font-weight:500;">自定义装机/效率与报价策略 →</a>
+        <h2 class="seo-live-title"><span class="seo-live-dot" aria-hidden="true"></span>{_esc(name)}独立储能现货套利（近 {rank_item["valid_days"]} 日 · 全国 #{rank_item["rank"]}）</h2>
+        <a href="/#vpp" style="font-size:13.5px;font-weight:500;">自定义装机与报价策略 →</a>
       </div>
       <div class="seo-live-pills">
-        <span class="seo-live-pill blue">基准配置：10MW / 20MWh · RTE 85%</span>
-        <span class="seo-live-pill">30 日平均峰谷价差：{_fmt_price(rank_item.get("avg_spread"))} 元/MWh</span>
-        <span class="seo-live-pill">日均套利净利：{daily_wan}</span>
+        <span class="seo-live-pill blue">10MW / 20MWh · RTE 85%</span>
+        <span class="seo-live-pill">30 日均峰谷价差：{_fmt_price(rank_item.get("avg_spread"))} 元/MWh</span>
+        <span class="seo-live-pill">日均净利：{daily_wan}</span>
         <span class="seo-live-pill">年化净利：{ann_wan}</span>
-        <span class="seo-live-pill">静态回本周期：{payback}</span>
+        <span class="seo-live-pill">静态回本：{payback}</span>
       </div>
-      <p style="margin:0;font-size:13.5px;color:var(--ink-2);">{_esc(meta["profile"])}</p>
+      <p class="seo-live-meta">{_esc(meta["profile"])}</p>
     </section>"""
     else:
         storage_card = f"""
@@ -881,27 +901,26 @@ def seo_spot_price_province(slug: str) -> HTMLResponse:
         <h2 class="seo-live-title">{_esc(name)}电力现货市场特征（{_esc(region)}电网）</h2>
         <a href="/vpp-storage/" style="font-size:13.5px;font-weight:500;">查看全国储能套利排行 →</a>
       </div>
-      <p style="margin:0;font-size:13.5px;color:var(--ink-2);">{_esc(meta["profile"])}</p>
+      <p class="seo-live-meta">{_esc(meta["profile"])}</p>
     </section>"""
 
     mech_note = ""
     if mech.get("solar") is not None or mech.get("wind") is not None:
-        mech_note = f'（参考机制价：光伏 {_fmt_price(mech.get("solar"))} 元/MWh，风电 {_fmt_price(mech.get("wind"))} 元/MWh）'
+        mech_note = f'，参考机制价：光伏 {_fmt_price(mech.get("solar"))} 元/MWh、风电 {_fmt_price(mech.get("wind"))} 元/MWh'
 
     neg_val = latest.get("neg_hours") or 0.0
     neg_summary = f"{neg_val:.1f} 小时" if neg_val > 0 else "0 小时"
 
-    body_html = f"""    <div class="seo-breadcrumb"><a href="/">首页</a> / <a href="/spot-price/">29 省现货电价</a> / {_esc(name)}</div>
+    body_html = f"""    <div class="seo-breadcrumb"><a href="/">首页</a><span>/</span><a href="/spot-price/">29 省现货电价</a><span>/</span><span>{_esc(name)}</span></div>
 
     <section class="seo-hero">
-      <span class="seo-badge">{_esc(region)}电网 · {_esc(name)}电力现货行情 · {_esc(latest_date)}</span>
+      <span class="seo-badge">{_esc(region)}电网 · {_esc(latest_date)}</span>
       <h1>{_esc(name)}电力现货电价查询（{_esc(latest_date)} 日前与实时出清行情）</h1>
-      <p>实时跟踪<strong>{_esc(name)}</strong>电力现货日前出清电价、实时出清电价、日内峰谷价差与负电价时段{mech_note}，联动{_esc(region)}区域 ECMWF/GFS/GRAPES 风光功率预测与独立储能套利测算，支持在线交互曲线查看与免费 API 拉取。</p>
+      <p>实时跟踪{_esc(name)}电力现货日前与实时出清电价、日内峰谷价差及负电价时段{mech_note}，联动{_esc(region)}区域新能源出力预测与独立储能套利测算。</p>
       <div class="seo-actions">
         <a class="btn-primary" href="/#price?area={_esc(code)}">打开{_esc(name)} 96 点交互曲线</a>
-        <a class="btn-secondary" href="/#price?tab=forecast">查看{_esc(name)}明日电价预测</a>
-        <a class="btn-secondary" href="/#vpp">测算{_esc(name)}独立储能收益</a>
-        <a class="btn-secondary" href="/trading-briefing/">今日盘前交易晨报</a>
+        <a class="btn-secondary" href="/#price?tab=forecast">明日电价预测</a>
+        <a class="btn-secondary" href="/#vpp">测算储能收益</a>
       </div>
     </section>
 
@@ -916,7 +935,10 @@ def seo_spot_price_province(slug: str) -> HTMLResponse:
 {history_section}
 
     <section class="seo-section">
-      <h2>通过 API / CLI 拉取{_esc(name)}电力现货电价</h2>
+      <div class="seo-section-head">
+        <h2>API 拉取{_esc(name)}电力现货电价</h2>
+        <a href="/#api-ai">获取个人 API Token →</a>
+      </div>
       <pre><code>curl -sG "{_esc(public_origin())}/api/v1/meteo/spot-price" \\
   --data-urlencode "province={_esc(name)}" \\
   -H "Authorization: Bearer qc_live_YOUR_TOKEN"</code></pre>
@@ -924,7 +946,7 @@ def seo_spot_price_province(slug: str) -> HTMLResponse:
 
     <section class="seo-section">
       <div class="seo-section-head">
-        <h2>切换查看全国其余 28 省电力现货电价</h2>
+        <h2>切换查看其他省份现货电价</h2>
         <a href="/spot-price/">返回 29 省现货总榜 →</a>
       </div>
       {_render_province_grid(active_slug=clean)}
@@ -992,7 +1014,7 @@ def seo_spot_price_province(slug: str) -> HTMLResponse:
         canonical_path=f"/spot-price/{clean}/",
         active_nav="spot-price",
         cta_href=f"/#price?area={code}",
-        cta_label=f"看{name}分时曲线",
+        cta_label="分时曲线",
         body_html=body_html,
         seo_page_id="seo-spot-price",
         json_ld_items=ld,
@@ -1077,52 +1099,55 @@ def seo_vpp_storage() -> HTMLResponse:
     top_pb = f'{summary["top_payback_years"]:.1f} 年' if summary.get("top_payback_years") else "按省测算"
     avg_sp = f'{summary["avg_spread"]:.1f} 元/MWh' if summary.get("avg_spread") else "动态追踪"
 
-    body_html = f"""    <div class="seo-breadcrumb"><a href="/">首页</a> / 虚拟电厂与独立储能套利测算</div>
+    body_html = f"""    <div class="seo-breadcrumb"><a href="/">首页</a><span>/</span><span>虚拟电厂与独立储能</span></div>
 
     <section class="seo-hero">
-      <span class="seo-badge">虚拟电厂 VPP × 独立储能 × HiGHS 线性规划 × 29 省真实电价</span>
+      <span class="seo-badge">虚拟电厂与独立储能</span>
       <h1>虚拟电厂与独立储能现货套利收益测算平台</h1>
-      <p>基于晴川观象留存的<strong>全国 29 省真实日前/实时现货出清电价</strong>与四模式气象电价预测，通过 <strong>HiGHS 线性规划（LP）</strong> 自动优化独立储能与虚拟电厂充放电计划，支持两段式阶梯报价出清模拟、充放电效率损耗、电池衰减成本、容量电价与静态回本周期测算，并逐日沉淀实盘账本。</p>
+      <p>基于全国 29 省真实日前/实时现货出清电价与四模式气象电价预测，通过 HiGHS 线性规划自动优化独立储能与虚拟电厂充放电计划，支持两段式阶梯报价模拟、效率损耗、衰减成本与静态回本周期测算。</p>
       <div class="seo-actions">
-        <a class="btn-primary" href="/#vpp">打开虚拟电厂与储能模拟器</a>
-        <a class="btn-secondary" href="/#price?tab=forecast">查看明日储能充放电计划</a>
-        <a class="btn-secondary" href="/spot-price/">查看 29 省现货电价行情</a>
-        <a class="btn-secondary" href="/trading-briefing/">今日盘前储能套利高地</a>
+        <a class="btn-primary" href="/#vpp">打开储能模拟器</a>
+        <a class="btn-secondary" href="/#price?tab=forecast">明日充放电计划</a>
+        <a class="btn-secondary" href="/spot-price/">29 省现货电价</a>
       </div>
     </section>
 
     <section class="seo-stats" aria-label="独立储能套利概览">
-      <div class="seo-stat"><strong>{_esc(top_area)}</strong><span>近 30 日现货套利榜首交易区</span></div>
-      <div class="seo-stat"><strong>{top_ann}</strong><span>榜首省份年化套利净利（10MW/20MWh）</span></div>
-      <div class="seo-stat"><strong>{top_pb}</strong><span>纯现货套利最快静态回本参考</span></div>
-      <div class="seo-stat"><strong>{avg_sp}</strong><span>全国有效省份平均日前峰谷价差</span></div>
+      <div class="seo-stat"><strong>{_esc(top_area)}</strong><span>近 30 日套利榜首交易区</span></div>
+      <div class="seo-stat"><strong>{top_ann}</strong><span>榜首年化净利（10MW/20MWh）</span></div>
+      <div class="seo-stat"><strong>{top_pb}</strong><span>纯现货套利最快静态回本</span></div>
+      <div class="seo-stat"><strong>{avg_sp}</strong><span>有效省份平均日前峰谷价差</span></div>
     </section>
 {rank_table}
 
     <section class="seo-section">
-      <h2>虚拟电厂与储能交易测算核心能力</h2>
+      <h2>核心测算能力</h2>
       <div class="seo-grid">
         <div class="seo-card">
-          <h3>全国 29 省真实电价横向选址</h3>
-          <p>一键对比山西、山东、江苏、广东、甘肃、蒙东、浙江等 29 省的峰谷价差、负电价充电红利与静态回本周期，快速锁定储能投资与运营高地。<a href="/spot-price/">按省看电价 →</a></p>
+          <h3>全国 29 省真实电价选址</h3>
+          <p>横向对比山西、山东、江苏、广东、甘肃、蒙东、浙江等 29 省峰谷价差、负电价充电红利与静态回本周期，定位储能运营高地。</p>
+          <a class="seo-card-link" href="/spot-price/">按省看电价 →</a>
         </div>
         <div class="seo-card">
-          <h3>HiGHS 线性规划 96 点精准排程</h3>
-          <p>遵循额定功率、SOC 上下限、充放电效率（RTE）与每日循环次数上限约束，求解 15 分钟颗粒度最优充放电策略，对比传统固定峰谷 TOU 策略超额收益。</p>
+          <h3>HiGHS 线性规划 96 点排程</h3>
+          <p>在额定功率、SOC 上下限、往返效率（RTE）与循环次数约束下求解 15 分钟粒度最优充放电计划，量化对比固定峰谷策略超额收益。</p>
+          <a class="seo-card-link" href="/#vpp">自定义参数测算 →</a>
         </div>
         <div class="seo-card">
-          <h3>两段式报量报价与滚动实盘记账</h3>
-          <p>结合 ECMWF/GFS/GRAPES 气象预报与机器学习日前电价预测模型生成明日报量报价策略，在真实出清电价落地后自动结算盈亏，逐日复盘预测偏差与套利捕获率。<a href="/#vpp">创建自定义电站 →</a></p>
+          <h3>两段式报价与滚动实盘记账</h3>
+          <p>结合四模式气象预报与日前电价预测生成次日报量报价方案，真实出清落地后自动结算盈亏并复盘套利捕获率。</p>
+          <a class="seo-card-link" href="/#vpp">创建自定义电站 →</a>
         </div>
         <div class="seo-card">
-          <h3>每日 08:00 盘前储能实战计划</h3>
-          <p>每天盘前输出各省一充一放 / 两充两放最优充放电时段窗口、保守收益底线与四模式天气分歧度预警，支持 API 与飞书/钉钉/企微推送。<a href="/trading-briefing/">看今日晨报 →</a></p>
+          <h3>每日 08:00 盘前储能计划</h3>
+          <p>每日盘前输出各省一充一放 / 两充两放最优充放电时段窗口、保守收益底线与四模式天气分歧度预警。</p>
+          <a class="seo-card-link" href="/trading-briefing/">查看今日晨报 →</a>
         </div>
       </div>
     </section>
 
     <section class="seo-section seo-faq">
-      <h2>独立储能与虚拟电厂测算常见问题（FAQ）</h2>
+      <h2>常见问题</h2>
       <details open>
         <summary>独立储能现货套利的收益测算采用什么算法？考虑充放电损耗和电池衰减吗？</summary>
         <p>平台采用开源工业级 HiGHS 线性规划求解器，在 96 点（15 分钟）现货电价曲线上求解全局最优充放电策略，完整计入往返效率（默认 RTE 85%）、电池度电衰减成本（默认 50 元/MWh）、单日最大循环次数、单位投资造价与年运维费率，且全部参数均可在交互页自由调整。</p>
@@ -1139,13 +1164,12 @@ def seo_vpp_storage() -> HTMLResponse:
 
     <section class="seo-bottom-cta">
       <div>
-        <h2>立即创建自定义独立储能 / 虚拟电厂电站，开展滚动实盘模拟</h2>
+        <h2>创建自定义储能电站，开展滚动实盘模拟</h2>
         <p>免费体验 29 省真实电价回测、明日 96 点充放电计划与每日盘前交易晨报。</p>
       </div>
       <div class="seo-actions">
         <a class="btn-primary" href="/#vpp">进入虚拟电厂测算</a>
-        <a class="btn-secondary" href="/spot-price/">查询 29 省现货电价</a>
-        <a class="btn-secondary" href="/power-forecast/">新能源功率预测</a>
+        <a class="btn-secondary" href="/spot-price/">查看 29 省现货电价</a>
       </div>
     </section>"""
 
@@ -1188,7 +1212,7 @@ def seo_vpp_storage() -> HTMLResponse:
         canonical_path="/vpp-storage/",
         active_nav="vpp-storage",
         cta_href="/#vpp",
-        cta_label="打开储能测算",
+        cta_label="储能测算",
         body_html=body_html,
         seo_page_id="seo-vpp-storage",
         json_ld_items=ld,
@@ -1335,7 +1359,7 @@ def _render_briefing_sections(br: dict[str, Any]) -> str:
 
 def _render_archive_list(archives: list[dict[str, Any]], active_date: str = "") -> str:
     if not archives:
-        return '<p style="color:var(--ink-2);font-size:14px;">系统每日 08:00 CST 自动归档最新一期盘前交易晨报，敬请收藏或通过 <a href="/#price?briefing=1">在线晨报弹窗</a> 实时生成查看。</p>'
+        return '<p class="seo-live-meta">每日 08:00 CST 自动归档最新一期盘前交易晨报，也可在 <a href="/#price?briefing=1">在线晨报弹窗</a> 实时查看。</p>'
     items = []
     for a in archives[:30]:
         d = a["target_date"]
@@ -1371,9 +1395,9 @@ def seo_trading_briefing_index() -> HTMLResponse:
         gen_at = latest.get("generated_at") or ""
         headline = latest.get("headline") or f"{t_date} 全国电力现货盘前交易研判"
         main_content = _render_briefing_sections(latest)
-        hero_title = f"电力现货盘前交易晨报（最新目标日 {t_date}）"
+        hero_title = f"电力现货盘前交易晨报（{t_date}）"
         hero_lead = headline
-        latest_link = f'<a class="btn-secondary" href="/trading-briefing/{_esc(t_date)}/">查看 { _esc(t_date) } 独立专栏页</a>'
+        third_action = f'<a class="btn-secondary" href="/trading-briefing/{_esc(t_date)}/">本期归档页</a>'
     else:
         # 归档库冷启动兜底：利用已有 price.sqlite 与 storage_rank 缓存渲染实时行情速览，绝不在 Web 进程阻塞重型调度计算
         overview = _query_spot_overview_data()
@@ -1385,51 +1409,53 @@ def seo_trading_briefing_index() -> HTMLResponse:
             f'<span>峰谷价差 <strong>{_fmt_price(p["spread"])} 元/MWh</strong></span></div>'
             for p in top_spreads
         )
-        hero_title = f"中国电力现货盘前交易晨报与电力全景研判（{t_date}）"
-        hero_lead = "融合 29 省日前电价 P10/P50/P90 预测、独立储能套利窗口、四模式天气分歧度（DART 风险）、72 条跨区输电通道拥堵与 18 大水电流域 90m-DEM 来水预警。"
+        hero_title = f"中国电力现货盘前交易晨报（{t_date}）"
+        hero_lead = "汇总 29 省日前电价 P10/P50/P90 预测、独立储能套利窗口、四模式天气分歧度（DART 风险）、72 条跨区输电通道拥堵与 18 大水电流域来水预警。"
         main_content = f"""
     <section class="seo-section">
       <div class="seo-section-head">
         <h2>最新交易日（{_esc(t_date)}）高价差活跃省份速览</h2>
         <a href="/spot-price/">查看全部 29 省现货电价 →</a>
       </div>
-      <div class="seo-live-list">{lead_items or '<p>正在同步最新交易日出清电价，点击上方按钮实时生成今日盘前交易晨报。</p>'}</div>
+      <div class="seo-live-list">{lead_items or '<p class="seo-live-meta" style="padding:12px 16px;">正在同步最新交易日出清电价，可点击上方按钮实时生成今日晨报。</p>'}</div>
     </section>"""
-        latest_link = ""
+        third_action = '<a class="btn-secondary" href="/spot-price/">29 省现货电价</a>'
 
-    body_html = f"""    <div class="seo-breadcrumb"><a href="/">首页</a> / 每日盘前电力现货交易晨报</div>
+    body_html = f"""    <div class="seo-breadcrumb"><a href="/">首页</a><span>/</span><span>每日盘前交易晨报</span></div>
 
     <section class="seo-hero">
-      <span class="seo-badge">每日 08:00 自动研判 · 29 省现货电价预测 · 储能套利高地 · 全国电力全景图</span>
+      <span class="seo-badge">每日 08:00 盘前研判</span>
       <h1>{_esc(hero_title)}</h1>
       <p>{_esc(hero_lead)}</p>
       <div class="seo-actions">
-        <a class="btn-primary" href="/#price?briefing=1">打开实时交易晨报 &amp; 一键复制 Markdown</a>
-        <a class="btn-secondary" href="/#grid-map">打开全国电力全景图</a>
-        <a class="btn-secondary" href="/spot-price/">29 省现货电价查询</a>
-        {latest_link}
+        <a class="btn-primary" href="/#price?briefing=1">打开实时交易晨报</a>
+        <a class="btn-secondary" href="/#grid-map">全国电力全景图</a>
+        {third_action}
       </div>
     </section>
 
     <section class="seo-stats" aria-label="交易晨报核心维度">
-      <div class="seo-stat"><strong>29 省</strong><span>P10 / P50 / P90 定量日前电价预测</span></div>
-      <div class="seo-stat"><strong>72 条通道</strong><span>8 大电网区跨区输电拥堵与弃电推演</span></div>
-      <div class="seo-stat"><strong>18 大流域</strong><span>90m-DEM 258 子流域来水与核电基荷</span></div>
-      <div class="seo-stat"><strong>{len(archives)} 期</strong><span>历史盘前晨报归档 · 更新于 {_esc(gen_at[:16])}</span></div>
+      <div class="seo-stat"><strong>29 省</strong><span>P10 / P50 / P90 日前电价预测</span></div>
+      <div class="seo-stat"><strong>72 条通道</strong><span>8 大电网区跨区输电拥堵推演</span></div>
+      <div class="seo-stat"><strong>18 大流域</strong><span>90m-DEM 258 子流域水电与核电</span></div>
+      <div class="seo-stat"><strong>{len(archives)} 期</strong><span>归档更新 · {_esc(gen_at[:16])}</span></div>
     </section>
 {main_content}
 
     <section class="seo-section">
       <div class="seo-section-head">
-        <h2>往期盘前电力现货交易晨报归档</h2>
-        <a href="/ai-skill/">通过 Remote MCP / Webhook 自动接收晨报 →</a>
+        <h2>往期盘前交易晨报归档</h2>
+        <a href="/ai-skill/">通过 MCP / Webhook 自动接收 →</a>
       </div>
       {_render_archive_list(archives, active_date=latest["target_date"] if latest else "")}
     </section>
 
     <section class="seo-section">
-      <h2>AI Agent 与交易团队自动化接入晨报</h2>
-      <p>支持在后台配置飞书、钉钉、企业微信 Webhook 每日 08:00 准点推送，也可直接通过 Remote MCP 工具 <code>get_trading_briefing</code> 或 REST API 订阅：</p>
+      <div class="seo-section-head">
+        <h2>自动化接入与 API 订阅</h2>
+        <a href="/#api-ai">获取个人 API Token →</a>
+      </div>
+      <p>支持在后台配置飞书、钉钉、企业微信 Webhook 每日 08:00 准点推送，也可通过 Remote MCP 工具 <code>get_trading_briefing</code> 或 REST API 订阅：</p>
       <pre><code>curl -s "{_esc(public_origin())}/api/v1/energy/trading-briefing" \\
   -H "Authorization: Bearer qc_live_YOUR_TOKEN"</code></pre>
     </section>"""
@@ -1458,7 +1484,7 @@ def seo_trading_briefing_index() -> HTMLResponse:
         canonical_path="/trading-briefing/",
         active_nav="trading-briefing",
         cta_href="/#price?briefing=1",
-        cta_label="打开实时晨报",
+        cta_label="实时晨报",
         body_html=body_html,
         seo_page_id="seo-trading-briefing",
         json_ld_items=ld,
@@ -1507,28 +1533,35 @@ def seo_trading_briefing_detail(trade_date: str) -> HTMLResponse:
     ens_meta = br.get("ensemble_meta") or {}
     models_str = " / ".join(str(m).upper() for m in (ens_meta.get("available_models") or [br.get("model") or "ENSEMBLE"]))
 
-    body_html = f"""    <div class="seo-breadcrumb"><a href="/">首页</a> / <a href="/trading-briefing/">盘前交易晨报</a> / {_esc(clean)}</div>
+    pager_html = (
+        f"""    <nav class="seo-actions" aria-label="期数切换" style="margin-bottom:20px;justify-content:space-between;">
+      <div>{prev_link}</div>
+      <div>{next_link}</div>
+    </nav>"""
+        if (prev_link or next_link)
+        else ""
+    )
+
+    body_html = f"""    <div class="seo-breadcrumb"><a href="/">首页</a><span>/</span><a href="/trading-briefing/">盘前交易晨报</a><span>/</span><span>{_esc(clean)}</span></div>
 
     <article>
       <section class="seo-hero">
-        <span class="seo-badge">目标交易日 {_esc(clean)} · 融合模型 {_esc(models_str)} · 生成于 {_esc(gen_at[:19])}</span>
+        <span class="seo-badge">{_esc(clean)} · {_esc(models_str)}</span>
         <h1>{_esc(clean)} 中国电力现货盘前交易晨报</h1>
-        <p><strong>核心研判：</strong>{_esc(headline)}</p>
+        <p>{_esc(headline)}</p>
         <div class="seo-actions">
-          <a class="btn-primary" href="/#price?tab=forecast">打开交互电价预测看板</a>
-          <a class="btn-secondary" href="/#grid-map">查看全国电力全景图</a>
-          <a class="btn-secondary" href="/spot-price/">查 29 省真实出清电价</a>
-          {prev_link}
-          {next_link}
+          <a class="btn-primary" href="/#price?tab=forecast">打开电价预测看板</a>
+          <a class="btn-secondary" href="/#grid-map">全国电力全景图</a>
+          <a class="btn-secondary" href="/spot-price/">29 省现货电价</a>
         </div>
       </section>
 {_render_briefing_sections(br)}
     </article>
-
+{pager_html}
     <section class="seo-section">
       <div class="seo-section-head">
-        <h2>更多往期盘前交易晨报</h2>
-        <a href="/trading-briefing/">返回晨报专栏首页 →</a>
+        <h2>往期盘前交易晨报</h2>
+        <a href="/trading-briefing/">返回晨报首页 →</a>
       </div>
       {_render_archive_list(archives[:15], active_date=clean)}
     </section>"""
@@ -1566,7 +1599,7 @@ def seo_trading_briefing_detail(trade_date: str) -> HTMLResponse:
         canonical_path=f"/trading-briefing/{clean}/",
         active_nav="trading-briefing",
         cta_href="/#price?briefing=1",
-        cta_label="打开实时晨报",
+        cta_label="实时晨报",
         body_html=body_html,
         seo_page_id="seo-trading-briefing",
         json_ld_items=ld,

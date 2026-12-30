@@ -32,51 +32,44 @@
   <header class="seo-header">
     <div class="seo-header-inner">
       <a class="seo-brand" href="/"><img src="/favicon.svg" alt="晴川观象" />晴川观象</a>
-      <nav class="seo-nav" aria-label="专题导航">
+      <nav class="seo-nav" aria-label="栏目导航">
         <a href="/power-forecast/">功率预测</a>
-        <a href="/spot-price/">29 省现货电价</a>
-        <a href="/vpp-storage/">虚拟电厂与储能</a>
+        <a href="/spot-price/">现货电价</a>
+        <a href="/vpp-storage/">储能套利</a>
         <a href="/trading-briefing/">交易晨报</a>
-        <a href="/weather-api/">城市天气 API</a>
+        <a href="/weather-api/">城市天气</a>
         <a href="/warnings/" class="active">气象预警</a>
-        <a href="/nwp-api/">数值预报 / ERA5</a>
-        <a href="/ai-skill/">AI Skill / MCP</a>
+        <a href="/nwp-api/">数值预报</a>
+        <a href="/ai-skill/">AI 接入</a>
       </nav>
-      <a class="seo-cta-sm" href="/#api-playground?tab=warnings">查看全国实时预警</a>
+      <a class="seo-cta-sm" href="/#api-playground?tab=warnings">实时预警</a>
     </div>
   </header>
 
   <main class="seo-main">
-    <div class="seo-breadcrumb"><a href="/">首页</a> / 全国气象预警 API</div>
+    <div class="seo-breadcrumb"><a href="/">首页</a><span>/</span><span>全国气象预警 API</span></div>
 
     <section class="seo-hero">
-      <span class="seo-badge">中央气象台主源 · WMO CAP 自动容灾 · 每 5 分钟更新</span>
+      <span class="seo-badge">全国气象灾害预警</span>
       <h1>全国气象灾害预警实时 API：省 / 市 / 县三级联动</h1>
-      <p>实时聚合全国 1,000+ 条正在生效的气象灾害预警信号（暴雨、台风、寒潮、大风、大雾、道路结冰、暴雪、雷电、高温、沙尘暴等）。支持按城市名、6 位国标 <code>adcode</code>、经纬度、省份、预警级别与灾种过滤，自动向上穿透匹配区县→地市→省级预警，并提供完整防御指南。</p>
+      <p>每 5 分钟同步中央气象台实时生效预警（暴雨、台风、寒潮、大风、大雾、道路结冰、暴雪、雷电、高温等），支持按城市、6 位国标 <code>adcode</code>、省份、级别与灾种过滤，自动向上穿透匹配并返回完整防御指南。</p>
       <div class="seo-actions">
-        <a class="btn-primary" href="/#api-playground?tab=warnings">打开全国预警实时面板</a>
-        <a class="btn-secondary" href="/#api-ai">3 秒免费领专属 Token</a>
-        <a class="btn-secondary" href="/weather-api/">查看城市天气 API</a>
+        <a class="btn-primary" href="/#api-playground?tab=warnings">打开全国预警面板</a>
+        <a class="btn-secondary" href="/#api-ai">获取个人 Token</a>
+        <a class="btn-secondary" href="/weather-api/">城市天气 API</a>
       </div>
     </section>
 
     <section class="seo-live-card" aria-label="全国实时生效预警预览">
       <div class="seo-live-head">
-        <h2 class="seo-live-title"><span class="seo-live-dot" aria-hidden="true"></span>当前全国实时生效预警（免登录直出）</h2>
-        <a href="/#api-playground?tab=warnings" style="font-size:13.5px;font-weight:500;">进入完整预警调试面板 →</a>
+        <h2 class="seo-live-title"><span class="seo-live-dot" aria-hidden="true"></span>当前全国实时生效预警</h2>
+        <a href="/#api-playground?tab=warnings" style="font-size:13.5px;font-weight:500;">进入完整筛选面板 →</a>
       </div>
       <div class="seo-live-pills" id="warn-live-pills">
         <span class="seo-live-pill">正在同步中央气象台实时预警…</span>
       </div>
       <div class="seo-live-list" id="warn-live-list">
-        <div class="seo-live-item"><strong>支持按省 / 市 / 区县 / 6 位 adcode 与红橙黄蓝等级实时筛选</strong><span>每 5 分钟自动更新</span></div>
-      </div>
-      <div class="seo-live-foot">
-        <span>想查自己所在城市/区县的生效预警全文与防御指南？</span>
-        <div class="seo-live-foot-links">
-          <a href="/#api-playground?tab=warnings">打开全国预警筛选面板 →</a>
-          <a href="/#api-ai">领 Token 接入告警机器人 →</a>
-        </div>
+        <div class="seo-live-item"><strong>按省 / 市 / 区县 / adcode 与红橙黄蓝等级实时筛选</strong><span>每 5 分钟同步</span></div>
       </div>
     </section>
 
@@ -122,7 +115,7 @@
       })();
     </script>
 
-    <section class="seo-grid" aria-label="核心特性">
+    <section class="seo-grid seo-grid-3" aria-label="核心特性">
       <div class="seo-card">
         <h3>三级行政区穿透匹配</h3>
         <p>查询任意区县（如松滋市、朝阳区）时，自动合并区县本级、所属地级市与省级正在生效的预警，不错漏上级发布的区域预警。</p>
@@ -132,34 +125,27 @@
         <p>以中央气象台官方预警接口为主源，WMO SWIC 中国气象局 CAP 国际标准源作为自动降级兜底，7×24 小时稳定更新。</p>
       </div>
       <div class="seo-card">
-        <h3>详情正文 + 防御指南</h3>
+        <h3>详情正文与防御指南</h3>
         <p>自动解析预警正文与官方防御指南，直接适配企业微信 / 飞书 / 钉钉告警机器人、物流调度、智慧园区与新能源场站防灾。</p>
       </div>
     </section>
 
-    <div class="seo-token-banner" role="note" style="margin-top:20px;">
-      <div>
-        <strong>复制下方预警接口前，先 3 秒领取你的免费个人 Token</strong>
-        <span>无需企业审核，支持直接对接飞书 / 钉钉 / 企业微信预警机器人、物流调度与场站防灾巡检。</span>
-      </div>
-      <a class="btn-primary" href="/#api-ai" style="white-space:nowrap;">免费领 Token →</a>
-    </div>
-
     <section class="seo-section">
       <div class="seo-section-head">
         <h2>调用示例</h2>
-        <a href="/#api-playground?tab=warnings">免登录在线构造参数试调 →</a>
+        <a href="/#api-playground?tab=warnings">在线构造参数试调 →</a>
       </div>
-      <h3>1. 查询全国所有红色/橙色高级别预警</h3>
+
+      <h3>1. 查询全国红色 / 橙色高级别预警</h3>
       <pre><code>curl -s "https://meteo.weishenai.cn/api/v1/meteo/warnings?level=orange&amp;limit=30" \
   -H "Authorization: Bearer qc_live_YOUR_TOKEN"</code></pre>
 
-      <h3>2. 按城市或区县查询当前生效预警（附正文与防御指南）</h3>
+      <h3>2. 按城市或区县查询生效预警（含正文与防御指南）</h3>
       <pre><code>curl -sG "https://meteo.weishenai.cn/api/v1/meteo/warnings" \
   --data-urlencode "city=武汉" -d "include_detail=true" \
   -H "Authorization: Bearer qc_live_YOUR_TOKEN"</code></pre>
 
-      <h3>3. CLI 终端一键巡检</h3>
+      <h3>3. CLI 终端巡检</h3>
       <pre><code># 查看全国橙色预警
 qc-meteo warnings --level orange --limit 20
 
@@ -167,33 +153,36 @@ qc-meteo warnings --level orange --limit 20
 qc-meteo warnings --province 山东 --type 大风</code></pre>
     </section>
 
-    <section class="seo-bottom-cta" aria-label="立即开始使用气象预警 API">
+    <section class="seo-bottom-cta" aria-label="开始使用">
       <div>
-        <h2>立即在线查询全国实时预警，或免费接入你的告警系统</h2>
-        <p>覆盖省 / 市 / 县三级行政区穿透匹配与完整官方防御指南，每 5 分钟自动同步中央气象台主源 + WMO CAP 灾备源。</p>
+        <h2>在线查询全国实时预警或接入告警系统</h2>
+        <p>支持省 / 市 / 县三级穿透匹配与完整官方防御指南，每 5 分钟自动更新。</p>
       </div>
       <div class="seo-actions">
-        <a class="btn-primary" href="/#api-playground?tab=warnings">打开全国预警实时面板</a>
-        <a class="btn-secondary" href="/#api-ai">3 秒领专属 API Token</a>
+        <a class="btn-primary" href="/#api-playground?tab=warnings">打开全国预警面板</a>
+        <a class="btn-secondary" href="/#api-ai">获取个人 Token</a>
       </div>
     </section>
   </main>
 
   <footer class="seo-footer">
-    <span>© 晴川观象 meteo.weishenai.cn</span>
-    <div class="seo-footer-links">
-      <a href="/">全球天气态势</a>
-      <a href="/power-forecast/">新能源功率预测</a>
-      <a href="/spot-price/">29 省现货电价</a>
-      <a href="/vpp-storage/">虚拟电厂与储能</a>
-      <a href="/trading-briefing/">盘前交易晨报</a>
-      <a href="/weather-api/">城市天气 API</a>
-      <a href="/warnings/">气象预警 API</a>
-      <a href="/nwp-api/">数值预报 API</a>
-      <a href="/ai-skill/">AI Skill / MCP</a>
-      <a href="/#observation">葵花卫星</a>
-      <a href="/#vpp">虚拟电厂</a>
-      <a href="/llms.txt">llms.txt</a>
+    <div class="seo-footer-inner">
+      <div class="seo-footer-brand">
+        <strong>晴川观象</strong>
+        <span>meteo.weishenai.cn</span>
+      </div>
+      <div class="seo-footer-links">
+        <a href="/">全球态势</a>
+        <a href="/power-forecast/">功率预测</a>
+        <a href="/spot-price/">现货电价</a>
+        <a href="/vpp-storage/">储能套利</a>
+        <a href="/trading-briefing/">交易晨报</a>
+        <a href="/weather-api/">城市天气 API</a>
+        <a href="/warnings/">气象预警 API</a>
+        <a href="/nwp-api/">数值预报 / ERA5</a>
+        <a href="/ai-skill/">AI Skill / MCP</a>
+        <a href="/llms.txt">llms.txt</a>
+      </div>
     </div>
   </footer>
 
