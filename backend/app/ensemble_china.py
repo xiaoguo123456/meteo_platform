@@ -140,7 +140,19 @@ async def discover_latest_run(client: httpx.AsyncClient) -> tuple[str, str] | No
 
 
 S3_RETRYABLE_STATUS = {429, 500, 502, 503, 504}
-S3_MAX_ATTEMPTS = 4
+S3_MAX_ATTEMPTS = 6
+S3_BATCH_PACE_SECONDS = 0.25
+S3_STEP_PACE_SECONDS = 0.35
+
+
+def _parse_retry_after(resp: httpx.Response) -> float | None:
+    raw = (resp.headers.get("retry-after") or "").strip()
+    if not raw:
+        return None
+    try:
+        return max(0.0, min(30.0, float(raw)))
+    except ValueError:
+        return None
 
 
 async def _s3_get_with_retry(
@@ -161,12 +173,14 @@ async def _s3_get_with_retry(
             if resp.status_code not in S3_RETRYABLE_STATUS:
                 return resp
             if attempt + 1 < max_attempts:
-                delay = min(12.0, 1.2 * (2**attempt) + random.uniform(0.15, 0.75))
+                retry_after = _parse_retry_after(resp)
+                base_delay = retry_after if retry_after is not None else min(30.0, 1.5 * (2**attempt))
+                delay = min(30.0, base_delay + random.uniform(0.3, 1.2))
                 await asyncio.sleep(delay)
         except httpx.HTTPError as exc:
             last_exc = exc
             if attempt + 1 < max_attempts:
-                delay = min(12.0, 1.2 * (2**attempt) + random.uniform(0.15, 0.75))
+                delay = min(30.0, 1.5 * (2**attempt) + random.uniform(0.3, 1.2))
                 await asyncio.sleep(delay)
     if last_resp is not None:
         return last_resp
@@ -174,8 +188,8 @@ async def _s3_get_with_retry(
     raise last_exc
 
 
-def _merge_byte_ranges(entries: list[dict[str, Any]], max_gap: int = 524_288, max_chunk: int = 12 * 1024 * 1024) -> list[tuple[int, int, list[dict[str, Any]]]]:
-    """将按 offset 排序的 GRIB2 消息合并成少量连续 HTTP Range 请求，大幅减少网络往返。"""
+def _merge_byte_ranges(entries: list[dict[str, Any]], max_gap: int = 524_288, max_chunk: int = 8 * 1024 * 1024) -> list[tuple[int, int, list[dict[str, Any]]]]:
+    """将按 offset 排序的 GRIB2 消息合并成少量连续 HTTP Range 请求，大幅减少网络往返并控制单次内存峰值。"""
     sorted_entries = sorted(entries, key=lambda x: int(x["_offset"]))
     batches: list[tuple[int, int, list[dict[str, Any]]]] = []
     for item in sorted_entries:
@@ -276,10 +290,11 @@ async def _sync_one_step(client: httpx.AsyncClient, day_str: str, hh_str: str, s
 
     grib_url = _grib_url(day_str, hh_str, step)
     batches = _merge_byte_ranges(want)
-    sem = asyncio.Semaphore(2)
 
-    async def fetch_and_decode(b_start: int, b_end: int, b_items: list[dict[str, Any]]) -> None:
-        async with sem:
+    try:
+        for batch_idx, (b_start, b_end, b_items) in enumerate(batches):
+            if batch_idx > 0 and S3_BATCH_PACE_SECONDS > 0:
+                await asyncio.sleep(S3_BATCH_PACE_SECONDS)
             resp = await _s3_get_with_retry(
                 client,
                 grib_url,
@@ -289,11 +304,11 @@ async def _sync_one_step(client: httpx.AsyncClient, day_str: str, hh_str: str, s
             resp.raise_for_status()
             buf = resp.content
 
-            def _decode_batch() -> None:
-                for item in b_items:
-                    rel_off = int(item["_offset"]) - b_start
+            def _decode_batch(raw_buf: bytes = buf, start_off: int = b_start, items_slice: list[dict[str, Any]] = b_items) -> None:
+                for item in items_slice:
+                    rel_off = int(item["_offset"]) - start_off
                     length = int(item["_length"])
-                    msg = buf[rel_off : rel_off + length]
+                    msg = raw_buf[rel_off : rel_off + length]
                     m_idx = 0 if item.get("type") == "cf" else int(item.get("number", 0))
                     if not (0 <= m_idx < N_MEMBERS):
                         continue
@@ -311,32 +326,35 @@ async def _sync_one_step(client: httpx.AsyncClient, day_str: str, hh_str: str, s
                         tp[m_idx] = arr
 
             await asyncio.to_thread(_decode_batch)
+            del buf, resp
 
-    await asyncio.gather(*(fetch_and_decode(s, e, items) for s, e, items in batches))
+        wind100 = np.hypot(u100, v100)
+        # ssrd 单位为 J/m²（累计值可达数亿，超出 float16 上限 65504），存为 MJ/m²（除以 1e6）即可安全用 float16 精确表示
+        ssrd_mj = ssrd / 1_000_000.0
+        # tp 单位为 m，存为 mm（乘以 1000）用 float16 精度高
+        tp_mm = tp * 1000.0
 
-    wind100 = np.hypot(u100, v100)
-    # ssrd 单位为 J/m²（累计值可达数亿，超出 float16 上限 65504），存为 MJ/m²（除以 1e6）即可安全用 float16 精确表示
-    ssrd_mj = ssrd / 1_000_000.0
-    # tp 单位为 m，存为 mm（乘以 1000）用 float16 精度高
-    tp_mm = tp * 1000.0
+        def _write_npy() -> None:
+            out_file.parent.mkdir(parents=True, exist_ok=True)
+            cube = np.stack(
+                [
+                    t2m.astype(np.float16),
+                    wind100.astype(np.float16),
+                    ssrd_mj.astype(np.float16),
+                    tp_mm.astype(np.float16),
+                ],
+                axis=0,
+            )
+            tmp_path = out_file.with_suffix(".tmp.npy")
+            np.save(tmp_path, cube)
+            tmp_path.replace(out_file)
 
-    def _write_npy() -> None:
-        out_file.parent.mkdir(parents=True, exist_ok=True)
-        cube = np.stack(
-            [
-                t2m.astype(np.float16),
-                wind100.astype(np.float16),
-                ssrd_mj.astype(np.float16),
-                tp_mm.astype(np.float16),
-            ],
-            axis=0,
-        )
-        tmp_path = out_file.with_suffix(".tmp.npy")
-        np.save(tmp_path, cube)
-        tmp_path.replace(out_file)
-
-    await asyncio.to_thread(_write_npy)
-    return True
+        await asyncio.to_thread(_write_npy)
+        return True
+    finally:
+        del t2m, u100, v100, ssrd, tp
+        from .runtime import trim_process_memory
+        trim_process_memory()
 
 
 def _cleanup_old_runs(keep_run_ids: set[str]) -> None:
@@ -382,19 +400,19 @@ def _should_promote_run(ready_steps: list[int], *, has_existing_other: bool) -> 
     return len(ready_steps) >= PROMOTE_MIN_STEPS_FIRST_BOOT and early_24h >= 1
 
 
-async def sync_latest_ensemble_once() -> None:
-    """检查并增量同步最新一次 ECMWF 51 成员集合预报起报（中国区裁剪版）。"""
+async def sync_latest_ensemble_once() -> bool:
+    """检查并增量同步最新一次 ECMWF 51 成员集合预报起报（中国区裁剪版），返回本轮是否已同步完整。"""
     try:
         import eccodes  # noqa: F401
     except ImportError:
         SYNC_STATE["last_error"] = "未安装 eccodes 库，集合预报同步暂停"
-        return
+        return True
 
-    async with httpx.AsyncClient(limits=httpx.Limits(max_connections=6, max_keepalive_connections=4)) as client:
+    async with httpx.AsyncClient(limits=httpx.Limits(max_connections=4, max_keepalive_connections=2)) as client:
         found = await discover_latest_run(client)
         if not found:
             SYNC_STATE["last_error"] = "暂未探测到最新 ECMWF 集合预报起报"
-            return
+            return False
         day_str, hh_str = found
         run_id = f"{day_str}_{hh_str}"
         run_dir = _root_dir() / run_id
@@ -408,10 +426,14 @@ async def sync_latest_ensemble_once() -> None:
 
         ready_steps = sorted(_list_step_files(run_dir).keys())
         promoted = not has_existing_other and _should_promote_run(ready_steps, has_existing_other=False)
+        fetched_any = False
         for step in STEPS:
             out_file = run_dir / f"step_{step:03d}.npy"
             if out_file.exists():
                 continue
+            if fetched_any and S3_STEP_PACE_SECONDS > 0:
+                await asyncio.sleep(S3_STEP_PACE_SECONDS)
+            fetched_any = True
             try:
                 ok = await _sync_one_step(client, day_str, hh_str, step, out_file)
                 if ok:
@@ -439,6 +461,7 @@ async def sync_latest_ensemble_once() -> None:
                 continue
 
         SYNC_STATE["syncing_run"] = None
+        complete = len(ready_steps) >= len(STEPS)
         if ready_steps and (promoted or _should_promote_run(ready_steps, has_existing_other=has_existing_other) or not has_existing_other):
             now_iso = datetime.now(timezone.utc).isoformat()
             SYNC_STATE["active_run"] = run_id
@@ -455,28 +478,33 @@ async def sync_latest_ensemble_once() -> None:
                 }
             )
             keep_ids = {run_id}
-            if prev_active and prev_active != run_id and len(ready_steps) < len(STEPS):
+            if prev_active and prev_active != run_id and not complete:
                 keep_ids.add(prev_active)
             _cleanup_old_runs(keep_ids)
         elif has_existing_other and prev_active:
             # 本轮新起报拉取不完整时保留当前正在对外服务的旧起报，避免清空可用数据触发 503
             _cleanup_old_runs({prev_active, run_id})
+        return complete
 
 
 async def ensemble_sync_loop() -> None:
     """后台守护协程：定时从 ECMWF Open Data S3 增量拉取 51 成员中国区集合预报。"""
     # 启动后稍作延迟，让首页主预报缓存先完成预热
-    await asyncio.sleep(15)
+    await asyncio.sleep(5)
     while True:
+        complete = True
         try:
-            await sync_latest_ensemble_once()
+            complete = await sync_latest_ensemble_once()
         except asyncio.CancelledError:
             raise
         except Exception as err:
             log.warning("集合预报后台同步异常: %s", err)
             SYNC_STATE["last_error"] = str(err)
             SYNC_STATE["syncing_run"] = None
-        await asyncio.sleep(POLL_SECONDS)
+            complete = False
+        # 若本轮因 AWS S3 偶发 503 尚未补齐全部时次，5 分钟后增量续传，避免干等半小时
+        sleep_s = POLL_SECONDS if complete else min(300, POLL_SECONDS)
+        await asyncio.sleep(sleep_s)
 
 
 def _bilinear_sample(grid: np.ndarray, lat: float, lon: float) -> np.ndarray:

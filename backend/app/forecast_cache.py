@@ -168,6 +168,8 @@ def download(context, index):
         finally:
             shutil.rmtree(blocks, ignore_errors=True)
             temporary.unlink(missing_ok=True)
+            from .runtime import trim_process_memory
+            trim_process_memory()
 
 
 def _sync_once(models):

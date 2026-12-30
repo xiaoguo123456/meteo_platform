@@ -2,13 +2,39 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
+import gc
 import logging
 import os
+import sys
 from datetime import datetime, timezone
 from typing import Any, Callable, Coroutine
 
 _LOGGING_CONFIGURED = False
+_LIBC_HANDLE: Any = False
 log = logging.getLogger("app.runtime")
+
+
+def trim_process_memory() -> None:
+    """触发 Python GC 并请求 Linux glibc malloc_trim(0) 将空闲堆归还内核，降低容器匿名内存常驻。"""
+    global _LIBC_HANDLE
+    try:
+        gc.collect()
+    except Exception:
+        pass
+    if sys.platform != "linux":
+        return
+    if _LIBC_HANDLE is False:
+        try:
+            libc = ctypes.CDLL("libc.so.6")
+            _LIBC_HANDLE = libc if hasattr(libc, "malloc_trim") else None
+        except OSError:
+            _LIBC_HANDLE = None
+    if _LIBC_HANDLE is not None:
+        try:
+            _LIBC_HANDLE.malloc_trim(0)
+        except Exception:
+            pass
 
 
 def configure_logging() -> None:
@@ -59,6 +85,7 @@ class TaskSupervisor:
         factory: Callable[[], Coroutine[Any, Any, Any]],
         *,
         oneshot: bool = False,
+        initial_delay: float = 0.0,
     ) -> asyncio.Task[None]:
         self._state[name] = {
             "status": "starting",
@@ -67,7 +94,10 @@ class TaskSupervisor:
             "last_error": None,
             "last_started_at": None,
         }
-        task = asyncio.create_task(self._run(name, factory, oneshot=oneshot), name=f"bg:{name}")
+        task = asyncio.create_task(
+            self._run(name, factory, oneshot=oneshot, initial_delay=max(0.0, float(initial_delay))),
+            name=f"bg:{name}",
+        )
         self._tasks[name] = task
         return task
 
@@ -77,7 +107,17 @@ class TaskSupervisor:
         factory: Callable[[], Coroutine[Any, Any, Any]],
         *,
         oneshot: bool,
+        initial_delay: float = 0.0,
     ) -> None:
+        if initial_delay > 0.0:
+            try:
+                await asyncio.sleep(initial_delay)
+            except asyncio.CancelledError:
+                self._state[name]["status"] = "stopped"
+                raise
+            if self._stop_event is not None and self._stop_event.is_set():
+                self._state[name]["status"] = "stopped"
+                return
         backoff = 5.0
         while True:
             st = self._state[name]
@@ -157,6 +197,7 @@ def start_web_tasks(supervisor: TaskSupervisor) -> None:
     async def _warm_catalog_once() -> None:
         await asyncio.to_thread(warm_list_stations)
         await asyncio.to_thread(warm_county_ledger)
+        trim_process_memory()
 
     supervisor.start("shapes_warm", _warm_shapes_once, oneshot=True)
     supervisor.start("vpp_warm", _warm_vpp_once, oneshot=True)
@@ -168,7 +209,7 @@ def start_web_tasks(supervisor: TaskSupervisor) -> None:
 
 
 def start_worker_tasks(supervisor: TaskSupervisor) -> None:
-    """Worker 进程内重型落盘与 SQLite 同步协程（NWP/卫星/底图/电价/VPP/集合预报/场站/调度/晨报）。"""
+    """Worker 进程内重型落盘与 SQLite 同步协程（错峰启动，避免重启瞬间并发峰值叠加触发 cgroup OOM）。"""
     from .basemap_service import warm_world_imagery
     from .config import get_settings
     from .ensemble_china import ensemble_sync_loop
@@ -183,15 +224,16 @@ def start_worker_tasks(supervisor: TaskSupervisor) -> None:
     from .vpp.service import vpp_loop
 
     settings = get_settings()
-    supervisor.start("nwp_sync", sync_loop)
-    supervisor.start("satellite_sync", satellite_loop)
-    supervisor.start("basemap_warm", warm_world_imagery, oneshot=True)
-    supervisor.start("price_sync", price_loop)
-    supervisor.start("vpp_sync", vpp_loop)
-    supervisor.start("ensemble_sync", ensemble_sync_loop)
-    supervisor.start("station_sync", station_sync_loop)
-    supervisor.start("grid_dispatch", grid_dispatch_loop)
-    supervisor.start("grid_limits", lambda: limit_loop(settings))
+    supervisor.start("nwp_sync", sync_loop, initial_delay=0.0)
+    supervisor.start("price_sync", price_loop, initial_delay=5.0)
+    supervisor.start("satellite_sync", satellite_loop, initial_delay=10.0)
+    supervisor.start("basemap_warm", warm_world_imagery, oneshot=True, initial_delay=15.0)
+    supervisor.start("grid_dispatch", grid_dispatch_loop, initial_delay=20.0)
+    supervisor.start("briefing_push", briefing_loop, initial_delay=25.0)
+    supervisor.start("vpp_sync", vpp_loop, initial_delay=35.0)
+    if settings.grid_limits_url or settings.grid_history_url:
+        supervisor.start("grid_limits", lambda: limit_loop(settings), initial_delay=30.0)
     if settings.grid_sources_enabled:
-        supervisor.start("grid_sources", lambda: source_loop(settings.data_dir))
-    supervisor.start("briefing_push", briefing_loop)
+        supervisor.start("grid_sources", lambda: source_loop(settings.data_dir), initial_delay=45.0)
+    supervisor.start("ensemble_sync", ensemble_sync_loop, initial_delay=60.0)
+    supervisor.start("station_sync", station_sync_loop, initial_delay=75.0)

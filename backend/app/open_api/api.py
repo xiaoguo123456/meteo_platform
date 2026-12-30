@@ -976,7 +976,11 @@ def v1_meteo_stations(
     """公开目录：检索全国 17,842 个风电与光伏新能源场站（返回 station_id、经纬度与装机容量）。"""
     client_key, authenticated, is_admin = _resolve_optional_public_actor(request, apikey)
     ok, limit_err, rate_headers = store.check_public_endpoint_rate_limit(
-        client_key, "meteo-stations", authenticated=authenticated, is_admin=is_admin
+        client_key,
+        "meteo-stations",
+        authenticated=authenticated,
+        is_admin=is_admin,
+        user_agent=request.headers.get("user-agent") or "",
     )
     if not ok:
         return JSONResponse({"error": True, "reason": limit_err, "detail": limit_err}, status_code=429, headers=rate_headers)

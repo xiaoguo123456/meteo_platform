@@ -565,7 +565,7 @@ PUBLIC_ENDPOINT_POLICIES: dict[str, tuple[int, int, int, int, str, str]] = {
     ),
     "distributed-pv-projects": (
         25,
-        150,
+        80,
         60,
         600,
         "分布式光伏项目明细接口",
@@ -573,7 +573,7 @@ PUBLIC_ENDPOINT_POLICIES: dict[str, tuple[int, int, int, int, str, str]] = {
     ),
     "distributed-pv-counties": (
         30,
-        200,
+        120,
         60,
         600,
         "分布式光伏县级台账接口",
@@ -605,6 +605,69 @@ PUBLIC_ENDPOINT_POLICIES: dict[str, tuple[int, int, int, int, str, str]] = {
     ),
 }
 
+# 跨 IP 共享的匿名非浏览器脚本配额（rpm, daily）：专门拦截代理池轮换 IP 抓取，不影响正常浏览器及已登录/持 Token 用户
+ANONYMOUS_SCRIPT_UA_POLICIES: dict[str, tuple[int, int]] = {
+    "distributed-pv-projects": (10, 30),
+    "distributed-pv-counties": (10, 30),
+    "price-day": (10, 30),
+    "price-nexus": (10, 30),
+    "site-forecast": (15, 60),
+    "site-satellite": (15, 60),
+    "meteo-stations": (20, 120),
+}
+
+_BROWSER_ENGINE_HINTS = (
+    "applewebkit/",
+    "gecko/",
+    "firefox/",
+    "chrome/",
+    "safari/",
+    "edg/",
+    "micromessenger",
+    "harmonyos",
+)
+_SCRIPT_UA_HINTS = (
+    "headless",
+    "playwright",
+    "puppeteer",
+    "selenium",
+    "scrapy",
+    "python",
+    "curl/",
+    "wget/",
+    "httpx",
+    "urllib",
+    "okhttp",
+    "go-http-client",
+    "node",
+    "undici",
+    "axios",
+    "postman",
+    "insomnia",
+)
+
+
+def _anonymous_script_fingerprint(user_agent: str) -> str | None:
+    """识别匿名非浏览器脚本/自定义爬虫 UA；正常桌面与移动浏览器以及单测 testclient 返回 None。"""
+    raw = (user_agent or "").strip()
+    if not raw:
+        return None
+    low = raw.lower()
+    if low == "testclient" or low.startswith("testclient/"):
+        return None
+    if len(low) < 8:
+        return "ua:short"
+    is_browser = (
+        "mozilla/5.0" in low
+        and any(tok in low for tok in _BROWSER_ENGINE_HINTS)
+        and not any(bad in low for bad in _SCRIPT_UA_HINTS)
+    )
+    if is_browser:
+        return None
+    # 归并版本号差异（如 QingchuanClient/1.0 -> qingchuanclient），防止微调 UA 版本号绕过
+    first_tok = low.split()[0].split("/")[0][:48]
+    return f"ua:{first_tok or 'script'}"
+
 
 def check_public_endpoint_rate_limit(
     client_key: str,
@@ -612,8 +675,9 @@ def check_public_endpoint_rate_limit(
     *,
     authenticated: bool,
     is_admin: bool = False,
+    user_agent: str = "",
 ) -> tuple[bool, str | None, dict[str, str]]:
-    """公开前端交互/目录接口统一轻量防爬限流（不影响正常浏览，拦截全库遍历脚本）。"""
+    """公开前端交互/目录接口统一轻量防爬限流（不影响正常浏览，拦截单 IP 与代理池遍历脚本）。"""
     if is_admin:
         return True, None, {}
     policy = PUBLIC_ENDPOINT_POLICIES.get(endpoint, PUBLIC_ENDPOINT_POLICIES["site-forecast"])
@@ -625,8 +689,43 @@ def check_public_endpoint_rate_limit(
     today = _today_cn()
     bucket_key = f"pub:{endpoint}:{client_key}"
     daily_key = (endpoint, client_key, today)
+    ua_fp = None if authenticated else _anonymous_script_fingerprint(user_agent)
+    ua_policy = ANONYMOUS_SCRIPT_UA_POLICIES.get(endpoint) if ua_fp else None
 
     with _rate_lock:
+        if ua_fp and ua_policy:
+            ua_rpm_limit, ua_daily_limit = ua_policy
+            ua_daily_key = (f"ua:{endpoint}", ua_fp, today)
+            ua_used = _internal_daily.get(ua_daily_key, 0)
+            if ua_used >= ua_daily_limit:
+                headers = {
+                    "X-RateLimit-Limit-Day": str(ua_daily_limit),
+                    "X-RateLimit-Remaining-Day": "0",
+                    "Retry-After": "3600",
+                }
+                return (
+                    False,
+                    f"{label}检测到匿名脚本批量抓取已触发日保护上限（{ua_daily_limit} 次/日）；{guide}",
+                    headers,
+                )
+            ua_q = _touch_rpm_bucket(f"pub-ua:{endpoint}:{ua_fp}")
+            while ua_q and now_mono - ua_q[0] > 60.0:
+                ua_q.popleft()
+            if len(ua_q) >= ua_rpm_limit:
+                retry_after = max(1, int(60.0 - (now_mono - ua_q[0])))
+                headers = {
+                    "X-RateLimit-Limit-Minute": str(ua_rpm_limit),
+                    "X-RateLimit-Remaining-Minute": "0",
+                    "X-RateLimit-Limit-Day": str(ua_daily_limit),
+                    "X-RateLimit-Remaining-Day": str(max(0, ua_daily_limit - ua_used)),
+                    "Retry-After": str(retry_after),
+                }
+                return (
+                    False,
+                    f"{label}检测到匿名脚本高频抓取（{ua_rpm_limit} 次/分钟），请约 {retry_after} 秒后再试；{guide}",
+                    headers,
+                )
+
         used = _internal_daily.get(daily_key, 0)
         if used >= daily_limit:
             headers = {
@@ -660,6 +759,9 @@ def check_public_endpoint_rate_limit(
 
         q.append(now_mono)
         _inc_daily_counter(_internal_daily, daily_key, today, 2, used + 1)
+        if ua_fp and ua_policy:
+            ua_q.append(now_mono)
+            _inc_daily_counter(_internal_daily, ua_daily_key, today, 2, ua_used + 1)
         headers = {
             "X-RateLimit-Limit-Minute": str(rpm_limit),
             "X-RateLimit-Remaining-Minute": str(max(0, rpm_limit - len(q))),
@@ -674,9 +776,12 @@ def check_internal_site_rate_limit(
     endpoint: str,
     *,
     authenticated: bool,
+    user_agent: str = "",
 ) -> tuple[bool, str | None, dict[str, str]]:
     """内部未鉴权站点接口（/api/site-forecast、/api/site-satellite）轻量防刷限流。"""
-    return check_public_endpoint_rate_limit(client_key, endpoint, authenticated=authenticated)
+    return check_public_endpoint_rate_limit(
+        client_key, endpoint, authenticated=authenticated, user_agent=user_agent
+    )
 
 
 def check_playground_rate_limit(client_key: str, *, logged_in: bool) -> tuple[bool, str | None]:

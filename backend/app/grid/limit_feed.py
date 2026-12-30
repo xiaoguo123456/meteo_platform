@@ -92,4 +92,6 @@ async def limit_loop(settings: Settings) -> None:
         jobs.append(_loop(settings, refresh, "分时限额", 900))
     if settings.grid_history_url:
         jobs.append(_loop(settings, refresh_history, "通道实绩", 3600))
+    if not jobs:
+        return
     await asyncio.gather(*jobs)

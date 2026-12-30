@@ -254,6 +254,64 @@ class RuntimeAndBackupTests(unittest.TestCase):
             self.assertIn("vpp/vpp.sqlite", names)
             self.assertIn("site_stations.json", names)
 
+    def test_backup_sqlite_rclone_uses_copyto_with_object_target(self):
+        script_path = Path(__file__).resolve().parents[2] / "scripts" / "backup_sqlite.py"
+        spec = importlib.util.spec_from_file_location("backup_sqlite_upload", script_path)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with mock.patch.object(mod.shutil, "which", side_effect=lambda cmd: "/usr/bin/rclone" if cmd == "rclone" else None), \
+             mock.patch.object(mod.subprocess, "run") as mock_run:
+            mod._upload_remote(Path("/var/backups/qingchuan/a.tar.gz"), "r2:qingchuan-backups/sqlite/")
+            mock_run.assert_called_once_with(
+                ["rclone", "copyto", "/var/backups/qingchuan/a.tar.gz", "r2:qingchuan-backups/sqlite/a.tar.gz"],
+                check=True,
+            )
+
+    def test_task_supervisor_initial_delay_and_trim_memory(self):
+        async def run():
+            stop_ev = asyncio.Event()
+            sup = runtime.TaskSupervisor(stop_event=stop_ev)
+            ran = []
+
+            async def delayed_job():
+                ran.append("ran")
+
+            sup.start("delayed", delayed_job, oneshot=True, initial_delay=0.04)
+            await asyncio.sleep(0.01)
+            self.assertEqual(ran, [])
+            await asyncio.sleep(0.06)
+            self.assertEqual(ran, ["ran"])
+            self.assertEqual(sup.snapshot()["delayed"]["status"], "completed")
+            await sup.stop(timeout=2.0)
+
+        asyncio.run(run())
+        runtime.trim_process_memory()
+
+    def test_worker_skips_grid_limits_when_urls_unconfigured(self):
+        from app.config import Settings
+
+        recorded: list[tuple[str, float]] = []
+
+        class FakeSupervisor:
+            def start(self, name, factory, *, oneshot=False, initial_delay=0.0):
+                recorded.append((name, initial_delay))
+
+        empty_settings = Settings(grid_limits_url="", grid_history_url="", grid_sources_enabled=False)
+        with mock.patch("app.config.get_settings", return_value=empty_settings):
+            runtime.start_worker_tasks(FakeSupervisor())
+        names = [n for n, _ in recorded]
+        self.assertNotIn("grid_limits", names)
+        self.assertIn("nwp_sync", names)
+        self.assertIn("ensemble_sync", names)
+
+        recorded.clear()
+        configured = Settings(grid_limits_url="https://example.com/limits.csv", grid_history_url="", grid_sources_enabled=False)
+        with mock.patch("app.config.get_settings", return_value=configured):
+            runtime.start_worker_tasks(FakeSupervisor())
+        self.assertIn("grid_limits", [n for n, _ in recorded])
+
 
 if __name__ == "__main__":
     unittest.main()
