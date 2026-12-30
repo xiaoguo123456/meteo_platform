@@ -630,7 +630,6 @@ export default function PowerOutlook({
 
   const totals = data?.totals;
   const dpv = data?.distributed_pv;
-  const sr = data?.spatial_resolution;
   const centSeries = totals?.series ?? [];
   const distSeries = dpv?.series ?? [];
   const combinedSeries = useMemo(() => combineSeries(centSeries, distSeries), [centSeries, distSeries]);
@@ -675,10 +674,6 @@ export default function PowerOutlook({
         ? '全国全口径新能源预测（集中式 + 分布式）'
         : '全国集中式场站功率预测';
 
-  const spatialSubtitle = sr
-    ? `集中式 ${sr.centralized_stations.toLocaleString('zh-CN')} 站按场站坐标（${sr.centralized_grid_cells.toLocaleString('zh-CN')} 格点）+ 独立分布式 ${sr.distributed_counties.toLocaleString('zh-CN')} 县按县中心（${sr.distributed_grid_cells.toLocaleString('zh-CN')} 格点）四模型集合`
-    : '集中式大场站按坐标 + 独立 2,846 县分布式光伏四模型集合、区域贡献与爬坡预警';
-
   const handleScopeChange = (next: OutlookScope) => {
     setScope(next);
     if (next === 'distributed' && dpv) {
@@ -712,12 +707,16 @@ export default function PowerOutlook({
   return (
     <main className="outlook-page">
       <section className="outlook-heading">
-        <div>
-          <div className="outlook-eyebrow">新能源调度 · POWER RADAR</div>
+        <div className="outlook-heading-main">
+          <div className="outlook-heading-kicker">
+            <span className="outlook-eyebrow">新能源调度 · POWER RADAR</span>
+            <span className="outlook-source">
+              更新于 <span>{data ? timeLabel(data.generated_at) : '—'}</span>
+            </span>
+          </div>
           <h1>新能源态势</h1>
-          <p>{spatialSubtitle}</p>
         </div>
-        <div className="outlook-heading-right">
+        <div className="outlook-heading-actions">
           <div className="outlook-scope-switch" role="tablist" aria-label="全国新能源统计口径">
             <button
               type="button"
@@ -747,32 +746,28 @@ export default function PowerOutlook({
               仅分布式光伏
             </button>
           </div>
-          <div className="outlook-heading-meta-row">
-            <button
-              type="button"
-              className="outlook-dataset-btn"
-              onClick={() => {
-                setDatasetInitialScope(
-                  scope === 'distributed' ? 'distributed_counties' : scope === 'centralized' ? 'centralized' : 'all',
-                );
-                setDatasetModalOpen(true);
-              }}
-            >
-              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path
-                  d="M8 2.2v7.6m0 0L5.2 7m2.8 2.8L10.8 7M2.6 11.4v1.4a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1v-1.4"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-              <span>下载场站数据集</span>
-            </button>
-            <div className="outlook-source">
-              更新时间　<span>{data ? timeLabel(data.generated_at) : '—'}</span>
-            </div>
-          </div>
+          <span className="outlook-heading-divider" aria-hidden="true" />
+          <button
+            type="button"
+            className="outlook-dataset-btn"
+            onClick={() => {
+              setDatasetInitialScope(
+                scope === 'distributed' ? 'distributed_counties' : scope === 'centralized' ? 'centralized' : 'all',
+              );
+              setDatasetModalOpen(true);
+            }}
+          >
+            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M8 2.2v7.6m0 0L5.2 7m2.8 2.8L10.8 7M2.6 11.4v1.4a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1v-1.4"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span>下载场站数据集</span>
+          </button>
         </div>
       </section>
 

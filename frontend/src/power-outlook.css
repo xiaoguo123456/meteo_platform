@@ -1,5 +1,7 @@
 .outlook-page { max-width: 1280px; margin: 0 auto; padding: 28px 40px 58px; color: var(--text-1); }
-.outlook-heading { display: flex; justify-content: space-between; align-items: flex-end; gap: 20px; margin-bottom: 24px; }
+.outlook-heading { display: flex; justify-content: space-between; align-items: flex-end; gap: 20px; margin-bottom: 20px; }
+.outlook-heading-main { min-width: 0; }
+.outlook-heading-kicker { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .outlook-eyebrow {
   display: inline-block;
   font-size: 11px;
@@ -11,14 +13,13 @@
   border-radius: 4px;
 }
 .outlook-heading h1 {
-  font: 600 26px/1.3 var(--font-sans);
+  font: 600 26px/1.25 var(--font-sans);
   letter-spacing: -0.02em;
-  margin: 10px 0 6px;
+  margin: 8px 0 0;
   color: var(--text-1);
 }
-.outlook-heading p { color: var(--text-2); font-size: 13px; margin: 0; }
-.outlook-source { font-size: 12px; color: var(--text-3); }
-.outlook-source span { color: var(--brand); font-weight: 500; }
+.outlook-source { font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.outlook-source span { color: var(--text-2); font-weight: 500; margin-left: 2px; }
 
 .outlook-kpis {
   display: grid;
@@ -189,9 +190,8 @@
 }
 @media (max-width: 620px) {
   .outlook-page { padding: 16px 16px 32px; }
-  .outlook-heading { display: block; margin-bottom: 18px; }
+  .outlook-heading { margin-bottom: 16px; }
   .outlook-heading h1 { font-size: 22px; }
-  .outlook-source { margin-top: 10px; }
   .outlook-kpis { grid-template-columns: repeat(2, 1fr); gap: 8px; }
   .outlook-kpis > div { padding: 13px 12px; }
   .outlook-kpis strong { font-size: 18px; }
@@ -209,12 +209,34 @@
 }
 
 /* 全国新能源口径切换 & 独立分布式光伏台账 */
-.outlook-heading-right { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.outlook-heading-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.outlook-heading-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--border-default);
+  flex-shrink: 0;
+}
+.outlook-heading-actions .outlook-dataset-btn {
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 14px;
+  border-radius: 9px;
+  font-size: 12.5px;
+}
 .outlook-scope-switch {
   display: inline-flex;
+  align-items: center;
+  height: 36px;
+  box-sizing: border-box;
   background: var(--bg-page);
   border: 1px solid var(--border-default);
-  border-radius: 8px;
+  border-radius: 9px;
   padding: 3px;
   gap: 2px;
 }
@@ -222,11 +244,15 @@
   border: none;
   background: transparent;
   color: var(--text-2);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 500;
-  padding: 5px 11px;
-  border-radius: 6px;
+  height: 100%;
+  padding: 0 13px;
+  border-radius: 6.5px;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   transition: all .15s ease;
   white-space: nowrap;
 }
@@ -235,7 +261,7 @@
   background: var(--bg-surface);
   color: var(--brand);
   font-weight: 600;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, .07);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .08);
 }
 .outlook-scope-btn.dpv-active {
   background: #fff7e8;
@@ -1596,13 +1622,16 @@ button.dpv-source-link {
 }
 @media (max-width: 900px) {
   .dpv-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .outlook-heading-right { align-items: flex-start; }
+  .outlook-heading { flex-direction: column; align-items: stretch; gap: 14px; }
+  .outlook-heading-actions { justify-content: flex-start; }
   .outlook-inline-timeline { max-width: none; width: 100%; margin-left: 0; }
 }
 @media (max-width: 620px) {
   .dpv-kpi-grid { grid-template-columns: 1fr; }
+  .outlook-heading-actions { gap: 8px; }
+  .outlook-heading-divider { display: none; }
   .outlook-scope-switch { width: 100%; justify-content: space-between; }
-  .outlook-scope-btn { flex: 1; padding: 5px 6px; font-size: 11px; }
+  .outlook-scope-btn { flex: 1; padding: 0 6px; font-size: 11.5px; }
   .dpv-search-input { width: 100%; }
   .outlook-workbench-bar { position: static; padding: 8px; gap: 10px; }
   .outlook-module-tabs { width: 100%; }
