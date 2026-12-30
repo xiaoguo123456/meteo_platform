@@ -909,10 +909,12 @@ def admin_list_feedback(
     status: str = Query("all", pattern="^(all|open|planned|resolved|archived)$"),
     category: str = Query("all", pattern="^(all|bug|data|feature|quota)$"),
     q: str = Query("", max_length=120),
-    limit: int = Query(100, ge=1, le=300),
+    page: int = Query(1, ge=1, le=5000),
+    page_size: int = Query(20, ge=1, le=100),
+    limit: Optional[int] = Query(None, ge=1, le=300),
     _admin=Depends(vpp_auth.require_admin),
 ) -> dict[str, Any]:
-    """管理员查看用户反馈列表、多轮对话历史、状态汇总与筛选。"""
+    """管理员查看用户反馈列表、多轮对话历史、状态汇总、筛选与分页。"""
     vpp_auth.private(response)
     initialize()
     today_prefix = _today_cn()
@@ -974,10 +976,20 @@ def admin_list_feedback(
 
     filtered.sort(key=lambda it: (it["last_message_at"], it["id"]), reverse=True)
 
+    effective_size = limit if limit is not None else page_size
+    total = len(filtered)
+    total_pages = max(1, (total + effective_size - 1) // effective_size)
+    safe_page = min(page, total_pages)
+    start = (safe_page - 1) * effective_size
+    paged = filtered[start : start + effective_size]
+
     return {
         "summary": counts,
-        "total": len(filtered),
-        "items": filtered[:limit],
+        "total": total,
+        "page": safe_page,
+        "page_size": effective_size,
+        "total_pages": total_pages,
+        "items": paged,
     }
 
 

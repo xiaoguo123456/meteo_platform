@@ -78,6 +78,48 @@ export type UserRow = {
   api_calls_today: number;
 };
 
+export type PaginationMeta = {
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+};
+
+export type UsersListResponse = PaginationMeta & {
+  summary?: {
+    total_users: number;
+    active_tokens: number;
+    custom_quota: number;
+    total_plants: number;
+  };
+  items: UserRow[];
+};
+
+export type ApiLogRow = {
+  id: number;
+  email: string;
+  endpoint: string;
+  params_summary: string;
+  status_code: number;
+  latency_ms: number;
+  cache_hit: boolean;
+  client_type: string;
+  created_at: string;
+};
+
+export type ApiLogRetention = {
+  retention_days: number;
+  max_logs_per_user: number;
+  max_total_logs: number;
+  current_log_count: number;
+};
+
+export type ApiLogsResponse = PaginationMeta & {
+  days: number;
+  retention?: ApiLogRetention;
+  items: ApiLogRow[];
+};
+
 export type ApiStatsData = {
   days: number;
   summary: {
@@ -92,17 +134,9 @@ export type ApiStatsData = {
   endpoints: { endpoint: string; count: number }[];
   clients: { client: string; count: number }[];
   top_users: { id: number; email: string; calls: number; errors: number }[];
-  recent_logs: {
-    id: number;
-    email: string;
-    endpoint: string;
-    params_summary: string;
-    status_code: number;
-    latency_ms: number;
-    cache_hit: boolean;
-    client_type: string;
-    created_at: string;
-  }[];
+  recent_logs: ApiLogRow[];
+  logs_pagination?: PaginationMeta;
+  retention?: ApiLogRetention;
 };
 
 export type SystemData = {

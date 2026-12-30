@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import AdminStationsCatalogBrowser from './AdminStationsCatalogBrowser';
 import CustomSelect from './CustomSelect';
+import AdminPagination from './admin/AdminPagination';
 import { fmtCompactNum, fmtDateTime, fmtLogTime } from './admin/types';
 import { fetchJson, mutateJson } from './net';
 
@@ -181,6 +182,10 @@ export default function AdminStationsTab({
 }) {
   const [overview, setOverview] = useState<StationSyncOverview | null>(null);
   const [statusFilter, setStatusFilter] = useState<AuditFilter>('all');
+  const [candPage, setCandPage] = useState(1);
+  const [candPageSize, setCandPageSize] = useState(20);
+  const [candTotal, setCandTotal] = useState(0);
+  const [candTotalPages, setCandTotalPages] = useState(1);
   const [records, setRecords] = useState<AuditRecordRow[]>([]);
   const [logs, setLogs] = useState<SyncLogRow[]>([]);
   const [logsOpen, setLogsOpen] = useState(true);
@@ -219,8 +224,8 @@ export default function AdminStationsTab({
       try {
         const [ov, cand, logRes] = await Promise.all([
           fetchJson<StationSyncOverview>('/api/admin/stations/sync-overview', { cache: 'no-store', signal: abort.signal }),
-          fetchJson<{ items: AuditRecordRow[] }>(
-            `/api/admin/stations/candidates?status=${statusFilter}&limit=100`,
+          fetchJson<{ items: AuditRecordRow[]; total?: number; page?: number; total_pages?: number }>(
+            `/api/admin/stations/candidates?status=${statusFilter}&page=${candPage}&page_size=${candPageSize}`,
             { cache: 'no-store', signal: abort.signal },
           ),
           fetchJson<{ items: SyncLogRow[] }>('/api/admin/stations/logs?limit=160', {
@@ -231,6 +236,9 @@ export default function AdminStationsTab({
         if (abort.signal.aborted) return;
         setOverview(ov);
         setRecords(cand.items || []);
+        setCandTotal(cand.total ?? (cand.items || []).length);
+        setCandTotalPages(cand.total_pages ?? 1);
+        if (cand.page && cand.page !== candPage) setCandPage(cand.page);
         setLogs(logRes.items || []);
         setError('');
       } catch (e) {
@@ -244,7 +252,7 @@ export default function AdminStationsTab({
         if (!silent && !abort.signal.aborted) setLoading(false);
       }
     },
-    [statusFilter],
+    [statusFilter, candPage, candPageSize],
   );
 
   useEffect(() => {
@@ -885,7 +893,10 @@ export default function AdminStationsTab({
               <button
                 key={k}
                 className={`admin-metric-pill ${statusFilter === k ? 'active' : ''}`}
-                onClick={() => setStatusFilter(k)}
+                onClick={() => {
+                  setStatusFilter(k);
+                  setCandPage(1);
+                }}
               >
                 {label}
               </button>
@@ -1004,6 +1015,20 @@ export default function AdminStationsTab({
             </tbody>
           </table>
         </div>
+
+        <AdminPagination
+          page={candPage}
+          totalPages={candTotalPages}
+          total={candTotal}
+          pageSize={candPageSize}
+          onPageChange={setCandPage}
+          onPageSizeChange={(next) => {
+            setCandPageSize(next);
+            setCandPage(1);
+          }}
+          unitLabel="条记录"
+          disabled={loading}
+        />
       </div>
     </div>
   );

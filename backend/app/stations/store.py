@@ -2315,6 +2315,44 @@ def list_candidates(review_status: str = "all", limit: int = 50) -> list[dict[st
     return [dict(r) for r in rows]
 
 
+def list_candidates_paginated(
+    review_status: str = "all",
+    *,
+    page: int = 1,
+    page_size: int = 20,
+) -> dict[str, Any]:
+    """按状态分页查询自动入库与排除审计记录。"""
+    initialize()
+    size = max(1, min(int(page_size or 20), 200))
+    req_page = max(1, int(page or 1))
+    where_sql = ""
+    params: list[Any] = []
+    if review_status == "auto_merged":
+        where_sql = "WHERE review_status IN ('auto_merged', 'approved')"
+    elif review_status == "excluded":
+        where_sql = "WHERE review_status IN ('excluded', 'rejected')"
+    elif review_status != "all":
+        where_sql = "WHERE review_status = ?"
+        params.append(review_status)
+
+    with db() as c:
+        total = int(c.execute(f"SELECT COUNT(*) FROM station_candidates {where_sql}", params).fetchone()[0])
+        total_pages = max(1, (total + size - 1) // size)
+        safe_page = min(req_page, total_pages)
+        offset = (safe_page - 1) * size
+        rows = c.execute(
+            f"SELECT * FROM station_candidates {where_sql} ORDER BY id DESC LIMIT ? OFFSET ?",
+            (*params, size, offset),
+        ).fetchall()
+    return {
+        "total": total,
+        "page": safe_page,
+        "page_size": size,
+        "total_pages": total_pages,
+        "items": [dict(r) for r in rows],
+    }
+
+
 def get_candidate(candidate_id: int) -> dict[str, Any] | None:
     initialize()
     with db() as c:

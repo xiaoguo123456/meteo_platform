@@ -3,28 +3,42 @@ import CustomSelect from '../CustomSelect';
 import { mutateJson } from '../net';
 import { IconCheck, IconCopy, IconSearch } from './AdminIcons';
 import { AdminConfirmModal, AdminQuotaModal, AdminResetPasswordModal } from './AdminModal';
-import { fmtDateTime, type UserRow } from './types';
+import AdminPagination from './AdminPagination';
+import { fmtDateTime, type UserRow, type UsersListResponse } from './types';
 
-type TokenFilter = '' | 'active' | 'revoked' | 'none';
+export type TokenFilter = '' | 'active' | 'revoked' | 'none';
 
 export default function AdminUsersTab({
   users,
+  loading = false,
   query,
   onQueryChange,
+  tokenFilter,
+  onTokenFilterChange,
   sort,
   onSortChange,
+  page,
+  pageSize,
+  onPageChange,
+  onPageSizeChange,
   onReload,
   onError,
 }: {
-  users: { total: number; items: UserRow[] } | null;
+  users: UsersListResponse | null;
+  loading?: boolean;
   query: string;
   onQueryChange: (q: string) => void;
+  tokenFilter: TokenFilter;
+  onTokenFilterChange: (t: TokenFilter) => void;
   sort: 'recent' | 'api' | 'active';
   onSortChange: (s: 'recent' | 'api' | 'active') => void;
+  page: number;
+  pageSize: number;
+  onPageChange: (p: number) => void;
+  onPageSizeChange: (size: number) => void;
   onReload: () => Promise<void>;
   onError: (msg: string) => void;
 }) {
-  const [tokenFilter, setTokenFilter] = useState<TokenFilter>('');
   const [busyUserId, setBusyUserId] = useState<number | null>(null);
   const [quotaTarget, setQuotaTarget] = useState<UserRow | null>(null);
   const [resetTarget, setResetTarget] = useState<UserRow | null>(null);
@@ -33,13 +47,19 @@ export default function AdminUsersTab({
   const [copiedPwd, setCopiedPwd] = useState(false);
 
   const items = users?.items ?? [];
-
-  const filteredItems = useMemo(() => {
-    if (!tokenFilter) return items;
-    return items.filter((u) => u.token_status === tokenFilter);
-  }, [items, tokenFilter]);
+  const totalMatched = users?.total ?? items.length;
+  const currentPage = users?.page ?? page;
+  const totalPages = users?.total_pages ?? 1;
 
   const stats = useMemo(() => {
+    if (users?.summary) {
+      return {
+        totalUsers: users.summary.total_users,
+        activeTokens: users.summary.active_tokens,
+        customQuota: users.summary.custom_quota,
+        totalPlants: users.summary.total_plants,
+      };
+    }
     let activeTokens = 0;
     let customQuota = 0;
     let totalPlants = 0;
@@ -48,8 +68,8 @@ export default function AdminUsersTab({
       if ((u.rpm_limit ?? 0) !== 0 || (u.daily_limit ?? 0) !== 0) customQuota += 1;
       totalPlants += u.plants_count;
     }
-    return { activeTokens, customQuota, totalPlants };
-  }, [items]);
+    return { totalUsers: totalMatched, activeTokens, customQuota, totalPlants };
+  }, [users?.summary, items, totalMatched]);
 
   const toggleTokenStatus = async (u: UserRow) => {
     const next = u.token_status === 'active' ? 'revoked' : 'active';
@@ -137,22 +157,24 @@ export default function AdminUsersTab({
       <div className="admin-kpi-grid">
         <div className="admin-kpi">
           <span className="admin-kpi-label">注册用户总数</span>
-          <span className="admin-kpi-val">{(users?.total ?? 0).toLocaleString('zh-CN')}</span>
-          <span className="admin-kpi-sub">当前列表展示 {items.length} 位</span>
+          <span className="admin-kpi-val">{stats.totalUsers.toLocaleString('zh-CN')}</span>
+          <span className="admin-kpi-sub">
+            当前筛选命中 {totalMatched.toLocaleString('zh-CN')} 位 · 本页 {items.length} 位
+          </span>
         </div>
         <div className="admin-kpi">
           <span className="admin-kpi-label">有效 API Token</span>
-          <span className="admin-kpi-val">{stats.activeTokens}</span>
+          <span className="admin-kpi-val">{stats.activeTokens.toLocaleString('zh-CN')}</span>
           <span className="admin-kpi-sub">已生成并处于正常状态</span>
         </div>
         <div className="admin-kpi">
           <span className="admin-kpi-label">自定义配额账号</span>
-          <span className="admin-kpi-val">{stats.customQuota}</span>
+          <span className="admin-kpi-val">{stats.customQuota.toLocaleString('zh-CN')}</span>
           <span className="admin-kpi-sub">含扩容或白名单免限流</span>
         </div>
         <div className="admin-kpi">
           <span className="admin-kpi-label">用户虚拟电厂合计</span>
-          <span className="admin-kpi-val">{stats.totalPlants}</span>
+          <span className="admin-kpi-val">{stats.totalPlants.toLocaleString('zh-CN')}</span>
           <span className="admin-kpi-sub">跨账号配置资产总数</span>
         </div>
       </div>
@@ -203,7 +225,7 @@ export default function AdminUsersTab({
               highlightActive
               menuMinWidth={176}
               value={tokenFilter}
-              onChange={(v) => setTokenFilter(v as TokenFilter)}
+              onChange={(v) => onTokenFilterChange(v as TokenFilter)}
               options={[
                 { value: '', label: '全部 Token 状态' },
                 { value: 'active', label: 'Token 正常', dotColor: '#00b42a' },
@@ -228,7 +250,7 @@ export default function AdminUsersTab({
           </div>
 
           <span className="admin-bar-val">
-            命中 {filteredItems.length} / 共 {users?.total ?? 0} 位
+            命中 {totalMatched.toLocaleString('zh-CN')} / 共 {stats.totalUsers.toLocaleString('zh-CN')} 位
           </span>
         </div>
 
@@ -246,8 +268,8 @@ export default function AdminUsersTab({
               </tr>
             </thead>
             <tbody>
-              {filteredItems.length ? (
-                filteredItems.map((u) => {
+              {items.length ? (
+                items.map((u) => {
                   const ch = u.signup_channel || '';
                   const chBadge =
                     ch === 'wechat'
@@ -357,13 +379,24 @@ export default function AdminUsersTab({
               ) : (
                 <tr>
                   <td colSpan={7} className="admin-empty">
-                    暂无匹配用户
+                    {loading ? '正在加载用户列表…' : '暂无匹配用户'}
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
         </div>
+
+        <AdminPagination
+          page={currentPage}
+          totalPages={totalPages}
+          total={totalMatched}
+          pageSize={pageSize}
+          onPageChange={onPageChange}
+          onPageSizeChange={onPageSizeChange}
+          unitLabel="位用户"
+          disabled={loading}
+        />
       </div>
 
       <AdminQuotaModal

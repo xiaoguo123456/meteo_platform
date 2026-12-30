@@ -27,7 +27,7 @@ import {
   type ApiStatsData,
   type OverviewData,
   type SystemData,
-  type UserRow,
+  type UsersListResponse,
 } from './admin/types';
 import { fetchJson } from './net';
 import './admin.css';
@@ -149,13 +149,17 @@ export default function AdminPage({
   const [updatedAt, setUpdatedAt] = useState('');
 
   const [overview, setOverview] = useState<OverviewData | null>(null);
-  const [users, setUsers] = useState<{ total: number; items: UserRow[] } | null>(null);
+  const [users, setUsers] = useState<UsersListResponse | null>(null);
   const [userQuery, setUserQuery] = useState('');
   const [debouncedUserQuery, setDebouncedUserQuery] = useState('');
+  const [userTokenFilter, setUserTokenFilter] = useState<'' | 'active' | 'revoked' | 'none'>('');
   const [userSort, setUserSort] = useState<'recent' | 'api' | 'active'>('recent');
+  const [userPage, setUserPage] = useState(1);
+  const [userPageSize, setUserPageSize] = useState(20);
   const [apiStats, setApiStats] = useState<ApiStatsData | null>(null);
+  const [apiRefreshNonce, setApiRefreshNonce] = useState(0);
   const [downloadStats, setDownloadStats] = useState<DownloadStatsData | null>(null);
-  const [errorsOnly, setErrorsOnly] = useState(false);
+  const [downloadRefreshNonce, setDownloadRefreshNonce] = useState(0);
   const [system, setSystem] = useState<SystemData | null>(null);
   const [stationRefreshNonce, setStationRefreshNonce] = useState(0);
   const [feedbackRefreshNonce, setFeedbackRefreshNonce] = useState(0);
@@ -163,7 +167,10 @@ export default function AdminPage({
   const loadAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setDebouncedUserQuery(userQuery), 280);
+    const timer = window.setTimeout(() => {
+      setDebouncedUserQuery(userQuery);
+      setUserPage(1);
+    }, 280);
     return () => window.clearTimeout(timer);
   }, [userQuery]);
 
@@ -223,24 +230,39 @@ export default function AdminPage({
         });
         if (!abort.signal.aborted) setOverview(res);
       } else if (tab === 'users') {
-        const qs = new URLSearchParams({ q: debouncedUserQuery, sort: userSort, limit: '200' });
-        const res = await fetchJson<{ total: number; items: UserRow[] }>(`/api/admin/users?${qs}`, {
+        const qs = new URLSearchParams({
+          q: debouncedUserQuery,
+          sort: userSort,
+          page: String(userPage),
+          page_size: String(userPageSize),
+        });
+        if (userTokenFilter) qs.set('token_status', userTokenFilter);
+        const res = await fetchJson<UsersListResponse>(`/api/admin/users?${qs}`, {
           cache: 'no-store',
           signal: abort.signal,
         });
-        if (!abort.signal.aborted) setUsers(res);
+        if (!abort.signal.aborted) {
+          setUsers(res);
+          if (res.page !== userPage) setUserPage(res.page);
+        }
       } else if (tab === 'api') {
         const res = await fetchJson<ApiStatsData>(
-          `/api/admin/api-stats?days=${days}&errors_only=${errorsOnly ? 'true' : 'false'}`,
+          `/api/admin/api-stats?days=${days}&page=1&page_size=20`,
           { cache: 'no-store', signal: abort.signal },
         );
-        if (!abort.signal.aborted) setApiStats(res);
+        if (!abort.signal.aborted) {
+          setApiStats(res);
+          setApiRefreshNonce((n) => n + 1);
+        }
       } else if (tab === 'downloads') {
         const res = await fetchJson<DownloadStatsData>(
-          `/api/admin/stations/dataset-downloads?days=${days}&limit=80`,
+          `/api/admin/stations/dataset-downloads?days=${days}&page=1&page_size=20`,
           { cache: 'no-store', signal: abort.signal },
         );
-        if (!abort.signal.aborted) setDownloadStats(res);
+        if (!abort.signal.aborted) {
+          setDownloadStats(res);
+          setDownloadRefreshNonce((n) => n + 1);
+        }
       } else if (tab === 'system') {
         const res = await fetchJson<SystemData>('/api/admin/system', {
           cache: 'no-store',
@@ -256,7 +278,7 @@ export default function AdminPage({
     } finally {
       if (!abort.signal.aborted) setLoading(false);
     }
-  }, [isAdmin, tab, days, debouncedUserQuery, userSort, errorsOnly]);
+  }, [isAdmin, tab, days, debouncedUserQuery, userTokenFilter, userSort, userPage, userPageSize]);
 
   useEffect(() => {
     void loadData();
@@ -445,22 +467,40 @@ export default function AdminPage({
             {tab === 'users' && (
               <AdminUsersTab
                 users={users}
+                loading={loading}
                 query={userQuery}
                 onQueryChange={setUserQuery}
+                tokenFilter={userTokenFilter}
+                onTokenFilterChange={(next) => {
+                  setUserTokenFilter(next);
+                  setUserPage(1);
+                }}
                 sort={userSort}
-                onSortChange={setUserSort}
+                onSortChange={(next) => {
+                  setUserSort(next);
+                  setUserPage(1);
+                }}
+                page={userPage}
+                pageSize={userPageSize}
+                onPageChange={setUserPage}
+                onPageSizeChange={(next) => {
+                  setUserPageSize(next);
+                  setUserPage(1);
+                }}
                 onReload={loadData}
                 onError={setError}
               />
             )}
 
             {tab === 'api' && apiStats && (
-              <AdminApiTab apiStats={apiStats} errorsOnly={errorsOnly} onErrorsOnlyChange={setErrorsOnly} />
+              <AdminApiTab apiStats={apiStats} refreshNonce={apiRefreshNonce} />
             )}
 
             {tab === 'stations' && <AdminStationsTab refreshNonce={stationRefreshNonce} />}
 
-            {tab === 'downloads' && downloadStats && <AdminDownloadsTab data={downloadStats} />}
+            {tab === 'downloads' && downloadStats && (
+              <AdminDownloadsTab data={downloadStats} refreshNonce={downloadRefreshNonce} />
+            )}
 
             {tab === 'feedback' && (
               <AdminFeedbackTab

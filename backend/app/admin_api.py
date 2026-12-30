@@ -534,8 +534,11 @@ def admin_overview(
 def admin_users(
     response: Response,
     q: str = Query("", max_length=120),
+    token_status: str = Query("", pattern="^(|active|revoked|none)$"),
     sort: str = Query("recent", pattern="^(recent|api|active)$"),
-    limit: int = Query(100, ge=1, le=500),
+    page: int = Query(1, ge=1, le=5000),
+    page_size: int = Query(20, ge=1, le=100),
+    limit: Optional[int] = Query(None, ge=1, le=500),
     _admin=Depends(vpp_auth.require_admin),
 ) -> dict[str, Any]:
     vpp_auth.private(response)
@@ -570,6 +573,12 @@ def admin_users(
             (now_iso, today),
         ).fetchall()
 
+    summary = {
+        "total_users": len(rows),
+        "active_tokens": 0,
+        "custom_quota": 0,
+        "total_plants": 0,
+    }
     items = []
     for r in rows:
         email = r["email"]
@@ -578,6 +587,19 @@ def admin_users(
         src = (r["signup_source"] or "").strip()
         lp = (r["signup_landing_page"] or "").strip()
         lp_label = VALID_PAGES.get(lp, lp) if lp else ""
+        t_status = r["token_status"] or "none"
+        raw_rpm = int(r["rpm_limit"]) if r["rpm_limit"] is not None else 0
+        raw_daily = int(r["daily_limit"]) if r["daily_limit"] is not None else 0
+        plants_cnt = int(r["plants_count"])
+
+        if t_status == "active":
+            summary["active_tokens"] += 1
+        if raw_rpm != 0 or raw_daily != 0:
+            summary["custom_quota"] += 1
+        summary["total_plants"] += plants_cnt
+
+        if token_status and t_status != token_status:
+            continue
         if q_clean:
             haystack = " ".join((email, ch, ch_label, src, lp, lp_label)).lower()
             if q_clean not in haystack:
@@ -587,8 +609,6 @@ def admin_users(
             default=r["created_at"],
         )
         is_adm = vpp_auth.is_admin_email(email)
-        raw_rpm = int(r["rpm_limit"]) if r["rpm_limit"] is not None else 0
-        raw_daily = int(r["daily_limit"]) if r["daily_limit"] is not None else 0
         eff_rpm, eff_daily = open_api_store._effective_token_limits(raw_rpm, raw_daily, is_admin=is_adm)
         items.append(
             {
@@ -602,10 +622,10 @@ def admin_users(
                 "signup_source": src,
                 "signup_landing_page": lp,
                 "signup_landing_label": lp_label,
-                "plants_count": int(r["plants_count"]),
+                "plants_count": plants_cnt,
                 "active_sessions": int(r["active_sessions"]),
                 "token_id": int(r["token_id"]) if r["token_id"] is not None else None,
-                "token_status": r["token_status"] or "none",
+                "token_status": t_status,
                 "token_last_used_at": r["token_last_used_at"],
                 "rpm_limit": raw_rpm,
                 "daily_limit": raw_daily,
@@ -623,7 +643,21 @@ def admin_users(
     else:
         items.sort(key=lambda x: x["id"], reverse=True)
 
-    return {"total": len(items), "items": items[:limit]}
+    effective_size = limit if limit is not None else page_size
+    total = len(items)
+    total_pages = max(1, (total + effective_size - 1) // effective_size)
+    safe_page = min(page, total_pages)
+    start = (safe_page - 1) * effective_size
+    paged_items = items[start : start + effective_size]
+
+    return {
+        "total": total,
+        "page": safe_page,
+        "page_size": effective_size,
+        "total_pages": total_pages,
+        "summary": summary,
+        "items": paged_items,
+    }
 
 
 class TokenStatusPayload(BaseModel):
@@ -766,15 +800,97 @@ def admin_delete_user(
     return {"ok": True, "deleted_user_id": user_id, "email": row["email"]}
 
 
+def _escape_like(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _query_api_request_logs(
+    c: Any,
+    *,
+    cutoff_iso: str,
+    errors_only: bool = False,
+    q: str = "",
+    page: int = 1,
+    page_size: int = 20,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    clauses = ["l.created_at >= ?"]
+    params: list[Any] = [cutoff_iso]
+    if errors_only:
+        clauses.append("l.status_code >= 400")
+    q_clean = q.strip().lower()
+    if q_clean:
+        like_pat = f"%{_escape_like(q_clean)}%"
+        clauses.append(
+            "("
+            "LOWER(u.email) LIKE ? ESCAPE '\\' OR "
+            "LOWER(l.endpoint) LIKE ? ESCAPE '\\' OR "
+            "LOWER(l.params_summary) LIKE ? ESCAPE '\\' OR "
+            "LOWER(l.client_type) LIKE ? ESCAPE '\\' OR "
+            "CAST(l.status_code AS TEXT) LIKE ? ESCAPE '\\'"
+            ")"
+        )
+        params.extend([like_pat] * 5)
+
+    where_sql = " AND ".join(clauses)
+    total = int(
+        c.execute(
+            f"SELECT COUNT(*) FROM api_request_logs l JOIN users u ON u.id = l.user_id WHERE {where_sql}",
+            params,
+        ).fetchone()[0]
+    )
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    safe_page = min(max(1, page), total_pages)
+    offset = (safe_page - 1) * page_size
+
+    rows = c.execute(
+        f"""
+        SELECT l.id, u.email, l.endpoint, l.params_summary, l.status_code,
+               l.latency_ms, l.cache_hit, l.client_type, l.created_at
+        FROM api_request_logs l
+        JOIN users u ON u.id = l.user_id
+        WHERE {where_sql}
+        ORDER BY l.id DESC
+        LIMIT ? OFFSET ?
+        """,
+        (*params, page_size, offset),
+    ).fetchall()
+
+    items = [
+        {
+            "id": int(r["id"]),
+            "email": r["email"],
+            "endpoint": r["endpoint"] or "unknown",
+            "params_summary": r["params_summary"],
+            "status_code": int(r["status_code"]),
+            "latency_ms": int(r["latency_ms"]),
+            "cache_hit": bool(r["cache_hit"]),
+            "client_type": r["client_type"] or "rest",
+            "created_at": r["created_at"],
+        }
+        for r in rows
+    ]
+    pagination = {
+        "total": total,
+        "page": safe_page,
+        "page_size": page_size,
+        "total_pages": total_pages,
+    }
+    return items, pagination
+
+
 @router.get("/api/admin/api-stats")
 def admin_api_stats(
     response: Response,
     days: int = Query(14, ge=7, le=90),
     errors_only: bool = Query(False),
+    q: str = Query("", max_length=120),
+    page: int = Query(1, ge=1, le=5000),
+    page_size: int = Query(20, ge=1, le=100),
     _admin=Depends(vpp_auth.require_admin),
 ) -> dict[str, Any]:
     vpp_auth.private(response)
     initialize()
+    open_api_store.maybe_prune_request_logs()
     day_list = _day_range(days)
     start_day = day_list[0]
     cutoff_iso = (_now_cn() - timedelta(days=days)).astimezone(timezone.utc).isoformat()
@@ -803,18 +919,26 @@ def admin_api_stats(
             (start_day,),
         ).fetchall()
 
-        log_rows = c.execute(
+        sample_rows = c.execute(
             """
-            SELECT l.id, u.email, l.endpoint, l.params_summary, l.status_code,
-                   l.latency_ms, l.cache_hit, l.client_type, l.created_at
+            SELECT l.endpoint, l.latency_ms, l.client_type
             FROM api_request_logs l
-            JOIN users u ON u.id = l.user_id
             WHERE l.created_at >= ?
             ORDER BY l.id DESC
-            LIMIT 500
+            LIMIT 1000
             """,
             (cutoff_iso,),
         ).fetchall()
+
+        recent_logs, logs_pagination = _query_api_request_logs(
+            c,
+            cutoff_iso=cutoff_iso,
+            errors_only=errors_only,
+            q=q,
+            page=page,
+            page_size=page_size,
+        )
+        retention = open_api_store.log_retention_policy(c)
 
     daily_map = {
         r["day"]: (int(r["calls"]), int(r["errs"]), int(r["hits"]))
@@ -834,33 +958,16 @@ def admin_api_stats(
     endpoint_counts: dict[str, int] = {}
     client_counts: dict[str, int] = {}
     latencies: list[int] = []
-    recent_logs = []
-    for r in log_rows:
+    for r in sample_rows:
         ep = r["endpoint"] or "unknown"
         ct = r["client_type"] or "rest"
         endpoint_counts[ep] = endpoint_counts.get(ep, 0) + 1
         client_counts[ct] = client_counts.get(ct, 0) + 1
         latencies.append(int(r["latency_ms"]))
-        if errors_only and int(r["status_code"]) < 400:
-            continue
-        if len(recent_logs) < 40:
-            recent_logs.append(
-                {
-                    "id": int(r["id"]),
-                    "email": r["email"],
-                    "endpoint": ep,
-                    "params_summary": r["params_summary"],
-                    "status_code": int(r["status_code"]),
-                    "latency_ms": int(r["latency_ms"]),
-                    "cache_hit": bool(r["cache_hit"]),
-                    "client_type": ct,
-                    "created_at": r["created_at"],
-                }
-            )
 
     latencies.sort()
     avg_ms = round(sum(latencies) / len(latencies)) if latencies else 0
-    p95_ms = latencies[int(len(latencies) * 0.95)] if latencies else 0
+    p95_ms = latencies[min(len(latencies) - 1, int(len(latencies) * 0.95))] if latencies else 0
 
     endpoints = sorted(
         [{"endpoint": k, "count": v} for k, v in endpoint_counts.items()],
@@ -892,6 +999,41 @@ def admin_api_stats(
         "clients": clients,
         "top_users": top_users,
         "recent_logs": recent_logs,
+        "logs_pagination": logs_pagination,
+        "retention": retention,
+    }
+
+
+@router.get("/api/admin/api-logs")
+def admin_api_logs(
+    response: Response,
+    days: int = Query(14, ge=1, le=90),
+    errors_only: bool = Query(False),
+    q: str = Query("", max_length=120),
+    page: int = Query(1, ge=1, le=5000),
+    page_size: int = Query(20, ge=1, le=100),
+    _admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    """轻量分页查询保留窗口内的 API 明细请求日志（支持关键字检索与仅看异常）。"""
+    vpp_auth.private(response)
+    initialize()
+    open_api_store.maybe_prune_request_logs()
+    cutoff_iso = (_now_cn() - timedelta(days=days)).astimezone(timezone.utc).isoformat()
+    with vpp_store.db() as c:
+        items, pagination = _query_api_request_logs(
+            c,
+            cutoff_iso=cutoff_iso,
+            errors_only=errors_only,
+            q=q,
+            page=page,
+            page_size=page_size,
+        )
+        retention = open_api_store.log_retention_policy(c)
+    return {
+        "days": days,
+        **pagination,
+        "retention": retention,
+        "items": items,
     }
 
 

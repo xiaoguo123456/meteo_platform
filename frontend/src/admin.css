@@ -1496,6 +1496,75 @@
   flex-wrap: wrap;
 }
 
+.admin-pager-pages {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.admin-pager-num {
+  min-width: 28px;
+  height: 27px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--adm-border);
+  background: var(--adm-surface);
+  color: var(--adm-ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.14s ease;
+}
+
+.admin-pager-num:hover:not(:disabled) {
+  border-color: var(--adm-border-strong);
+  color: var(--adm-ink-1);
+  background: #f8fafc;
+}
+
+.admin-pager-num.active {
+  border-color: var(--adm-brand);
+  background: var(--adm-brand);
+  color: #ffffff;
+  font-weight: 600;
+  cursor: default;
+}
+
+.admin-pager-num:disabled:not(.active) {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.admin-pager-ellipsis {
+  padding: 0 4px;
+  font-size: 12px;
+  color: var(--adm-ink-3);
+  user-select: none;
+}
+
+.admin-retention-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  background: #f4f7fc;
+  border: 1px solid var(--adm-border-soft);
+  font-size: 12px;
+  color: var(--adm-ink-2);
+}
+
+.admin-retention-note strong {
+  color: var(--adm-ink-1);
+  font-weight: 600;
+}
+
 /* ==================== Feedback Triage Tab ==================== */
 
 .admin-fb-toolbar {

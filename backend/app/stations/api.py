@@ -337,12 +337,28 @@ def admin_stations_overview(
 def admin_dataset_downloads(
     response: Response,
     days: int = Query(default=14, ge=1, le=90),
-    limit: int = Query(default=80, ge=1, le=200),
+    q: str = Query(default="", max_length=120),
+    page: int = Query(default=1, ge=1, le=5000),
+    page_size: int = Query(default=20, ge=1, le=100),
+    limit: Optional[int] = Query(default=None, ge=1, le=200),
     _admin=Depends(vpp_auth.require_admin),
 ) -> dict[str, Any]:
-    """管理员运营看板：返回新能源场站数据集累计/今日/近 N 天下载人数、次数、分布与明细流水。"""
+    """管理员运营看板：返回新能源场站数据集累计/今日/近 N 天下载人数、次数、分布与分页明细流水。"""
     vpp_auth.private(response)
-    return dataset_export.get_download_stats(days=days, limit=limit)
+    return dataset_export.get_download_stats(days=days, limit=limit, q=q, page=page, page_size=page_size)
+
+
+@router.get("/dataset-downloads/logs")
+def admin_dataset_download_logs(
+    response: Response,
+    q: str = Query(default="", max_length=120),
+    page: int = Query(default=1, ge=1, le=5000),
+    page_size: int = Query(default=20, ge=1, le=100),
+    _admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    """轻量分页检索新能源场站数据集下载明细流水。"""
+    vpp_auth.private(response)
+    return dataset_export.list_download_logs(q=q, page=page, page_size=page_size)
 
 
 @router.get("/catalog")
@@ -356,7 +372,7 @@ def admin_stations_catalog(
     max_mw: Optional[float] = Query(default=None, ge=0),
     sort: str = Query(default="capacity_desc", pattern="^(capacity_desc|capacity_asc|updated_desc|name_asc)$"),
     page: int = Query(default=1, ge=1, le=2000),
-    page_size: int = Query(default=25, ge=1, le=100),
+    page_size: int = Query(default=20, ge=1, le=100),
     _admin=Depends(vpp_auth.require_admin),
 ) -> dict[str, Any]:
     """后台集中式风电/光伏全量场站目录检索与分页（基座 + 增量热合并）。"""
@@ -466,7 +482,7 @@ def admin_distributed_pv_projects(
     source: str = Query(default="", max_length=40),
     sort: str = Query(default="capacity_desc", pattern="^(capacity_desc|capacity_asc|updated_desc|name_asc)$"),
     page: int = Query(default=1, ge=1, le=2000),
-    page_size: int = Query(default=25, ge=1, le=100),
+    page_size: int = Query(default=20, ge=1, le=100),
     _admin=Depends(vpp_auth.require_admin),
 ) -> dict[str, Any]:
     """后台独立分布式光伏有名有坐标场站全量检索与分页。"""
@@ -519,7 +535,7 @@ def admin_distributed_pv_counties(
     has_named: bool = Query(default=False),
     sort: str = Query(default="distributed_desc", pattern="^(distributed_desc|named_desc|open_desc|open_asc|county_asc)$"),
     page: int = Query(default=1, ge=1, le=500),
-    page_size: int = Query(default=25, ge=1, le=100),
+    page_size: int = Query(default=20, ge=1, le=100),
     _admin=Depends(vpp_auth.require_admin),
 ) -> dict[str, Any]:
     """后台全国 2,846 县独立分布式光伏装机分配、承载力预警与残差全量检索与分页。"""
@@ -598,12 +614,23 @@ def admin_distributed_pv_counties(
 def admin_stations_audit_records(
     response: Response,
     status: str = Query("all", pattern="^(all|auto_merged|excluded|approved|rejected|pending)$"),
-    limit: int = Query(80, ge=1, le=200),
+    page: int = Query(1, ge=1, le=5000),
+    page_size: int = Query(20, ge=1, le=100),
+    limit: Optional[int] = Query(None, ge=1, le=200),
     _admin=Depends(vpp_auth.require_admin),
 ) -> dict[str, Any]:
     vpp_auth.private(response)
-    items = store.list_candidates(review_status=status, limit=limit)
-    return {"status": status, "count": len(items), "items": items}
+    effective_size = limit if limit is not None else page_size
+    res = store.list_candidates_paginated(review_status=status, page=page, page_size=effective_size)
+    return {
+        "status": status,
+        "count": len(res["items"]),
+        "total": res["total"],
+        "page": res["page"],
+        "page_size": res["page_size"],
+        "total_pages": res["total_pages"],
+        "items": res["items"],
+    }
 
 
 @router.get("/logs")

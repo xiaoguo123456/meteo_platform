@@ -331,11 +331,110 @@ _AUTH_LABELS: dict[str, str] = {
 }
 
 
-def get_download_stats(*, days: int = 14, limit: int = 80) -> dict[str, Any]:
+def _escape_like(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _format_download_log_row(r: Any) -> dict[str, Any]:
+    return {
+        "id": int(r["id"]),
+        "user_id": int(r["user_id"] or 0),
+        "email": str(r["user_email"] or ""),
+        "auth_via": str(r["auth_via"] or "cookie"),
+        "dataset": str(r["dataset"] or ""),
+        "dataset_label": _DATASET_LABELS.get(str(r["dataset"] or ""), str(r["dataset"] or "")),
+        "format": str(r["format"] or "").upper(),
+        "province": str(r["province"] or ""),
+        "station_type": str(r["station_type"] or ""),
+        "row_count": int(r["row_count"] or 0),
+        "bytes_sent": int(r["bytes_sent"] or 0),
+        "ip": str(r["ip"] or ""),
+        "day": str(r["day"] or ""),
+        "created_at": str(r["created_at"] or ""),
+    }
+
+
+def _query_download_logs_in_conn(
+    c: Any,
+    *,
+    q: str = "",
+    page: int = 1,
+    page_size: int = 20,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    q_clean = q.strip().lower()
+    if q_clean:
+        like_pat = f"%{_escape_like(q_clean)}%"
+        or_parts = [
+            "LOWER(user_email) LIKE ? ESCAPE '\\'",
+            "LOWER(dataset) LIKE ? ESCAPE '\\'",
+            "LOWER(format) LIKE ? ESCAPE '\\'",
+            "LOWER(province) LIKE ? ESCAPE '\\'",
+            "LOWER(station_type) LIKE ? ESCAPE '\\'",
+            "LOWER(ip) LIKE ? ESCAPE '\\'",
+            "LOWER(auth_via) LIKE ? ESCAPE '\\'",
+        ]
+        params.extend([like_pat] * 7)
+        matched_datasets = [k for k, lbl in _DATASET_LABELS.items() if q_clean in lbl.lower()]
+        if matched_datasets:
+            ph = ",".join("?" for _ in matched_datasets)
+            or_parts.append(f"dataset IN ({ph})")
+            params.extend(matched_datasets)
+        if q_clean in "全国全量":
+            or_parts.append("TRIM(province) = ''")
+        if "风电" in q_clean:
+            or_parts.append("station_type = 'wind'")
+        if "光伏" in q_clean:
+            or_parts.append("station_type = 'solar'")
+        clauses.append("(" + " OR ".join(or_parts) + ")")
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    total = int(c.execute(f"SELECT COUNT(*) FROM dataset_download_logs {where_sql}", params).fetchone()[0])
+    size = max(1, min(int(page_size or 20), 200))
+    total_pages = max(1, (total + size - 1) // size)
+    safe_page = min(max(1, int(page or 1)), total_pages)
+    offset = (safe_page - 1) * size
+    rows = c.execute(
+        f"""
+        SELECT
+            id, user_id, user_email, auth_via, dataset, format,
+            province, station_type, row_count, bytes_sent, ip, day, created_at
+        FROM dataset_download_logs
+        {where_sql}
+        ORDER BY id DESC
+        LIMIT ? OFFSET ?
+        """,
+        (*params, size, offset),
+    ).fetchall()
+    return [_format_download_log_row(r) for r in rows], {
+        "total": total,
+        "page": safe_page,
+        "page_size": size,
+        "total_pages": total_pages,
+    }
+
+
+def list_download_logs(*, q: str = "", page: int = 1, page_size: int = 20) -> dict[str, Any]:
+    """分页检索新能源场站数据集下载明细流水。"""
+    _ensure_download_log_table()
+    with store.db() as c:
+        items, pagination = _query_download_logs_in_conn(c, q=q, page=page, page_size=page_size)
+    return {**pagination, "items": items}
+
+
+def get_download_stats(
+    *,
+    days: int = 14,
+    limit: int | None = None,
+    q: str = "",
+    page: int = 1,
+    page_size: int = 20,
+) -> dict[str, Any]:
     """汇总管理员运营看板所需的新能源数据集下载统计（累计/今日/近 N 天趋势、维度分布、活跃用户与流水）。"""
     _ensure_download_log_table()
     clamped_days = max(1, min(int(days or 14), 90))
-    clamped_limit = max(1, min(int(limit or 80), 200))
+    effective_page_size = max(1, min(int(limit), 200)) if limit is not None else max(1, min(int(page_size or 20), 100))
 
     now_cn = datetime.now(SHANGHAI_TZ)
     today_date = now_cn.date()
@@ -446,17 +545,12 @@ def get_download_stats(*, days: int = 14, limit: int = 80) -> dict[str, Any]:
             (start_day,),
         ).fetchall()
 
-        recent_rows = c.execute(
-            """
-            SELECT
-                id, user_id, user_email, auth_via, dataset, format,
-                province, station_type, row_count, bytes_sent, ip, day, created_at
-            FROM dataset_download_logs
-            ORDER BY id DESC
-            LIMIT ?
-            """,
-            (clamped_limit,),
-        ).fetchall()
+        recent_logs, logs_pagination = _query_download_logs_in_conn(
+            c,
+            q=q,
+            page=page,
+            page_size=effective_page_size,
+        )
 
     daily_map = {
         str(r["day"]): {
@@ -530,26 +624,6 @@ def get_download_stats(*, days: int = 14, limit: int = 80) -> dict[str, Any]:
         for r in top_user_rows
     ]
 
-    recent_logs = [
-        {
-            "id": int(r["id"]),
-            "user_id": int(r["user_id"] or 0),
-            "email": str(r["user_email"] or ""),
-            "auth_via": str(r["auth_via"] or "cookie"),
-            "dataset": str(r["dataset"] or ""),
-            "dataset_label": _DATASET_LABELS.get(str(r["dataset"] or ""), str(r["dataset"] or "")),
-            "format": str(r["format"] or "").upper(),
-            "province": str(r["province"] or ""),
-            "station_type": str(r["station_type"] or ""),
-            "row_count": int(r["row_count"] or 0),
-            "bytes_sent": int(r["bytes_sent"] or 0),
-            "ip": str(r["ip"] or ""),
-            "day": str(r["day"] or ""),
-            "created_at": str(r["created_at"] or ""),
-        }
-        for r in recent_rows
-    ]
-
     today_stats = daily_map.get(today_str, {"downloads": 0, "unique_users": 0})
     yesterday_stats = daily_map.get(yesterday_str, {"downloads": 0, "unique_users": 0})
 
@@ -576,6 +650,7 @@ def get_download_stats(*, days: int = 14, limit: int = 80) -> dict[str, Any]:
         "by_auth": by_auth,
         "top_users": top_users,
         "recent_logs": recent_logs,
+        "logs_pagination": logs_pagination,
     }
 
 

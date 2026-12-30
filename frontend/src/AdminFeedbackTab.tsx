@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import CustomSelect, { type CustomSelectOption } from './CustomSelect';
 import { IconSearch } from './admin/AdminIcons';
 import { AdminConfirmModal } from './admin/AdminModal';
+import AdminPagination from './admin/AdminPagination';
 import { fmtDateTime } from './admin/types';
 import { fetchJson, mutateJson } from './net';
 
@@ -69,6 +70,9 @@ export type FeedbackListResponse = {
     unread_followups?: number;
   };
   total: number;
+  page?: number;
+  page_size?: number;
+  total_pages?: number;
   items: FeedbackItem[];
 };
 
@@ -119,6 +123,9 @@ export default function AdminFeedbackTab({
   const [statusFilter, setStatusFilter] = useState<'all' | FeedbackStatus>('all');
   const [catFilter, setCatFilter] = useState<'all' | FeedbackCategory>('all');
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const [data, setData] = useState<FeedbackListResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -130,6 +137,14 @@ export default function AdminFeedbackTab({
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<FeedbackItem | null>(null);
 
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(query.trim());
+      setPage(1);
+    }, 260);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
@@ -137,11 +152,13 @@ export default function AdminFeedbackTab({
       const qs = new URLSearchParams({
         status: statusFilter,
         category: catFilter,
-        q: query.trim(),
-        limit: '150',
+        q: debouncedQuery,
+        page: String(page),
+        page_size: String(pageSize),
       });
       const res = await fetchJson<FeedbackListResponse>(`/api/admin/feedback?${qs}`, { cache: 'no-store' });
       setData(res);
+      if (res.page && res.page !== page) setPage(res.page);
       onOpenCountChange?.(res.summary.open);
       setNoteDrafts((prev) => {
         const next: Record<number, string> = {};
@@ -155,7 +172,7 @@ export default function AdminFeedbackTab({
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, catFilter, query, onOpenCountChange]);
+  }, [statusFilter, catFilter, debouncedQuery, page, pageSize, onOpenCountChange]);
 
   useEffect(() => {
     void load();
@@ -318,7 +335,10 @@ export default function AdminFeedbackTab({
                 key={sf.id}
                 type="button"
                 className={statusFilter === sf.id ? 'active' : ''}
-                onClick={() => setStatusFilter(sf.id)}
+                onClick={() => {
+                  setStatusFilter(sf.id);
+                  setPage(1);
+                }}
               >
                 {sf.label}
                 {sf.id === 'open' && summary.open > 0 ? ` (${summary.open})` : ''}
@@ -334,7 +354,10 @@ export default function AdminFeedbackTab({
               searchable={false}
               menuMinWidth={154}
               value={catFilter}
-              onChange={(v) => setCatFilter(v as 'all' | FeedbackCategory)}
+              onChange={(v) => {
+                setCatFilter(v as 'all' | FeedbackCategory);
+                setPage(1);
+              }}
               options={CATEGORY_OPTIONS}
             />
             <div className="admin-search-box">
@@ -624,6 +647,20 @@ export default function AdminFeedbackTab({
         ) : (
           <div className="admin-empty">当前筛选条件下暂无用户反馈</div>
         )}
+
+        <AdminPagination
+          page={data?.page ?? page}
+          totalPages={data?.total_pages ?? 1}
+          total={data?.total ?? 0}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={(next) => {
+            setPageSize(next);
+            setPage(1);
+          }}
+          unitLabel="条反馈"
+          disabled={loading}
+        />
       </div>
 
       <AdminConfirmModal

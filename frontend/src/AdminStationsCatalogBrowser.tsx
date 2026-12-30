@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import CustomSelect from './CustomSelect';
+import AdminPagination from './admin/AdminPagination';
 import { fetchJson } from './net';
 
 type LedgerTab = 'centralized' | 'dpv_projects' | 'dpv_counties';
@@ -177,7 +178,7 @@ export default function AdminStationsCatalogBrowser({
   refreshNonce?: number;
 }) {
   const [tab, setTab] = useState<LedgerTab>('centralized');
-  const [pageSize, setPageSize] = useState<number>(25);
+  const [pageSize, setPageSize] = useState<number>(20);
 
   // 集中式风光场站筛选状态
   const [cQuery, setCQuery] = useState('');
@@ -1070,63 +1071,20 @@ export default function AdminStationsCatalogBrowser({
       )}
 
       {/* 统一底部分页栏 */}
-      <div className="admin-ledger-pager">
-        <div className="admin-sub-val">
-          共 {curTotal.toLocaleString()} 条 · 第 {curPage} / {curTotalPages} 页
-        </div>
-        <div className="admin-pager-controls">
-          <CustomSelect
-            size="sm"
-            ariaLabel="每页条数"
-            align="right"
-            menuMinWidth={116}
-            value={String(pageSize)}
-            onChange={(v) => {
-              setPageSize(Number(v));
-              setCPage(1);
-              setPPage(1);
-              setCtPage(1);
-            }}
-            options={[
-              { value: '25', label: '25 条/页' },
-              { value: '50', label: '50 条/页' },
-              { value: '100', label: '100 条/页' },
-            ]}
-          />
-          <button
-            type="button"
-            className="admin-btn"
-            disabled={curPage <= 1}
-            onClick={() => setCurPage(1)}
-          >
-            首页
-          </button>
-          <button
-            type="button"
-            className="admin-btn"
-            disabled={curPage <= 1}
-            onClick={() => setCurPage(curPage - 1)}
-          >
-            上一页
-          </button>
-          <button
-            type="button"
-            className="admin-btn"
-            disabled={curPage >= curTotalPages}
-            onClick={() => setCurPage(curPage + 1)}
-          >
-            下一页
-          </button>
-          <button
-            type="button"
-            className="admin-btn"
-            disabled={curPage >= curTotalPages}
-            onClick={() => setCurPage(curTotalPages)}
-          >
-            末页
-          </button>
-        </div>
-      </div>
+      <AdminPagination
+        page={curPage}
+        totalPages={curTotalPages}
+        total={curTotal}
+        pageSize={pageSize}
+        onPageChange={setCurPage}
+        onPageSizeChange={(next) => {
+          setPageSize(next);
+          setCPage(1);
+          setPPage(1);
+          setCtPage(1);
+        }}
+        disabled={cLoading || pLoading || ctLoading}
+      />
     </div>
   );
 }

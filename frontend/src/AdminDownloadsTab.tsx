@@ -1,6 +1,25 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { IconSearch } from './admin/AdminIcons';
-import { fmtBytes, fmtDateTime } from './admin/types';
+import AdminPagination from './admin/AdminPagination';
+import { fmtBytes, fmtDateTime, type PaginationMeta } from './admin/types';
+import { fetchJson } from './net';
+
+export type DownloadLogRow = {
+  id: number;
+  user_id: number;
+  email: string;
+  auth_via: string;
+  dataset: string;
+  dataset_label: string;
+  format: string;
+  province: string;
+  station_type: string;
+  row_count: number;
+  bytes_sent: number;
+  ip: string;
+  day: string;
+  created_at: string;
+};
 
 export type DownloadStatsData = {
   days: number;
@@ -37,22 +56,12 @@ export type DownloadStatsData = {
     formats: string[];
     last_download_at: string;
   }[];
-  recent_logs: {
-    id: number;
-    user_id: number;
-    email: string;
-    auth_via: string;
-    dataset: string;
-    dataset_label: string;
-    format: string;
-    province: string;
-    station_type: string;
-    row_count: number;
-    bytes_sent: number;
-    ip: string;
-    day: string;
-    created_at: string;
-  }[];
+  recent_logs: DownloadLogRow[];
+  logs_pagination?: PaginationMeta;
+};
+
+type DownloadLogsResp = PaginationMeta & {
+  items: DownloadLogRow[];
 };
 
 type ChartMetric = 'downloads' | 'unique_users';
@@ -183,18 +192,90 @@ function DownloadTrendChart({
   );
 }
 
-export default function AdminDownloadsTab({ data }: { data: DownloadStatsData }) {
+export default function AdminDownloadsTab({
+  data,
+  refreshNonce = 0,
+}: {
+  data: DownloadStatsData;
+  refreshNonce?: number;
+}) {
   const [chartMetric, setChartMetric] = useState<ChartMetric>('unique_users');
   const [logQuery, setLogQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [logs, setLogs] = useState<DownloadLogRow[]>(data.recent_logs);
+  const [pagination, setPagination] = useState<PaginationMeta>(
+    data.logs_pagination ?? {
+      total: data.recent_logs.length,
+      page: 1,
+      page_size: 20,
+      total_pages: 1,
+    },
+  );
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [logsError, setLogsError] = useState('');
 
-  const filteredLogs = useMemo(() => {
-    const q = logQuery.trim().toLowerCase();
-    if (!q) return data.recent_logs;
-    return data.recent_logs.filter((r) => {
-      const hay = `${r.email} ${r.dataset_label} ${r.dataset} ${r.format} ${r.province || '全国全量'} ${r.station_type} ${r.ip}`.toLowerCase();
-      return hay.includes(q);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(logQuery.trim());
+      setPage(1);
+    }, 260);
+    return () => window.clearTimeout(timer);
+  }, [logQuery]);
+
+  useEffect(() => {
+    const isDefaultSnapshot = !debouncedQuery && page === 1 && pageSize === 20;
+    if (isDefaultSnapshot) {
+      setLogs(data.recent_logs);
+      setPagination(
+        data.logs_pagination ?? {
+          total: data.recent_logs.length,
+          page: 1,
+          page_size: 20,
+          total_pages: 1,
+        },
+      );
+      setLogsError('');
+      setLogsLoading(false);
+      return;
+    }
+
+    const abort = new AbortController();
+    setLogsLoading(true);
+    setLogsError('');
+    const qs = new URLSearchParams({
+      page: String(page),
+      page_size: String(pageSize),
     });
-  }, [data.recent_logs, logQuery]);
+    if (debouncedQuery) qs.set('q', debouncedQuery);
+
+    fetchJson<DownloadLogsResp>(`/api/admin/stations/dataset-downloads/logs?${qs}`, {
+      cache: 'no-store',
+      signal: abort.signal,
+    })
+      .then((res) => {
+        if (abort.signal.aborted) return;
+        setLogs(res.items || []);
+        setPagination({
+          total: res.total,
+          page: res.page,
+          page_size: res.page_size,
+          total_pages: res.total_pages,
+        });
+        if (res.page !== page) setPage(res.page);
+      })
+      .catch((e) => {
+        if (!abort.signal.aborted) {
+          setLogsError(e instanceof Error ? e.message : '加载下载明细流水失败');
+        }
+      })
+      .finally(() => {
+        if (!abort.signal.aborted) setLogsLoading(false);
+      });
+
+    return () => abort.abort();
+  }, [data, refreshNonce, debouncedQuery, page, pageSize]);
 
   const s = data.summary;
 
@@ -428,7 +509,7 @@ export default function AdminDownloadsTab({ data }: { data: DownloadStatsData })
 
       <div className="admin-card">
         <div className="admin-card-head">
-          <h2 className="admin-card-title">最近下载明细流水（最多 80 条）</h2>
+          <h2 className="admin-card-title">下载明细流水</h2>
           <div className="admin-search-box">
             <span className="admin-search-ico">
               <IconSearch size={14} />
@@ -442,6 +523,11 @@ export default function AdminDownloadsTab({ data }: { data: DownloadStatsData })
             />
           </div>
         </div>
+        {logsError && (
+          <div className="admin-error" role="alert" style={{ marginBottom: 12 }}>
+            {logsError}
+          </div>
+        )}
         <div className="admin-table-wrap">
           <table className="admin-table">
             <thead>
@@ -458,8 +544,8 @@ export default function AdminDownloadsTab({ data }: { data: DownloadStatsData })
               </tr>
             </thead>
             <tbody>
-              {filteredLogs.length ? (
-                filteredLogs.map((r) => {
+              {logs.length ? (
+                logs.map((r) => {
                   const filterLabel =
                     [r.province || '全国全量', r.station_type === 'wind' ? '仅风电' : r.station_type === 'solar' ? '仅光伏' : '']
                       .filter(Boolean)
@@ -487,13 +573,30 @@ export default function AdminDownloadsTab({ data }: { data: DownloadStatsData })
               ) : (
                 <tr>
                   <td colSpan={9} className="admin-empty">
-                    {data.recent_logs.length ? '没有匹配筛选条件的下载记录' : '暂无下载明细流水'}
+                    {logsLoading
+                      ? '正在加载下载明细流水…'
+                      : debouncedQuery
+                        ? '没有匹配筛选条件的下载记录'
+                        : '暂无下载明细流水'}
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
         </div>
+        <AdminPagination
+          page={pagination.page}
+          totalPages={pagination.total_pages}
+          total={pagination.total}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={(next) => {
+            setPageSize(next);
+            setPage(1);
+          }}
+          unitLabel="条记录"
+          disabled={logsLoading}
+        />
       </div>
     </>
   );

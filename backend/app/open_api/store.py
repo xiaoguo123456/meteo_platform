@@ -20,7 +20,12 @@ DEFAULT_RPM_LIMIT = max(0, int(os.getenv("OPEN_API_SOFT_RPM_LIMIT", "120")))
 DEFAULT_DAILY_LIMIT = max(0, int(os.getenv("OPEN_API_SOFT_DAILY_LIMIT", "200000")))
 SOFT_RPM_LIMIT = DEFAULT_RPM_LIMIT
 SOFT_DAILY_LIMIT = DEFAULT_DAILY_LIMIT
-MAX_LOGS_PER_USER = 100
+MAX_LOGS_PER_USER = max(10, int(os.getenv("OPEN_API_MAX_LOGS_PER_USER", "200")))
+LOG_RETENTION_DAYS = max(1, min(90, int(os.getenv("OPEN_API_LOG_RETENTION_DAYS", "7"))))
+MAX_TOTAL_LOGS = max(500, int(os.getenv("OPEN_API_MAX_TOTAL_LOGS", "10000")))
+_LOG_USER_PRUNE_BATCH = 20
+_LOG_GLOBAL_PRUNE_BATCH = 500
+_LOG_GLOBAL_PRUNE_INTERVAL_SEC = 600.0
 _MAX_RATE_KEYS = 10_000
 
 _init_lock = threading.Lock()
@@ -30,6 +35,10 @@ _rpm_buckets: OrderedDict[str, deque[float]] = OrderedDict()
 _playground_daily: OrderedDict[tuple[str, str], int] = OrderedDict()
 _token_daily_mem: OrderedDict[tuple[int, str], int] = OrderedDict()
 _internal_daily: OrderedDict[tuple[str, str, str], int] = OrderedDict()
+_log_prune_lock = threading.Lock()
+_last_global_prune: dict[Path, float] = {}
+_global_write_counts: dict[Path, int] = {}
+_user_write_counts: OrderedDict[tuple[Path, int], int] = OrderedDict()
 
 
 def _touch_rpm_bucket(bucket_key: str) -> deque[float]:
@@ -74,12 +83,16 @@ def hash_token(token: str) -> str:
 
 
 def reset_rate_limit_state() -> None:
-    """清空内存限流桶（主要供单元测试隔离状态使用）。"""
+    """清空内存限流桶与日志裁剪节流状态（主要供单元测试隔离状态使用）。"""
     with _rate_lock:
         _rpm_buckets.clear()
         _playground_daily.clear()
         _token_daily_mem.clear()
         _internal_daily.clear()
+    with _log_prune_lock:
+        _last_global_prune.clear()
+        _global_write_counts.clear()
+        _user_write_counts.clear()
 
 
 def _effective_token_limits(rpm_limit: int | None, daily_limit: int | None, *, is_admin: bool) -> tuple[int, int]:
@@ -155,6 +168,7 @@ def initialize() -> None:
                 created_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_api_logs_user_id ON api_request_logs(user_id, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_api_logs_created_at ON api_request_logs(created_at);
             """
         )
         cols = {r[1] for r in c.execute("PRAGMA table_info(api_keys)")}
@@ -178,6 +192,10 @@ def initialize() -> None:
                 "INSERT OR REPLACE INTO meta(key, value) VALUES('open_api_daily_limit_migration', ?)",
                 ("2026-12-200k",),
             )
+        _prune_logs_in_conn(c)
+    with _log_prune_lock:
+        _last_global_prune[target] = time.monotonic()
+        _global_write_counts[target] = 0
     _initialized.add(target)
 
 
@@ -809,6 +827,105 @@ def check_playground_rate_limit(client_key: str, *, logged_in: bool) -> tuple[bo
     return True, None
 
 
+def _prune_user_logs_in_conn(c: Any, user_id: int, *, max_per_user: int | None = None) -> int:
+    """按单用户上限裁剪 api_request_logs（走 idx_api_logs_user_id 索引，O(log N) 定位边界）。"""
+    cap = max(1, int(MAX_LOGS_PER_USER if max_per_user is None else max_per_user))
+    cur = c.execute(
+        """
+        DELETE FROM api_request_logs
+        WHERE user_id=? AND id < (
+            SELECT id FROM api_request_logs
+            WHERE user_id=?
+            ORDER BY id DESC
+            LIMIT 1 OFFSET ?
+        )
+        """,
+        (user_id, user_id, cap - 1),
+    )
+    return int(cur.rowcount) if cur.rowcount and cur.rowcount > 0 else 0
+
+
+def _prune_logs_in_conn(
+    c: Any,
+    *,
+    retention_days: int | None = None,
+    max_total: int | None = None,
+) -> dict[str, int]:
+    """清理超期（默认 >7 天）与超全局上限（默认 >10,000 条）的 API 明细日志；不影响 api_usage_daily 永久汇总。"""
+    days = max(1, int(LOG_RETENTION_DAYS if retention_days is None else retention_days))
+    cap = max(1, int(MAX_TOTAL_LOGS if max_total is None else max_total))
+    cutoff_iso = (_utc_now() - timedelta(days=days)).isoformat()
+
+    cur_exp = c.execute("DELETE FROM api_request_logs WHERE created_at < ?", (cutoff_iso,))
+    deleted_expired = int(cur_exp.rowcount) if cur_exp.rowcount and cur_exp.rowcount > 0 else 0
+
+    cur_over = c.execute(
+        """
+        DELETE FROM api_request_logs
+        WHERE id < (
+            SELECT id FROM api_request_logs
+            ORDER BY id DESC
+            LIMIT 1 OFFSET ?
+        )
+        """,
+        (cap - 1,),
+    )
+    deleted_overflow = int(cur_over.rowcount) if cur_over.rowcount and cur_over.rowcount > 0 else 0
+    return {
+        "deleted_expired": deleted_expired,
+        "deleted_overflow": deleted_overflow,
+    }
+
+
+def prune_request_logs(
+    *,
+    retention_days: int | None = None,
+    max_total: int | None = None,
+) -> dict[str, int]:
+    """立即执行一次 API 明细日志过期与全局上限清理，并返回清理统计。"""
+    initialize()
+    target = (vpp_store.ROOT / "vpp.sqlite").resolve()
+    with vpp_store.db() as c:
+        res = _prune_logs_in_conn(c, retention_days=retention_days, max_total=max_total)
+        remaining = int(c.execute("SELECT COUNT(*) FROM api_request_logs").fetchone()[0])
+    with _log_prune_lock:
+        _last_global_prune[target] = time.monotonic()
+        _global_write_counts[target] = 0
+    res["remaining"] = remaining
+    return res
+
+
+def maybe_prune_request_logs(*, force: bool = False) -> None:
+    """节流触发全局过期清理（默认每 10 分钟最多一次），适用于无写入时后台查看触发过期回收。"""
+    initialize()
+    target = (vpp_store.ROOT / "vpp.sqlite").resolve()
+    now_mono = time.monotonic()
+    with _log_prune_lock:
+        last_ts = _last_global_prune.get(target, 0.0)
+        if not force and (now_mono - last_ts) < _LOG_GLOBAL_PRUNE_INTERVAL_SEC:
+            return
+        _last_global_prune[target] = now_mono
+        _global_write_counts[target] = 0
+    with vpp_store.db() as c:
+        _prune_logs_in_conn(c)
+
+
+def log_retention_policy(conn: Any | None = None) -> dict[str, int]:
+    """返回 API 明细日志保留策略与当前库内留存条数（供管理后台展示）。"""
+    if conn is not None:
+        current_count = int(conn.execute("SELECT COUNT(*) FROM api_request_logs").fetchone()[0])
+    else:
+        initialize()
+        with vpp_store.db() as c:
+            current_count = int(c.execute("SELECT COUNT(*) FROM api_request_logs").fetchone()[0])
+    return {
+        "retention_days": LOG_RETENTION_DAYS,
+        "max_logs_per_user": MAX_LOGS_PER_USER,
+        "max_total_logs": MAX_TOTAL_LOGS,
+        "current_log_count": current_count,
+    }
+
+
 def record_usage(
     *,
     api_key_id: int,
@@ -826,6 +943,32 @@ def record_usage(
     now_iso = _utc_now().isoformat()
     is_err = 1 if status_code >= 400 else 0
     is_hit = 1 if cache_hit else 0
+
+    target = (vpp_store.ROOT / "vpp.sqlite").resolve()
+    now_mono = time.monotonic()
+    should_prune_user = False
+    should_prune_global = False
+    user_batch = min(_LOG_USER_PRUNE_BATCH, max(1, MAX_LOGS_PER_USER))
+    with _log_prune_lock:
+        ukey = (target, int(user_id))
+        ucnt = _user_write_counts.get(ukey, 0) + 1
+        if ucnt >= user_batch:
+            should_prune_user = True
+            ucnt = 0
+        _user_write_counts[ukey] = ucnt
+        _user_write_counts.move_to_end(ukey)
+        while len(_user_write_counts) > _MAX_RATE_KEYS:
+            _user_write_counts.popitem(last=False)
+
+        gcnt = _global_write_counts.get(target, 0) + 1
+        last_ts = _last_global_prune.get(target, 0.0)
+        if gcnt >= _LOG_GLOBAL_PRUNE_BATCH or (now_mono - last_ts) >= _LOG_GLOBAL_PRUNE_INTERVAL_SEC:
+            should_prune_global = True
+            _global_write_counts[target] = 0
+            _last_global_prune[target] = now_mono
+        else:
+            _global_write_counts[target] = gcnt
+
     with vpp_store.db() as c:
         c.execute("UPDATE api_keys SET last_used_at=? WHERE id=?", (now_iso, api_key_id))
         c.execute(
@@ -846,13 +989,8 @@ def record_usage(
             """,
             (api_key_id, user_id, key_name, endpoint, params_summary[:180], status_code, int(latency_ms), is_hit, client_type, now_iso),
         )
-        # 滚动保留每个用户最近 MAX_LOGS_PER_USER 条日志，避免 SQLite 无限膨胀
-        c.execute(
-            """
-            DELETE FROM api_request_logs
-            WHERE user_id=? AND id NOT IN (
-                SELECT id FROM api_request_logs WHERE user_id=? ORDER BY id DESC LIMIT ?
-            )
-            """,
-            (user_id, user_id, MAX_LOGS_PER_USER),
-        )
+        # 批量触发单用户滚动上限与全局 TTL/上限清理，兼顾 5 万次/日高吞吐写入性能与 SQLite 体积封顶
+        if should_prune_user:
+            _prune_user_logs_in_conn(c, user_id)
+        if should_prune_global:
+            _prune_logs_in_conn(c)
