@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { type CSSProperties, Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { gwFromKw, gwFromMw } from './outlookPower';
 import { fetchJson } from './net';
 
@@ -203,6 +204,159 @@ const sourceLabelShort = (src: string) =>
             ? 'OSM 坐标'
             : '自动采集';
 
+type BadgeTooltipKind = 'capacity' | 'named';
+
+type BadgeTooltipState = {
+  kind: BadgeTooltipKind;
+  province: DistributedPvProvince;
+  placement: 'above' | 'below';
+  left: number;
+  top?: number;
+  bottom?: number;
+  width: number;
+  arrowLeft: number;
+};
+
+function computeBadgeTooltip(
+  kind: BadgeTooltipKind,
+  province: DistributedPvProvince,
+  target: HTMLElement,
+): BadgeTooltipState {
+  const rect = target.getBoundingClientRect();
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const margin = 12;
+  const gap = 9;
+  const width = Math.min(308, Math.max(220, vw - margin * 2));
+  const anchorX = rect.left + rect.width / 2;
+  const left = Math.max(margin, Math.min(anchorX - width / 2, vw - width - margin));
+  const arrowLeft = Math.max(18, Math.min(anchorX - left, width - 18));
+
+  const preferBelow = rect.top < 176 && vh - rect.bottom > 150;
+  if (preferBelow) {
+    return {
+      kind,
+      province,
+      placement: 'below',
+      left,
+      top: rect.bottom + gap,
+      width,
+      arrowLeft,
+    };
+  }
+  return {
+    kind,
+    province,
+    placement: 'above',
+    left,
+    bottom: vh - rect.top + gap,
+    width,
+    arrowLeft,
+  };
+}
+
+function BadgeTooltipPopover({ tip }: { tip: BadgeTooltipState | null }) {
+  if (!tip || typeof document === 'undefined') return null;
+
+  const { kind, province, placement, left, top, bottom, width, arrowLeft } = tip;
+  const style: CSSProperties & { '--dpv-arrow-left': string } = {
+    left: `${left}px`,
+    width: `${width}px`,
+    ...(placement === 'above' ? { bottom: `${bottom}px` } : { top: `${top}px` }),
+    '--dpv-arrow-left': `${arrowLeft}px`,
+  };
+
+  if (kind === 'capacity') {
+    const measured = province.measured_county_count ?? 0;
+    const calibrated = province.calibrated_county_count ?? 0;
+    const aligned = measured + calibrated;
+    const total = province.county_count ?? 0;
+    const coveragePct = total > 0 ? Math.min(100, (aligned / total) * 100) : null;
+
+    return createPortal(
+      <div
+        id="dpv-badge-popover"
+        role="tooltip"
+        className={`dpv-badge-popover is-${placement}`}
+        style={style}
+      >
+        <div className="dpv-tip-head">
+          <span className="dpv-tip-title">
+            <i className="dpv-tip-dot is-capacity" />
+            电网承载力覆盖区县
+          </span>
+          <span className="dpv-tip-pill is-capacity">
+            {total > 0 ? `${aligned} / ${total} 县` : `${aligned} 县`}
+          </span>
+        </div>
+        <p className="dpv-tip-desc">
+          指已匹配电网或能源局官方公示的区县数量，涵盖配网红/黄/绿承载力预警、可开放容量或官方实测装机数据；其余区县按省级口径精算。
+        </p>
+        {(measured > 0 || calibrated > 0 || coveragePct != null) && (
+          <div className="dpv-tip-stats">
+            {measured > 0 && (
+              <span>
+                官方实测<b>{measured} 县</b>
+              </span>
+            )}
+            {calibrated > 0 && (
+              <span>
+                承载力校准<b>{calibrated} 县</b>
+              </span>
+            )}
+            {coveragePct != null && (
+              <span>
+                县域覆盖<b>{coveragePct.toFixed(1)}%</b>
+              </span>
+            )}
+          </div>
+        )}
+        <span className="dpv-badge-popover-arrow" aria-hidden="true" />
+      </div>,
+      document.body,
+    );
+  }
+
+  const count = province.named_project_count ?? 0;
+  const namedMw = province.named_project_mw ?? 0;
+  const sharePct =
+    province.distributed_pv_gw > 0 && namedMw > 0
+      ? Math.min(100, (namedMw / 1000 / province.distributed_pv_gw) * 100)
+      : null;
+
+  return createPortal(
+    <div
+      id="dpv-badge-popover"
+      role="tooltip"
+      className={`dpv-badge-popover is-${placement}`}
+      style={style}
+    >
+      <div className="dpv-tip-head">
+        <span className="dpv-tip-title">
+          <i className="dpv-tip-dot is-named" />
+          有名分布式光伏站点
+        </span>
+        <span className="dpv-tip-pill is-named">{count.toLocaleString('zh-CN')} 座</span>
+      </div>
+      <p className="dpv-tip-desc">
+        指已归档具体项目名称与精确经纬度坐标的分布式光伏场站（以工商业屋顶、工业园区为主）；其余零散户用及未建档屋顶按区县汇总统计。
+      </p>
+      <div className="dpv-tip-stats">
+        <span>
+          合计装机<b>{gwFromMw(namedMw)} GW</b>
+        </span>
+        {sharePct != null && (
+          <span>
+            占本省分布式<b>{sharePct < 0.1 ? '<0.1' : sharePct.toFixed(1)}%</b>
+          </span>
+        )}
+      </div>
+      <span className="dpv-badge-popover-arrow" aria-hidden="true" />
+    </div>,
+    document.body,
+  );
+}
+
 export default function DistributedPvPanel({
   distributed,
   timeIndex,
@@ -231,6 +385,40 @@ export default function DistributedPvPanel({
   const [countyProjectsLoading, setCountyProjectsLoading] = useState<string>('');
   const [provProjectsCache, setProvProjectsCache] = useState<Record<string, NamedProjectsResponse>>({});
   const [provProjectsLoading, setProvProjectsLoading] = useState(false);
+  const [badgeTip, setBadgeTip] = useState<BadgeTooltipState | null>(null);
+
+  const showBadgeTip = useCallback(
+    (kind: BadgeTooltipKind, province: DistributedPvProvince, el: HTMLElement) => {
+      setBadgeTip(computeBadgeTooltip(kind, province, el));
+    },
+    [],
+  );
+
+  const hideBadgeTip = useCallback((kind?: BadgeTooltipKind, provName?: string) => {
+    setBadgeTip((cur) => {
+      if (!cur) return null;
+      if (kind && provName && (cur.kind !== kind || cur.province.province !== provName)) {
+        return cur;
+      }
+      return null;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!badgeTip) return;
+    const dismiss = () => setBadgeTip(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setBadgeTip(null);
+    };
+    window.addEventListener('scroll', dismiss, true);
+    window.addEventListener('resize', dismiss);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('scroll', dismiss, true);
+      window.removeEventListener('resize', dismiss);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [badgeTip]);
 
   const selectedPt = distributed.series[Math.min(timeIndex, Math.max(0, distributed.series.length - 1))];
   const filteredProvinces = useMemo(() => {
@@ -346,6 +534,7 @@ export default function DistributedPvPanel({
   const totalNamedGw = gwFromMw(distributed.named_project_mw ?? 0);
 
   const openProvinceDrill = (provName: string) => {
+    setBadgeTip(null);
     if (drillProvince === provName) {
       setDrillProvince('');
       return;
@@ -501,7 +690,16 @@ export default function DistributedPvPanel({
                     {provAligned > 0 && (
                       <span
                         className="dpv-prov-cal-tag"
-                        title={`已通过官方公示 AI 自动对齐 ${provAligned} 个区县承载力/实测数据`}
+                        tabIndex={0}
+                        aria-describedby={
+                          badgeTip?.kind === 'capacity' && badgeTip.province.province === p.province
+                            ? 'dpv-badge-popover'
+                            : undefined
+                        }
+                        onMouseEnter={(e) => showBadgeTip('capacity', p, e.currentTarget)}
+                        onMouseLeave={() => hideBadgeTip('capacity', p.province)}
+                        onFocus={(e) => showBadgeTip('capacity', p, e.currentTarget)}
+                        onBlur={() => hideBadgeTip('capacity', p.province)}
                       >
                         承载力 {provAligned}县
                       </span>
@@ -509,7 +707,16 @@ export default function DistributedPvPanel({
                     {provNamed > 0 && (
                       <span
                         className="dpv-prov-named-tag"
-                        title={`已归档 ${provNamed} 座有名有坐标分布式光伏项目（共 ${gwFromMw(p.named_project_mw ?? 0)} GW）`}
+                        tabIndex={0}
+                        aria-describedby={
+                          badgeTip?.kind === 'named' && badgeTip.province.province === p.province
+                            ? 'dpv-badge-popover'
+                            : undefined
+                        }
+                        onMouseEnter={(e) => showBadgeTip('named', p, e.currentTarget)}
+                        onMouseLeave={() => hideBadgeTip('named', p.province)}
+                        onFocus={(e) => showBadgeTip('named', p, e.currentTarget)}
+                        onBlur={() => hideBadgeTip('named', p.province)}
                       >
                         有名站 {provNamed}
                       </span>
@@ -904,6 +1111,7 @@ export default function DistributedPvPanel({
           </button>
         </div>
       )}
+      <BadgeTooltipPopover tip={badgeTip} />
     </section>
   );
 }

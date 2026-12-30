@@ -571,9 +571,21 @@ button.dpv-source-link {
   border-radius: 999px;
   background: #e8f3ff;
   color: #165dff;
+  border: 1px solid transparent;
   font-size: 10px;
   font-weight: 500;
   white-space: nowrap;
+  cursor: help;
+  transition: background-color .14s ease, border-color .14s ease, box-shadow .14s ease;
+}
+.dpv-prov-cal-tag:hover,
+.dpv-prov-cal-tag:focus-visible {
+  background: #dcebff;
+  border-color: #94bfff;
+  outline: none;
+}
+.dpv-prov-cal-tag:focus-visible {
+  box-shadow: 0 0 0 2px rgba(22, 93, 255, 0.22);
 }
 .dpv-prov-named-tag {
   display: inline-block;
@@ -586,6 +598,126 @@ button.dpv-source-link {
   font-size: 10px;
   font-weight: 500;
   white-space: nowrap;
+  cursor: help;
+  transition: background-color .14s ease, border-color .14s ease, box-shadow .14s ease;
+}
+.dpv-prov-named-tag:hover,
+.dpv-prov-named-tag:focus-visible {
+  background: #ffefd6;
+  border-color: #ffb657;
+  outline: none;
+}
+.dpv-prov-named-tag:focus-visible {
+  box-shadow: 0 0 0 2px rgba(255, 125, 0, 0.22);
+}
+
+/* 承载力 / 有名站 标签悬浮解释弹窗（Portal 固定定位，防表格滚动裁切） */
+.dpv-badge-popover {
+  position: fixed;
+  z-index: var(--z-portal, 1500);
+  pointer-events: none;
+  padding: 11px 13px;
+  background: #ffffff;
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.05);
+  color: var(--text-1);
+  text-align: left;
+}
+.dpv-badge-popover.is-above {
+  animation: dpvTipAboveIn 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.dpv-badge-popover.is-below {
+  animation: dpvTipBelowIn 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes dpvTipAboveIn {
+  from { opacity: 0; transform: translateY(4px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes dpvTipBelowIn {
+  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.dpv-badge-popover-arrow {
+  position: absolute;
+  left: var(--dpv-arrow-left, 50%);
+  width: 9px;
+  height: 9px;
+  background: #ffffff;
+  transform: translateX(-50%) rotate(45deg);
+}
+.dpv-badge-popover.is-above .dpv-badge-popover-arrow {
+  bottom: -5px;
+  border-right: 1px solid var(--border-default);
+  border-bottom: 1px solid var(--border-default);
+}
+.dpv-badge-popover.is-below .dpv-badge-popover-arrow {
+  top: -5px;
+  border-left: 1px solid var(--border-default);
+  border-top: 1px solid var(--border-default);
+}
+.dpv-tip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.dpv-tip-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.dpv-tip-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.dpv-tip-dot.is-capacity { background: #165dff; }
+.dpv-tip-dot.is-named { background: #ff7d00; }
+.dpv-tip-pill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.dpv-tip-pill.is-capacity {
+  background: #e8f3ff;
+  color: #165dff;
+}
+.dpv-tip-pill.is-named {
+  background: #fff7e8;
+  color: #c25700;
+}
+.dpv-tip-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+.dpv-tip-stats {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-top: 8px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--bg-page);
+  font-size: 11px;
+  color: var(--text-3);
+}
+.dpv-tip-stats b {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--text-1);
+  margin-left: 3px;
 }
 .dpv-drill-title-group {
   display: flex;
