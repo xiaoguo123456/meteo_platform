@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import time
@@ -64,6 +65,7 @@ _MENGDONG_CITIES = ('呼伦贝尔', '兴安', '通辽', '赤峰')
 
 _nexus_weather_cache: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
 _radar_cache: dict[str, Any] = {'ts': 0.0, 'stamp': None, 'data': None}
+_radar_inflight: dict[Any, asyncio.Task[dict[str, Any]]] = {}
 _NEXUS_CACHE_TTL = 900.0
 _RADAR_CACHE_TTL = 1800.0
 
@@ -333,23 +335,26 @@ async def province_nexus(area_code: str, trade_date: str = '', model: str = 'ifs
         raise ValueError(f'暂不支持该电网区代码：{area_code}')
     bucket = buckets[area_code]
 
-    all_curves = arbitrage.load_all_96_curves()
-    area_curves = all_curves.get(area_code, {})
-    if not trade_date:
-        trade_date = max(area_curves) if area_curves else price_store.today()
-
-    day_curve = area_curves.get(trade_date)
-    da_96 = day_curve['day_ahead'] if day_curve else [None] * 96
-    rt_96 = day_curve['real_time'] if day_curve else [None] * 96
-
-    # 同时读取原始槽位，保留前端精确显示（如重庆 5min 点或广东 24 点）
+    # 仅按主键查询目标单省单日 96 行（无需全表加载全国 29 省历史曲线）
     price_store.initialize()
     with price_store.db() as c:
+        if not trade_date:
+            latest = c.execute(
+                'SELECT MAX(trade_date) FROM clear_price_curve WHERE area_code=?',
+                (area_code,),
+            ).fetchone()[0]
+            trade_date = latest or price_store.today()
         raw_rows = c.execute(
             'SELECT slot_end, day_ahead, real_time, fetched_at FROM clear_price_curve '
             'WHERE area_code=? AND trade_date=? ORDER BY slot_end',
             (area_code, trade_date),
         ).fetchall()
+
+    if raw_rows:
+        da_96, rt_96, _ = arbitrage._resample_day_to_96(raw_rows)
+    else:
+        da_96, rt_96 = [None] * 96, [None] * 96
+
     starts = [0] + [int(r['slot_end']) for r in raw_rows[:-1]]
     price_slots = [
         {
@@ -490,20 +495,34 @@ async def province_nexus(area_code: str, trade_date: str = '', model: str = 'ifs
 
 
 def compare_provinces(area_codes: list[str], trade_date: str = '') -> dict[str, Any]:
-    """跨省 2–6 省现货分时曲线同图对比。"""
-    all_curves = arbitrage.load_all_96_curves()
-    if not trade_date:
-        all_dates = sorted({d for by_d in all_curves.values() for d in by_d})
-        trade_date = all_dates[-1] if all_dates else price_store.today()
+    """跨省 2–6 省现货分时曲线同图对比（按单日索引直查目标省，无需全表扫描）。"""
+    codes = area_codes[:6]
+    price_store.initialize()
+    grouped: dict[str, list[Any]] = {}
+    with price_store.db() as c:
+        if not trade_date:
+            latest = c.execute('SELECT MAX(trade_date) FROM clear_price_curve').fetchone()[0]
+            trade_date = latest or price_store.today()
+        if codes:
+            placeholders = ','.join('?' for _ in codes)
+            rows = c.execute(
+                f'SELECT area_code, slot_end, day_ahead, real_time, fetched_at '
+                f'FROM clear_price_curve WHERE trade_date=? AND area_code IN ({placeholders}) '
+                f'ORDER BY area_code, slot_end',
+                (trade_date, *codes),
+            ).fetchall()
+            for r in rows:
+                grouped.setdefault(str(r['area_code']), []).append(r)
 
     area_names = {a['code']: a['name'] for a in AREAS}
     series = []
-    for code in area_codes[:6]:
-        day_raw = all_curves.get(code, {}).get(trade_date)
-        if not day_raw:
+    for code in codes:
+        day_rows = grouped.get(code)
+        if not day_rows:
             continue
-        da = day_raw['day_ahead']
-        rt = day_raw['real_time']
+        da, rt, _ = arbitrage._resample_day_to_96(day_rows)
+        if not (all(v is not None for v in da) or all(v is not None for v in rt)):
+            continue
         valid_da = [v for v in da if v is not None]
         valid_rt = [v for v in rt if v is not None]
         da_avg = round(sum(valid_da) / len(valid_da), 1) if valid_da else None
@@ -579,13 +598,43 @@ def _hist_price_profile(all_curves: dict[str, dict[str, dict[str, Any]]], lookba
 
 async def risk_radar() -> dict[str, Any]:
     """明日（T+1 北京时间）全国 29 省午间深谷/负电价与晚高峰冲高风险雷达。"""
-    all_curves = arbitrage.load_all_96_curves()
-    stamp = price_store.db_stamp()
+    tomorrow = (datetime.now(CST).date() + timedelta(days=1)).isoformat()
+    da_ver = arbitrage.da_curves_version()
+    disp_payload = None
+    try:
+        from ..grid.forecast import cached_grid_dispatch
+
+        disp_payload = cached_grid_dispatch(72, 'ifs')
+    except Exception:
+        disp_payload = None
+    disp_gen_at = disp_payload.get('generated_at') if disp_payload else None
+    stamp = (tomorrow, da_ver, disp_gen_at)
     now_mono = time.monotonic()
     if _radar_cache['data'] is not None and _radar_cache['stamp'] == stamp and (now_mono - _radar_cache['ts'] < _RADAR_CACHE_TTL):
         return _radar_cache['data']
 
-    tomorrow = (datetime.now(CST).date() + timedelta(days=1)).isoformat()
+    inflight = _radar_inflight.get(stamp)
+    if inflight is not None and not inflight.done():
+        return await inflight
+
+    task = asyncio.create_task(_compute_risk_radar(tomorrow, stamp, disp_payload))
+    _radar_inflight[stamp] = task
+
+    def _cleanup(_t: asyncio.Task[dict[str, Any]]) -> None:
+        if _radar_inflight.get(stamp) is _t:
+            _radar_inflight.pop(stamp, None)
+
+    task.add_done_callback(_cleanup)
+    return await task
+
+
+async def _compute_risk_radar(
+    tomorrow: str,
+    stamp: tuple[Any, ...],
+    disp_payload: dict[str, Any] | None,
+) -> dict[str, Any]:
+    now_mono = time.monotonic()
+    all_curves = arbitrage.load_all_96_curves()
     buckets = grid_buckets()
     ordered_codes = list(GRID_PROFILES.keys())
     hist = _hist_price_profile(all_curves, lookback=14)
@@ -614,17 +663,8 @@ async def risk_radar() -> dict[str, Any]:
         model_id=used_source if used_source in site_forecast.MODEL_PARAMS else 'ifs',
     )
 
-    dispatch_signals: dict[str, dict[str, Any]] = {}
-    dispatch_model = None
-    try:
-        from ..grid.forecast import cached_grid_dispatch
-
-        disp_payload = cached_grid_dispatch(72, 'ifs')
-        if disp_payload:
-            dispatch_signals = disp_payload.get('spot_signals') or {}
-            dispatch_model = disp_payload.get('model')
-    except Exception:
-        dispatch_signals = {}
+    dispatch_signals: dict[str, dict[str, Any]] = (disp_payload.get('spot_signals') or {}) if disp_payload else {}
+    dispatch_model = disp_payload.get('model') if disp_payload else None
 
     items: list[dict[str, Any]] = []
     for idx, code in enumerate(ordered_codes):

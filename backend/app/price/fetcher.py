@@ -217,6 +217,12 @@ async def _fetch_once(full=None):
         c.execute('DELETE FROM fetch_runs WHERE id NOT IN (SELECT id FROM fetch_runs ORDER BY id DESC LIMIT 500)')
     if errors:
         log.warning('电价拉取未完全成功：%s', message)
+    if curves > 0:
+        try:
+            from ..grid import verification as grid_verification
+            await asyncio.to_thread(grid_verification.evaluate_pending_dates)
+        except Exception:
+            log.debug('电价拉取后增量复盘评分跳过', exc_info=True)
     return {'ok': ok, 'message': message, 'full': full, 'requested': len(targets), 'curves': curves, 'averages': averages}
 
 

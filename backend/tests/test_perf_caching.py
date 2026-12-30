@@ -290,5 +290,278 @@ class PrecompressedHttpCacheTests(unittest.TestCase):
             self.assertEqual(r2.status_code, 304)
 
 
+class PriceVerificationAndCatalogPerfTests(unittest.TestCase):
+    def test_price_intraday_rt_does_not_bust_arbitrage_radar_or_hist_day(self) -> None:
+        from types import SimpleNamespace
+        from fastapi import FastAPI
+        from app.price import api as price_api, arbitrage, nexus, store as price_store
+        from app.vpp import optimize
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "price"
+            with patch.object(price_store, "ROOT", root):
+                price_store._initialized.clear()
+                arbitrage._curves_cache.update({"stamp": None, "data": None})
+                arbitrage._solve_day_unit.cache_clear()
+                price_api._day_cache.clear()
+                price_api._hist_day_cache.clear()
+                price_api._status_cache.update({"key": None, "value": None})
+                nexus._radar_cache.update({"ts": 0.0, "stamp": None, "data": None})
+                http_cache.clear_http_response_cache()
+                price_store.initialize()
+
+                # 验证 MAX(trade_date) 与 MAX(fetched_at) 均走索引寻址而非全表扫描
+                with price_store.db() as c:
+                    plan = [
+                        str(r[3])
+                        for r in c.execute(
+                            "EXPLAIN QUERY PLAN SELECT "
+                            "(SELECT MAX(trade_date) FROM clear_price_curve), "
+                            "(SELECT MAX(fetched_at) FROM clear_price_curve)"
+                        ).fetchall()
+                    ]
+                joined_plan = " | ".join(plan)
+                self.assertIn("clear_price_curve_date", joined_plan)
+                self.assertIn("clear_price_curve_fetched_at", joined_plan)
+
+                hist_day = "2026-12-20"
+                today_day = price_store.today()
+                for code, base_p in (("320000000000", 260.0), ("370000000000", 220.0)):
+                    slots_hist = [
+                        {
+                            "slot_end": (i + 1) * 15,
+                            "raw_time": f"{((i + 1) * 15) // 60:02d}:{((i + 1) * 15) % 60:02d}",
+                            "day_ahead": -20.0 if 40 <= i < 56 else (520.0 if 68 <= i < 84 else base_p),
+                            "real_time": -30.0 if 40 <= i < 56 else (540.0 if 68 <= i < 84 else base_p),
+                        }
+                        for i in range(96)
+                    ]
+                    price_store.save_curve(code, hist_day, slots_hist, "2026-12-20T23:30:00+00:00")
+                # 今日江苏已有完整日前价 + 部分实时价（模拟日内）
+                slots_today_1 = [
+                    {
+                        "slot_end": (i + 1) * 15,
+                        "raw_time": f"{((i + 1) * 15) // 60:02d}:{((i + 1) * 15) % 60:02d}",
+                        "day_ahead": 110.0 if 40 <= i < 56 else (490.0 if 68 <= i < 84 else 280.0),
+                        "real_time": 250.0 if i < 20 else None,
+                    }
+                    for i in range(96)
+                ]
+                price_store.save_curve("320000000000", today_day, slots_today_1, "2026-12-30T01:00:00+00:00")
+
+                test_app = FastAPI()
+                test_app.include_router(price_api.router)
+                client = TestClient(test_app)
+
+                # 首次请求 storage-rank（带 include_top_detail=1）建立缓存和 ETag
+                r1 = client.get(
+                    "/api/price/storage-rank?days=30&include_top_detail=1",
+                    headers={"Accept-Encoding": "gzip"},
+                )
+                self.assertEqual(r1.status_code, 200)
+                body1 = r1.json()
+                self.assertIn("top_detail", body1)
+                self.assertEqual(body1["top_detail"]["area_code"], body1["summary"]["top_area_code"])
+                etag1 = r1.headers["etag"]
+
+                # 首次历史日查询 & 风险雷达查询
+                d1 = client.get(f"/api/price/day?date={hist_day}")
+                self.assertEqual(d1.status_code, 200)
+
+                da_ver_before = arbitrage.da_curves_version()
+                st_ver_before = arbitrage.storage_curves_version()
+
+                # 模拟 15 分钟后 VPP 刷新江苏今日实时价（日前价不变、实时价仍未收官）
+                time.sleep(0.01)
+                slots_today_2 = [
+                    {**s, "real_time": 240.0 if idx < 36 else None}
+                    for idx, s in enumerate(slots_today_1)
+                ]
+                price_store.save_curve("320000000000", today_day, slots_today_2, "2026-12-30T01:15:00+00:00")
+
+                # 日前版本与储能版本纹丝不动，且不再重新求解任何 LP
+                with patch.object(optimize, "solve", wraps=optimize.solve) as solve_spy:
+                    self.assertEqual(arbitrage.da_curves_version(), da_ver_before)
+                    self.assertEqual(arbitrage.storage_curves_version(), st_ver_before)
+                    r2 = client.get(
+                        "/api/price/storage-rank?days=30&include_top_detail=1",
+                        headers={"Accept-Encoding": "gzip", "If-None-Match": etag1},
+                    )
+                    self.assertEqual(r2.status_code, 304)
+                    r_det = client.get(
+                        f"/api/price/storage-detail?area_code={body1['summary']['top_area_code']}&days=30"
+                    )
+                    self.assertEqual(r_det.status_code, 200)
+                    self.assertEqual(solve_spy.call_count, 0)
+
+                # 历史交易日命中单日缓存，无需重拼装
+                cached_hist_obj = price_api._hist_day_cache[hist_day][1]
+                d2 = client.get(f"/api/price/day?date={hist_day}")
+                self.assertEqual(d2.status_code, 200)
+                self.assertIs(price_api._hist_day_cache[hist_day][1], cached_hist_obj)
+
+                # 仅当日前电价实际变化时，才增量更新对应那 1 天并重解那 1 天 LP
+                time.sleep(0.01)
+                slots_sd_new = [
+                    {
+                        "slot_end": (i + 1) * 15,
+                        "raw_time": f"{((i + 1) * 15) // 60:02d}:{((i + 1) * 15) % 60:02d}",
+                        "day_ahead": -50.0 if 40 <= i < 56 else (560.0 if 68 <= i < 84 else 210.0),
+                        "real_time": None,
+                    }
+                    for i in range(96)
+                ]
+                price_store.save_curve("370000000000", today_day, slots_sd_new, "2026-12-30T01:20:00+00:00")
+                with patch.object(optimize, "solve", wraps=optimize.solve) as solve_spy:
+                    self.assertNotEqual(arbitrage.da_curves_version(), da_ver_before)
+                    r3 = client.get("/api/price/storage-rank?days=30")
+                    self.assertEqual(r3.status_code, 200)
+                    # 只求解山东今日 1 天（1 次 DA LP），江苏与历史日全部命中 _solve_day_unit 缓存
+                    self.assertEqual(solve_spy.call_count, 1)
+
+                # province_nexus 与 compare_provinces 绝不触发全表 load_all_96_curves
+                with patch.object(arbitrage, "load_all_96_curves", side_effect=AssertionError("should not load all")):
+                    cmp = nexus.compare_provinces(["320000000000", "370000000000"], trade_date=hist_day)
+                    self.assertEqual(len(cmp["series"]), 2)
+                    async def fake_get(url, params=None, **kwargs):
+                        n_pts = len(str(params["latitude"]).split(","))
+                        single = {"hourly": {"time": [f"{hist_day}T{h:02d}:00" for h in range(24)], "temperature_2m": [10.0] * 24, "wind_speed_10m": [4.0] * 24, "wind_speed_100m": [6.0] * 24, "shortwave_radiation": [300.0] * 24, "cloud_cover": [20.0] * 24}}
+                        return SimpleNamespace(status_code=200, json=lambda: [single for _ in range(n_pts)])
+                    with patch.object(site_forecast, "_http_client", return_value=SimpleNamespace(get=fake_get)):
+                        nx = asyncio.run(nexus.province_nexus("370000000000", trade_date=hist_day, model="ifs"))
+                        self.assertEqual(len(nx["price_slots"]), 96)
+
+    def test_verification_read_does_not_write_or_invalidate_ensemble_cache(self) -> None:
+        from types import SimpleNamespace
+        from app.price import arbitrage, store as price_store
+
+        now_cst = datetime.now(CST)
+        today_str = now_cst.date().isoformat()
+        issued = (now_cst - timedelta(days=1)).replace(hour=6, minute=0, second=0, microsecond=0)
+        rows_24 = [
+            {
+                "hour": h,
+                "time": f"{h:02d}:00",
+                "load_gw": 55.0 + (10.0 if 18 <= h <= 21 else 0.0),
+                "net_load_gw": float(20 + (h - 12) ** 2 * 0.25),
+                "re_avail_gw": 15.0,
+                "re_actual_gw": 14.0,
+                "re_curtail_gw": 1.0,
+            }
+            for h in range(24)
+        ]
+        payload_ifs = {
+            "generated_at": now_cst.isoformat(timespec="seconds"),
+            "engine_version": forecast._ENGINE_VERSION,
+            "model": "ifs",
+            "spot_signals": {"320000000000": {"name": "江苏", "region": "华东", "by_date": {today_str: rows_24}}},
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            price_dir = td / "price"
+            fake_settings = SimpleNamespace(data_dir=td, role="all", grid_extra_weather_points=0)
+            ifs_disp = _sample_dispatch("ifs", "2026-12-26T08:00:00+08:00")
+            gfs_disp = _sample_dispatch("gfs", "2026-12-26T08:00:00+08:00")
+            base_map = {"ifs": ifs_disp, "gfs": gfs_disp}
+
+            with (
+                patch.object(price_store, "ROOT", price_dir),
+                patch.object(verification, "get_settings", return_value=fake_settings),
+                patch.object(forecast, "get_settings", return_value=fake_settings),
+                patch.object(forecast, "cached_grid_dispatch", side_effect=lambda h, m: base_map.get(m)),
+                patch.object(forecast, "_start_refresh"),
+            ):
+                price_store._initialized.clear()
+                arbitrage._curves_cache.update({"stamp": None, "data": None})
+                price_store.initialize()
+                slots = [
+                    {"slot_end": (h + 1) * 60, "raw_time": f"{h + 1:02d}:00", "day_ahead": 150.0 + h * 15.0, "real_time": None}
+                    for h in range(24)
+                ]
+                price_store.save_curve("320000000000", today_str, slots, now_cst.isoformat(timespec="seconds"))
+                verification.archive_dispatch_payload(payload_ifs, data_dir=td, archived_at=issued)
+
+                # 首次复盘写入 1 条评分
+                dash1 = verification.get_verification_dashboard(days=30, model="all", data_dir=td)
+                self.assertEqual(dash1["summary"]["evaluated_samples"], 1)
+                epoch_after_first = verification._WEIGHTS_WRITE_EPOCH
+                stamp_after_first = verification.db_stamp(td)
+
+                # 预热全景图多模型融合缓存
+                forecast._ENSEMBLE_CACHE.clear()
+                with patch.object(price_forecast, "blend_dispatch_payloads", wraps=price_forecast.blend_dispatch_payloads) as blend_spy:
+                    ens1 = asyncio.run(forecast.grid_dispatch_ensemble(hours=72, trigger_missing=True))
+                    self.assertEqual(blend_spy.call_count, 1)
+
+                    # 多次调用复盘接口与 evaluate_pending_dates：必须 0 写库且不击穿 _ENSEMBLE_CACHE
+                    self.assertEqual(verification.evaluate_pending_dates(max_days=30, data_dir=td), 0)
+                    dash2 = verification.get_verification_dashboard(days=30, model="all", data_dir=td)
+                    self.assertIs(dash2, dash1)
+                    self.assertEqual(verification._WEIGHTS_WRITE_EPOCH, epoch_after_first)
+                    self.assertEqual(verification.db_stamp(td), stamp_after_first)
+
+                    ens2 = asyncio.run(forecast.grid_dispatch_ensemble(hours=72, trigger_missing=True))
+                    self.assertIs(ens2, ens1)
+                    self.assertEqual(blend_spy.call_count, 1)
+
+                # 当底层日前电价真的被修正时，eval_sig 变化并精准增量重算该条评分
+                slots_updated = [{**s, "day_ahead": s["day_ahead"] + 30.0} for s in slots]
+                price_store.save_curve("320000000000", today_str, slots_updated, now_cst.isoformat(timespec="seconds"))
+                self.assertEqual(verification.evaluate_pending_dates(max_days=30, data_dir=td), 1)
+
+    def test_stations_non_catalog_writes_do_not_bust_county_ledger_or_catalog(self) -> None:
+        from app.stations import distributed_pv
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "stations"
+            with patch.object(stations_store, "ROOT", root):
+                stations_store._initialized_paths.clear()
+                stations_store._DPV_STAMP_CACHE.update({"db_stamp": None, "value": None})
+                stations_store._CATALOG_STAMP_CACHE.update({"db_stamp": None, "value": None})
+                distributed_pv._COUNTY_LEDGER_CACHE.update({"stamp": None, "rows": None})
+                stations_store.initialize()
+
+                # 首次构建全国县域台账并缓存
+                rows1 = distributed_pv.build_county_ledger()
+                self.assertGreater(len(rows1), 2000)
+                dpv_stamp1 = stations_store.distributed_pv_stamp()
+                cat_stamp1 = stations_store.catalog_stamp()
+
+                # 写入无关表（sync_logs / llm_usage_daily / geocode_cache）
+                with stations_store.db() as c:
+                    c.execute(
+                        "INSERT INTO sync_logs (run_id, level, message, created_at) VALUES (1, 'INFO', 'heartbeat', '2026-12-30T00:00:00Z')"
+                    )
+                    c.execute(
+                        "INSERT OR REPLACE INTO geocode_cache (query_key, latitude, longitude, province, city, district, precision, updated_at) "
+                        "VALUES ('test-k', 32.0, 118.8, '江苏省', '南京市', '玄武区', 'exact', '2026-12-30T00:00:00Z')"
+                    )
+
+                self.assertEqual(stations_store.distributed_pv_stamp(), dpv_stamp1)
+                self.assertEqual(stations_store.catalog_stamp(), cat_stamp1)
+
+                # 第二次查单省直接命中缓存，绝不重跑 _build_county_rows_for_province
+                with patch.object(
+                    distributed_pv,
+                    "_build_county_rows_for_province",
+                    side_effect=AssertionError("should hit county ledger cache"),
+                ):
+                    js_rows = distributed_pv.build_county_ledger("江苏省")
+                    self.assertGreater(len(js_rows), 50)
+
+                # 真正修改分布式台账表后，distributed_pv_stamp 立刻变化并刷新缓存
+                with stations_store.db() as c:
+                    c.execute(
+                        """INSERT OR REPLACE INTO distributed_pv_county_overrides
+                           (adcode, province, city, county, distributed_mw, grid_warning, updated_at)
+                           VALUES ('320102', '江苏省', '南京市', '玄武区', 123.4, 'yellow', '2026-12-30T01:00:00Z')"""
+                    )
+                self.assertNotEqual(stations_store.distributed_pv_stamp(), dpv_stamp1)
+                js_rows2 = distributed_pv.build_county_ledger("江苏省")
+                xw = next(r for r in js_rows2 if r["adcode"] == "320102")
+                self.assertAlmostEqual(xw["distributed_mw"], 123.4, places=1)
+
+
 if __name__ == "__main__":
     unittest.main()

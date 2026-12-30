@@ -139,8 +139,10 @@ def start_web_tasks(supervisor: TaskSupervisor) -> None:
     """Web 进程内轻量内存预热协程（仅写进程内 RAM 缓存，不争抢磁盘/SQLite 重型写入）。"""
     from .open_api.service import open_api_warmup_loop
     from .open_api.warnings import warnings_sync_loop
+    from .price.arbitrage import warm_readonly_caches as warm_price_readonly
     from .province_stats import shapes as load_province_shapes
-    from .site_forecast import power_outlook_loop
+    from .site_forecast import list_stations as warm_list_stations, power_outlook_loop
+    from .stations.distributed_pv import build_county_ledger as warm_county_ledger
     from .vpp.service import warm_readonly_caches as warm_vpp_readonly
 
     async def _warm_shapes_once() -> None:
@@ -149,8 +151,17 @@ def start_web_tasks(supervisor: TaskSupervisor) -> None:
     async def _warm_vpp_once() -> None:
         await asyncio.to_thread(warm_vpp_readonly)
 
+    async def _warm_price_once() -> None:
+        await asyncio.to_thread(warm_price_readonly)
+
+    async def _warm_catalog_once() -> None:
+        await asyncio.to_thread(warm_list_stations)
+        await asyncio.to_thread(warm_county_ledger)
+
     supervisor.start("shapes_warm", _warm_shapes_once, oneshot=True)
     supervisor.start("vpp_warm", _warm_vpp_once, oneshot=True)
+    supervisor.start("price_warm", _warm_price_once, oneshot=True)
+    supervisor.start("catalog_warm", _warm_catalog_once, oneshot=True)
     supervisor.start("open_api_warmup", open_api_warmup_loop)
     supervisor.start("warnings_sync", warnings_sync_loop)
     supervisor.start("power_outlook", power_outlook_loop)

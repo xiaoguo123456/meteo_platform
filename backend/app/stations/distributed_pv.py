@@ -984,38 +984,78 @@ def _build_county_rows_for_province(
     return results
 
 
+import threading as _threading
+import types as _types
+
+_COUNTY_LEDGER_LOCK = _threading.Lock()
+_COUNTY_LEDGER_CACHE: dict[str, Any] = {"stamp": None, "rows": None}
+
+
+def _ledger_deps_unpatched() -> bool:
+    return (
+        isinstance(store.latest_distributed_pv_provinces, _types.FunctionType)
+        and isinstance(store.list_distributed_pv_county_overrides, _types.FunctionType)
+        and isinstance(store.distributed_pv_project_stats, _types.FunctionType)
+    )
+
+
 def build_county_ledger(province: str = "") -> list[dict[str, Any]]:
-    """构建全国（或单省）县级独立分布式光伏台账，严格与集中式场站隔离。"""
-    raw = ensure_seeded()
-    ensure_projects_seeded()
-    period = str(raw.get("period") or OFFICIAL_SEED_PERIOD)
-    prov_map = {
-        site_forecast._normalize_province(p.get("province")): p
-        for p in (raw.get("provinces") or [])
-        if site_forecast._normalize_province(p.get("province"))
-    }
+    """构建全国（或单省）县级独立分布式光伏台账，严格与集中式场站隔离（按分布式表版本缓存）。"""
     norm_prov = site_forecast._normalize_province(province) if province else ""
+    unpatched = _ledger_deps_unpatched()
+    if unpatched:
+        stamp = store.distributed_pv_stamp()
+        cached_rows = _COUNTY_LEDGER_CACHE["rows"]
+        if _COUNTY_LEDGER_CACHE["stamp"] == stamp and cached_rows is not None:
+            if not norm_prov:
+                return list(cached_rows)
+            return [r for r in cached_rows if r["province"] == norm_prov]
 
-    catalog = load_county_catalog()
-    by_prov: dict[str, list[dict[str, Any]]] = {}
-    for c in catalog:
-        if norm_prov and c["province"] != norm_prov:
-            continue
-        by_prov.setdefault(c["province"], []).append(c)
+    with _COUNTY_LEDGER_LOCK:
+        if unpatched:
+            stamp = store.distributed_pv_stamp()
+            cached_rows = _COUNTY_LEDGER_CACHE["rows"]
+            if _COUNTY_LEDGER_CACHE["stamp"] == stamp and cached_rows is not None:
+                if not norm_prov:
+                    return list(cached_rows)
+                return [r for r in cached_rows if r["province"] == norm_prov]
 
-    overrides = store.list_distributed_pv_county_overrides(norm_prov or None)
-    ov_by_adcode = {str(o["adcode"]): o for o in overrides}
-    proj_stats = store.distributed_pv_project_stats()
-    proj_by_adcode = proj_stats.get("by_adcode") or {}
+        raw = ensure_seeded()
+        ensure_projects_seeded()
+        period = str(raw.get("period") or OFFICIAL_SEED_PERIOD)
+        prov_map = {
+            site_forecast._normalize_province(p.get("province")): p
+            for p in (raw.get("provinces") or [])
+            if site_forecast._normalize_province(p.get("province"))
+        }
 
-    all_rows: list[dict[str, Any]] = []
-    for prov_name, counties in by_prov.items():
-        p_item = prov_map.get(prov_name)
-        if not p_item:
-            continue
-        all_rows.extend(_build_county_rows_for_province(p_item, counties, ov_by_adcode, period, proj_by_adcode))
-    all_rows.sort(key=lambda x: x["distributed_mw"], reverse=True)
-    return all_rows
+        catalog = load_county_catalog()
+        by_prov: dict[str, list[dict[str, Any]]] = {}
+        for c in catalog:
+            if not unpatched and norm_prov and c["province"] != norm_prov:
+                continue
+            by_prov.setdefault(c["province"], []).append(c)
+
+        overrides = store.list_distributed_pv_county_overrides(None if unpatched else (norm_prov or None))
+        ov_by_adcode = {str(o["adcode"]): o for o in overrides}
+        proj_stats = store.distributed_pv_project_stats()
+        proj_by_adcode = proj_stats.get("by_adcode") or {}
+
+        all_rows: list[dict[str, Any]] = []
+        for prov_name, counties in by_prov.items():
+            p_item = prov_map.get(prov_name)
+            if not p_item:
+                continue
+            all_rows.extend(_build_county_rows_for_province(p_item, counties, ov_by_adcode, period, proj_by_adcode))
+        all_rows.sort(key=lambda x: x["distributed_mw"], reverse=True)
+
+        if unpatched:
+            final_stamp = store.distributed_pv_stamp()
+            _COUNTY_LEDGER_CACHE["stamp"] = final_stamp
+            _COUNTY_LEDGER_CACHE["rows"] = tuple(all_rows)
+            if norm_prov:
+                return [r for r in all_rows if r["province"] == norm_prov]
+        return all_rows
 
 
 def all_counties_for_forecast() -> list[dict[str, Any]]:

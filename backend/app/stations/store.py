@@ -28,6 +28,8 @@ _cache_lock = threading.Lock()
 _WRITE_EPOCH = 0
 _NEW_FEED_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
 _NEW_FEED_CACHE_MAX = 32
+_DPV_STAMP_CACHE: dict[str, Any] = {"db_stamp": None, "value": None}
+_CATALOG_STAMP_CACHE: dict[str, Any] = {"db_stamp": None, "value": None}
 
 
 def _bump_write_epoch() -> None:
@@ -35,6 +37,8 @@ def _bump_write_epoch() -> None:
     with _cache_lock:
         _WRITE_EPOCH += 1
         _NEW_FEED_CACHE.clear()
+        _DPV_STAMP_CACHE["db_stamp"] = None
+        _CATALOG_STAMP_CACHE["db_stamp"] = None
 
 
 def db_stamp() -> tuple[str, int, int, int, int, int]:
@@ -54,6 +58,79 @@ def db_stamp() -> tuple[str, int, int, int, int, int]:
         )
     except OSError:
         return (str(path), 0, 0, 0, 0, _WRITE_EPOCH)
+
+
+def distributed_pv_stamp() -> tuple[Any, ...]:
+    """返回分布式光伏三张核心表的内容版本戳，屏蔽 sync_logs / llm_usage_daily / geocode_cache 等无关写入。"""
+    raw_stamp = db_stamp()
+    if _DPV_STAMP_CACHE["db_stamp"] == raw_stamp and _DPV_STAMP_CACHE["value"] is not None:
+        return _DPV_STAMP_CACHE["value"]
+    path = db_path()
+    if not path.exists():
+        val: tuple[Any, ...] = (str(path), 0, "", 0.0, 0, "", 0.0, 0.0, 0, "", 0.0)
+        _DPV_STAMP_CACHE["db_stamp"] = raw_stamp
+        _DPV_STAMP_CACHE["value"] = val
+        return val
+    try:
+        initialize()
+        with db() as c:
+            row = c.execute(
+                """
+                SELECT
+                    (SELECT COUNT(*) FROM distributed_pv_provinces),
+                    (SELECT COALESCE(MAX(updated_at), '') FROM distributed_pv_provinces),
+                    (SELECT COALESCE(ROUND(SUM(distributed_pv_gw), 4), 0.0) FROM distributed_pv_provinces),
+                    (SELECT COUNT(*) FROM distributed_pv_county_overrides),
+                    (SELECT COALESCE(MAX(updated_at), '') FROM distributed_pv_county_overrides),
+                    (SELECT COALESCE(ROUND(SUM(COALESCE(distributed_mw, 0.0)), 3), 0.0) FROM distributed_pv_county_overrides),
+                    (SELECT COALESCE(ROUND(SUM(COALESCE(open_capacity_mw, 0.0)), 3), 0.0) FROM distributed_pv_county_overrides),
+                    (SELECT COUNT(*) FROM distributed_pv_projects),
+                    (SELECT COALESCE(MAX(updated_at), '') FROM distributed_pv_projects),
+                    (SELECT COALESCE(ROUND(SUM(capacity_kw), 2), 0.0) FROM distributed_pv_projects)
+                """
+            ).fetchone()
+        val = (str(path.resolve()), *(row[i] for i in range(10)))
+    except Exception:
+        val = raw_stamp
+    with _cache_lock:
+        _DPV_STAMP_CACHE["db_stamp"] = raw_stamp
+        _DPV_STAMP_CACHE["value"] = val
+    return val
+
+
+def catalog_stamp() -> tuple[Any, ...]:
+    """返回集中式场站主库 + 分布式光伏台账的内容版本戳，屏蔽无关日志/配额/缓存表写入。"""
+    raw_stamp = db_stamp()
+    if _CATALOG_STAMP_CACHE["db_stamp"] == raw_stamp and _CATALOG_STAMP_CACHE["value"] is not None:
+        return _CATALOG_STAMP_CACHE["value"]
+    path = db_path()
+    if not path.exists():
+        val: tuple[Any, ...] = (str(path), 0, "", 0.0, distributed_pv_stamp())
+        _CATALOG_STAMP_CACHE["db_stamp"] = raw_stamp
+        _CATALOG_STAMP_CACHE["value"] = val
+        return val
+    try:
+        initialize()
+        dpv = distributed_pv_stamp()
+        with db() as c:
+            m = c.execute(
+                """
+                SELECT
+                    COUNT(*),
+                    COALESCE(MAX(updated_at), ''),
+                    COALESCE(ROUND(SUM(capacity_kw), 2), 0.0),
+                    COALESCE(ROUND(SUM(latitude + longitude), 4), 0.0)
+                FROM stations_master
+                WHERE status = 'operating'
+                """
+            ).fetchone()
+        val = (str(path.resolve()), int(m[0]), str(m[1]), float(m[2]), float(m[3]), dpv)
+    except Exception:
+        val = raw_stamp
+    with _cache_lock:
+        _CATALOG_STAMP_CACHE["db_stamp"] = raw_stamp
+        _CATALOG_STAMP_CACHE["value"] = val
+    return val
 
 
 def now_iso() -> str:

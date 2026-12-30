@@ -243,7 +243,7 @@ def power_outlook_stations(
     payload = list_station_points_compact() if format == "compact" else list_station_points()
     return precompressed_json_response(
         request,
-        ("power_outlook_stations", format, stations_store.db_stamp(), payload.get("station_count"), id(payload)),
+        ("power_outlook_stations", format, stations_store.catalog_stamp(), payload.get("station_count"), id(payload)),
         payload,
         headers={
             "Cache-Control": "public, max-age=300, s-maxage=1800, stale-while-revalidate=600",
@@ -399,18 +399,28 @@ async def grid_dispatch_data(
 
 @app.get("/api/grid/verification")
 async def grid_verification_data(
+    request: Request,
     days: int = Query(default=30, ge=7, le=180),
     model: str = Query(default="all", pattern="^(all|ensemble|ifs|gfs|aifs|grapes)$"),
     engine_version: str = Query(default="all", pattern=r"^[A-Za-z0-9_.-]{1,64}$"),
-) -> dict[str, object]:
+):
     """按交易日前一天 08:00 前的有效归档复盘。current 只看当前引擎，all 保留跨版本回顾。"""
-    from fastapi.responses import JSONResponse
     from .grid.forecast import _ENGINE_VERSION
-    from .grid.verification import get_verification_dashboard
+    from .grid.verification import db_stamp as verif_db_stamp, get_verification_dashboard
 
     version = {"all": None, "current": _ENGINE_VERSION}.get(engine_version, engine_version)
     payload = await asyncio.to_thread(get_verification_dashboard, days=days, model=model, engine_version=version)
-    return JSONResponse(
+    cache_key = (
+        "grid_verification",
+        days,
+        model,
+        version or "__all__",
+        verif_db_stamp(),
+        payload.get("generated_at"),
+    )
+    return precompressed_json_response(
+        request,
+        cache_key,
         payload,
         headers={
             "Cache-Control": "public, max-age=60, s-maxage=120, stale-while-revalidate=120",
@@ -421,16 +431,29 @@ async def grid_verification_data(
 
 @app.get("/api/grid/briefing")
 async def grid_trading_briefing(
+    request: Request,
     model: str = Query(default="ensemble", pattern="^(ensemble|ifs|gfs|aifs|grapes)$"),
     date: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
-) -> dict[str, object]:
+):
     """每日 08:00 电力现货盘前交易晨报（含结构化指标与一键复制 Markdown）。"""
-    from fastapi.responses import JSONResponse
     from .grid.briefing import build_daily_briefing
+    from .grid.verification import db_stamp as verif_db_stamp
+    from .price.arbitrage import da_curves_version
 
     try:
         payload = await build_daily_briefing(model=model, target_date=date)
-        return JSONResponse(
+        cache_key = (
+            "grid_briefing",
+            model,
+            date or "",
+            payload.get("target_date"),
+            payload.get("generated_at"),
+            da_curves_version(),
+            verif_db_stamp(),
+        )
+        return precompressed_json_response(
+            request,
+            cache_key,
             payload,
             headers={
                 "Cache-Control": "public, max-age=60, s-maxage=180, stale-while-revalidate=180",

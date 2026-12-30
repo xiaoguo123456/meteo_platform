@@ -60,7 +60,7 @@ def load_grid_catalog() -> tuple[list[dict[str, Any]], list[dict[str, Any]], str
     unpatched = _is_unpatched(distributed_pv, stations_store)
     fast_key: tuple[Any, ...] | None = None
     if unpatched:
-        fast_key = (stations_store.db_stamp(), _CATALOG_EPOCH)
+        fast_key = (stations_store.catalog_stamp(), _CATALOG_EPOCH)
         with _CATALOG_LOCK:
             if _CATALOG_CACHE["key"] == fast_key and _CATALOG_CACHE["result"] is not None:
                 return _CATALOG_CACHE["result"]
@@ -92,8 +92,8 @@ def load_grid_catalog() -> tuple[list[dict[str, Any]], list[dict[str, Any]], str
     stamp.update(repr(skipped).encode())
     result = (stations, counties, stamp.hexdigest(), skipped)
     if unpatched and fast_key is not None:
-        # 使用计算后的 db_stamp 重新确认，避免首次 ensure_seeded() 写库造成旧键残留
-        final_key = (stations_store.db_stamp(), _CATALOG_EPOCH)
+        # 使用计算后的 catalog_stamp 重新确认，避免首次 ensure_seeded() 写库造成旧键残留
+        final_key = (stations_store.catalog_stamp(), _CATALOG_EPOCH)
         with _CATALOG_LOCK:
             _CATALOG_CACHE["key"] = final_key
             _CATALOG_CACHE["result"] = result

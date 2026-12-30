@@ -351,6 +351,10 @@ def render_briefing_markdown(briefing: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+_BRIEFING_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
+_BRIEFING_CACHE_MAX = 16
+
+
 async def build_daily_briefing(
     *,
     model: str = "ensemble",
@@ -358,6 +362,7 @@ async def build_daily_briefing(
     data_dir: Path | None = None,
 ) -> dict[str, Any]:
     """构建每日盘前交易晨报（结构化 JSON + Markdown 文本）。"""
+    from ..price import arbitrage as price_arb
     from . import forecast as grid_fc
     from . import price_forecast, verification
 
@@ -369,6 +374,20 @@ async def build_daily_briefing(
         verification.get_verification_dashboard, 14, "all",
         engine_version=disp_data.get("engine_version"), data_dir=data_dir,
     )
+    briefing_key = (
+        model,
+        target_date or "",
+        pf_data.get("target_date"),
+        pf_data.get("generated_at"),
+        disp_data.get("generated_at"),
+        disp_data.get("engine_version"),
+        price_arb.da_curves_version(),
+        verification.db_stamp(data_dir),
+        datetime.now(CST).date().isoformat(),
+    )
+    cached_briefing = _BRIEFING_CACHE.get(briefing_key)
+    if cached_briefing is not None:
+        return cached_briefing
 
     provs = [p for p in pf_data.get("provinces") or [] if p.get("train_price_days") != 0]
     top_arb: list[dict[str, Any]] = []
@@ -530,6 +549,9 @@ async def build_daily_briefing(
         },
     }
     briefing["markdown"] = render_briefing_markdown(briefing)
+    if len(_BRIEFING_CACHE) >= _BRIEFING_CACHE_MAX:
+        _BRIEFING_CACHE.clear()
+    _BRIEFING_CACHE[briefing_key] = briefing
     return briefing
 
 

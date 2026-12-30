@@ -61,6 +61,7 @@ type StorageRankResponse = {
     avg_spread: number | null;
   };
   items: StorageRankItem[];
+  top_detail?: StorageDetailResponse;
 };
 
 type StorageDailyPoint = {
@@ -125,6 +126,8 @@ const slotTime = (i: number) => {
 };
 
 const rankCache = new Map<string, StorageRankResponse>();
+const detailCache = new Map<string, { ts: number; data: StorageDetailResponse }>();
+const DETAIL_CACHE_FRESH_MS = 60_000;
 
 function StorageDayChart({ detail, powerMw }: { detail: StorageDayDetail; powerMw: number }) {
   const [hover, setHover] = useState<number | null>(null);
@@ -432,18 +435,30 @@ export default function StorageRankPanel() {
   const detailCardRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
+    const seedTopDetail = (res: StorageRankResponse) => {
+      const top = res.top_detail;
+      if (!top) return;
+      const now = Date.now();
+      const baseKey = `${qs}&area_code=${encodeURIComponent(top.area_code)}`;
+      detailCache.set(baseKey, { ts: now, data: top });
+      if (top.day_detail?.date) {
+        detailCache.set(`${baseKey}&date=${top.day_detail.date}`, { ts: now, data: top });
+      }
+    };
     const cached = rankCache.get(qs);
     if (cached) {
       setData(cached);
+      seedTopDetail(cached);
       setLoading(false);
     } else {
       setLoading(true);
     }
     setError('');
     const abort = new AbortController();
-    fetchJson<StorageRankResponse>(`/api/price/storage-rank?${qs}`, { signal: abort.signal, timeout: 30000 })
+    fetchJson<StorageRankResponse>(`/api/price/storage-rank?${qs}&include_top_detail=1`, { signal: abort.signal, timeout: 30000 })
       .then((res) => {
         rankCache.set(qs, res);
+        seedTopDetail(res);
         setData(res);
         setSelectedCode((prev) => {
           if (prev && res.items.some((i) => i.area_code === prev && i.status === 'ok')) return prev;
@@ -464,15 +479,29 @@ export default function StorageRankPanel() {
       setDetail(null);
       return;
     }
-    setDetailLoading(true);
-    const abort = new AbortController();
     const detailQs = `${qs}&area_code=${encodeURIComponent(selectedCode)}${selectedDate ? `&date=${selectedDate}` : ''}`;
+    const cached = detailCache.get(detailQs);
+    if (cached) {
+      setDetail(cached.data);
+      setDetailLoading(false);
+      if (Date.now() - cached.ts < DETAIL_CACHE_FRESH_MS) {
+        return;
+      }
+    } else {
+      setDetailLoading(true);
+    }
+    const abort = new AbortController();
     fetchJson<StorageDetailResponse>(`/api/price/storage-detail?${detailQs}`, { signal: abort.signal, timeout: 20000 })
       .then((res) => {
-        setDetail(res);
-        if (res.day_detail && res.day_detail.date !== selectedDate) {
-          setSelectedDate(res.day_detail.date);
+        const now = Date.now();
+        detailCache.set(detailQs, { ts: now, data: res });
+        if (res.day_detail?.date) {
+          detailCache.set(`${qs}&area_code=${encodeURIComponent(selectedCode)}&date=${res.day_detail.date}`, {
+            ts: now,
+            data: res,
+          });
         }
+        setDetail(res);
       })
       .catch(() => {})
       .finally(() => {

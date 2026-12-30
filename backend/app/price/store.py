@@ -24,6 +24,16 @@ def db_stamp():
             st2.st_mtime_ns if st2 else 0, st2.st_size if st2 else 0)
 
 
+def db_identity():
+    """返回当前 price.sqlite 的路径与 inode，用于检测测试切换根目录或重建库文件。"""
+    db_file = ROOT/'price.sqlite'
+    try:
+        st = db_file.stat()
+        return (str(db_file.resolve()), st.st_dev, st.st_ino)
+    except OSError:
+        return (str(db_file), 0, 0)
+
+
 def now():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
 
@@ -70,6 +80,37 @@ def initialize():
               raw_time TEXT NOT NULL,day_ahead REAL,real_time REAL,fetched_at TEXT NOT NULL,
               PRIMARY KEY(area_code,trade_date,slot_end));
             CREATE INDEX IF NOT EXISTS clear_price_curve_date ON clear_price_curve(trade_date);
+            CREATE INDEX IF NOT EXISTS clear_price_curve_fetched_at ON clear_price_curve(fetched_at);
+            -- 曲线增量变更日志：仅记录变更过的 (area_code, trade_date)，供 Web 进程毫秒级增量同步曲线缓存。
+            CREATE TABLE IF NOT EXISTS curve_rev_seq(
+              id INTEGER PRIMARY KEY CHECK (id = 1),
+              rev INTEGER NOT NULL DEFAULT 0);
+            INSERT OR IGNORE INTO curve_rev_seq(id, rev) VALUES (1, 0);
+            CREATE TABLE IF NOT EXISTS curve_day_meta(
+              area_code TEXT NOT NULL,trade_date TEXT NOT NULL,rev INTEGER NOT NULL,
+              PRIMARY KEY(area_code,trade_date));
+            CREATE INDEX IF NOT EXISTS curve_day_meta_rev ON curve_day_meta(rev);
+            CREATE TRIGGER IF NOT EXISTS clear_price_curve_ai AFTER INSERT ON clear_price_curve BEGIN
+              UPDATE curve_rev_seq SET rev = rev + 1 WHERE id = 1;
+              INSERT INTO curve_day_meta(area_code, trade_date, rev)
+              VALUES (NEW.area_code, NEW.trade_date, (SELECT rev FROM curve_rev_seq WHERE id = 1))
+              ON CONFLICT(area_code, trade_date) DO UPDATE SET rev = excluded.rev;
+            END;
+            CREATE TRIGGER IF NOT EXISTS clear_price_curve_au AFTER UPDATE ON clear_price_curve BEGIN
+              UPDATE curve_rev_seq SET rev = rev + 1 WHERE id = 1;
+              INSERT INTO curve_day_meta(area_code, trade_date, rev)
+              VALUES (NEW.area_code, NEW.trade_date, (SELECT rev FROM curve_rev_seq WHERE id = 1))
+              ON CONFLICT(area_code, trade_date) DO UPDATE SET rev = excluded.rev;
+              INSERT INTO curve_day_meta(area_code, trade_date, rev)
+              VALUES (OLD.area_code, OLD.trade_date, (SELECT rev FROM curve_rev_seq WHERE id = 1))
+              ON CONFLICT(area_code, trade_date) DO UPDATE SET rev = excluded.rev;
+            END;
+            CREATE TRIGGER IF NOT EXISTS clear_price_curve_ad AFTER DELETE ON clear_price_curve BEGIN
+              UPDATE curve_rev_seq SET rev = rev + 1 WHERE id = 1;
+              INSERT INTO curve_day_meta(area_code, trade_date, rev)
+              VALUES (OLD.area_code, OLD.trade_date, (SELECT rev FROM curve_rev_seq WHERE id = 1))
+              ON CONFLICT(area_code, trade_date) DO UPDATE SET rev = excluded.rev;
+            END;
             -- 各省日均价；price_type 为 day_ahead / real_time。
             CREATE TABLE IF NOT EXISTS province_average(
               info_date TEXT NOT NULL,price_type TEXT NOT NULL,area_code TEXT NOT NULL,area_name TEXT NOT NULL,

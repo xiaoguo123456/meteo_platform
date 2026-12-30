@@ -18,8 +18,10 @@ DATE = r'^\d{4}-\d{2}-\d{2}$'
 TOKEN_ATTEMPT_GAP = 5
 _last_attempt = None
 _background = set()
+_status_cache = {'key': None, 'value': None}
 _dates_cache = {'stamp': None, 'value': None}
 _day_cache: dict[tuple, dict] = {}
+_hist_day_cache: dict[str, tuple[tuple, dict]] = {}
 
 
 class TokenUpdate(BaseModel):
@@ -53,10 +55,22 @@ def _verify_token_update_auth(request: Request | None, x_admin_key: str) -> None
     raise HTTPException(403, '未配置管理密钥，且当前未以管理员身份登录')
 
 
+def _token_file_stamp():
+    path = store.token_path()
+    try:
+        st = path.stat()
+        return (str(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (str(path), 0, 0)
+
+
 @router.get('/status')
 def status():
     """只返回 token 状态，不返回 token 本身。"""
     store.initialize()
+    cache_key = (store.db_stamp(), _token_file_stamp(), os.getenv('PRICE_TOKEN', '').strip())
+    if _status_cache['key'] == cache_key and _status_cache['value'] is not None:
+        return _status_cache['value']
     saved = store.read_token()
     value = store.get_state('token', {}) or {}
     issued = None
@@ -65,7 +79,7 @@ def status():
     with store.db() as c:
         run = c.execute('SELECT started_at,finished_at,ok,message,curves,averages FROM fetch_runs ORDER BY id DESC LIMIT 1').fetchone()
         success = c.execute('SELECT max(fetched_at) FROM clear_price_curve').fetchone()[0]
-    return {
+    result = {
         'state': value.get('state', 'unchecked') if saved else 'missing',
         'message': value.get('message', ''),
         'checked_at': value.get('checked_at'),
@@ -76,6 +90,9 @@ def status():
         'next_run_at': store.get_state('next_run_at'),
         'last_run': dict(run) if run else None,
     }
+    _status_cache['key'] = cache_key
+    _status_cache['value'] = result
+    return result
 
 
 @router.post('/token')
@@ -163,6 +180,7 @@ def day(response: Response, date: str = Query('', pattern=r'^$|' + DATE), reques
             response.headers[k] = v
     store.initialize()
     stamp = store.db_stamp()
+    ident = store.db_identity()
     today_str = store.today()
     cache_key = (stamp, date or '__latest__', today_str)
     if cache_key in _day_cache:
@@ -172,6 +190,27 @@ def day(response: Response, date: str = Query('', pattern=r'^$|' + DATE), reques
     with store.db() as c:
         if not date:
             date = c.execute('SELECT max(trade_date) FROM clear_price_curve').fetchone()[0] or today_str
+        # 历史交易日按单日内容版本命中缓存，避免日内江苏实时更新打穿历史日响应
+        if date < today_str:
+            c_meta = c.execute(
+                'SELECT COUNT(*), MAX(fetched_at) FROM clear_price_curve WHERE trade_date=?',
+                (date,),
+            ).fetchone()
+            a_meta = c.execute(
+                'SELECT COUNT(*), MAX(fetched_at) FROM province_average WHERE info_date=?',
+                (date,),
+            ).fetchone()
+            date_sig = (ident, int(c_meta[0]), c_meta[1], int(a_meta[0]), a_meta[1])
+            hist_hit = _hist_day_cache.get(date)
+            if hist_hit is not None and hist_hit[0] == date_sig:
+                result = hist_hit[1]
+                if len(_day_cache) > 64:
+                    _day_cache.clear()
+                _day_cache[cache_key] = result
+                response.headers['Cache-Control'] = 'public, max-age=300'
+                return result
+        else:
+            date_sig = None
         rows = c.execute('SELECT * FROM clear_price_curve WHERE trade_date=? ORDER BY area_code,slot_end', (date,)).fetchall()
         average_rows = c.execute('SELECT * FROM province_average WHERE info_date=?', (date,)).fetchall()
     curves = {}
@@ -198,6 +237,10 @@ def day(response: Response, date: str = Query('', pattern=r'^$|' + DATE), reques
     if len(_day_cache) > 64:
         _day_cache.clear()
     _day_cache[cache_key] = result
+    if date < today_str and date_sig is not None:
+        if len(_hist_day_cache) > 96:
+            _hist_day_cache.clear()
+        _hist_day_cache[date] = (date_sig, result)
     response.headers['Cache-Control'] = 'public, max-age=300' if date < today_str else 'public, max-age=15'
     return result
 
@@ -205,6 +248,7 @@ def day(response: Response, date: str = Query('', pattern=r'^$|' + DATE), reques
 @router.get('/storage-rank')
 def storage_rank_endpoint(
     response: Response,
+    request: Request = None,
     days: int = Query(30, ge=0, le=365),
     power_mw: float = Query(10.0, gt=0.0, le=1000.0),
     capacity_mwh: float = Query(20.0, gt=0.0, le=4000.0),
@@ -214,10 +258,13 @@ def storage_rank_endpoint(
     capex_per_kwh: float = Query(800.0, ge=100.0, le=5000.0),
     om_rate: float = Query(0.02, ge=0.0, le=0.15),
     market: str = Query('day_ahead', pattern='^(day_ahead|real_time)$'),
+    include_top_detail: bool = Query(False),
 ):
+    from ..http_cache import precompressed_json_response
     from . import arbitrage
-    response.headers['Cache-Control'] = 'public, max-age=60'
-    return arbitrage.storage_rank(
+
+    ver = arbitrage.storage_curves_version()
+    payload = arbitrage.storage_rank(
         days=days,
         power_mw=power_mw,
         capacity_mwh=capacity_mwh,
@@ -227,12 +274,40 @@ def storage_rank_endpoint(
         capex_per_kwh=capex_per_kwh,
         om_rate=om_rate,
         market=market,
+        include_top_detail=include_top_detail,
+    )
+    if request is None:
+        response.headers['Cache-Control'] = 'public, max-age=60'
+        return payload
+    cache_key = (
+        'storage_rank',
+        ver,
+        days,
+        round(power_mw, 4),
+        round(capacity_mwh, 4),
+        round(round_trip_eff, 4),
+        round(max_cycles, 3),
+        round(degradation_cost, 2),
+        round(capex_per_kwh, 2),
+        round(om_rate, 4),
+        market,
+        bool(include_top_detail),
+    )
+    return precompressed_json_response(
+        request,
+        cache_key,
+        payload,
+        headers={
+            'Cache-Control': 'public, max-age=60, s-maxage=300, stale-while-revalidate=300',
+            'CDN-Cache-Control': 'max-age=300, stale-while-revalidate=300',
+        },
     )
 
 
 @router.get('/storage-detail')
 def storage_detail_endpoint(
     response: Response,
+    request: Request = None,
     area_code: str = Query(..., min_length=6, max_length=20),
     date: str = Query('', pattern=r'^$|' + DATE),
     days: int = Query(30, ge=0, le=365),
@@ -245,9 +320,11 @@ def storage_detail_endpoint(
     om_rate: float = Query(0.02, ge=0.0, le=0.15),
     market: str = Query('day_ahead', pattern='^(day_ahead|real_time)$'),
 ):
+    from ..http_cache import precompressed_json_response
     from . import arbitrage
-    response.headers['Cache-Control'] = 'public, max-age=60'
-    return arbitrage.storage_detail(
+
+    ver = arbitrage.storage_curves_version()
+    payload = arbitrage.storage_detail(
         area_code=area_code,
         date=date,
         days=days,
@@ -259,6 +336,33 @@ def storage_detail_endpoint(
         capex_per_kwh=capex_per_kwh,
         om_rate=om_rate,
         market=market,
+    )
+    if request is None:
+        response.headers['Cache-Control'] = 'public, max-age=60'
+        return payload
+    cache_key = (
+        'storage_detail',
+        ver,
+        area_code,
+        date,
+        days,
+        round(power_mw, 4),
+        round(capacity_mwh, 4),
+        round(round_trip_eff, 4),
+        round(max_cycles, 3),
+        round(degradation_cost, 2),
+        round(capex_per_kwh, 2),
+        round(om_rate, 4),
+        market,
+    )
+    return precompressed_json_response(
+        request,
+        cache_key,
+        payload,
+        headers={
+            'Cache-Control': 'public, max-age=60, s-maxage=300, stale-while-revalidate=300',
+            'CDN-Cache-Control': 'max-age=300, stale-while-revalidate=300',
+        },
     )
 
 
@@ -325,8 +429,10 @@ async def price_forecast_endpoint(
 
     全景图传入 include_dispatch=true 时，同时返回电价预测及其使用的调度快照。
     """
+    from ..grid import verification
     from ..grid.price_forecast import get_spot_price_forecast
     from ..http_cache import precompressed_json_response
+    from . import arbitrage
 
     try:
         data = await get_spot_price_forecast(
@@ -361,7 +467,8 @@ async def price_forecast_endpoint(
         data.get('dispatch_limit_version'),
         data.get('dispatch_catalog_version'),
         data.get('province_count'),
-        store.db_stamp(),
+        arbitrage.da_curves_version(),
+        verification.db_stamp(),
     )
     return precompressed_json_response(
         request,

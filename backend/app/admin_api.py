@@ -1007,7 +1007,8 @@ def admin_system(
         price_store.initialize()
         with price_store.db() as pc:
             row = pc.execute(
-                "SELECT MAX(trade_date) AS d, MAX(fetched_at) AS f FROM clear_price_curve"
+                "SELECT (SELECT MAX(trade_date) FROM clear_price_curve) AS d, "
+                "(SELECT MAX(fetched_at) FROM clear_price_curve) AS f"
             ).fetchone()
             if row and row["d"]:
                 cnt = pc.execute(

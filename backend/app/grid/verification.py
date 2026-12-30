@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -25,6 +26,7 @@ from typing import Any
 import numpy as np
 
 from ..config import get_settings
+from ..price import arbitrage as price_arb
 from ..price import store as price_store
 from ..price.arbitrage import _resample_day_to_96
 from .dispatch import compute_price_stress_index
@@ -59,6 +61,10 @@ _INITIALIZED_PATHS: set[Path] = set()
 _WEIGHTS_WRITE_EPOCH = 0
 _WEIGHTS_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
 _WEIGHTS_CACHE_MAX = 32
+_EVAL_NOOP_CACHE: dict[tuple[Any, ...], bool] = {}
+_EVAL_NOOP_CACHE_MAX = 32
+_DASHBOARD_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
+_DASHBOARD_CACHE_MAX = 32
 
 
 def _db_path(data_dir: Path | None = None) -> Path:
@@ -100,6 +106,8 @@ def _db(data_dir: Path | None = None):
         if conn.total_changes:
             _WEIGHTS_WRITE_EPOCH += 1
             _WEIGHTS_CACHE.clear()
+            _EVAL_NOOP_CACHE.clear()
+            _DASHBOARD_CACHE.clear()
     except Exception:
         conn.rollback()
         raise
@@ -163,6 +171,7 @@ def initialize(data_dir: Path | None = None) -> None:
               price_rmse REAL,
               p10_p90_cov_pct REAL,
               pred_arb_capture_pct REAL,
+              eval_sig TEXT,
               scored_at TEXT NOT NULL,
               PRIMARY KEY (target_date, model, area_code)
             );
@@ -170,13 +179,14 @@ def initialize(data_dir: Path | None = None) -> None:
             CREATE INDEX IF NOT EXISTS idx_d1_score_model ON d1_daily_scores(model, target_date);
             """
         )
-        # 兼容老库无损平滑迁移 Phase G 定量电价评分列
+        # 兼容老库无损平滑迁移 Phase G 定量电价评分列与增量签名列
         existing_cols = {str(r[1]) for r in c.execute("PRAGMA table_info(d1_daily_scores)").fetchall()}
         for col_name, col_type in (
             ("price_mae", "REAL"),
             ("price_rmse", "REAL"),
             ("p10_p90_cov_pct", "REAL"),
             ("pred_arb_capture_pct", "REAL"),
+            ("eval_sig", "TEXT"),
         ):
             if col_name not in existing_cols:
                 c.execute(f"ALTER TABLE d1_daily_scores ADD COLUMN {col_name} {col_type}")
@@ -379,158 +389,243 @@ def _load_hourly_da_prices(trade_date: str) -> dict[str, dict[int, float]]:
     return result
 
 
+_DEFAULT_LOAD_HOURLY_DA = _load_hourly_da_prices
+
+
+def _eval_signature(snap: sqlite3.Row, price_sig: str) -> str:
+    h = hashlib.blake2b(digest_size=12)
+    h.update(str(snap["issued_at"]).encode("utf-8"))
+    h.update(b"\x00")
+    h.update(str(snap["engine_version"]).encode("utf-8"))
+    h.update(b"\x00")
+    h.update(str(int(snap["lead_hours"])).encode("utf-8"))
+    h.update(b"\x00")
+    h.update(str(snap["hours_json"]).encode("utf-8"))
+    h.update(b"\x00")
+    h.update(price_sig.encode("utf-8"))
+    return h.hexdigest()
+
+
 def evaluate_pending_dates(max_days: int = 45, *, data_dir: Path | None = None) -> int:
-    """将符合晨报截点的次日预报快照与 `price.sqlite` 中已出清的实盘日前电价逐省逐日自动打分。"""
+    """将符合晨报截点的次日预报快照与 `price.sqlite` 中已出清的实盘日前电价逐省逐日增量打分。
+
+    已按相同快照与日前电价打过分的历史日期直接跳过且不触发任何写库操作，避免读接口写库污染
+    `grid_verification.sqlite-wal` 并连锁击穿电力全景图的多模型融合缓存。
+    """
     initialize(data_dir)
     scored_now = datetime.now(CST).isoformat(timespec="seconds")
+    today_str = scored_now[:10]
     cutoff = (datetime.now(CST).date() - timedelta(days=max_days)).isoformat()
+    use_cached_curves = _load_hourly_da_prices is _DEFAULT_LOAD_HOURLY_DA
+
+    noop_key: tuple[Any, ...] | None = None
+    if use_cached_curves:
+        da_ver = price_arb.da_curves_version()
+        noop_key = (db_stamp(data_dir), da_ver, int(max_days), today_str)
+        if _EVAL_NOOP_CACHE.get(noop_key):
+            return 0
+    else:
+        da_ver = None
 
     with _db(data_dir) as c:
-        snap_dates = [
-            str(r[0])
+        snaps = c.execute(
+            f"SELECT * FROM d1_snapshots WHERE target_date BETWEEN ? AND ? AND {_MORNING} ORDER BY target_date ASC",
+            (cutoff, today_str),
+        ).fetchall()
+        if not snaps:
+            if noop_key is not None:
+                if len(_EVAL_NOOP_CACHE) >= _EVAL_NOOP_CACHE_MAX:
+                    _EVAL_NOOP_CACHE.clear()
+                _EVAL_NOOP_CACHE[noop_key] = True
+            return 0
+        existing_scores: dict[tuple[str, str, str], tuple[int, str | None]] = {
+            (str(r[0]), str(r[1]), str(r[2])): (int(r[3]), r[4])
             for r in c.execute(
-                f"SELECT DISTINCT target_date FROM d1_snapshots WHERE target_date BETWEEN ? AND ? AND {_MORNING} ORDER BY target_date ASC",
-                (cutoff, scored_now[:10]),
+                "SELECT target_date, model, area_code, lead_hours, eval_sig "
+                "FROM d1_daily_scores WHERE target_date BETWEEN ? AND ?",
+                (cutoff, today_str),
             ).fetchall()
-        ]
+        }
 
-    total_scored = 0
-    for trade_date in snap_dates:
-        da_map = _load_hourly_da_prices(trade_date)
-        if not da_map:
+    all_curves = price_arb.load_all_96_curves() if use_cached_curves else None
+    fallback_da_by_date: dict[str, dict[str, dict[int, float]]] = {}
+    rows_to_upsert: list[tuple[Any, ...]] = []
+
+    for snap in snaps:
+        trade_date = str(snap["target_date"])
+        model = str(snap["model"])
+        area_code = str(snap["area_code"])
+        hr_prices: dict[int, float] | None = None
+        price_sig = ""
+
+        if all_curves is not None:
+            day_entry = all_curves.get(area_code, {}).get(trade_date)
+            if not day_entry or not day_entry.get("da_complete"):
+                continue
+            da_sig, _ = price_arb.day_curve_digest(area_code, trade_date)
+            price_sig = da_sig.hex() if da_sig else str(day_entry.get("fetched_at") or "")
+        else:
+            da_map = fallback_da_by_date.get(trade_date)
+            if da_map is None:
+                da_map = _load_hourly_da_prices(trade_date)
+                fallback_da_by_date[trade_date] = da_map
+            hr_prices = da_map.get(area_code)
+            if not hr_prices or len(hr_prices) != 24:
+                continue
+            price_sig = ",".join(f"{hr_prices[h]:.2f}" for h in range(24))
+
+        sig = _eval_signature(snap, price_sig)
+        prev = existing_scores.get((trade_date, model, area_code))
+        if prev is not None and prev[0] == int(snap["lead_hours"]) and prev[1] == sig:
             continue
-        with _db(data_dir) as c:
-            snaps = c.execute(
-                f"SELECT * FROM d1_snapshots WHERE target_date=? AND {_MORNING}",
-                (trade_date,),
-            ).fetchall()
-            for snap in snaps:
-                area_code = str(snap["area_code"])
-                hr_prices = da_map.get(area_code)
-                if not hr_prices or len(hr_prices) != 24:
-                    continue
-                try:
-                    pred_rows = json.loads(snap["hours_json"])
-                except ValueError:
-                    continue
-                if not complete_physical_day(pred_rows):
-                    continue
-                pred_by_hr = {r["hour"]: r for r in pred_rows}
-                common_hrs = sorted(set(pred_by_hr.keys()) & set(hr_prices.keys()))
-                if len(pred_rows) != 24 or len(common_hrs) != 24:
-                    continue
 
-                p_arr = np.array([hr_prices[h] for h in common_hrs], dtype=float)
-                l_arr = np.array([float(pred_by_hr[h]["load_gw"]) for h in common_hrs], dtype=float)
-                nl_arr = np.array([float(pred_by_hr[h]["net_load_gw"]) for h in common_hrs], dtype=float)
-                re_arr = np.array([float(pred_by_hr[h]["re_avail_gw"]) for h in common_hrs], dtype=float)
-                cu_arr = np.array([float(pred_by_hr[h]["re_curtail_gw"]) for h in common_hrs], dtype=float)
+        if hr_prices is None and all_curves is not None:
+            curve = all_curves[area_code][trade_date]["day_ahead"]
+            hr_prices = {h: sum(curve[h * 4 : (h + 1) * 4]) / 4.0 for h in range(24)}
+        if not hr_prices or len(hr_prices) != 24:
+            continue
 
-                # Phase E 纯物理出清压力指数（融合净负荷 + 日落爬坡稀缺 + 常规裕度凸性 - 弃电压价；旧快照自动等价推导）
-                if all(pred_by_hr[h].get("price_stress") is not None for h in common_hrs):
-                    ps_arr = np.array([float(pred_by_hr[h]["price_stress"]) for h in common_hrs], dtype=float)
-                else:
-                    ps_arr = compute_price_stress_index(l_arr, nl_arr, cu_arr)
+        try:
+            pred_rows = json.loads(snap["hours_json"])
+        except ValueError:
+            continue
+        if not complete_physical_day(pred_rows):
+            continue
+        pred_by_hr = {r["hour"]: r for r in pred_rows}
+        common_hrs = sorted(set(pred_by_hr.keys()) & set(hr_prices.keys()))
+        if len(pred_rows) != 24 or len(common_hrs) != 24:
+            continue
 
-                r_nl = _pearson_safe(ps_arr, p_arr)
-                r_re = _pearson_safe(re_arr, p_arr)
-                beats = None
-                if r_nl is not None and r_re is not None:
-                    beats = 1 if r_nl > abs(r_re) else 0
+        p_arr = np.array([hr_prices[h] for h in common_hrs], dtype=float)
+        l_arr = np.array([float(pred_by_hr[h]["load_gw"]) for h in common_hrs], dtype=float)
+        nl_arr = np.array([float(pred_by_hr[h]["net_load_gw"]) for h in common_hrs], dtype=float)
+        re_arr = np.array([float(pred_by_hr[h]["re_avail_gw"]) for h in common_hrs], dtype=float)
+        cu_arr = np.array([float(pred_by_hr[h]["re_curtail_gw"]) for h in common_hrs], dtype=float)
 
-                # 深谷定义始终与前端的 150 元/MWh 阈值一致，正负样本不足则不计 AUC。
-                valley_score = (cu_arr / np.maximum(l_arr, 0.1)) * 3.0 - (nl_arr / np.maximum(l_arr, 0.1))
-                y_val = (p_arr < 150.0).astype(int)
-                valley_auc = _roc_auc_safe(y_val, valley_score)
+        # Phase E 纯物理出清压力指数（融合净负荷 + 日落爬坡稀缺 + 常规裕度凸性 - 弃电压价；旧快照自动等价推导）
+        if all(pred_by_hr[h].get("price_stress") is not None for h in common_hrs):
+            ps_arr = np.array([float(pred_by_hr[h]["price_stress"]) for h in common_hrs], dtype=float)
+        else:
+            ps_arr = compute_price_stress_index(l_arr, nl_arr, cu_arr)
 
-                # 晚峰/高价尖峰 ROC-AUC（当日顶部 20%）
-                p80 = float(np.percentile(p_arr, 80))
-                y_pk = (p_arr >= p80).astype(int)
-                peak_auc = _roc_auc_safe(y_pk, ps_arr)
+        r_nl = _pearson_safe(ps_arr, p_arr)
+        r_re = _pearson_safe(re_arr, p_arr)
+        beats = None
+        if r_nl is not None and r_re is not None:
+            beats = 1 if r_nl > abs(r_re) else 0
 
-                # 晚峰相位对齐误差 (15:00..23:00)
-                eve_mask = [i for i, h in enumerate(common_hrs) if 15 <= h <= 23]
-                pk_pred = pk_act = pk_err = None
-                if len(eve_mask) >= 5 and float(np.std(p_arr[eve_mask])) > 1.0:
-                    pk_pred = common_hrs[eve_mask[int(np.argmax(ps_arr[eve_mask]))]]
-                    pk_act = common_hrs[eve_mask[int(np.argmax(p_arr[eve_mask]))]]
-                    pk_err = abs(pk_pred - pk_act)
+        # 深谷定义始终与前端的 150 元/MWh 阈值一致，正负样本不足则不计 AUC。
+        valley_score = (cu_arr / np.maximum(l_arr, 0.1)) * 3.0 - (nl_arr / np.maximum(l_arr, 0.1))
+        y_val = (p_arr < 150.0).astype(int)
+        valley_auc = _roc_auc_safe(y_val, valley_score)
 
-                arb_cap, oracle_sp = _arb_capture_ratio(ps_arr, p_arr, k=2)
+        # 晚峰/高价尖峰 ROC-AUC（当日顶部 20%）
+        p80 = float(np.percentile(p_arr, 80))
+        y_pk = (p_arr >= p80).astype(int)
+        peak_auc = _roc_auc_safe(y_pk, ps_arr)
 
-                # Phase G 定量日前电价预测误差（元/MWh）与 P10–P90 置信带实盘覆盖率
-                price_mae = price_rmse = p10_p90_cov = pred_arb_cap = None
-                if all(pred_by_hr[h].get("price_p50") is not None for h in common_hrs):
-                    p50_arr = np.array([float(pred_by_hr[h]["price_p50"]) for h in common_hrs], dtype=float)
-                    diff_arr = p50_arr - p_arr
-                    price_mae = round(float(np.mean(np.abs(diff_arr))), 2)
-                    price_rmse = round(float(np.sqrt(np.mean(diff_arr * diff_arr))), 2)
-                    pred_arb_cap, _ = _arb_capture_ratio(p50_arr, p_arr, k=2)
-                    if all(
-                        pred_by_hr[h].get("price_p10") is not None and pred_by_hr[h].get("price_p90") is not None
-                        for h in common_hrs
-                    ):
-                        p10_arr = np.array([float(pred_by_hr[h]["price_p10"]) for h in common_hrs], dtype=float)
-                        p90_arr = np.array([float(pred_by_hr[h]["price_p90"]) for h in common_hrs], dtype=float)
-                        p10_p90_cov = round(float(np.mean((p_arr >= p10_arr) & (p_arr <= p90_arr)) * 100.0), 1)
+        # 晚峰相位对齐误差 (15:00..23:00)
+        eve_mask = [i for i, h in enumerate(common_hrs) if 15 <= h <= 23]
+        pk_pred = pk_act = pk_err = None
+        if len(eve_mask) >= 5 and float(np.std(p_arr[eve_mask])) > 1.0:
+            pk_pred = common_hrs[eve_mask[int(np.argmax(ps_arr[eve_mask]))]]
+            pk_act = common_hrs[eve_mask[int(np.argmax(p_arr[eve_mask]))]]
+            pk_err = abs(pk_pred - pk_act)
 
-                c.execute(
-                    """INSERT INTO d1_daily_scores (
-                         target_date, model, area_code, area_name, region, lead_hours, valid_hours,
-                         r_net_load, r_re, net_load_beats_re, valley_auc, peak_auc,
-                         peak_hour_pred, peak_hour_actual, peak_hour_err,
-                         arb_capture_pct, oracle_spread, mean_da_price, curtail_gwh,
-                         price_mae, price_rmse, p10_p90_cov_pct, pred_arb_capture_pct, scored_at
-                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                       ON CONFLICT(target_date, model, area_code) DO UPDATE SET
-                         lead_hours=excluded.lead_hours,
-                         valid_hours=excluded.valid_hours,
-                         r_net_load=excluded.r_net_load,
-                         r_re=excluded.r_re,
-                         net_load_beats_re=excluded.net_load_beats_re,
-                         valley_auc=excluded.valley_auc,
-                         peak_auc=excluded.peak_auc,
-                         peak_hour_pred=excluded.peak_hour_pred,
-                         peak_hour_actual=excluded.peak_hour_actual,
-                         peak_hour_err=excluded.peak_hour_err,
-                         arb_capture_pct=excluded.arb_capture_pct,
-                         oracle_spread=excluded.oracle_spread,
-                         mean_da_price=excluded.mean_da_price,
-                         curtail_gwh=excluded.curtail_gwh,
-                         price_mae=excluded.price_mae,
-                         price_rmse=excluded.price_rmse,
-                         p10_p90_cov_pct=excluded.p10_p90_cov_pct,
-                         pred_arb_capture_pct=excluded.pred_arb_capture_pct,
-                         scored_at=excluded.scored_at""",
-                    (
-                        trade_date,
-                        str(snap["model"]),
-                        area_code,
-                        str(snap["area_name"]),
-                        str(snap["region"]),
-                        int(snap["lead_hours"]),
-                        len(common_hrs),
-                        r_nl,
-                        r_re,
-                        beats,
-                        valley_auc,
-                        peak_auc,
-                        pk_pred,
-                        pk_act,
-                        pk_err,
-                        arb_cap,
-                        oracle_sp,
-                        round(float(np.mean(p_arr)), 2),
-                        round(float(np.sum(cu_arr)), 2),
-                        price_mae,
-                        price_rmse,
-                        p10_p90_cov,
-                        pred_arb_cap,
-                        scored_now,
-                    ),
-                )
-                total_scored += 1
-    return total_scored
+        arb_cap, oracle_sp = _arb_capture_ratio(ps_arr, p_arr, k=2)
+
+        # Phase G 定量日前电价预测误差（元/MWh）与 P10–P90 置信带实盘覆盖率
+        price_mae = price_rmse = p10_p90_cov = pred_arb_cap = None
+        if all(pred_by_hr[h].get("price_p50") is not None for h in common_hrs):
+            p50_arr = np.array([float(pred_by_hr[h]["price_p50"]) for h in common_hrs], dtype=float)
+            diff_arr = p50_arr - p_arr
+            price_mae = round(float(np.mean(np.abs(diff_arr))), 2)
+            price_rmse = round(float(np.sqrt(np.mean(diff_arr * diff_arr))), 2)
+            pred_arb_cap, _ = _arb_capture_ratio(p50_arr, p_arr, k=2)
+            if all(
+                pred_by_hr[h].get("price_p10") is not None and pred_by_hr[h].get("price_p90") is not None
+                for h in common_hrs
+            ):
+                p10_arr = np.array([float(pred_by_hr[h]["price_p10"]) for h in common_hrs], dtype=float)
+                p90_arr = np.array([float(pred_by_hr[h]["price_p90"]) for h in common_hrs], dtype=float)
+                p10_p90_cov = round(float(np.mean((p_arr >= p10_arr) & (p_arr <= p90_arr)) * 100.0), 1)
+
+        rows_to_upsert.append(
+            (
+                trade_date,
+                model,
+                area_code,
+                str(snap["area_name"]),
+                str(snap["region"]),
+                int(snap["lead_hours"]),
+                len(common_hrs),
+                r_nl,
+                r_re,
+                beats,
+                valley_auc,
+                peak_auc,
+                pk_pred,
+                pk_act,
+                pk_err,
+                arb_cap,
+                oracle_sp,
+                round(float(np.mean(p_arr)), 2),
+                round(float(np.sum(cu_arr)), 2),
+                price_mae,
+                price_rmse,
+                p10_p90_cov,
+                pred_arb_cap,
+                sig,
+                scored_now,
+            )
+        )
+
+    if not rows_to_upsert:
+        if noop_key is not None:
+            if len(_EVAL_NOOP_CACHE) >= _EVAL_NOOP_CACHE_MAX:
+                _EVAL_NOOP_CACHE.clear()
+            _EVAL_NOOP_CACHE[noop_key] = True
+        return 0
+
+    with _db(data_dir) as c:
+        c.executemany(
+            """INSERT INTO d1_daily_scores (
+                 target_date, model, area_code, area_name, region, lead_hours, valid_hours,
+                 r_net_load, r_re, net_load_beats_re, valley_auc, peak_auc,
+                 peak_hour_pred, peak_hour_actual, peak_hour_err,
+                 arb_capture_pct, oracle_spread, mean_da_price, curtail_gwh,
+                 price_mae, price_rmse, p10_p90_cov_pct, pred_arb_capture_pct, eval_sig, scored_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(target_date, model, area_code) DO UPDATE SET
+                 lead_hours=excluded.lead_hours,
+                 valid_hours=excluded.valid_hours,
+                 r_net_load=excluded.r_net_load,
+                 r_re=excluded.r_re,
+                 net_load_beats_re=excluded.net_load_beats_re,
+                 valley_auc=excluded.valley_auc,
+                 peak_auc=excluded.peak_auc,
+                 peak_hour_pred=excluded.peak_hour_pred,
+                 peak_hour_actual=excluded.peak_hour_actual,
+                 peak_hour_err=excluded.peak_hour_err,
+                 arb_capture_pct=excluded.arb_capture_pct,
+                 oracle_spread=excluded.oracle_spread,
+                 mean_da_price=excluded.mean_da_price,
+                 curtail_gwh=excluded.curtail_gwh,
+                 price_mae=excluded.price_mae,
+                 price_rmse=excluded.price_rmse,
+                 p10_p90_cov_pct=excluded.p10_p90_cov_pct,
+                 pred_arb_capture_pct=excluded.pred_arb_capture_pct,
+                 eval_sig=excluded.eval_sig,
+                 scored_at=excluded.scored_at""",
+            rows_to_upsert,
+        )
+
+    if use_cached_curves and da_ver is not None:
+        new_noop_key = (db_stamp(data_dir), da_ver, int(max_days), today_str)
+        if len(_EVAL_NOOP_CACHE) >= _EVAL_NOOP_CACHE_MAX:
+            _EVAL_NOOP_CACHE.clear()
+        _EVAL_NOOP_CACHE[new_noop_key] = True
+    return len(rows_to_upsert)
 
 
 def _median_or_none(vals: list[float], ndigits: int = 3) -> float | None:
@@ -739,9 +834,12 @@ def get_verification_dashboard(
     days: int = 30, model: str = "all", *, engine_version: str | None = None, data_dir: Path | None = None,
 ) -> dict[str, Any]:
     """按指定引擎复盘次日预测，省略版本可回顾全部历史。"""
+    from ..runtime import normalized_role
+
     initialize(data_dir)
-    # 每次查询前尝试毫秒级补齐最新已出清日期的评分
-    evaluate_pending_dates(max_days=max(days, 30), data_dir=data_dir)
+    # 独立 web 角色严格只读（由 worker 定时与电价拉取后增量写库）；all/单测角色执行增量零写检查
+    if not (data_dir is None and normalized_role(getattr(get_settings(), "role", "all")) == "web"):
+        evaluate_pending_dates(max_days=max(days, 30), data_dir=data_dir)
 
     days = max(7, min(int(days), 180))
     cutoff = (datetime.now(CST).date() - timedelta(days=days)).isoformat()
@@ -749,6 +847,11 @@ def get_verification_dashboard(
     model_norm = model.lower().strip()
     if model_norm not in ("all", *_MODELS_ORDER):
         model_norm = "all"
+
+    dash_key = (db_stamp(data_dir), days, model_norm, engine_version, today_str)
+    cached_dash = _DASHBOARD_CACHE.get(dash_key)
+    if cached_dash is not None:
+        return cached_dash
 
     with _db(data_dir) as c:
         all_rows = [
@@ -945,7 +1048,7 @@ def get_verification_dashboard(
         "drift_count": len(drift_alerts),
     }
 
-    return {
+    result = {
         "generated_at": datetime.now(CST).isoformat(timespec="seconds"),
         "summary": summary,
         "ensemble_weights": ens_weights,
@@ -955,3 +1058,7 @@ def get_verification_dashboard(
         "drift_alerts": drift_alerts,
         "archived_upcoming": upcoming_rows,
     }
+    if len(_DASHBOARD_CACHE) >= _DASHBOARD_CACHE_MAX:
+        _DASHBOARD_CACHE.clear()
+    _DASHBOARD_CACHE[dash_key] = result
+    return result

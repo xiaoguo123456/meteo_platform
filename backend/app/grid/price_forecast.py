@@ -29,7 +29,7 @@ CST = timezone(timedelta(hours=8))
 _BASE_MODELS: tuple[str, ...] = ("ifs", "gfs", "aifs", "grapes")
 _HIST_HOURLY_CACHE: dict[str, Any] = {"stamp": None, "data": None}
 _FORECAST_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
-_FORECAST_CACHE_TTL = 180.0
+_FORECAST_CACHE_TTL = 1800.0
 
 
 def _r1(v: float) -> float:
@@ -1272,9 +1272,9 @@ def build_tomorrow_storage_plan(
 
 
 def load_historical_hourly_da() -> dict[str, dict[str, np.ndarray]]:
-    """毫秒级缓存读取 `price.sqlite` 中 29 省完整 24h 日前实盘出清电价（按 db_stamp 自动失效）。"""
+    """毫秒级缓存读取 `price.sqlite` 中 29 省完整 24h 日前实盘出清电价（按日前曲线内容版本自动失效）。"""
     price_store.initialize()
-    stamp = price_store.db_stamp()
+    stamp = price_arb.da_curves_version()
     if _HIST_HOURLY_CACHE["stamp"] == stamp and _HIST_HOURLY_CACHE["data"] is not None:
         return _HIST_HOURLY_CACHE["data"]
 
@@ -1388,7 +1388,8 @@ async def get_spot_price_forecast(
         # 只在全景图需要同步时附带本次计算的调度快照，不把大对象写入电价缓存。
         return {"dispatch": dispatch_payload, "forecast": forecast} if include_dispatch else forecast
 
-    stamp = price_store.db_stamp()
+    da_stamp = price_arb.da_curves_version()
+    verif_stamp = verification.db_stamp(data_dir)
     gen_at = str(dispatch_payload.get("generated_at") or "")
     meta = dispatch_payload.get("ensemble_meta") or {}
     ref_date = target_date or _tomorrow_cst()
@@ -1405,7 +1406,8 @@ async def get_spot_price_forecast(
         tuple(tuple(sorted(row.items())) for row in meta.get("hourly_weights", [])),
         dispatch_payload.get("catalog_version"),
         power_mw, capacity_mwh, round_trip_eff, degradation_cost,
-        stamp,
+        da_stamp,
+        verif_stamp,
         gen_at,
     )
     cached = _FORECAST_CACHE.get(cache_key)
@@ -1568,7 +1570,12 @@ async def get_spot_price_forecast(
     if area_code and provinces_out:
         result["selected"] = provinces_out[0]
 
+    final_key = (
+        *cache_key[:-2],
+        verification.db_stamp(data_dir),
+        gen_at,
+    )
     if len(_FORECAST_CACHE) > 48:
         _FORECAST_CACHE.clear()
-    _FORECAST_CACHE[cache_key] = (time.monotonic(), result)
+    _FORECAST_CACHE[final_key] = (time.monotonic(), result)
     return response_for_batch(result)

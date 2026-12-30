@@ -232,6 +232,7 @@ def reload_station_catalog() -> None:
     """增量场站入库或审核通过后热刷新全站目录与新能源态势缓存。"""
     _synced_rows.cache_clear()
     _custom_rows.cache_clear()
+    _clear_station_directory_index()
     list_station_points.cache_clear()
     list_station_points_compact.cache_clear()
     _POWER_OUTLOOK_CACHE.clear()
@@ -262,6 +263,9 @@ def _all_stations() -> list[dict[str, Any]]:
     return list(by_id.values())
 
 
+_DEFAULT_ALL_STATIONS = _all_stations
+
+
 def grid_stations() -> list[dict[str, Any]]:
     """全国台账只采用有来源的在运项目。自建站与无来源的精选站仍可用于单站预测。"""
     return [
@@ -270,17 +274,88 @@ def grid_stations() -> list[dict[str, Any]]:
     ]
 
 
-def list_stations(keyword: str = "", type_: str | None = None, province: str = "", sort: str = "capacity", limit: int = 60, offset: int = 0) -> dict[str, Any]:
+_STATION_DIR_CACHE: dict[str, Any] = {
+    "synced": None,
+    "custom": None,
+    "index": None,
+}
+
+
+def _clear_station_directory_index() -> None:
+    _STATION_DIR_CACHE.update({"synced": None, "custom": None, "index": None})
+
+
+def _station_directory_index() -> dict[str, Any]:
+    synced = _synced_rows()
+    custom = _custom_rows()
+    if (
+        _STATION_DIR_CACHE["index"] is not None
+        and _STATION_DIR_CACHE["synced"] is synced
+        and _STATION_DIR_CACHE["custom"] is custom
+    ):
+        return _STATION_DIR_CACHE["index"]
+
     all_rows = _all_stations()
-    counts = {"all": len(all_rows), "solar": sum(row["type"] == "solar" for row in all_rows), "wind": sum(row["type"] == "wind" for row in all_rows)}
+    counts = {
+        "all": len(all_rows),
+        "solar": sum(row["type"] == "solar" for row in all_rows),
+        "wind": sum(row["type"] == "wind" for row in all_rows),
+    }
+    regions = sorted({row.get("province") for row in all_rows if row.get("province")})
+    by_capacity = tuple(sorted(all_rows, key=lambda row: (-float(row.get("capacity_kw") or 0), row.get("name", ""))))
+    by_name = tuple(sorted(all_rows, key=lambda row: (row.get("name", ""), row["id"])))
+    haystack = {
+        row["id"]: " ".join(str(row.get(key, "")) for key in ("name", "short_name", "province", "city", "district")).lower()
+        for row in all_rows
+    }
+    index = {
+        "counts": counts,
+        "regions": regions,
+        "by_capacity": by_capacity,
+        "by_name": by_name,
+        "haystack": haystack,
+    }
+    _STATION_DIR_CACHE.update({"synced": synced, "custom": custom, "index": index})
+    return index
+
+
+def list_stations(keyword: str = "", type_: str | None = None, province: str = "", sort: str = "capacity", limit: int = 60, offset: int = 0) -> dict[str, Any]:
+    page_size = max(1, min(limit, 100))
     query = keyword.strip().lower()
     norm_province = _normalize_province(province)
+    if _all_stations is _DEFAULT_ALL_STATIONS:
+        _maybe_refresh_synced_catalog()
+        idx = _station_directory_index()
+        ordered = idx["by_name"] if sort == "name" else idx["by_capacity"]
+        if not type_ and not norm_province and not query:
+            page = list(ordered[offset:offset + page_size])
+            total = len(ordered)
+        else:
+            haystack = idx["haystack"]
+            filtered = [
+                row for row in ordered
+                if (not type_ or row["type"] == type_)
+                and (not norm_province or row.get("province") == norm_province)
+                and (not query or query in haystack.get(row["id"], ""))
+            ]
+            total = len(filtered)
+            page = filtered[offset:offset + page_size]
+        return {
+            "stations": page,
+            "total": total,
+            "has_more": offset + len(page) < total,
+            "counts": idx["counts"],
+            "regions": idx["regions"],
+        }
+
+    all_rows = _all_stations()
+    counts = {"all": len(all_rows), "solar": sum(row["type"] == "solar" for row in all_rows), "wind": sum(row["type"] == "wind" for row in all_rows)}
     filtered = [row for row in all_rows if (not type_ or row["type"] == type_) and (not norm_province or row.get("province") == norm_province) and (not query or query in " ".join(str(row.get(key, "")) for key in ("name", "short_name", "province", "city", "district")).lower())]
     if sort == "name":
         filtered.sort(key=lambda row: (row.get("name", ""), row["id"]))
     else:
         filtered.sort(key=lambda row: (-float(row.get("capacity_kw") or 0), row.get("name", "")))
-    page = filtered[offset:offset + max(1, min(limit, 100))]
+    page = filtered[offset:offset + page_size]
     return {"stations": page, "total": len(filtered), "has_more": offset + len(page) < len(filtered), "counts": counts, "regions": sorted({row.get("province") for row in all_rows if row.get("province")})}
 
 
@@ -354,36 +429,28 @@ def list_station_points_compact() -> dict[str, Any]:
 
 _CUSTOM_WRITE_LOCK = threading.Lock()
 _MAX_CUSTOM_STATIONS = 500
-_LAST_STATIONS_DB_STAMP: tuple[int, int, int, int] | None = None
+_LAST_STATIONS_DB_STAMP: tuple[Any, ...] | None = None
 
 
-def _stations_db_stamp() -> tuple[int, int, int, int]:
-    """返回 stations.sqlite 与 WAL 的修改戳，仅在跨进程或同步落库变更时增量刷新站点索引。"""
+def _stations_db_stamp() -> tuple[Any, ...]:
+    """返回集中式+分布式台账内容版本戳，屏蔽 sync_logs / llm_usage_daily / geocode_cache 等无关写库。"""
     try:
         from .stations import store as stations_store
 
-        db_file = stations_store.db_path()
-        wal_file = db_file.with_name(db_file.name + "-wal")
-        st1 = db_file.stat() if db_file.exists() else None
-        st2 = wal_file.stat() if wal_file.exists() else None
-        return (
-            st1.st_mtime_ns if st1 else 0,
-            st1.st_size if st1 else 0,
-            st2.st_mtime_ns if st2 else 0,
-            st2.st_size if st2 else 0,
-        )
+        return stations_store.catalog_stamp()
     except OSError:
-        return (0, 0, 0, 0)
+        return ()
 
 
 def _maybe_refresh_synced_catalog() -> bool:
-    """仅当 stations.sqlite 实际变更时轻量刷新站点目录缓存，绝不因 404 请求清空全站功率/电网调度缓存。"""
+    """仅当 stations_master/分布式台账实际变更时轻量刷新站点目录缓存，绝不因日志写入或 404 请求清空缓存。"""
     global _LAST_STATIONS_DB_STAMP
     stamp = _stations_db_stamp()
     if stamp == _LAST_STATIONS_DB_STAMP:
         return False
     _LAST_STATIONS_DB_STAMP = stamp
     _synced_rows.cache_clear()
+    _clear_station_directory_index()
     list_station_points.cache_clear()
     list_station_points_compact.cache_clear()
     return True
@@ -430,6 +497,7 @@ def create_station(payload: SiteCreate) -> dict[str, Any]:
             tmp_path.unlink(missing_ok=True)
             raise
         _custom_rows.cache_clear()
+        _clear_station_directory_index()
         list_station_points.cache_clear()
         list_station_points_compact.cache_clear()
         _POWER_OUTLOOK_CACHE.clear()

@@ -8,7 +8,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import logging
 import math
+import struct
+import threading
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Any
@@ -19,12 +23,31 @@ from . import store as price_store
 from .fetcher import areas as price_areas
 from ..vpp import optimize
 
+log = logging.getLogger(__name__)
+
 SLOTS = 96
 SLOT_MINUTES = 15
 HOURS = 0.25
 CST = timezone(timedelta(hours=8))
 
+_curves_lock = threading.Lock()
 _curves_cache: dict[str, Any] = {'stamp': None, 'data': None}
+_curves_meta: dict[str, Any] = {
+    'identity': None,
+    'last_rev': 0,
+    'digests': {},
+    'da_version': 0,
+    'rt_complete_version': 0,
+}
+_rank_cache: dict[tuple[Any, ...], dict[str, Any]] = {}
+_detail_cache: dict[tuple[Any, ...], dict[str, Any]] = {}
+_RESPONSE_CACHE_MAX = 64
+
+
+def _curve_digest(curve: list[float | None]) -> bytes:
+    """将完整 96 点价格序列压缩为 8 字节内容指纹，用于隔离无关写入的精确缓存失效。"""
+    packed = struct.pack(f'<{SLOTS}d', *(float(v) for v in curve))
+    return hashlib.blake2b(packed, digest_size=8).digest()
 
 
 def _resample_day_to_96(rows: list[Any]) -> tuple[list[float | None], list[float | None], str]:
@@ -73,41 +96,180 @@ def _resample_day_to_96(rows: list[Any]) -> tuple[list[float | None], list[float
     return da_curve, rt_curve, fetched_at
 
 
-def load_all_96_curves() -> dict[str, dict[str, dict[str, Any]]]:
-    """返回 {area_code: {trade_date: {day_ahead, real_time, da_complete, rt_complete, fetched_at}}}。"""
-    price_store.initialize()
-    stamp = price_store.db_stamp()
-    if _curves_cache['stamp'] == stamp and _curves_cache['data'] is not None:
-        return _curves_cache['data']
-
-    with price_store.db() as c:
-        rows = c.execute(
-            'SELECT area_code, trade_date, slot_end, day_ahead, real_time, fetched_at '
-            'FROM clear_price_curve ORDER BY area_code, trade_date, slot_end'
-        ).fetchall()
-
-    grouped: dict[tuple[str, str], list[Any]] = {}
-    for r in rows:
-        grouped.setdefault((r['area_code'], r['trade_date']), []).append(r)
-
-    result: dict[str, dict[str, dict[str, Any]]] = {}
-    for (area_code, trade_date), day_rows in grouped.items():
-        da_curve, rt_curve, fetched_at = _resample_day_to_96(day_rows)
-        da_complete = all(v is not None for v in da_curve)
-        rt_complete = all(v is not None for v in rt_curve)
-        if not da_complete and not rt_complete:
-            continue
-        result.setdefault(area_code, {})[trade_date] = {
+def _build_day_entry(day_rows: list[Any]) -> tuple[dict[str, Any] | None, tuple[bytes | None, bytes | None]]:
+    da_curve, rt_curve, fetched_at = _resample_day_to_96(day_rows)
+    da_complete = all(v is not None for v in da_curve)
+    rt_complete = all(v is not None for v in rt_curve)
+    if not da_complete and not rt_complete:
+        return None, (None, None)
+    da_sig = _curve_digest(da_curve) if da_complete else None
+    rt_sig = _curve_digest(rt_curve) if rt_complete else None
+    return (
+        {
             'day_ahead': da_curve,
             'real_time': rt_curve,
             'da_complete': da_complete,
             'rt_complete': rt_complete,
             'fetched_at': fetched_at,
-        }
+        },
+        (da_sig, rt_sig),
+    )
 
-    _curves_cache['stamp'] = stamp
-    _curves_cache['data'] = result
-    return result
+
+def _sync_curves() -> tuple[dict[str, dict[str, dict[str, Any]]], dict[tuple[str, str], tuple[bytes | None, bytes | None]]]:
+    """线程安全地增量同步 96 点电价曲线：日内江苏单省实时更新仅重读该 1 天 96 行，不触动其余 28 省与历史日。"""
+    price_store.initialize()
+    stamp = price_store.db_stamp()
+    ident = price_store.db_identity()
+    if (
+        _curves_cache['stamp'] == stamp
+        and _curves_cache['data'] is not None
+        and _curves_meta['identity'] == ident
+    ):
+        return _curves_cache['data'], _curves_meta['digests']
+
+    with _curves_lock:
+        stamp = price_store.db_stamp()
+        ident = price_store.db_identity()
+        if (
+            _curves_cache['stamp'] == stamp
+            and _curves_cache['data'] is not None
+            and _curves_meta['identity'] == ident
+        ):
+            return _curves_cache['data'], _curves_meta['digests']
+
+        cold_load = (
+            _curves_cache['data'] is None
+            or _curves_cache['stamp'] is None
+            or _curves_meta['identity'] != ident
+        )
+
+        with price_store.db() as c:
+            rev_row = c.execute('SELECT rev FROM curve_rev_seq WHERE id = 1').fetchone()
+            cur_rev = int(rev_row[0]) if rev_row else 0
+            if not cold_load and cur_rev < int(_curves_meta['last_rev']):
+                cold_load = True
+
+            if not cold_load:
+                if cur_rev == int(_curves_meta['last_rev']):
+                    _curves_cache['stamp'] = stamp
+                    return _curves_cache['data'], _curves_meta['digests']
+
+                dirty_pairs = [
+                    (str(r[0]), str(r[1]))
+                    for r in c.execute(
+                        'SELECT area_code, trade_date FROM curve_day_meta WHERE rev > ?',
+                        (int(_curves_meta['last_rev']),),
+                    ).fetchall()
+                ]
+                if not dirty_pairs:
+                    _curves_meta['last_rev'] = cur_rev
+                    _curves_cache['stamp'] = stamp
+                    return _curves_cache['data'], _curves_meta['digests']
+
+                new_data: dict[str, dict[str, dict[str, Any]]] = dict(_curves_cache['data'])
+                copied_areas: set[str] = set()
+                new_digests: dict[tuple[str, str], tuple[bytes | None, bytes | None]] = dict(_curves_meta['digests'])
+                da_changed = False
+                rt_complete_changed = False
+
+                for area_code, trade_date in dirty_pairs:
+                    day_rows = c.execute(
+                        'SELECT slot_end, day_ahead, real_time, fetched_at '
+                        'FROM clear_price_curve WHERE area_code=? AND trade_date=? ORDER BY slot_end',
+                        (area_code, trade_date),
+                    ).fetchall()
+                    old_da_sig, old_rt_sig = new_digests.get((area_code, trade_date), (None, None))
+                    entry, (new_da_sig, new_rt_sig) = _build_day_entry(day_rows) if day_rows else (None, (None, None))
+                    if entry is None:
+                        if area_code in new_data and trade_date in new_data[area_code]:
+                            if area_code not in copied_areas:
+                                new_data[area_code] = dict(new_data[area_code])
+                                copied_areas.add(area_code)
+                            new_data[area_code].pop(trade_date, None)
+                            if not new_data[area_code]:
+                                new_data.pop(area_code, None)
+                        new_digests.pop((area_code, trade_date), None)
+                    else:
+                        if area_code not in copied_areas:
+                            new_data[area_code] = dict(new_data.get(area_code, {}))
+                            copied_areas.add(area_code)
+                        new_data[area_code][trade_date] = entry
+                        new_digests[(area_code, trade_date)] = (new_da_sig, new_rt_sig)
+
+                    if new_da_sig != old_da_sig:
+                        da_changed = True
+                    if new_rt_sig != old_rt_sig:
+                        rt_complete_changed = True
+
+                if da_changed:
+                    _curves_meta['da_version'] = int(_curves_meta['da_version']) + 1
+                if rt_complete_changed:
+                    _curves_meta['rt_complete_version'] = int(_curves_meta['rt_complete_version']) + 1
+                if da_changed or rt_complete_changed:
+                    _rank_cache.clear()
+                    _detail_cache.clear()
+                _curves_meta['last_rev'] = cur_rev
+                _curves_meta['digests'] = new_digests
+                _curves_cache['data'] = new_data
+                _curves_cache['stamp'] = stamp
+                return new_data, new_digests
+
+            rows = c.execute(
+                'SELECT area_code, trade_date, slot_end, day_ahead, real_time, fetched_at '
+                'FROM clear_price_curve ORDER BY area_code, trade_date, slot_end'
+            ).fetchall()
+
+        grouped: dict[tuple[str, str], list[Any]] = {}
+        for r in rows:
+            grouped.setdefault((r['area_code'], r['trade_date']), []).append(r)
+
+        result: dict[str, dict[str, dict[str, Any]]] = {}
+        digests: dict[tuple[str, str], tuple[bytes | None, bytes | None]] = {}
+        for (area_code, trade_date), day_rows in grouped.items():
+            entry, sig = _build_day_entry(day_rows)
+            if entry is None:
+                continue
+            result.setdefault(area_code, {})[trade_date] = entry
+            digests[(area_code, trade_date)] = sig
+
+        _curves_meta['identity'] = ident
+        _curves_meta['last_rev'] = cur_rev
+        _curves_meta['digests'] = digests
+        _curves_meta['da_version'] = int(_curves_meta['da_version']) + 1
+        _curves_meta['rt_complete_version'] = int(_curves_meta['rt_complete_version']) + 1
+        _rank_cache.clear()
+        _detail_cache.clear()
+        _curves_cache['stamp'] = stamp
+        _curves_cache['data'] = result
+        return result, digests
+
+
+def load_all_96_curves() -> dict[str, dict[str, dict[str, Any]]]:
+    """返回 {area_code: {trade_date: {day_ahead, real_time, da_complete, rt_complete, fetched_at}}}。"""
+    data, _ = _sync_curves()
+    return data
+
+
+def da_curves_version() -> tuple[tuple[str, int, int], int]:
+    """返回完整日前曲线的内容版本号（忽略日内江苏实时价局部更新与无关表写入）。"""
+    _sync_curves()
+    return (_curves_meta['identity'], int(_curves_meta['da_version']))
+
+
+def storage_curves_version() -> tuple[tuple[str, int, int], int, int]:
+    """返回储能套利引擎依赖的完整日前+完整实时曲线版本号（忽略日内不完整实时曲线更新）。"""
+    _sync_curves()
+    return (
+        _curves_meta['identity'],
+        int(_curves_meta['da_version']),
+        int(_curves_meta['rt_complete_version']),
+    )
+
+
+def day_curve_digest(area_code: str, trade_date: str) -> tuple[bytes | None, bytes | None]:
+    _, digests = _sync_curves()
+    return digests.get((area_code, trade_date), (None, None))
 
 
 def _unit_params(duration: float, round_trip_eff: float, max_cycles: float, degradation_cost: float) -> dict[str, float]:
@@ -178,7 +340,7 @@ def _eval_schedule(price: list[float], charge: list[float] | tuple[float, ...],
 
 @lru_cache(maxsize=32768)
 def _solve_day_unit(
-    stamp: tuple,
+    curve_sig: tuple[bytes | None, bytes | None],
     area_code: str,
     trade_date: str,
     duration: float,
@@ -186,7 +348,7 @@ def _solve_day_unit(
     max_cycles: float,
     degradation_cost: float,
 ) -> dict[str, Any] | None:
-    """求解单省单日在 1 MW / duration MWh 下的日前最优、固定午充晚放与实时先知上限（带缓存）。"""
+    """求解单省单日在 1 MW / duration MWh 下的日前最优、固定午充晚放与实时先知上限（按单日曲线指纹缓存）。"""
     all_curves = load_all_96_curves()
     day = all_curves.get(area_code, {}).get(trade_date)
     if not day or not day['da_complete']:
@@ -203,9 +365,13 @@ def _solve_day_unit(
     tou_metrics = _eval_schedule(da, c_tou, d_tou, params)
 
     rt_metrics = None
+    c_rt_t: tuple[float, ...] | None = None
+    d_rt_t: tuple[float, ...] | None = None
     if rt is not None:
         c_rt, d_rt = optimize.solve(rt, params, adjust=True)
         rt_metrics = _eval_schedule(rt, c_rt, d_rt, params)
+        c_rt_t = tuple(c_rt)
+        d_rt_t = tuple(d_rt)
 
     da_arr = np.asarray(da, dtype=float)
     da_avg = float(np.mean(da_arr))
@@ -227,6 +393,10 @@ def _solve_day_unit(
         'tou': tou_metrics,
         'rt_oracle': rt_metrics,
         'has_rt': rt is not None,
+        'da_charge': tuple(c_da),
+        'da_discharge': tuple(d_da),
+        'rt_charge': c_rt_t,
+        'rt_discharge': d_rt_t,
     }
 
 
@@ -351,14 +521,24 @@ def storage_rank(
     capex_per_kwh: float = 800.0,
     om_rate: float = 0.02,
     market: str = 'day_ahead',
+    include_top_detail: bool = False,
 ) -> dict[str, Any]:
     """计算全国 29 省独立储能现货套利排行。"""
-    all_curves = load_all_96_curves()
-    stamp = price_store.db_stamp()
+    all_curves, digests = _sync_curves()
+    ver = storage_curves_version()
     duration = round(capacity_mwh / max(power_mw, 0.01), 4)
     eff_key = round(round_trip_eff, 4)
     cyc_key = round(max_cycles, 3)
     deg_key = round(degradation_cost, 2)
+
+    cache_key = (
+        ver, days, round(power_mw, 4), round(capacity_mwh, 4),
+        eff_key, cyc_key, deg_key, round(capex_per_kwh, 2), round(om_rate, 4),
+        market, bool(include_top_detail),
+    )
+    cached = _rank_cache.get(cache_key)
+    if cached is not None:
+        return cached
 
     all_dates = sorted({d for by_date in all_curves.values() for d, v in by_date.items() if v['da_complete']})
     latest_global = all_dates[-1] if all_dates else None
@@ -379,7 +559,8 @@ def storage_rank(
         )
         day_results = []
         for d in prov_dates:
-            solved = _solve_day_unit(stamp, code, d, duration, eff_key, cyc_key, deg_key)
+            sig = digests.get((code, d), (None, None))
+            solved = _solve_day_unit(sig, code, d, duration, eff_key, cyc_key, deg_key)
             if solved is not None:
                 day_results.append(solved)
         items.append(
@@ -400,7 +581,7 @@ def storage_rank(
     avg_annual = round(sum(i['annual_profit_per_mw'] for i in active) / len(active), 1) if active else None
     avg_spread = round(sum(i['avg_spread'] for i in active) / len(active), 1) if active else None
 
-    return {
+    result: dict[str, Any] = {
         'generated_at': datetime.now(CST).isoformat(timespec='seconds'),
         'params': {
             'days': days,
@@ -431,6 +612,24 @@ def storage_rank(
         },
         'items': items,
     }
+    if include_top_detail and best is not None:
+        result['top_detail'] = storage_detail(
+            area_code=best['area_code'],
+            date='',
+            days=days,
+            power_mw=power_mw,
+            capacity_mwh=capacity_mwh,
+            round_trip_eff=round_trip_eff,
+            max_cycles=max_cycles,
+            degradation_cost=degradation_cost,
+            capex_per_kwh=capex_per_kwh,
+            om_rate=om_rate,
+            market=market,
+        )
+    if len(_rank_cache) >= _RESPONSE_CACHE_MAX:
+        _rank_cache.clear()
+    _rank_cache[cache_key] = result
+    return result
 
 
 def storage_detail(
@@ -448,12 +647,20 @@ def storage_detail(
     market: str = 'day_ahead',
 ) -> dict[str, Any]:
     """返回单省近 N 天逐日套利明细 + 指定交易日（默认最高收益日或最新日）96 点充放电/SOC 曲线。"""
-    all_curves = load_all_96_curves()
-    stamp = price_store.db_stamp()
+    all_curves, digests = _sync_curves()
+    ver = storage_curves_version()
     duration = round(capacity_mwh / max(power_mw, 0.01), 4)
     eff_key = round(round_trip_eff, 4)
     cyc_key = round(max_cycles, 3)
     deg_key = round(degradation_cost, 2)
+
+    cache_key = (
+        ver, area_code, date, days, round(power_mw, 4), round(capacity_mwh, 4),
+        eff_key, cyc_key, deg_key, round(capex_per_kwh, 2), round(om_rate, 4), market,
+    )
+    cached = _detail_cache.get(cache_key)
+    if cached is not None:
+        return cached
 
     all_dates = sorted({d for by_date in all_curves.values() for d, v in by_date.items() if v['da_complete']})
     latest_global = all_dates[-1] if all_dates else None
@@ -468,10 +675,13 @@ def storage_detail(
     )
 
     day_results = []
+    solved_by_date: dict[str, dict[str, Any]] = {}
     for d in prov_dates:
-        solved = _solve_day_unit(stamp, area_code, d, duration, eff_key, cyc_key, deg_key)
+        sig = digests.get((area_code, d), (None, None))
+        solved = _solve_day_unit(sig, area_code, d, duration, eff_key, cyc_key, deg_key)
         if solved is not None:
             day_results.append(solved)
+            solved_by_date[d] = solved
 
     summary = _aggregate_province(area_code, name, day_results, power_mw, capacity_mwh, capex_per_kwh, om_rate, market)
 
@@ -501,7 +711,18 @@ def storage_detail(
         use_rt = market == 'real_time' and rt is not None
         target_price = rt if use_rt else da
         unit_p = _unit_params(duration, eff_key, cyc_key, deg_key)
-        c_u, d_u = optimize.solve(target_price, unit_p, adjust=True)
+        cached_solved = solved_by_date.get(selected_date)
+        if cached_solved is None:
+            sig = digests.get((area_code, selected_date), (None, None))
+            cached_solved = _solve_day_unit(sig, area_code, selected_date, duration, eff_key, cyc_key, deg_key)
+        if cached_solved is not None and use_rt and cached_solved.get('rt_charge') is not None:
+            c_u = cached_solved['rt_charge']
+            d_u = cached_solved['rt_discharge']
+        elif cached_solved is not None and not use_rt:
+            c_u = cached_solved['da_charge']
+            d_u = cached_solved['da_discharge']
+        else:
+            c_u, d_u = optimize.solve(target_price, unit_p, adjust=True)
         charge = [round(v * power_mw, 4) for v in c_u]
         discharge = [round(v * power_mw, 4) for v in d_u]
         full_p = {**unit_p, 'power_mw': power_mw, 'capacity_mwh': capacity_mwh}
@@ -523,10 +744,22 @@ def storage_detail(
             'spread': round(max(da) - min(da), 1),
         }
 
-    return {
+    result = {
         'area_code': area_code,
         'name': name,
         'summary': summary,
         'daily': daily,
         'day_detail': day_detail,
     }
+    if len(_detail_cache) >= _RESPONSE_CACHE_MAX:
+        _detail_cache.clear()
+    _detail_cache[cache_key] = result
+    return result
+
+
+def warm_readonly_caches() -> None:
+    """Web 进程启动后轻量只读预热 96 点电价曲线与默认 30 天全国储能套利榜，避免冷启动首请求卡顿。"""
+    try:
+        storage_rank(days=30, include_top_detail=True)
+    except Exception:
+        log.debug('储能套利只读预热跳过', exc_info=True)
