@@ -230,10 +230,7 @@ export default function AdminOverviewTab({ overview }: { overview: OverviewData 
 
       <div className="admin-card">
         <div className="admin-card-head">
-          <div>
-            <h2 className="admin-card-title">近 {overview.days} 天核心趋势</h2>
-            <p className="admin-card-desc">切换指标查看全站流量、获客增长与开放 API 调用走势</p>
-          </div>
+          <h2 className="admin-card-title">近 {overview.days} 天核心趋势</h2>
           <div className="admin-metric-pills">
             {METRICS.map((m) => (
               <button

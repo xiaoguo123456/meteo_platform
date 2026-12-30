@@ -430,7 +430,6 @@ export default function AdminPage({
               </button>
               <div className="admin-page-heading">
                 <h1 className="admin-title">{currentNav.label}</h1>
-                <p className="admin-subtitle">{currentNav.subtitle}</p>
               </div>
             </div>
 

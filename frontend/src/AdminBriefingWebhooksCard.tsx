@@ -178,12 +178,7 @@ export default function AdminBriefingWebhooksCard() {
   return (
     <div className="admin-card">
       <div className="admin-card-head">
-        <div>
-          <h2 className="admin-card-title">每日 08:00 盘前交易晨报 · Webhook 自动推送管理</h2>
-          <p className="admin-card-desc">
-            支持飞书 / 钉钉 / 企业微信 / 通用 JSON Webhook（强制 HTTPS + SSRF 防护 + 地址自动脱敏，每日幂等推送绝不重发）
-          </p>
-        </div>
+        <h2 className="admin-card-title">每日 08:00 盘前交易晨报 · Webhook 自动推送管理</h2>
         <button type="button" className="admin-btn" onClick={() => void load()} disabled={loading}>
           刷新状态
         </button>

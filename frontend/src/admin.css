@@ -1546,25 +1546,6 @@
   user-select: none;
 }
 
-.admin-retention-note {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin-top: 6px;
-  padding: 4px 10px;
-  border-radius: 7px;
-  background: #f4f7fc;
-  border: 1px solid var(--adm-border-soft);
-  font-size: 12px;
-  color: var(--adm-ink-2);
-}
-
-.admin-retention-note strong {
-  color: var(--adm-ink-1);
-  font-weight: 600;
-}
-
 /* ==================== Feedback Triage Tab ==================== */
 
 .admin-fb-toolbar {

@@ -637,9 +637,6 @@ export default function NewStationsFeed({
               DAILY STATION BROADCAST
             </span>
             <h2>每日新增场站播报</h2>
-            <p className="nsf-subtitle">
-              AI 每日自动采集国家能源局发电业务许可、行业并网快讯与 OSM 数据并完成坐标核验；点击任意条目可查看场站参数、原始信息源及功率预测
-            </p>
           </div>
           <div className="nsf-head-right">
             <div className="nsf-summary-pills">

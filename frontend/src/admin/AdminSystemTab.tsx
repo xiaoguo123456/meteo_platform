@@ -84,10 +84,7 @@ export default function AdminSystemTab({ system }: { system: SystemData }) {
       <div className="admin-grid-2">
         <div className="admin-card">
           <div className="admin-card-head">
-            <div>
-              <h2 className="admin-card-title">51 成员集合预报 & 现货电价状态</h2>
-              <p className="admin-card-desc">核心气象集合与省级现货电价拉取进度监控</p>
-            </div>
+            <h2 className="admin-card-title">51 成员集合预报 & 现货电价状态</h2>
             <span
               className={`admin-badge admin-badge-dot ${
                 system.ensemble.last_error
@@ -149,10 +146,7 @@ export default function AdminSystemTab({ system }: { system: SystemData }) {
 
         <div className="admin-card">
           <div className="admin-card-head">
-            <div>
-              <h2 className="admin-card-title">首页全球数值预报缓存状态</h2>
-              <p className="admin-card-desc">各 NWP 数值预报模型起报批次与时次就绪率</p>
-            </div>
+            <h2 className="admin-card-title">首页全球数值预报缓存状态</h2>
           </div>
           <div className="admin-table-wrap">
             <table className="admin-table">

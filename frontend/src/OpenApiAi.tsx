@@ -351,10 +351,7 @@ print(data["location"]["display_name"], data["now"]["text"], f"{data['now']['tem
       {email && dashboard && (
         <div className="oa-card">
           <div className="oa-card-head" style={{ marginBottom: 12 }}>
-            <div>
-              <h3 className="oa-card-title">我的 API 调用概览</h3>
-              <p className="oa-card-sub">实时记录你的 REST、CLI 与 MCP 请求状态与耗时，方便排错。</p>
-            </div>
+            <h3 className="oa-card-title">我的 API 调用概览</h3>
             <button className="oa-btn oa-btn-sm" onClick={() => void loadDashboard()}>
               刷新记录
             </button>

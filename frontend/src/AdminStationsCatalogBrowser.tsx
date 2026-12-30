@@ -384,12 +384,7 @@ export default function AdminStationsCatalogBrowser({
   return (
     <div className="admin-card">
       <div className="admin-card-head">
-        <div>
-          <h2 className="admin-card-title">全量新能源场站与分布式台账检索</h2>
-          <div className="admin-sub-val" style={{ marginTop: 2 }}>
-            支持实时浏览、多维筛选与搜索集中式风光场站、独立分布式有名场站及全国 2,846 县域分配明细
-          </div>
-        </div>
+        <h2 className="admin-card-title">全量新能源场站与分布式台账检索</h2>
         <div className="admin-metric-pills" role="tablist" aria-label="台账类型切换">
           <button
             type="button"
@@ -753,7 +748,7 @@ export default function AdminStationsCatalogBrowser({
             </span>
             {pData && (
               <span className="admin-sub-val">
-                覆盖 {pData.summary.covered_counties.toLocaleString()} 个区县 · 按自身精确坐标算出力（与集中式主库严格隔离）
+                覆盖 {pData.summary.covered_counties.toLocaleString()} 个区县
               </span>
             )}
           </div>

@@ -340,7 +340,6 @@ export default function DistributedPvPanel({
 
   const visibleCounties = showAllCounties ? filteredCounties : filteredCounties.slice(0, 20);
   const totalCounties = distributed.county_count ?? 2846;
-  const countyGridCells = distributed.county_grid_cells ?? 2331;
   const totalCalibratedCounties =
     (distributed.measured_county_count ?? 0) + (distributed.calibrated_county_count ?? 0);
   const totalNamedProjects = distributed.named_project_count ?? 0;
@@ -364,9 +363,7 @@ export default function DistributedPvPanel({
     <section className="outlook-card dpv-card" aria-label="全国独立分布式光伏监测">
       <div className="outlook-card-head dpv-head">
         <div>
-          <span className="outlook-card-kicker dpv-kicker">
-            DISTRIBUTED PV · 独立县级台账与精确坐标项目库（不混入集中式场站库）
-          </span>
+          <span className="outlook-card-kicker dpv-kicker">DISTRIBUTED PV · 分布式光伏</span>
           <h2>全国分布式光伏装机与 24h 县级出力预测</h2>
         </div>
         <div className="dpv-meta">
@@ -397,10 +394,6 @@ export default function DistributedPvPanel({
           )}
         </div>
       </div>
-
-      <p className="dpv-desc">
-        户用及工商业分布式光伏独立于集中式单站目录管理：系统在国家能源局 31 省权威总量硬约束下，融合全国 {distributed.rooftop_prior_cities ?? 351} 城卫星建筑屋顶面积先验、AI 四通道每日自动采集的地方政府/电网红黄绿承载力公示，以及 {totalNamedProjects.toLocaleString('zh-CN')} 座（{totalNamedGw} GW）有名有坐标工商业屋顶实证项目；有名场站按自身精确坐标算出力，其余户用及未建档屋顶（扣减有名站后）按县中心坐标承载（{countyGridCells.toLocaleString('zh-CN')} 个 0.25° 独立格点），绝不重算。点击任意省份可下钻查看区县与有名场站明细。
-      </p>
 
       <div className="dpv-kpi-grid">
         <div className="dpv-kpi">
@@ -759,10 +752,7 @@ export default function DistributedPvPanel({
                                   <td colSpan={7}>
                                     <div className="dpv-subprojects-box">
                                       <div className="dpv-subprojects-head">
-                                        <strong>
-                                          {c.county} · 有名有坐标分布式光伏项目（独立于集中式主库，按自身坐标算出力，其余未建档/户用按县中心计算：{' '}
-                                          {gwFromMw(c.residual_mw ?? Math.max(0, c.distributed_mw - (c.exact_coord_mw ?? 0)))} GW）
-                                        </strong>
+                                        <strong>{c.county} · 有名分布式光伏项目</strong>
                                         <span>共 {subResp?.count ?? namedCnt} 座 · 合计 {gwFromMw(subResp?.total_mw ?? c.named_project_mw ?? 0)} GW</span>
                                       </div>
                                       {countyProjectsLoading === c.adcode && !subResp ? (

@@ -4,7 +4,6 @@ import { IconSearch } from './AdminIcons';
 import AdminPagination from './AdminPagination';
 import {
   fmtDateTime,
-  type ApiLogRetention,
   type ApiLogRow,
   type ApiLogsResponse,
   type ApiStatsData,
@@ -32,7 +31,6 @@ export default function AdminApiTab({
       total_pages: 1,
     },
   );
-  const [retention, setRetention] = useState<ApiLogRetention | undefined>(apiStats.retention);
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsError, setLogsError] = useState('');
 
@@ -61,7 +59,6 @@ export default function AdminApiTab({
           total_pages: 1,
         },
       );
-      setRetention(apiStats.retention);
       setLogsError('');
       setLogsLoading(false);
       return;
@@ -91,7 +88,6 @@ export default function AdminApiTab({
           page_size: res.page_size,
           total_pages: res.total_pages,
         });
-        if (res.retention) setRetention(res.retention);
         if (res.page !== page) setPage(res.page);
       })
       .catch((e) => {
@@ -107,7 +103,6 @@ export default function AdminApiTab({
   }, [apiStats, refreshNonce, debouncedQuery, errorsOnly, page, pageSize]);
 
   const errHigh = apiStats.summary.error_rate >= 5;
-  const retDays = retention?.retention_days ?? 7;
 
   return (
     <>
@@ -135,7 +130,7 @@ export default function AdminApiTab({
           <span className="admin-kpi-val">
             {apiStats.summary.avg_latency_ms} / {apiStats.summary.p95_latency_ms} ms
           </span>
-          <span className="admin-kpi-sub">服务端处理耗时（近期明细抽样）</span>
+          <span className="admin-kpi-sub">服务端处理耗时</span>
         </div>
         <div className="admin-kpi">
           <span className="admin-kpi-label">接口错误率</span>
@@ -225,19 +220,7 @@ export default function AdminApiTab({
 
       <div className="admin-card">
         <div className="admin-card-head">
-          <div>
-            <h2 className="admin-card-title">最近 API 请求明细日志</h2>
-            <p className="admin-card-desc">支持按用户邮箱、接口路径、状态码或参数实时检索</p>
-            <div className="admin-retention-note">
-              <span>
-                自动清理策略：明细仅保留近 <strong>{retDays} 天</strong>
-                {retention
-                  ? `（单用户滚动上限 ${retention.max_logs_per_user.toLocaleString('zh-CN')} 条 · 全局封顶 ${retention.max_total_logs.toLocaleString('zh-CN')} 条 · 当前库内 ${retention.current_log_count.toLocaleString('zh-CN')} 条）`
-                  : ''}
-                ；日调用总量与趋势按日汇总永久保留
-              </span>
-            </div>
-          </div>
+          <h2 className="admin-card-title">最近 API 请求明细日志</h2>
           <div className="admin-toolbar-left">
             <div className="admin-search-box">
               <span className="admin-search-ico">
