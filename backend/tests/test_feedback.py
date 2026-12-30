@@ -364,10 +364,204 @@ class FeedbackApiTests(unittest.TestCase):
         with vpp_store.db() as c:
             cols = {str(r[1]) for r in c.execute("PRAGMA table_info(site_feedback)").fetchall()}
             row = c.execute("SELECT admin_reply, replied_at, reply_read_at FROM site_feedback WHERE id = 1").fetchone()
-        self.assertTrue({"admin_reply", "replied_at", "reply_read_at"}.issubset(cols))
+        self.assertTrue({"admin_reply", "replied_at", "reply_read_at", "admin_read_at"}.issubset(cols))
         self.assertEqual(row["admin_reply"], "")
         self.assertEqual(row["replied_at"], "")
         self.assertEqual(row["reply_read_at"], "")
+
+    def test_multi_turn_conversation_and_auto_reopen(self) -> None:
+        # 1. 用户 A 登录并提交反馈
+        self.client.post(
+            "/api/auth/register",
+            json={"email": "thread_a@example.com", "password": "password123"},
+            headers={"x-real-ip": "198.51.100.31"},
+        )
+        r_fb = self.client.post(
+            "/api/feedback",
+            json={"category": "feature", "message": "第一轮：请问通道数据怎么来的？", "page": "grid-map"},
+            headers={"x-real-ip": "198.51.100.31"},
+        )
+        self.assertEqual(r_fb.status_code, 200)
+        fb_id = r_fb.json()["id"]
+
+        # 2. 管理员追加第一条回复并标记已解决
+        self.client.post("/api/auth/logout")
+        self.client.post(
+            "/api/auth/register",
+            json={"email": self.admin_email, "password": "adminpassword1"},
+            headers={"x-real-ip": "198.51.100.32"},
+        )
+        r_admin1 = self.client.post(
+            f"/api/admin/feedback/{fb_id}/messages",
+            json={"body": "第一条官方回复：来自公开资料与调度模型。", "status": "resolved"},
+        )
+        self.assertEqual(r_admin1.status_code, 200)
+        it1 = r_admin1.json()["item"]
+        self.assertEqual(it1["status"], "resolved")
+        self.assertEqual(it1["message_count"], 2)
+        self.assertTrue(it1["reply_unread"])
+        self.assertFalse(it1["admin_unread"])
+
+        # 3. 用户 A 登录查看、标已读，并发送带截图的追问 -> 自动重新激活为 open
+        self.client.post("/api/auth/logout")
+        self.client.post(
+            "/api/auth/login",
+            json={"email": "thread_a@example.com", "password": "password123"},
+            headers={"x-real-ip": "198.51.100.31"},
+        )
+        r_mine1 = self.client.get("/api/feedback/mine")
+        self.assertEqual(r_mine1.json()["unread_count"], 1)
+        self.assertEqual(len(r_mine1.json()["items"][0]["messages"]), 1)
+
+        r_fu = self.client.post(
+            f"/api/feedback/mine/{fb_id}/messages",
+            json={"body": "第二轮追问：能看某条特高压历史数据吗？", "screenshot": TINY_PNG_DATA_URL},
+            headers={"x-real-ip": "198.51.100.31"},
+        )
+        self.assertEqual(r_fu.status_code, 200)
+        fu_msg = r_fu.json()["message"]
+        fu_item = r_fu.json()["item"]
+        self.assertEqual(fu_item["status"], "open")  # 已解决被追问后自动重开
+        self.assertEqual(fu_item["message_count"], 3)
+        self.assertFalse(fu_item["unread"])
+        self.assertTrue(fu_msg["has_screenshot"])
+
+        # 用户本人可查看自己的追问截图
+        r_u_shot = self.client.get(fu_msg["screenshot_url"])
+        self.assertEqual(r_u_shot.status_code, 200)
+        self.assertEqual(r_u_shot.content, TINY_PNG)
+
+        # 4. 用户 B 无法往用户 A 工单追问，也无法看追问截图
+        self.client.post("/api/auth/logout")
+        self.client.post(
+            "/api/auth/register",
+            json={"email": "thread_b@example.com", "password": "password123"},
+            headers={"x-real-ip": "198.51.100.33"},
+        )
+        self.assertEqual(
+            self.client.post(f"/api/feedback/mine/{fb_id}/messages", json={"body": "越权追问"}).status_code,
+            404,
+        )
+        self.assertEqual(self.client.get(fu_msg["screenshot_url"]).status_code, 404)
+
+        # 5. 管理员登录：看到 admin_unread=True、unread_followups=1、可按追问关键词搜索、可看截图、继续回复并支持撤回
+        self.client.post("/api/auth/logout")
+        self.client.post(
+            "/api/auth/login",
+            json={"email": self.admin_email, "password": "adminpassword1"},
+            headers={"x-real-ip": "198.51.100.32"},
+        )
+        r_adm_list = self.client.get("/api/admin/feedback?q=特高压历史数据")
+        self.assertEqual(r_adm_list.status_code, 200)
+        self.assertEqual(r_adm_list.json()["summary"]["unread_followups"], 1)
+        self.assertEqual(len(r_adm_list.json()["items"]), 1)
+        adm_it = r_adm_list.json()["items"][0]
+        self.assertTrue(adm_it["admin_unread"])
+        self.assertEqual(len(adm_it["messages"]), 2)
+        adm_shot_url = adm_it["messages"][1]["screenshot_url"]
+        self.assertEqual(self.client.get(adm_shot_url).content, TINY_PNG)
+
+        # 管理员继续发送第二条回复
+        r_admin2 = self.client.post(
+            f"/api/admin/feedback/{fb_id}/messages",
+            json={"body": "第二条官方回复：可以在通道详情里看 2024 年报电量。"},
+        )
+        self.assertEqual(r_admin2.status_code, 200)
+        msg2_id = r_admin2.json()["message"]["id"]
+        it2 = r_admin2.json()["item"]
+        self.assertEqual(it2["message_count"], 4)
+        self.assertFalse(it2["admin_unread"])
+        self.assertTrue(it2["reply_unread"])
+
+        # 管理员撤回第二条回复后，主表 admin_reply 回退到第一条回复
+        r_withdraw = self.client.delete(f"/api/admin/feedback/{fb_id}/messages/{msg2_id}")
+        self.assertEqual(r_withdraw.status_code, 200)
+        self.assertIn("第一条官方回复", r_withdraw.json()["item"]["admin_reply"])
+        self.assertEqual(r_withdraw.json()["item"]["message_count"], 3)
+
+        # 归档后用户不能继续追问
+        self.assertEqual(
+            self.client.patch(f"/api/admin/feedback/{fb_id}", json={"status": "archived"}).status_code,
+            200,
+        )
+        self.client.post("/api/auth/logout")
+        self.client.post(
+            "/api/auth/login",
+            json={"email": "thread_a@example.com", "password": "password123"},
+            headers={"x-real-ip": "198.51.100.31"},
+        )
+        self.assertEqual(
+            self.client.post(f"/api/feedback/mine/{fb_id}/messages", json={"body": "归档后再问"}).status_code,
+            400,
+        )
+
+        # 管理员删除工单时同步清理对话消息的截图文件
+        self.client.post("/api/auth/logout")
+        self.client.post(
+            "/api/auth/login",
+            json={"email": self.admin_email, "password": "adminpassword1"},
+            headers={"x-real-ip": "198.51.100.32"},
+        )
+        self.assertEqual(len(list((self.root / "feedback_uploads").glob("fb_*.png"))), 1)
+        self.assertEqual(self.client.delete(f"/api/admin/feedback/{fb_id}").status_code, 200)
+        self.assertEqual(len(list((self.root / "feedback_uploads").glob("fb_*.png"))), 0)
+
+    def test_contact_wechat_qr_requires_auth_and_legacy_reply_backfill(self) -> None:
+        # 1. 未登录访问微信二维码接口严格返回 401
+        self.assertEqual(self.client.get("/api/feedback/contact-qr").status_code, 401)
+
+        # 2. 登录但未放置二维码文件时，mine 返回 has_contact_qr=False，二维码接口返回 404
+        self.client.post(
+            "/api/auth/register",
+            json={"email": "qruser@example.com", "password": "password123"},
+            headers={"x-real-ip": "198.51.100.41"},
+        )
+        r_no_qr = self.client.get("/api/feedback/mine")
+        self.assertFalse(r_no_qr.json()["has_contact_qr"])
+        self.assertIsNone(r_no_qr.json()["contact_qr_url"])
+        self.assertEqual(self.client.get("/api/feedback/contact-qr").status_code, 404)
+
+        # 3. 放置二维码文件后，登录用户可读（200 + private cache），未登录仍 401
+        qr_file = self.root / "contact_wechat_qr.jpg"
+        qr_bytes = b"\xff\xd8\xff\xe0dummy-jpeg-qr"
+        qr_file.write_bytes(qr_bytes)
+
+        r_has_qr = self.client.get("/api/feedback/mine")
+        self.assertTrue(r_has_qr.json()["has_contact_qr"])
+        self.assertEqual(r_has_qr.json()["contact_qr_url"], "/api/feedback/contact-qr")
+        r_qr = self.client.get("/api/feedback/contact-qr")
+        self.assertEqual(r_qr.status_code, 200)
+        self.assertEqual(r_qr.headers.get("content-type"), "image/jpeg")
+        self.assertEqual(r_qr.headers.get("x-content-type-options"), "nosniff")
+        self.assertEqual(r_qr.content, qr_bytes)
+
+        self.client.post("/api/auth/logout")
+        self.assertEqual(self.client.get("/api/feedback/contact-qr").status_code, 401)
+
+        # 4. 验证旧版仅填了 admin_reply 的记录在初始化时自动回填到 site_feedback_messages
+        with vpp_store.db() as c:
+            cur = c.execute(
+                """
+                INSERT INTO site_feedback(
+                    category, message, user_id, user_email, status,
+                    admin_reply, replied_at, created_at, updated_at
+                )
+                VALUES('feature', '旧版已回复记录', 1, 'qruser@example.com', 'resolved',
+                       '旧版单条回复内容', '2026-12-30T09:00:00+00:00',
+                       '2026-12-30T08:00:00+00:00', '2026-12-30T09:00:00+00:00')
+                """
+            )
+            legacy_id = int(cur.lastrowid)
+        feedback_api.reset_feedback_state()
+        feedback_api.initialize()
+        with vpp_store.db() as c:
+            msgs = c.execute(
+                "SELECT sender_role, body, created_at FROM site_feedback_messages WHERE feedback_id = ?",
+                (legacy_id,),
+            ).fetchall()
+        self.assertEqual(len(msgs), 1)
+        self.assertEqual(msgs[0]["sender_role"], "admin")
+        self.assertEqual(msgs[0]["body"], "旧版单条回复内容")
 
 
 if __name__ == "__main__":

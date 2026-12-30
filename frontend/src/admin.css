@@ -1672,18 +1672,48 @@
   font-size: 11.5px;
 }
 
-.admin-fb-reply-sent {
+.admin-fb-turns {
+  font-size: 11.5px;
+  color: var(--adm-ink-2);
+  background: #f0f3f8;
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-fb-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-left: 12px;
+  border-left: 2px solid #e1e7f2;
+}
+
+.admin-fb-msg {
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.admin-fb-msg.is-admin {
   background: #f4f8ff;
   border: 1px solid #d4e4ff;
   border-left: 3px solid var(--adm-brand);
-  border-radius: 8px;
-  padding: 11px 13px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
 }
 
-.admin-fb-reply-sent-head {
+.admin-fb-msg.is-user {
+  background: #fffaf3;
+  border: 1px solid #f5dfc0;
+  border-left: 3px solid #ff7d00;
+}
+
+.admin-fb-msg.is-user.is-fresh {
+  box-shadow: 0 2px 10px rgba(255, 125, 0, 0.12);
+}
+
+.admin-fb-msg-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1691,7 +1721,7 @@
   flex-wrap: wrap;
 }
 
-.admin-fb-reply-sent-title {
+.admin-fb-msg-title {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -1700,9 +1730,35 @@
   color: var(--adm-ink-3);
 }
 
-.admin-fb-reply-sent-title strong {
+.admin-fb-msg.is-admin .admin-fb-msg-title strong {
   color: var(--adm-brand);
   font-weight: 600;
+}
+
+.admin-fb-msg.is-user .admin-fb-msg-title strong {
+  color: #c75b00;
+  font-weight: 600;
+}
+
+.admin-fb-new-tag {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #ffece8;
+  color: #d93025;
+  font-weight: 600;
+}
+
+.admin-fb-msg-body {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.admin-fb-shot-sm img {
+  width: 88px;
+  height: 60px;
 }
 
 .admin-fb-read-tag {
@@ -1721,6 +1777,8 @@
 
 .admin-fb-reply-text {
   margin: 0;
+  flex: 1;
+  min-width: 0;
   font-size: 13px;
   line-height: 1.65;
   color: var(--adm-ink-1);

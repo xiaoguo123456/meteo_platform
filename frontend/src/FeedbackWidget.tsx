@@ -7,6 +7,16 @@ type FeedbackTab = 'submit' | 'mine';
 type FeedbackStatus = 'open' | 'planned' | 'resolved' | 'archived';
 type MascotMood = 'idle' | 'hover' | 'dragging' | 'open' | 'celebrate';
 
+type MyFeedbackMessage = {
+  id: number;
+  feedback_id: number;
+  sender_role: 'user' | 'admin';
+  body: string;
+  has_screenshot: boolean;
+  screenshot_url: string | null;
+  created_at: string;
+};
+
 type MyFeedbackItem = {
   id: number;
   category: Category;
@@ -22,6 +32,14 @@ type MyFeedbackItem = {
   replied_at: string;
   reply_read_at: string;
   unread: boolean;
+  message_count?: number;
+  reply_count?: number;
+  followup_count?: number;
+  last_message_role?: 'user' | 'admin';
+  last_message_preview?: string;
+  last_message_at?: string;
+  can_followup?: boolean;
+  messages?: MyFeedbackMessage[];
   created_at: string;
   updated_at: string;
 };
@@ -29,6 +47,8 @@ type MyFeedbackItem = {
 type MyFeedbackResponse = {
   total: number;
   unread_count: number;
+  has_contact_qr?: boolean;
+  contact_qr_url?: string | null;
   items: MyFeedbackItem[];
 };
 
@@ -337,19 +357,26 @@ export default function FeedbackWidget({
   const [shot, setShot] = useState<CompressedShot | null>(null);
   const [shotBusy, setShotBusy] = useState(false);
   const [draggingFile, setDraggingFile] = useState(false);
-  const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
+  const [previewModal, setPreviewModal] = useState<{ url: string; caption?: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [submittedId, setSubmittedId] = useState<number | null>(null);
 
-  // 登录用户的站内反馈与未读回复状态
+  // 登录用户的站内反馈、连续对话与开发者微信二维码状态
   const [myItems, setMyItems] = useState<MyFeedbackItem[]>([]);
   const [myTotal, setMyTotal] = useState(0);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [contactQrUrl, setContactQrUrl] = useState<string | null>(null);
   const [myLoading, setMyLoading] = useState(false);
   const [myLoaded, setMyLoaded] = useState(false);
   const [myError, setMyError] = useState('');
   const [sessionNewIds, setSessionNewIds] = useState<number[]>([]);
+  const [selectedThreadId, setSelectedThreadId] = useState<number | null>(null);
+  const [followupText, setFollowupText] = useState('');
+  const [followupShot, setFollowupShot] = useState<CompressedShot | null>(null);
+  const [followupShotBusy, setFollowupShotBusy] = useState(false);
+  const [followupSending, setFollowupSending] = useState(false);
+  const [followupError, setFollowupError] = useState('');
 
   // 吉祥物位置、拖拽与微交互状态
   const [dockPos, setDockPos] = useState<DockPos | null>(() => readSavedPos());
@@ -366,6 +393,9 @@ export default function FeedbackWidget({
   const faceRef = useRef<SVGGElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const chatListRef = useRef<HTMLDivElement>(null);
+  const followupInputRef = useRef<HTMLTextAreaElement>(null);
+  const followupFileRef = useRef<HTMLInputElement>(null);
   const myFetchSeqRef = useRef(0);
   const lastMyFetchAtRef = useRef(0);
   const markingReadRef = useRef(false);
@@ -381,6 +411,8 @@ export default function FeedbackWidget({
     moved: boolean;
   } | null>(null);
   const swallowNextClickRef = useRef(false);
+
+  const selectedThread = selectedThreadId !== null ? myItems.find((it) => it.id === selectedThreadId) ?? null : null;
 
   const loadMyFeedback = useCallback(async (opts?: { silent?: boolean }) => {
     if (!email) return;
@@ -400,6 +432,7 @@ export default function FeedbackWidget({
       setMyItems(res.items || []);
       setMyTotal(res.total || 0);
       setUnreadCount(res.unread_count || 0);
+      setContactQrUrl(res.has_contact_qr && res.contact_qr_url ? res.contact_qr_url : null);
       setMyLoaded(true);
       setMyError('');
     } catch (err) {
@@ -414,19 +447,16 @@ export default function FeedbackWidget({
     }
   }, [email]);
 
-  const markUnreadRead = useCallback(async (items: MyFeedbackItem[]) => {
+  const markThreadRead = useCallback(async (threadId: number) => {
     if (!email || markingReadRef.current) return;
-    const unreadIds = items.filter((it) => it.unread).map((it) => it.id);
-    if (!unreadIds.length) return;
     markingReadRef.current = true;
-    const unreadSet = new Set(unreadIds);
-    setSessionNewIds((prev) => Array.from(new Set([...prev, ...unreadIds])));
-    setMyItems((prev) => prev.map((it) => (unreadSet.has(it.id) ? { ...it, unread: false } : it)));
-    setUnreadCount((prev) => Math.max(0, prev - unreadIds.length));
+    setSessionNewIds((prev) => (prev.includes(threadId) ? prev : [...prev, threadId]));
+    setMyItems((prev) => prev.map((it) => (it.id === threadId ? { ...it, unread: false } : it)));
+    setUnreadCount((prev) => Math.max(0, prev - 1));
     try {
       const res = await mutateJson<{ ok: boolean; unread_count: number }>('/api/feedback/mine/read', {
         method: 'POST',
-        body: { ids: unreadIds },
+        body: { ids: [threadId] },
         timeout: 10000,
       });
       if (typeof res.unread_count === 'number') {
@@ -439,7 +469,7 @@ export default function FeedbackWidget({
     }
   }, [email]);
 
-  // 登录态切换：自动预填联系方式、拉取未读回复，或登出后清理缓存
+  // 登录态切换：自动预填联系方式、拉取未读回复与微信二维码状态，或登出后清理私有状态
   useEffect(() => {
     if (email) {
       if (!contactTouched) {
@@ -452,9 +482,14 @@ export default function FeedbackWidget({
       setMyItems([]);
       setMyTotal(0);
       setUnreadCount(0);
+      setContactQrUrl(null);
       setMyLoaded(false);
       setMyError('');
       setSessionNewIds([]);
+      setSelectedThreadId(null);
+      setFollowupText('');
+      setFollowupShot(null);
+      setFollowupError('');
       setActiveTab('submit');
       if (!contactTouched) {
         setContact('');
@@ -489,12 +524,19 @@ export default function FeedbackWidget({
     }
   }, [open, activeTab, email, loadMyFeedback]);
 
-  // 用户在「我的反馈」看到未读回复后自动标记已读（等待最新列表返回，避免竞态回弹）
+  // 点进某条未读对话后按工单维度自动标记已读
   useEffect(() => {
-    if (open && activeTab === 'mine' && email && !myLoading && myItems.some((it) => it.unread)) {
-      void markUnreadRead(myItems);
+    if (open && activeTab === 'mine' && email && !myLoading && selectedThread && selectedThread.unread) {
+      void markThreadRead(selectedThread.id);
     }
-  }, [open, activeTab, email, myLoading, myItems, markUnreadRead]);
+  }, [open, activeTab, email, myLoading, selectedThread, markThreadRead]);
+
+  // 打开对话或发送/收到新消息时自动滚到底部
+  useEffect(() => {
+    if (open && activeTab === 'mine' && selectedThread && chatListRef.current) {
+      chatListRef.current.scrollTop = chatListRef.current.scrollHeight;
+    }
+  }, [open, activeTab, selectedThread?.id, selectedThread?.messages?.length]);
 
   // 收起弹窗后清空本次会话的「新回复」临时高亮
   useEffect(() => {
@@ -596,22 +638,40 @@ export default function FeedbackWidget({
     }
   }, []);
 
+  const handleFollowupImageFile = useCallback(async (file: File | null | undefined) => {
+    if (!file) return;
+    setFollowupError('');
+    setFollowupShotBusy(true);
+    try {
+      const compressed = await compressScreenshotFile(file);
+      setFollowupShot(compressed);
+    } catch (e) {
+      setFollowupError(e instanceof Error ? e.message : '截图处理失败');
+    } finally {
+      setFollowupShotBusy(false);
+    }
+  }, []);
+
   // Esc 收起预览大图或弹窗
   useEffect(() => {
-    if (!open && !previewImageUrl) return;
+    if (!open && !previewModal) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (previewImageUrl) setPreviewImageUrl(null);
+        if (previewModal) setPreviewModal(null);
         else setOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, previewImageUrl]);
+  }, [open, previewModal]);
 
-  // 处于「提交反馈」表单时支持全局 Ctrl+V / ⌘V 直接粘贴剪贴板截图
+  // 支持全局 Ctrl+V / ⌘V 直接粘贴剪贴板截图（提交表单与对话追问均可用）
+  const canPasteSubmit = open && Boolean(email) && activeTab === 'submit' && submittedId === null;
+  const canPasteFollowup =
+    open && Boolean(email) && activeTab === 'mine' && Boolean(selectedThread?.can_followup);
+
   useEffect(() => {
-    if (!open || !email || activeTab !== 'submit' || submittedId !== null) return;
+    if (!canPasteSubmit && !canPasteFollowup) return;
     const onPaste = (e: ClipboardEvent) => {
       const items = e.clipboardData?.items;
       if (!items) return;
@@ -621,7 +681,8 @@ export default function FeedbackWidget({
           const f = it.getAsFile();
           if (f) {
             e.preventDefault();
-            void handleImageFile(f);
+            if (canPasteFollowup) void handleFollowupImageFile(f);
+            else void handleImageFile(f);
             return;
           }
         }
@@ -629,7 +690,7 @@ export default function FeedbackWidget({
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [open, email, activeTab, submittedId, handleImageFile]);
+  }, [canPasteSubmit, canPasteFollowup, handleImageFile, handleFollowupImageFile]);
 
   // 拖拽手势：支持自由拖动到屏幕任意位置，并与点击展开干净区分
   const onDockPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -703,8 +764,22 @@ export default function FeedbackWidget({
       const next = !prev;
       if (next && email && unreadCount > 0) {
         setActiveTab('mine');
+        const unreadThreads = myItems.filter((it) => it.unread);
+        if (unreadThreads.length === 1) {
+          setSelectedThreadId(unreadThreads[0].id);
+        } else {
+          setSelectedThreadId(null);
+        }
       }
       return next;
+    });
+  };
+
+  const openQrPreview = () => {
+    if (!contactQrUrl) return;
+    setPreviewModal({
+      url: contactQrUrl,
+      caption: '微信扫一扫或长按识别，添加开发者为好友',
     });
   };
 
@@ -742,7 +817,7 @@ export default function FeedbackWidget({
       setSubmittedId(res.id || 0);
       setMessage('');
       setShot(null);
-      setPreviewImageUrl(null);
+      setPreviewModal(null);
       void loadMyFeedback({ silent: true });
     } catch (err) {
       if (err instanceof RequestError && err.status === 401) {
@@ -753,6 +828,51 @@ export default function FeedbackWidget({
       }
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleSendFollowup = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!selectedThread || !email) return;
+    const trimmed = followupText.trim();
+    if (!trimmed) {
+      setFollowupError('请输入追问内容');
+      followupInputRef.current?.focus();
+      return;
+    }
+    setFollowupSending(true);
+    setFollowupError('');
+    try {
+      const res = await mutateJson<{ ok: boolean; item: MyFeedbackItem }>(
+        `/api/feedback/mine/${selectedThread.id}/messages`,
+        {
+          method: 'POST',
+          body: {
+            body: trimmed,
+            screenshot: followupShot?.dataUrl ?? null,
+          },
+          timeout: 20000,
+        },
+      );
+      setFollowupText('');
+      setFollowupShot(null);
+      if (res.item) {
+        setMyItems((prev) => {
+          const rest = prev.filter((it) => it.id !== res.item.id);
+          return [res.item, ...rest];
+        });
+      } else {
+        void loadMyFeedback({ silent: true });
+      }
+    } catch (err) {
+      if (err instanceof RequestError && err.status === 401) {
+        setFollowupError('登录状态已失效，请重新登录后继续');
+        onAuthExpired?.();
+      } else {
+        setFollowupError(err instanceof Error ? err.message : '发送失败，请稍后重试');
+      }
+    } finally {
+      setFollowupSending(false);
     }
   };
 
@@ -772,6 +892,27 @@ export default function FeedbackWidget({
 
   const unreadLabel = unreadCount > 9 ? '9+' : String(unreadCount);
 
+  const wechatQrCard =
+    email && contactQrUrl ? (
+      <div className="fb-wechat-card">
+        <button
+          type="button"
+          className="fb-wechat-qr-btn"
+          title="点击放大二维码"
+          onClick={openQrPreview}
+        >
+          <img src={contactQrUrl} alt="开发者个人微信二维码" loading="lazy" />
+        </button>
+        <div className="fb-wechat-info">
+          <strong>加开发者微信直连</strong>
+          <span>扫码添加好友，快速沟通数据问题、功能需求或合作交流</span>
+          <button type="button" className="fb-wechat-zoom" onClick={openQrPreview}>
+            放大扫码
+          </button>
+        </div>
+      </div>
+    ) : null;
+
   return (
     <>
       <div
@@ -789,7 +930,7 @@ export default function FeedbackWidget({
               <div>
                 <h2 className="fb-title">问题反馈与建议</h2>
                 <p className="fb-subtitle">
-                  {email ? '提交后可在此直接查看开发者站内回复' : '登录后提交，便于接收开发者站内回复'}
+                  {email ? '支持连续多轮对话，开发者回复将第一时间提醒' : '登录后提交，便于接收开发者站内回复'}
                 </p>
               </div>
               <button
@@ -820,7 +961,10 @@ export default function FeedbackWidget({
                   role="tab"
                   aria-selected={activeTab === 'mine'}
                   className={`fb-tab ${activeTab === 'mine' ? 'active' : ''}`}
-                  onClick={() => setActiveTab('mine')}
+                  onClick={() => {
+                    setActiveTab('mine');
+                    setSelectedThreadId(null);
+                  }}
                 >
                   <span>我的反馈</span>
                   {unreadCount > 0 ? (
@@ -851,7 +995,7 @@ export default function FeedbackWidget({
                     </svg>
                   </div>
                   <h3>登录后即可提交反馈</h3>
-                  <p>为确保每一条问题都能收到开发者回复，请先登录账号。回复后这里会亮起红点提醒，可随时查看跟进进度。</p>
+                  <p>为确保每一条问题都能收到开发者回复，请先登录账号。登录后还支持连续对话追踪并可扫码添加开发者微信。</p>
                   <div className="fb-login-actions">
                     <button
                       type="button"
@@ -873,88 +1017,264 @@ export default function FeedbackWidget({
                 </div>
               )
             ) : activeTab === 'mine' ? (
-              <div className="fb-mine">
-                {myLoading && !myLoaded ? (
-                  <div className="fb-mine-state">正在加载你的反馈记录…</div>
-                ) : myError ? (
-                  <div className="fb-mine-state is-error">
-                    <p>{myError}</p>
+              selectedThread ? (
+                <div className="fb-thread">
+                  <div className="fb-thread-head">
                     <button
                       type="button"
-                      className="fb-btn-secondary fb-mine-retry"
-                      onClick={() => void loadMyFeedback({ silent: false })}
-                    >
-                      重新加载
-                    </button>
-                  </div>
-                ) : myItems.length === 0 ? (
-                  <div className="fb-mine-empty">
-                    <p>你还没有提交过反馈</p>
-                    <span>发现数据偏差或想要新功能？随时告诉我们</span>
-                    <button
-                      type="button"
-                      className="fb-btn-primary fb-mine-go-btn"
+                      className="fb-thread-back"
                       onClick={() => {
-                        setSubmittedId(null);
-                        setActiveTab('submit');
+                        setSelectedThreadId(null);
+                        setFollowupText('');
+                        setFollowupShot(null);
+                        setFollowupError('');
                       }}
                     >
-                      去提一条反馈
+                      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                        <path d="M10 3.5L5.5 8 10 12.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                      <span>全部反馈</span>
                     </button>
+                    <div className="fb-thread-meta">
+                      <span className="fb-mine-id">#{selectedThread.id}</span>
+                      <span className="fb-mine-cat">{selectedThread.category_label}</span>
+                      <span className={`fb-mine-status is-${selectedThread.status}`}>{selectedThread.status_label}</span>
+                    </div>
                   </div>
-                ) : (
-                  <div className="fb-mine-list">
-                    {myItems.map((item) => {
-                      const isFreshReply = Boolean(item.admin_reply) && (item.unread || sessionNewIds.includes(item.id));
+
+                  <div ref={chatListRef} className="fb-chat-list">
+                    {/* 首条用户反馈 */}
+                    <div className="fb-bubble-row is-user">
+                      <div className="fb-bubble-meta">
+                        <strong>我</strong>
+                        <time>{formatFbTime(selectedThread.created_at)}</time>
+                      </div>
+                      <div className="fb-bubble">
+                        <p>{selectedThread.message}</p>
+                        {selectedThread.page_label && selectedThread.page_label !== '未记录' && (
+                          <span className="fb-bubble-page">来自：{selectedThread.page_label}</span>
+                        )}
+                        {selectedThread.has_screenshot && selectedThread.screenshot_url && (
+                          <button
+                            type="button"
+                            className="fb-mine-shot-link"
+                            onClick={() => setPreviewModal({ url: selectedThread.screenshot_url! })}
+                          >
+                            查看附带截图
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 后续连续对话明细 */}
+                    {(selectedThread.messages ?? []).map((msg, idx, arr) => {
+                      const isAdminMsg = msg.sender_role === 'admin';
+                      const isLastAdmin =
+                        isAdminMsg &&
+                        arr.reduce((acc, m, i) => (m.sender_role === 'admin' ? i : acc), -1) === idx;
+                      const showFresh =
+                        isLastAdmin && (selectedThread.unread || sessionNewIds.includes(selectedThread.id));
                       return (
-                        <article key={item.id} className={`fb-mine-card${isFreshReply ? ' is-fresh' : ''}`}>
-                          <div className="fb-mine-card-head">
-                            <div className="fb-mine-badges">
-                              <span className="fb-mine-id">#{item.id}</span>
-                              <span className="fb-mine-cat">{item.category_label}</span>
-                              <span className={`fb-mine-status is-${item.status}`}>{item.status_label}</span>
-                            </div>
-                            <time className="fb-mine-time">{formatFbTime(item.created_at)}</time>
+                        <div key={msg.id} className={`fb-bubble-row ${isAdminMsg ? 'is-admin' : 'is-user'}`}>
+                          <div className="fb-bubble-meta">
+                            <strong>{isAdminMsg ? '开发者' : '我'}</strong>
+                            <time>{formatFbTime(msg.created_at)}</time>
+                            {showFresh && <span className="fb-mine-new-pill">新回复</span>}
                           </div>
-
-                          <p className="fb-mine-msg">{item.message}</p>
-
-                          {item.has_screenshot && item.screenshot_url && (
-                            <button
-                              type="button"
-                              className="fb-mine-shot-link"
-                              onClick={() => setPreviewImageUrl(item.screenshot_url)}
-                            >
-                              查看我附带的截图
-                            </button>
-                          )}
-
-                          {item.admin_reply ? (
-                            <div className="fb-mine-reply">
-                              <div className="fb-mine-reply-head">
-                                <strong>
-                                  开发者回复
-                                  {isFreshReply && <span className="fb-mine-new-pill">新回复</span>}
-                                </strong>
-                                {item.replied_at && <time>{formatFbTime(item.replied_at)}</time>}
-                              </div>
-                              <p className="fb-mine-reply-body">{item.admin_reply}</p>
-                            </div>
-                          ) : (
-                            <div className="fb-mine-pending">
-                              {item.status === 'planned'
-                                ? '已列入处理计划，完成后会在此同步回复你'
-                                : item.status === 'resolved'
-                                  ? '已标记处理完成'
-                                  : '已收到，开发者查看后会直接在这里回复你'}
-                            </div>
-                          )}
-                        </article>
+                          <div className="fb-bubble">
+                            <p>{msg.body}</p>
+                            {msg.has_screenshot && msg.screenshot_url && (
+                              <button
+                                type="button"
+                                className="fb-mine-shot-link"
+                                onClick={() => setPreviewModal({ url: msg.screenshot_url! })}
+                              >
+                                查看附带截图
+                              </button>
+                            )}
+                          </div>
+                        </div>
                       );
                     })}
+
+                    {(selectedThread.messages ?? []).length === 0 && (
+                      <div className="fb-chat-waiting">
+                        已收到你的反馈，开发者回复后会直接出现在这里；也可以在下方继续补充信息
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
+
+                  {selectedThread.can_followup !== false ? (
+                    <form className="fb-followup-form" onSubmit={handleSendFollowup}>
+                      <input
+                        ref={followupFileRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        className="fb-file-input"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          e.target.value = '';
+                          if (f) void handleFollowupImageFile(f);
+                        }}
+                      />
+                      {followupShot && (
+                        <div className="fb-followup-shot">
+                          <img src={followupShot.dataUrl} alt="追问截图预览" />
+                          <span>{followupShot.format} · {followupShot.sizeKb} KB</span>
+                          <button
+                            type="button"
+                            className="fb-shot-remove"
+                            onClick={() => setFollowupShot(null)}
+                          >
+                            移除
+                          </button>
+                        </div>
+                      )}
+                      <textarea
+                        ref={followupInputRef}
+                        className="fb-followup-textarea"
+                        rows={2}
+                        maxLength={1500}
+                        disabled={followupSending}
+                        value={followupText}
+                        onChange={(e) => {
+                          setFollowupText(e.target.value);
+                          if (followupError) setFollowupError('');
+                        }}
+                        onKeyDown={(e) => {
+                          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !followupSending && followupText.trim()) {
+                            e.preventDefault();
+                            void handleSendFollowup();
+                          }
+                        }}
+                        placeholder="继续追问或补充说明（支持 Ctrl+V 粘贴截图，Ctrl+Enter 发送）…"
+                      />
+                      {followupError && <div className="fb-error" role="alert">{followupError}</div>}
+                      <div className="fb-followup-bar">
+                        <button
+                          type="button"
+                          className="fb-followup-img-btn"
+                          disabled={followupShotBusy || followupSending}
+                          onClick={() => followupFileRef.current?.click()}
+                        >
+                          <svg viewBox="0 0 18 18" width="14" height="14" fill="none" aria-hidden="true">
+                            <rect x="2.2" y="3.2" width="13.6" height="11.6" rx="2.2" stroke="currentColor" strokeWidth="1.4" />
+                            <circle cx="6.4" cy="7.2" r="1.2" fill="currentColor" />
+                            <path d="M3.5 13l3.4-3.3 2.5 2.4 2.1-2 3 2.9" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+                          </svg>
+                          <span>{followupShotBusy ? '压缩中…' : '附截图'}</span>
+                        </button>
+                        <button
+                          type="submit"
+                          className="fb-followup-send"
+                          disabled={followupSending || followupShotBusy || !followupText.trim()}
+                        >
+                          {followupSending ? '发送中…' : '发送追问'}
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <div className="fb-thread-locked">
+                      该对话已归档或达到消息上限，如需继续反馈请切换至「提交反馈」新建一条。
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="fb-mine">
+                  <div className="fb-mine-topbar">
+                    <span className="fb-mine-summary">
+                      {myTotal > 0 ? `共 ${myTotal} 条记录 · 点击可连续对话` : '反馈对话记录'}
+                    </span>
+                    {contactQrUrl && (
+                      <button type="button" className="fb-wechat-pill" onClick={openQrPreview}>
+                        加开发者微信
+                      </button>
+                    )}
+                  </div>
+                  {myLoading && !myLoaded ? (
+                    <div className="fb-mine-state">正在加载你的反馈记录…</div>
+                  ) : myError ? (
+                    <div className="fb-mine-state is-error">
+                      <p>{myError}</p>
+                      <button
+                        type="button"
+                        className="fb-btn-secondary fb-mine-retry"
+                        onClick={() => void loadMyFeedback({ silent: false })}
+                      >
+                        重新加载
+                      </button>
+                    </div>
+                  ) : myItems.length === 0 ? (
+                    <div className="fb-mine-empty">
+                      <p>你还没有提交过反馈</p>
+                      <span>发现数据偏差或想要新功能？随时告诉我们</span>
+                      <button
+                        type="button"
+                        className="fb-btn-primary fb-mine-go-btn"
+                        onClick={() => {
+                          setSubmittedId(null);
+                          setActiveTab('submit');
+                        }}
+                      >
+                        去提一条反馈
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="fb-mine-list">
+                      {myItems.map((item) => {
+                        const isUnread = item.unread;
+                        const turns = item.message_count ?? 1 + (item.messages?.length ?? 0);
+                        const hasThreadMsgs = (item.messages?.length ?? 0) > 0;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            className={`fb-mine-card-btn${isUnread ? ' is-fresh' : ''}`}
+                            onClick={() => {
+                              setFollowupText('');
+                              setFollowupShot(null);
+                              setFollowupError('');
+                              setSelectedThreadId(item.id);
+                            }}
+                          >
+                            <div className="fb-mine-card-head">
+                              <div className="fb-mine-badges">
+                                <span className="fb-mine-id">#{item.id}</span>
+                                <span className="fb-mine-cat">{item.category_label}</span>
+                                <span className={`fb-mine-status is-${item.status}`}>{item.status_label}</span>
+                                {isUnread && <span className="fb-mine-new-pill">新回复</span>}
+                              </div>
+                              <time className="fb-mine-time">
+                                {formatFbTime(item.last_message_at || item.created_at)}
+                              </time>
+                            </div>
+
+                            <p className="fb-mine-msg-clamp">{item.message}</p>
+
+                            {hasThreadMsgs && item.last_message_preview ? (
+                              <p className="fb-mine-preview">
+                                <strong>{item.last_message_role === 'admin' ? '开发者：' : '我：'}</strong>
+                                {item.last_message_preview}
+                              </p>
+                            ) : (
+                              <div className="fb-mine-pending">
+                                {item.status === 'planned'
+                                  ? '已列入处理计划，点进可继续补充'
+                                  : '已收到，开发者查看后会在这里回复你'}
+                              </div>
+                            )}
+
+                            <div className="fb-mine-card-foot">
+                              <span>{turns > 1 ? `共 ${turns} 条对话` : '等待首条回复'}</span>
+                              <span className="fb-mine-open-hint">查看 / 追问 →</span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )
             ) : submittedId !== null ? (
               <div className="fb-success">
                 <div className="fb-success-icon" aria-hidden="true">
@@ -963,22 +1283,25 @@ export default function FeedbackWidget({
                   </svg>
                 </div>
                 <h3>已收到你的反馈{submittedId > 0 ? ` (#${submittedId})` : ''}</h3>
-                <p>开发者回复后，这里会亮起红点提醒，可在「我的反馈」直接查看。</p>
+                <p>开发者回复后这里会亮起红点提醒，你也可以在「我的反馈」里随时追问补充。</p>
                 <div className="fb-success-actions">
                   <button
                     type="button"
                     className="fb-btn-secondary"
                     onClick={() => {
+                      const targetId = submittedId > 0 ? submittedId : null;
                       setSubmittedId(null);
                       setActiveTab('mine');
+                      setSelectedThreadId(targetId);
                     }}
                   >
-                    查看我的反馈
+                    查看对话记录
                   </button>
                   <button type="button" className="fb-btn-primary" onClick={() => { setOpen(false); setSubmittedId(null); }}>
                     完成关闭
                   </button>
                 </div>
+                {wechatQrCard && <div style={{ width: '100%', marginTop: 10, textAlign: 'left' }}>{wechatQrCard}</div>}
               </div>
             ) : (
               <form className="fb-form" onSubmit={handleSubmit}>
@@ -1056,7 +1379,7 @@ export default function FeedbackWidget({
                         type="button"
                         className="fb-shot-thumb-btn"
                         title="点击查看大图"
-                        onClick={() => setPreviewImageUrl(shot.dataUrl)}
+                        onClick={() => setPreviewModal({ url: shot.dataUrl })}
                       >
                         <img src={shot.dataUrl} alt="待提交截图预览" className="fb-shot-thumb" />
                       </button>
@@ -1106,6 +1429,8 @@ export default function FeedbackWidget({
                 <button type="submit" className="fb-submit" disabled={submitting || shotBusy}>
                   {submitting ? '正在提交…' : '提交反馈'}
                 </button>
+
+                {wechatQrCard}
               </form>
             )}
           </section>
@@ -1164,16 +1489,17 @@ export default function FeedbackWidget({
         </button>
       </div>
 
-      {previewImageUrl && (
+      {previewModal && (
         <div
           className="fb-lightbox"
           role="dialog"
-          aria-label="截图预览"
-          onClick={() => setPreviewImageUrl(null)}
+          aria-label={previewModal.caption ? '开发者微信二维码预览' : '截图预览'}
+          onClick={() => setPreviewModal(null)}
         >
           <div className="fb-lightbox-inner" onClick={(e) => e.stopPropagation()}>
-            <img src={previewImageUrl} alt="截图大图预览" />
-            <button type="button" className="fb-lightbox-close" onClick={() => setPreviewImageUrl(null)}>
+            <img src={previewModal.url} alt={previewModal.caption || '截图大图预览'} />
+            {previewModal.caption && <p className="fb-lightbox-caption">{previewModal.caption}</p>}
+            <button type="button" className="fb-lightbox-close" onClick={() => setPreviewModal(null)}>
               关闭预览
             </button>
           </div>
