@@ -171,16 +171,45 @@ let priceStatusCache:Status|null=null;
 let priceDatesCache:DateItem[]=[];
 const priceDayCache=new Map<string,Day>();
 
+function parsePriceHashParams(): { area: string; tab: 'single' | 'forecast' | 'compare' | null; briefing: boolean } {
+  const qs = location.hash.split('?')[1] || '';
+  const params = new URLSearchParams(qs);
+  const rawTab = params.get('tab');
+  const tab = rawTab === 'forecast' || rawTab === 'compare' || rawTab === 'single' ? rawTab : null;
+  return {
+    area: (params.get('area') || '').trim(),
+    tab,
+    briefing: params.get('briefing') === '1' || params.get('briefing') === 'true',
+  };
+}
+
 export default function PricePage({forecastFocus}:{forecastFocus?:ForecastFocus}){
+  const initialHash=useRef(parsePriceHashParams()).current;
   const [status,setStatus]=useState<Status|null>(()=>priceStatusCache),[dates,setDates]=useState<DateItem[]>(()=>priceDatesCache),[date,setDate]=useState('');
   const [day,setDay]=useState<Day|null>(()=>priceDayCache.get('')??null);
-  const [area,setArea]=useState(()=>{const cached=priceDayCache.get('');if(!cached)return '';return cached.provinces.some(p=>p.area_code===DEFAULT_AREA)?DEFAULT_AREA:cached.provinces[0]?.area_code??'';});
+  const [area,setArea]=useState(()=>{
+    if(initialHash.area)return initialHash.area;
+    const cached=priceDayCache.get('');
+    if(!cached)return '';
+    return cached.provinces.some(p=>p.area_code===DEFAULT_AREA)?DEFAULT_AREA:cached.provinces[0]?.area_code??'';
+  });
   const [error,setError]=useState(''),[loading,setLoading]=useState(()=>!priceDayCache.has('')),[tick,setTick]=useState(0);
-  const [viewTab,setViewTab]=useState<'single'|'forecast'|'compare'>(forecastFocus?'forecast':'single');
-  const [briefingOpen,setBriefingOpen]=useState(false);
+  const [viewTab,setViewTab]=useState<'single'|'forecast'|'compare'>(forecastFocus?'forecast':(initialHash.tab??'single'));
+  const [briefingOpen,setBriefingOpen]=useState(initialHash.briefing);
   const [showNexus,setShowNexus]=useState(true);
   const [nexusModel,setNexusModel]=useState<NexusModelId>('ifs');
   const chartCardRef=useRef<HTMLElement>(null);
+  useEffect(()=>{
+    const onHash=()=>{
+      if(!location.hash.startsWith('#price'))return;
+      const next=parsePriceHashParams();
+      if(next.area)setArea(next.area);
+      if(next.tab)setViewTab(next.tab);
+      if(next.briefing)setBriefingOpen(true);
+    };
+    addEventListener('hashchange',onHash);
+    return()=>removeEventListener('hashchange',onHash);
+  },[]);
   useEffect(()=>{
     let lastRefresh=Date.now();
     const REFRESH_MS=30*60000;

@@ -220,6 +220,7 @@ def start_worker_tasks(supervisor: TaskSupervisor) -> None:
     from .grid.source_loop import source_loop
     from .price.fetcher import price_loop
     from .satellite_service import satellite_loop
+    from .seo import seo_push_loop
     from .stations.pipeline import station_sync_loop
     from .vpp.service import vpp_loop
 
@@ -237,3 +238,4 @@ def start_worker_tasks(supervisor: TaskSupervisor) -> None:
         supervisor.start("grid_sources", lambda: source_loop(settings.data_dir), initial_delay=45.0)
     supervisor.start("ensemble_sync", ensemble_sync_loop, initial_delay=60.0)
     supervisor.start("station_sync", station_sync_loop, initial_delay=75.0)
+    supervisor.start("seo_push", seo_push_loop, initial_delay=90.0)

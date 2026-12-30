@@ -258,6 +258,8 @@ jobs:
           PRICE_ADMIN_KEY: ${{ secrets.PRICE_ADMIN_KEY }}
           ADMIN_EMAILS: ${{ secrets.ADMIN_EMAILS }}
           BACKUP_REMOTE_URI: ${{ secrets.BACKUP_REMOTE_URI }}
+          BAIDU_PUSH_TOKEN: ${{ secrets.BAIDU_PUSH_TOKEN }}
+          SEO_INDEXNOW_KEY: ${{ vars.SEO_INDEXNOW_KEY || secrets.SEO_INDEXNOW_KEY }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
@@ -278,6 +280,8 @@ jobs:
             if [ -n "${PRICE_ADMIN_KEY:-}" ]; then printf 'PRICE_ADMIN_KEY=%s\n' "$PRICE_ADMIN_KEY" >> /tmp/qingchuan-deploy.env; fi
             if [ -n "${ADMIN_EMAILS:-}" ]; then printf 'ADMIN_EMAILS=%s\n' "$ADMIN_EMAILS" >> /tmp/qingchuan-deploy.env; fi
             if [ -n "${BACKUP_REMOTE_URI:-}" ]; then printf 'BACKUP_REMOTE_URI=%s\n' "$BACKUP_REMOTE_URI" >> /tmp/qingchuan-deploy.env; fi
+            if [ -n "${BAIDU_PUSH_TOKEN:-}" ]; then printf 'BAIDU_PUSH_TOKEN=%s\n' "$BAIDU_PUSH_TOKEN" >> /tmp/qingchuan-deploy.env; fi
+            if [ -n "${SEO_INDEXNOW_KEY:-}" ]; then printf 'SEO_INDEXNOW_KEY=%s\n' "$SEO_INDEXNOW_KEY" >> /tmp/qingchuan-deploy.env; fi
             if [ -n "${R2_ACCESS_KEY_ID:-}" ] && [ -n "${R2_SECRET_ACCESS_KEY:-}" ] && [ -n "${R2_ENDPOINT:-}" ]; then
               printf '[r2]\ntype = s3\nprovider = Cloudflare\naccess_key_id = %s\nsecret_access_key = %s\nendpoint = %s\nno_check_bucket = true\nupload_cutoff = 100M\n' \
                 "$R2_ACCESS_KEY_ID" "$R2_SECRET_ACCESS_KEY" "$R2_ENDPOINT" > /tmp/qingchuan-rclone.conf

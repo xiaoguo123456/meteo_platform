@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import logging
+import re
 import socket
 import sqlite3
 from contextlib import contextmanager
@@ -90,9 +92,155 @@ def initialize(data_dir: Path | None = None) -> None:
               sent_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_briefing_logs_sent ON briefing_push_logs(sent_at DESC);
+
+            CREATE TABLE IF NOT EXISTS briefing_archive (
+              target_date TEXT PRIMARY KEY,
+              generated_at TEXT NOT NULL,
+              model TEXT NOT NULL DEFAULT 'ensemble',
+              headline TEXT NOT NULL DEFAULT '',
+              briefing_json TEXT NOT NULL,
+              markdown TEXT NOT NULL DEFAULT '',
+              updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_briefing_archive_updated ON briefing_archive(updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS seo_push_state (
+              channel TEXT PRIMARY KEY,
+              last_signature TEXT NOT NULL DEFAULT '',
+              last_pushed_at TEXT NOT NULL DEFAULT '',
+              last_status TEXT NOT NULL DEFAULT '',
+              last_count INTEGER NOT NULL DEFAULT 0
+            );
             """
         )
     _INITIALIZED_PATHS.add(target)
+
+
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def archive_stamp(data_dir: Path | None = None) -> tuple[str, int, int, int, int]:
+    """返回 briefing_webhooks.sqlite 与 WAL 文件戳，供 SSR 与动态 Sitemap 缓存失效。"""
+    db_file = _db_path(data_dir)
+    wal_file = db_file.with_name(db_file.name + "-wal")
+    st1 = db_file.stat() if db_file.exists() else None
+    st2 = wal_file.stat() if wal_file.exists() else None
+    return (
+        str(db_file),
+        st1.st_mtime_ns if st1 else 0,
+        st1.st_size if st1 else 0,
+        st2.st_mtime_ns if st2 else 0,
+        st2.st_size if st2 else 0,
+    )
+
+
+def save_briefing_archive(briefing: dict[str, Any], *, data_dir: Path | None = None) -> bool:
+    """将每日盘前交易晨报持久化至 SQLite 归档表（按 target_date 幂等更新，供 SEO 专栏页直出）。"""
+    t_date = str(briefing.get("target_date") or "").strip()
+    if not _ISO_DATE_RE.fullmatch(t_date):
+        return False
+    initialize(data_dir)
+    now_iso = datetime.now(CST).isoformat(timespec="seconds")
+    gen_at = str(briefing.get("generated_at") or now_iso)[:64]
+    model_name = str(briefing.get("model") or "ensemble")[:32]
+    headline = str(briefing.get("headline") or "")[:500]
+    markdown = str(briefing.get("markdown") or "")
+    payload_str = json.dumps(briefing, ensure_ascii=False, separators=(",", ":"))
+    with _db(data_dir) as c:
+        c.execute(
+            """INSERT INTO briefing_archive
+               (target_date, generated_at, model, headline, briefing_json, markdown, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(target_date) DO UPDATE SET
+                 generated_at = excluded.generated_at,
+                 model = excluded.model,
+                 headline = excluded.headline,
+                 briefing_json = excluded.briefing_json,
+                 markdown = excluded.markdown,
+                 updated_at = excluded.updated_at""",
+            (t_date, gen_at, model_name, headline, payload_str, markdown, now_iso),
+        )
+    return True
+
+
+def list_briefing_archives(*, limit: int = 180, data_dir: Path | None = None) -> list[dict[str, Any]]:
+    """按目标交易日倒序列出已归档的每日盘前交易晨报摘要。"""
+    initialize(data_dir)
+    cap = max(1, min(365, int(limit)))
+    with _db(data_dir) as c:
+        rows = c.execute(
+            """SELECT target_date, generated_at, model, headline, updated_at
+               FROM briefing_archive
+               ORDER BY target_date DESC
+               LIMIT ?""",
+            (cap,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_briefing_archive(
+    target_date: str | None = None,
+    *,
+    data_dir: Path | None = None,
+) -> dict[str, Any] | None:
+    """读取指定目标交易日（或最新一日）的已归档盘前交易晨报。"""
+    if target_date is not None and not _ISO_DATE_RE.fullmatch(target_date.strip()):
+        return None
+    initialize(data_dir)
+    with _db(data_dir) as c:
+        if target_date:
+            row = c.execute(
+                "SELECT * FROM briefing_archive WHERE target_date = ?",
+                (target_date.strip(),),
+            ).fetchone()
+        else:
+            row = c.execute(
+                "SELECT * FROM briefing_archive ORDER BY target_date DESC LIMIT 1"
+            ).fetchone()
+    if not row:
+        return None
+    try:
+        parsed = json.loads(row["briefing_json"])
+        if isinstance(parsed, dict):
+            parsed.setdefault("target_date", row["target_date"])
+            parsed.setdefault("generated_at", row["generated_at"])
+            parsed.setdefault("headline", row["headline"])
+            parsed.setdefault("markdown", row["markdown"])
+            parsed["archived_updated_at"] = row["updated_at"]
+            return parsed
+    except (ValueError, TypeError):
+        return None
+    return None
+
+
+def get_seo_push_state(channel: str, *, data_dir: Path | None = None) -> dict[str, Any] | None:
+    initialize(data_dir)
+    with _db(data_dir) as c:
+        row = c.execute("SELECT * FROM seo_push_state WHERE channel = ?", (channel,)).fetchone()
+    return dict(row) if row else None
+
+
+def set_seo_push_state(
+    channel: str,
+    *,
+    signature: str,
+    status: str,
+    count: int,
+    data_dir: Path | None = None,
+) -> None:
+    initialize(data_dir)
+    now_iso = datetime.now(CST).isoformat(timespec="seconds")
+    with _db(data_dir) as c:
+        c.execute(
+            """INSERT INTO seo_push_state (channel, last_signature, last_pushed_at, last_status, last_count)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(channel) DO UPDATE SET
+                 last_signature = excluded.last_signature,
+                 last_pushed_at = excluded.last_pushed_at,
+                 last_status = excluded.last_status,
+                 last_count = excluded.last_count""",
+            (channel, signature[:128], now_iso, status[:240], int(count)),
+        )
 
 
 def mask_webhook_url(url: str) -> str:
@@ -549,6 +697,11 @@ async def build_daily_briefing(
         },
     }
     briefing["markdown"] = render_briefing_markdown(briefing)
+    if model == "ensemble" and t_date:
+        try:
+            await asyncio.to_thread(save_briefing_archive, briefing, data_dir=data_dir)
+        except Exception as exc:
+            log.warning("save_briefing_archive skipped for %s: %s", t_date, exc)
     if len(_BRIEFING_CACHE) >= _BRIEFING_CACHE_MAX:
         _BRIEFING_CACHE.clear()
     _BRIEFING_CACHE[briefing_key] = briefing
@@ -713,9 +866,29 @@ async def run_scheduled_briefings_once(*, now_cst: datetime | None = None, data_
     return sent_count
 
 
+async def ensure_daily_briefing_archived(*, now_cst: datetime | None = None, data_dir: Path | None = None) -> bool:
+    """每日自动归档一份盘前交易晨报至 SQLite（即使未配置企业 Webhook 也持续沉淀 SEO 晨报专栏）。"""
+    initialize(data_dir)
+    now_dt = now_cst or datetime.now(CST)
+    today_str = now_dt.date().isoformat()
+    latest = await asyncio.to_thread(list_briefing_archives, limit=1, data_dir=data_dir)
+    if latest:
+        last_updated = str(latest[0].get("updated_at") or "")
+        # 当日 07:30 后已更新过一次归档则跳过，避免高频重算占用 Worker 内存
+        if last_updated[:10] == today_str:
+            return False
+        if now_dt.hour < 7 or (now_dt.hour == 7 and now_dt.minute < 30):
+            return False
+    br = await build_daily_briefing(model="ensemble", data_dir=data_dir)
+    return bool(br.get("target_date"))
+
+
 async def briefing_loop() -> None:
-    """后台守护任务：每 60 秒检查一次北京时间 08:00（或自定义时刻）盘前晨报定时推送任务。"""
+    """后台守护任务：每 60 秒检查一次北京时间 08:00 盘前晨报定时推送，并每日沉淀一份归档供专栏页展示。"""
+    import time as _time
+
     await asyncio.sleep(25.0)
+    last_archive_attempt = 0.0
     while True:
         try:
             await run_scheduled_briefings_once()
@@ -723,4 +896,14 @@ async def briefing_loop() -> None:
             raise
         except Exception as exc:
             log.warning("briefing_loop check skipped: %s", exc)
+
+        now_mono = _time.monotonic()
+        if now_mono - last_archive_attempt >= 1800.0:
+            last_archive_attempt = now_mono
+            try:
+                await ensure_daily_briefing_archived()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("daily briefing archive skipped: %s", exc)
         await asyncio.sleep(60.0)

@@ -311,7 +311,7 @@ function WeatherApp({observationMode,onOpenStation}:{observationMode:boolean;onO
    {/* 分享链接改为手动复制地址栏（页面状态仍实时写入地址栏）；复制按钮与导出动图在国内网络较慢时暂不提供。 */}
    {shareNote&&<p className="share-note" role="status">{shareNote}</p>}
 
- </aside>}<div className="data-credit" title="地球全局视图使用轻量可视化切片网格，单点预报与 API 返回 0.125°–0.25° 高分辨率原始网格">{observationMode?'JMA · Himawari-9':`Open-Meteo S3 · 球面 ${grid?.meta.dx ?? (model==='grapes'?0.25:0.5)}°（单点/API 为原始高分辨）`} / <a href="https://www.arcgis.com/home/item.html?id=10df2279f9684e4a9f6a7f08febac2a9" target="_blank" rel="noreferrer">{ESRI_CREDIT}</a> · <a href="https://docs.gmt-china.org/latest/dataset/CN-border/" target="_blank" rel="noreferrer">省界：GMT / 全国地理信息资源目录服务系统</a></div>
+ </aside>}<div className="data-credit" title="地球全局视图使用轻量可视化切片网格，单点预报与 API 返回 0.125°–0.25° 高分辨率原始网格"><span className="data-credit-portals"><a href="/power-forecast/">功率预测</a> · <a href="/spot-price/">29省现货电价</a> · <a href="/vpp-storage/">储能套利</a> · <a href="/trading-briefing/">交易晨报</a> · <a href="/weather-api/">气象API</a></span><span className="data-credit-sep"> | </span>{observationMode?'JMA · Himawari-9':`Open-Meteo S3 · 球面 ${grid?.meta.dx ?? (model==='grapes'?0.25:0.5)}°（单点/API 为原始高分辨）`} / <a href="https://www.arcgis.com/home/item.html?id=10df2279f9684e4a9f6a7f08febac2a9" target="_blank" rel="noreferrer">{ESRI_CREDIT}</a> · <a href="https://docs.gmt-china.org/latest/dataset/CN-border/" target="_blank" rel="noreferrer">省界：GMT / 全国地理信息资源目录服务系统</a></div>
  </main></div>;
 }
 
@@ -370,7 +370,7 @@ export default function App(){
  // 动态同步页面标题与 SEO 描述，提升浏览器标签辨识度与搜索引擎收录效果。
  useEffect(()=>{
   const metaMap:Record<PageMode,[string,string]>={
-   home:['晴川观象 — 免费中国天气与气象预警 API · 全球数值预报 · 新能源功率与电力现货平台','晴川观象开放免费中国城市天气 API（3,577 城）、全国中央气象台实时预警 API、ECMWF/GFS/GRAPES 数值预报、ERA5 历史数据、AI Agent CLI/MCP 与新能源功率预测。'],
+   home:['晴川观象 — 新能源功率预测 · 29 省电力现货电价与交易 · 免费天气与数值预报 API','晴川观象融合新能源风光功率预测（17,842 场站 + 25,145 条数据集）、29 省电力现货日前/实时出清电价查询、每日盘前交易晨报、虚拟电厂与独立储能套利测算，以及免费中国 3,577 城天气与 ECMWF/GFS/GRAPES/ERA5 开放 API。'],
    'api-playground':['气象 API 在线调试 — 城市天气 · 全国预警 · 多模型数值预报 · ERA5 · 晴川观象','免登录在线调试中国 3,577 城天气、全国实时气象预警、ECMWF IFS/AIFS/GFS/GRAPES 数值预报曲线、51 成员集合预报与 ERA5 历史实况。'],
    'api-ai':['AI 接入（qc-meteo CLI · SKILL.md · Remote MCP）— 晴川观象','一句话给 Claude Code、Cursor、OpenClaw、Antigravity、Dify 接入免费中国天气、实时预警与 ECMWF 数值预报。'],
    'api-docs':['开放平台开发文档 — 晴川观象免费气象 API','晴川观象气象开放平台 REST API、CLI 与 Remote MCP 完整接入文档与参数参考。'],
@@ -435,23 +435,34 @@ export default function App(){
  const isGlobe=mode==='home'||mode==='observation';
  const isGridMap=mode==='grid-map';
  const apiTab:OpenApiTab=mode==='api-docs'?'docs':mode==='api-ai'?'ai':'playground';
- type NavEntry={id:string;title:string;active:boolean;onClick:()=>void;children?:{id:PageMode;title:string}[]};
+ type NavEntry={id:string;title:string;active:boolean;onClick:()=>void;children?:{id:PageMode;title:string}[];portalLinks?:{href:string;title:string}[]};
  const navItems:NavEntry[]=[
   {id:'home',title:'首页',active:mode==='home',onClick:()=>navigate('home')},
   {id:'api',title:'气象 API',active:isApi,onClick:()=>navigate(lastApi,'api'),children:[
    {id:'api-playground',title:'在线调试'},
    {id:'api-ai',title:'AI 接入'},
    {id:'api-docs',title:'开发文档'},
+  ],portalLinks:[
+   {href:'/weather-api/',title:'城市天气 API 专题'},
+   {href:'/warnings/',title:'全国预警 API 专题'},
+   {href:'/nwp-api/',title:'数值预报 / ERA5'},
+   {href:'/ai-skill/',title:'AI Skill / MCP'},
   ]},
   {id:'observation',title:'葵花卫星',active:mode==='observation',onClick:()=>navigate('observation')},
   {id:'power',title:'功率预测',active:isPower,onClick:()=>navigate(lastPower,'power'),children:[
    {id:'outlook',title:'新能源态势'},
    {id:'station',title:'站点预测'},
+  ],portalLinks:[
+   {href:'/power-forecast/',title:'功率预测专题与 API'},
   ]},
   {id:'trading',title:'电力交易',active:isTrading,onClick:()=>navigate(lastTrading,'trading'),children:[
    {id:'grid-map',title:'电力全景图'},
    {id:'price',title:'现货电价'},
    {id:'vpp',title:'虚拟电厂'},
+  ],portalLinks:[
+   {href:'/spot-price/',title:'29 省现货电价专栏'},
+   {href:'/trading-briefing/',title:'每日盘前交易晨报'},
+   {href:'/vpp-storage/',title:'独立储能套利排行'},
   ]},
  ];
  const activePageLabel:Record<PageMode,string>={
@@ -513,6 +524,14 @@ export default function App(){
           <span>{sub.title}</span>
          </button>
         ))}
+        {item.portalLinks&&item.portalLinks.length>0&&<>
+         <div className="nav-dropdown-sep" role="separator"/>
+         {item.portalLinks.map(pl=>(
+          <a key={pl.href} role="menuitem" className="nav-dropdown-item nav-dropdown-portal" href={pl.href}>
+           <span>{pl.title}</span>
+          </a>
+         ))}
+        </>}
        </div>
       </div>
      );
@@ -559,6 +578,26 @@ export default function App(){
      {mode==='admin'?<AdminPage email={userEmail} isAdmin={isAdmin} onRequireLogin={()=>openAuth('login')} onBackHome={()=>navigate('home')}/>:isApi?<OpenApiPage tab={apiTab} email={userEmail} onNavigateTab={t=>navigate(`api-${t}` as PageMode)} onRequireLogin={()=>openAuth('login')} onAuthExpired={handleAuthExpired}/>:mode==='vpp'?<VppPage email={userEmail} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={handleAuthExpired}/>:mode==='price'?<PricePage forecastFocus={forecastFocus}/>:mode==='outlook'?<PowerOutlook onOpenStation={jumpToStation} email={userEmail} onRequireLogin={()=>openAuth('login')} onAuthExpired={handleAuthExpired}/>:<StationForecast email={userEmail} onRequireLogin={()=>openAuth('login')} onAuthExpired={handleAuthExpired}/>}
     </Suspense>
    </ErrorBoundary>
+   {mode!=='admin'&&<footer className="site-seo-footer" aria-label="专题与数据目录">
+    <div className="site-seo-footer-inner">
+     <span>© 晴川观象 · 气象 × 新能源功率预测 × 电力现货交易</span>
+     <nav className="site-seo-footer-links" aria-label="专题专栏链接">
+      <a href="/power-forecast/">新能源功率预测</a>
+      <a href="/spot-price/">29 省现货电价</a>
+      <a href="/vpp-storage/">虚拟电厂与储能</a>
+      <a href="/trading-briefing/">盘前交易晨报</a>
+      <a href="/weather-api/">城市天气 API</a>
+      <a href="/warnings/">气象预警 API</a>
+      <a href="/nwp-api/">数值预报 / ERA5</a>
+      <a href="/ai-skill/">AI Skill / MCP</a>
+      <a href="/spot-price/shanxi/">山西电价</a>
+      <a href="/spot-price/shandong/">山东电价</a>
+      <a href="/spot-price/jiangsu/">江苏电价</a>
+      <a href="/spot-price/guangdong/">广东电价</a>
+      <a href="/spot-price/gansu/">甘肃电价</a>
+     </nav>
+    </div>
+   </footer>}
   </div>}
   {mode!=='admin'&&<FeedbackWidget page={mode} email={userEmail} globeOffset={isGlobe} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={handleAuthExpired}/>}
   <AuthModal open={authOpen} initialMode={authMode} onClose={()=>setAuthOpen(false)} onSuccess={(em,adm)=>{setUserEmail(em);setIsAdmin(Boolean(adm));}}/>

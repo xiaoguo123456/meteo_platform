@@ -1,8 +1,12 @@
 # 晴川观象 (Qingchuan Meteo)
 
-> Free, developer-friendly & AI-native meteorology platform and weather API for China and global numerical weather prediction (NWP), real-time China meteorological warnings, Himawari-9 satellite imagery, renewable power forecasting, and China electricity spot prices.
+> Free, developer-friendly & AI-native meteorology, renewable power forecasting, and China electricity spot trading platform: 3,577 China cities weather, real-time NMC warnings, 4 global NWP models, ERA5 reanalysis, Himawari-9 satellite imagery, 17,842 wind/solar stations power forecasts, 29-province China electricity spot prices, daily pre-market trading briefings, and VPP / independent energy storage arbitrage modeling.
 
 - Website: https://meteo.weishenai.cn/
+- Renewable Wind & Solar Power Forecast Portal: https://meteo.weishenai.cn/power-forecast/
+- China 29-Province Electricity Spot Price Portal: https://meteo.weishenai.cn/spot-price/
+- VPP & Independent Energy Storage Arbitrage Portal: https://meteo.weishenai.cn/vpp-storage/
+- Daily Pre-Market Electricity Trading Briefing Archive: https://meteo.weishenai.cn/trading-briefing/
 - Interactive API Playground: https://meteo.weishenai.cn/#api-playground
 - API Documentation: https://meteo.weishenai.cn/#api-docs
 - AI Integration (CLI / Skill / Remote MCP): https://meteo.weishenai.cn/#api-ai
@@ -11,6 +15,7 @@
 - OpenAPI 3.1 Schema: https://meteo.weishenai.cn/api/openapi.json
 - Interactive Swagger Docs: https://meteo.weishenai.cn/api/docs
 - Remote MCP Endpoint (Streamable HTTP / JSON-RPC 2.0): https://meteo.weishenai.cn/api/mcp
+- Dynamic Sitemap: https://meteo.weishenai.cn/sitemap.xml
 
 ## Core Capabilities
 
@@ -29,21 +34,24 @@
    - `GET /api/v1/meteo/archive` — ERA5 hourly historical weather reanalysis (1940 to present, parallel chunked fetching + persistent disk cache).
    - `GET /api/v1/meteo/elevation` — High-resolution 90m DEM terrain elevation lookup (batch up to 100 coordinates per call).
 
-4. **China Electricity Spot Price & Renewable Power Forecast API** (https://meteo.weishenai.cn/power-forecast/)
-   - `GET /api/v1/meteo/spot-price` — Daily retained day-ahead and real-time electricity spot clearing prices (CNY/MWh) across 29 Chinese provincial/regional grids with peak-valley spread summaries (`/api/v1/meteo/spot-price/dates` for available dates).
-   - `GET /api/v1/meteo/stations` — Searchable directory of 17,842 wind & solar stations across China.
+4. **China Electricity Spot Price & Renewable Power Forecast API** (https://meteo.weishenai.cn/spot-price/ , https://meteo.weishenai.cn/power-forecast/)
+   - `GET /api/v1/meteo/spot-price` — Daily retained day-ahead and real-time electricity spot clearing prices (CNY/MWh) across 29 Chinese provincial/regional grids with peak-valley spread summaries (`/api/v1/meteo/spot-price/dates` for available dates). Individual provincial live pages available at `/spot-price/{slug}/` (e.g. `shanxi`, `shandong`, `jiangsu`, `guangdong`, `gansu`).
+   - `GET /api/v1/meteo/stations` — Searchable directory of 17,842 centralized wind & solar stations (plus 25,145-record centralized + distributed PV downloadable datasets).
    - `GET /api/v1/meteo/power-forecast` — Single-station 14-day multi-model wind/solar power forecast (`station_id=...&model=ifs|aifs|gfs|grapes|all`) or national/regional 17,842-station output outlook & 6-hour ramp warnings.
+   - `GET /api/v1/energy/trading-briefing` — Daily 08:00 CST pre-market electricity spot trading briefing with top-5 storage arbitrage provinces, deep-valley/negative-price & evening-peak alerts, 4-model NWP divergence (DART risk), cross-regional transmission congestion, 18-basin 90m-DEM hydro & nuclear availability, and 14-day live verification recap (archived daily at https://meteo.weishenai.cn/trading-briefing/).
 
 5. **AI Agent Integration: CLI, SKILL.md & Remote MCP** (https://meteo.weishenai.cn/ai-skill/)
    - Zero-dependency Python 3 CLI (`qc-meteo`): `curl -fsSL https://meteo.weishenai.cn/api/v1/cli/install.sh | sh` or `pip install qc-meteo`
    - Subcommands: `cities`, `weather`, `warnings`, `forecast`, `compare`, `archive`, `ensemble`, `elevation`, `spot-price`, `stations`, `power-forecast`, `models`, `auth`.
-   - Remote MCP Server (https://meteo.weishenai.cn/api/mcp) with 9 read-only tools: `search_china_cities`, `get_city_weather`, `get_weather_warnings`, `get_weather_forecast`, `compare_nwp_models`, `get_spot_price`, `get_power_forecast`, `search_station`, `list_meteo_catalog`.
+   - Remote MCP Server (https://meteo.weishenai.cn/api/mcp) with read-only meteorology & energy tools including `search_china_cities`, `get_city_weather`, `get_weather_warnings`, `get_weather_forecast`, `compare_nwp_models`, `get_spot_price`, `get_power_forecast`, `search_station`, `get_grid_dispatch`, `get_watershed_hydrology`, `get_spot_price_forecast`, `get_trading_briefing`, and `list_meteo_catalog`.
 
-6. **Renewable Energy & Electricity Trading Platform** (https://meteo.weishenai.cn/power-forecast/)
+6. **Renewable Energy & Electricity Trading Platform** (https://meteo.weishenai.cn/power-forecast/ , https://meteo.weishenai.cn/spot-price/ , https://meteo.weishenai.cn/vpp-storage/ , https://meteo.weishenai.cn/trading-briefing/)
    - Himawari-9 geostationary satellite imagery (`/#observation`)
-   - National wind & solar power outlook & station-level forecasts (`/#outlook`, `/#station`)
-   - Provincial electricity spot clearing prices & VPP / energy storage arbitrage simulator (`/#price`, `/#vpp`)
+   - National wind & solar power outlook, 25,145-record dataset export & station-level forecasts (`/#outlook`, `/#station`)
+   - National 8-region / 72-corridor electricity panorama, 18-basin 90m-DEM watershed hydrology & 72h dispatch simulation (`/#grid-map`)
+   - 29-province electricity spot clearing prices, next-day P10/P50/P90 price forecasts & daily trading briefings (`/#price`, `/spot-price/`, `/trading-briefing/`)
+   - VPP & independent energy storage HiGHS LP spot arbitrage simulator & 29-province payback rankings (`/#vpp`, `/vpp-storage/`)
 
 ## Authentication
-- Interactive Playground requires no login.
-- REST API (`/api/v1/meteo/*`), CLI (`qc-meteo`), and Remote MCP (`/api/mcp`) use a free personal API Token (`Authorization: Bearer qc_live_...`) generated automatically upon email registration at https://meteo.weishenai.cn/#api-ai.
+- Interactive Playground and public SSR portals require no login.
+- REST API (`/api/v1/meteo/*`, `/api/v1/energy/*`), CLI (`qc-meteo`), and Remote MCP (`/api/mcp`) use a free personal API Token (`Authorization: Bearer qc_live_...`) generated automatically upon email registration at https://meteo.weishenai.cn/#api-ai.

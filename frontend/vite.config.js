@@ -9,6 +9,10 @@ export default defineConfig({
         port: 5173,
         proxy: {
             "/api": "http://localhost:8000",
+            "/spot-price": "http://localhost:8000",
+            "/vpp-storage": "http://localhost:8000",
+            "/trading-briefing": "http://localhost:8000",
+            "/sitemap.xml": "http://localhost:8000",
         },
     },
 });

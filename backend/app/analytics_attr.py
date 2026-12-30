@@ -19,7 +19,10 @@ VALID_PAGES: dict[str, str] = {
     "seo-warnings": "SEO 落地页 · 气象预警 API",
     "seo-nwp-api": "SEO 落地页 · 数值预报与 ERA5",
     "seo-ai-skill": "SEO 落地页 · AI Skill 与 MCP",
-    "seo-power-forecast": "SEO 落地页 · 新能源与电价",
+    "seo-power-forecast": "SEO 落地页 · 新能源功率预测",
+    "seo-spot-price": "SEO 落地页 · 29 省电力现货电价",
+    "seo-vpp-storage": "SEO 落地页 · 虚拟电厂与储能测算",
+    "seo-trading-briefing": "SEO 落地页 · 每日盘前交易晨报",
 }
 
 SEO_PAGE_LABELS: dict[str, str] = {
@@ -27,7 +30,10 @@ SEO_PAGE_LABELS: dict[str, str] = {
     "seo-warnings": "气象预警 API",
     "seo-nwp-api": "数值预报与 ERA5",
     "seo-ai-skill": "AI Skill 与 MCP",
-    "seo-power-forecast": "新能源与电价",
+    "seo-power-forecast": "新能源功率预测",
+    "seo-spot-price": "29 省电力现货电价",
+    "seo-vpp-storage": "虚拟电厂与储能测算",
+    "seo-trading-briefing": "每日盘前交易晨报",
 }
 
 CHANNEL_LABELS: dict[str, str] = {
