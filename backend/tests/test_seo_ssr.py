@@ -330,6 +330,7 @@ class SeoSsrAndSitemapTests(unittest.TestCase):
         for conf_path in (REPO_ROOT / "deploy/nginx/qingchuan-site.conf", REPO_ROOT / "frontend/nginx.conf"):
             text = conf_path.read_text(encoding="utf-8")
             self.assertIn("location = /sitemap.xml", text, str(conf_path))
+            self.assertIn('location ~ "^/[A-Za-z0-9-]{16,128}\\.txt$"', text, str(conf_path))
             self.assertIn("spot-price|vpp-storage|trading-briefing", text, str(conf_path))
             self.assertIn("location ~ ^/\\.", text, str(conf_path))
             self.assertIn("location ^~ /.well-known/", text, str(conf_path))
