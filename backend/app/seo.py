@@ -230,6 +230,8 @@ def _render_shell(
         <a href="/warnings/">气象预警 API</a>
         <a href="/nwp-api/">数值预报 / ERA5</a>
         <a href="/ai-skill/">AI Skill / MCP</a>
+        <a href="/#observation">葵花卫星</a>
+        <a href="/#vpp">虚拟电厂</a>
         <a href="/llms.txt">llms.txt</a>
       </div>
     </div>
