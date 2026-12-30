@@ -12,6 +12,7 @@ from pathlib import Path
 import time
 from typing import Any
 from weakref import WeakKeyDictionary
+import zlib
 
 import httpx
 
@@ -22,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 CACHE_TTL_SECONDS = 1800.0
 MAX_CACHE_ENTRIES = 512
+MAX_CACHE_BYTES = 24 * 1024 * 1024
 MAX_RAM_CACHE_CELLS = 40_000
 MAX_POINTS_PER_REQUEST = 10
 MAX_ELEVATION_POINTS = 100
@@ -164,15 +166,33 @@ def _parse_var_list(raw: str | list[str] | None, allowed: set[str], field_name: 
     return cleaned
 
 
+def _cache_encode(data: Any) -> Any:
+    try:
+        raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return zlib.compress(raw, level=1)
+    except (TypeError, ValueError):
+        return data
+
+
+def _cache_decode(stored: Any) -> Any:
+    if isinstance(stored, (bytes, bytearray)):
+        return json.loads(zlib.decompress(stored).decode("utf-8"))
+    return stored
+
+
+def _cache_entry_bytes(stored: Any) -> int:
+    return len(stored) if isinstance(stored, (bytes, bytearray)) else 4096
+
+
 def _cache_get(key: str) -> Any | None:
     item = _CACHE.get(key)
     if not item:
         return None
-    ts, _soft, hard, data = item
+    ts, _soft, hard, stored = item
     if time.monotonic() - ts > hard:
         _CACHE.pop(key, None)
         return None
-    return data
+    return _cache_decode(stored)
 
 
 def _cache_get_swr(key: str) -> tuple[Any | None, bool]:
@@ -180,12 +200,12 @@ def _cache_get_swr(key: str) -> tuple[Any | None, bool]:
     item = _CACHE.get(key)
     if not item:
         return None, False
-    ts, soft, hard, data = item
+    ts, soft, hard, stored = item
     age = time.monotonic() - ts
     if age > hard:
         _CACHE.pop(key, None)
         return None, False
-    return data, age > soft
+    return _cache_decode(stored), age > soft
 
 
 def _estimate_payload_cells(data: Any) -> int:
@@ -214,17 +234,28 @@ def _is_ram_cacheable(policy_name: str, data: Any) -> bool:
 def _cache_set(key: str, data: Any, policy_name: str = "forecast") -> None:
     if not _is_ram_cacheable(policy_name, data):
         return
+    stored = _cache_encode(data)
+    entry_bytes = _cache_entry_bytes(stored)
+    if entry_bytes > MAX_CACHE_BYTES:
+        return
     now = time.monotonic()
     soft, hard = CACHE_POLICY.get(policy_name, (CACHE_TTL_SECONDS, CACHE_TTL_SECONDS * 2))
-    if len(_CACHE) >= MAX_CACHE_ENTRIES:
+    total_bytes = sum(_cache_entry_bytes(v[3]) for v in _CACHE.values())
+    if len(_CACHE) >= MAX_CACHE_ENTRIES or total_bytes + entry_bytes > MAX_CACHE_BYTES:
         expired = [k for k, (ts, _, h, _) in _CACHE.items() if now - ts > h]
         for k in expired:
-            _CACHE.pop(k, None)
-        if len(_CACHE) >= MAX_CACHE_ENTRIES:
-            oldest = sorted(_CACHE.items(), key=lambda kv: kv[1][0])[: max(1, MAX_CACHE_ENTRIES // 4)]
-            for k, _ in oldest:
+            removed = _CACHE.pop(k, None)
+            if removed is not None:
+                total_bytes = max(0, total_bytes - _cache_entry_bytes(removed[3]))
+        if len(_CACHE) >= MAX_CACHE_ENTRIES or total_bytes + entry_bytes > MAX_CACHE_BYTES:
+            oldest = sorted(_CACHE.items(), key=lambda kv: kv[1][0])
+            target_entries = max(1, MAX_CACHE_ENTRIES - max(1, MAX_CACHE_ENTRIES // 4))
+            for k, val in oldest:
+                if len(_CACHE) < target_entries and total_bytes + entry_bytes <= MAX_CACHE_BYTES:
+                    break
                 _CACHE.pop(k, None)
-    _CACHE[key] = (now, soft, hard, data)
+                total_bytes = max(0, total_bytes - _cache_entry_bytes(val[3]))
+    _CACHE[key] = (now, soft, hard, stored)
 
 
 def _archive_disk_cache_dir() -> Path:

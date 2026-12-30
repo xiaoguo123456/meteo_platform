@@ -29,7 +29,17 @@ export default function AdminSystemTab({ system }: { system: SystemData }) {
           </span>
         </div>
 
-        <div className="admin-kpi">
+        <div
+          className="admin-kpi"
+          title={
+            system.memory && system.memory.cache_mb != null
+              ? `工作集 ${system.memory.used_mb} MB / 限额 ${system.memory.total_mb} MB` +
+                (system.memory.rss_mb != null ? ` · 匿名内存(RSS) ${system.memory.rss_mb} MB` : '') +
+                ` · 可回收页缓存 ${system.memory.cache_mb} MB` +
+                (system.memory.raw_used_mb != null ? ` · 含缓存总计 ${system.memory.raw_used_mb} MB` : '')
+              : undefined
+          }
+        >
           <span className="admin-kpi-label">内存占用</span>
           <span className="admin-kpi-val">{system.memory ? `${system.memory.used_pct}%` : '—'}</span>
           {system.memory && (
@@ -41,7 +51,12 @@ export default function AdminSystemTab({ system }: { system: SystemData }) {
             </div>
           )}
           <span className="admin-kpi-sub">
-            {system.memory ? `${system.memory.used_mb} / ${system.memory.total_mb} MB` : '仅 Linux 容器可读'}
+            {system.memory
+              ? `${system.memory.used_mb} / ${system.memory.total_mb} MB` +
+                (system.memory.cache_mb != null && system.memory.cache_mb > 0
+                  ? ` · 页缓存 ${system.memory.cache_mb} MB`
+                  : '')
+              : '仅 Linux 容器可读'}
           </span>
         </div>
 

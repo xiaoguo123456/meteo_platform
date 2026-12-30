@@ -108,7 +108,16 @@ export type ApiStatsData = {
 export type SystemData = {
   version: { commit?: string; short?: string; branch?: string; dirty?: boolean };
   disk: { total_gb: number; used_gb: number; free_gb: number; used_pct: number };
-  memory: { total_mb: number; used_mb: number; used_pct: number } | null;
+  memory: {
+    total_mb: number;
+    used_mb: number;
+    used_pct: number;
+    rss_mb?: number | null;
+    cache_mb?: number | null;
+    file_cache_mb?: number | null;
+    raw_used_mb?: number | null;
+    scope?: string;
+  } | null;
   databases: { vpp_sqlite_mb: number; price_sqlite_mb: number };
   open_api_cache_entries: number;
   ensemble: {

@@ -895,33 +895,69 @@ def admin_api_stats(
     }
 
 
-def _read_cgroup_mem_info() -> dict[str, Any] | None:
-    """优先读取容器 cgroup v2 / v1 真实内存占用与限额，避免 /proc/meminfo 误报宿主机总内存。"""
+def _parse_cgroup_memory_stat(path: Path) -> dict[str, int]:
+    """解析 cgroup v2/v1 的 memory.stat 键值表（字节）。"""
+    stats: dict[str, int] = {}
+    if not path.exists():
+        return stats
     try:
-        cur_v2 = Path("/sys/fs/cgroup/memory.current")
-        max_v2 = Path("/sys/fs/cgroup/memory.max")
+        for line in path.read_text(encoding="utf-8").splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[1].isdigit():
+                stats[parts[0]] = int(parts[1])
+    except OSError:
+        pass
+    return stats
+
+
+def _read_cgroup_mem_info(cgroup_root: Path = Path("/sys/fs/cgroup")) -> dict[str, Any] | None:
+    """优先读取容器 cgroup v2 / v1 工作集内存占用（扣除可随时回收的 inactive_file 页缓存，与 docker stats 一致）。"""
+    try:
+        cur_v2 = cgroup_root / "memory.current"
+        max_v2 = cgroup_root / "memory.max"
         if cur_v2.exists() and max_v2.exists():
             raw_max = max_v2.read_text(encoding="utf-8").strip()
             if raw_max.isdigit():
                 limit_bytes = int(raw_max)
-                used_bytes = int(cur_v2.read_text(encoding="utf-8").strip())
+                raw_used_bytes = int(cur_v2.read_text(encoding="utf-8").strip())
                 if 0 < limit_bytes < (1 << 50):
+                    stat = _parse_cgroup_memory_stat(cgroup_root / "memory.stat")
+                    inactive_file = stat.get("inactive_file", 0)
+                    file_bytes = stat.get("file", inactive_file)
+                    working_set = max(0, raw_used_bytes - inactive_file)
+                    anon_bytes = stat.get("anon")
                     return {
                         "total_mb": round(limit_bytes / (1024 * 1024)),
-                        "used_mb": round(used_bytes / (1024 * 1024)),
-                        "used_pct": round(used_bytes / limit_bytes * 100, 1),
+                        "used_mb": round(working_set / (1024 * 1024)),
+                        "used_pct": round(working_set / limit_bytes * 100, 1),
+                        "rss_mb": round(anon_bytes / (1024 * 1024)) if anon_bytes is not None else None,
+                        "cache_mb": round(inactive_file / (1024 * 1024)),
+                        "file_cache_mb": round(file_bytes / (1024 * 1024)),
+                        "raw_used_mb": round(raw_used_bytes / (1024 * 1024)),
                         "scope": "container",
                     }
-        cur_v1 = Path("/sys/fs/cgroup/memory/memory.usage_in_bytes")
-        max_v1 = Path("/sys/fs/cgroup/memory/memory.limit_in_bytes")
+        cur_v1 = cgroup_root / "memory" / "memory.usage_in_bytes"
+        max_v1 = cgroup_root / "memory" / "memory.limit_in_bytes"
         if cur_v1.exists() and max_v1.exists():
             limit_bytes = int(max_v1.read_text(encoding="utf-8").strip())
-            used_bytes = int(cur_v1.read_text(encoding="utf-8").strip())
+            raw_used_bytes = int(cur_v1.read_text(encoding="utf-8").strip())
             if 0 < limit_bytes < (1 << 50):
+                stat = _parse_cgroup_memory_stat(cgroup_root / "memory" / "memory.stat")
+                inactive_file = stat.get(
+                    "total_inactive_file",
+                    stat.get("inactive_file", stat.get("total_cache", stat.get("cache", 0))),
+                )
+                file_bytes = stat.get("total_cache", stat.get("cache", inactive_file))
+                rss_bytes = stat.get("total_rss", stat.get("rss"))
+                working_set = max(0, raw_used_bytes - inactive_file)
                 return {
                     "total_mb": round(limit_bytes / (1024 * 1024)),
-                    "used_mb": round(used_bytes / (1024 * 1024)),
-                    "used_pct": round(used_bytes / limit_bytes * 100, 1),
+                    "used_mb": round(working_set / (1024 * 1024)),
+                    "used_pct": round(working_set / limit_bytes * 100, 1),
+                    "rss_mb": round(rss_bytes / (1024 * 1024)) if rss_bytes is not None else None,
+                    "cache_mb": round(inactive_file / (1024 * 1024)),
+                    "file_cache_mb": round(file_bytes / (1024 * 1024)),
+                    "raw_used_mb": round(raw_used_bytes / (1024 * 1024)),
                     "scope": "container",
                 }
     except Exception:

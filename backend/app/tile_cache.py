@@ -1,6 +1,7 @@
 """原生 128×128 数值块，分块 gzip + 索引，按视野流式输出。"""
 import gzip
 import json
+import os
 import struct
 import threading
 from collections import OrderedDict
@@ -13,7 +14,7 @@ SIZE = 128
 LOCKS = [threading.Lock() for _ in range(64)]
 _BLOCK_CACHE: OrderedDict[tuple[str, int, int], bytes] = OrderedDict()
 _BLOCK_CACHE_BYTES = 0
-_BLOCK_CACHE_LIMIT = 256 * 1024 * 1024
+_BLOCK_CACHE_LIMIT = max(16, min(256, int(os.getenv('WEATHER_TILE_CACHE_MB', '96')))) * 1024 * 1024
 _BLOCK_CACHE_LOCK = threading.Lock()
 
 

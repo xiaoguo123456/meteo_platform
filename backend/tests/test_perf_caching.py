@@ -563,5 +563,104 @@ class PriceVerificationAndCatalogPerfTests(unittest.TestCase):
                 self.assertAlmostEqual(xw["distributed_mw"], 123.4, places=1)
 
 
+class MemoryMetricsAndCacheBoundsTests(unittest.TestCase):
+    def test_cgroup_v2_and_v1_subtract_reclaimable_inactive_file(self) -> None:
+        from app import admin_api
+
+        mb = 1024 * 1024
+        with tempfile.TemporaryDirectory() as tmp:
+            root_v2 = Path(tmp) / "cg2"
+            root_v2.mkdir()
+            (root_v2 / "memory.max").write_text(str(1100 * mb), encoding="utf-8")
+            (root_v2 / "memory.current").write_text(str(1097 * mb), encoding="utf-8")
+            (root_v2 / "memory.stat").write_text(
+                f"anon {380 * mb}\nfile {680 * mb}\ninactive_file {620 * mb}\nslab {20 * mb}\n",
+                encoding="utf-8",
+            )
+            info_v2 = admin_api._read_cgroup_mem_info(root_v2)
+            self.assertIsNotNone(info_v2)
+            self.assertEqual(info_v2["total_mb"], 1100)
+            self.assertEqual(info_v2["used_mb"], 477)
+            self.assertAlmostEqual(info_v2["used_pct"], 43.4, places=1)
+            self.assertEqual(info_v2["rss_mb"], 380)
+            self.assertEqual(info_v2["cache_mb"], 620)
+            self.assertEqual(info_v2["file_cache_mb"], 680)
+            self.assertEqual(info_v2["raw_used_mb"], 1097)
+
+            root_v1 = Path(tmp) / "cg1"
+            (root_v1 / "memory").mkdir(parents=True)
+            (root_v1 / "memory" / "memory.limit_in_bytes").write_text(str(1100 * mb), encoding="utf-8")
+            (root_v1 / "memory" / "memory.usage_in_bytes").write_text(str(1050 * mb), encoding="utf-8")
+            (root_v1 / "memory" / "memory.stat").write_text(
+                f"total_rss {400 * mb}\ntotal_cache {600 * mb}\ntotal_inactive_file {550 * mb}\n",
+                encoding="utf-8",
+            )
+            info_v1 = admin_api._read_cgroup_mem_info(root_v1)
+            self.assertIsNotNone(info_v1)
+            self.assertEqual(info_v1["used_mb"], 500)
+            self.assertEqual(info_v1["rss_mb"], 400)
+            self.assertEqual(info_v1["cache_mb"], 550)
+            self.assertEqual(info_v1["raw_used_mb"], 1050)
+
+    def test_http_cache_stores_single_gzip_copy_and_enforces_byte_budget(self) -> None:
+        from starlette.requests import Request
+
+        def make_req(accept_gzip: bool) -> Request:
+            headers = [(b"accept-encoding", b"gzip")] if accept_gzip else []
+            return Request({"type": "http", "method": "GET", "path": "/test", "headers": headers})
+
+        http_cache.clear_http_response_cache()
+        payload = {"items": [{"idx": i, "text": f"row-{i:04d}-payload"} for i in range(400)]}
+        r_gz = http_cache.precompressed_json_response(make_req(True), ("k1",), payload)
+        self.assertEqual(r_gz.headers.get("content-encoding"), "gzip")
+        # 缓存项只存单份压缩字节串（元组仅含 1 个 bytes 对象）
+        stored = http_cache._ENCODED_CACHE[("k1",)]
+        self.assertIs(stored[1], True)
+        self.assertLess(len(stored[0]), 4000)
+
+        # 非 gzip 客户端按需解压返回一致 JSON
+        r_raw = http_cache.precompressed_json_response(make_req(False), ("k1",), payload)
+        self.assertNotIn("content-encoding", r_raw.headers)
+        self.assertEqual(json.loads(r_raw.body), payload)
+
+        # 超过字节预算自动淘汰最旧条目
+        with patch.object(http_cache, "_MAX_TOTAL_BYTES", len(stored[0]) + 50):
+            payload2 = {"items": [{"idx": i, "text": f"other-{i:04d}-payload"} for i in range(400)]}
+            http_cache.precompressed_json_response(make_req(True), ("k2",), payload2)
+            self.assertNotIn(("k1",), http_cache._ENCODED_CACHE)
+            self.assertIn(("k2",), http_cache._ENCODED_CACHE)
+        http_cache.clear_http_response_cache()
+
+    def test_open_api_cache_compresses_entries_and_tile_cache_limit_is_96mb(self) -> None:
+        from app import tile_cache
+        from app.open_api import service as open_api_service
+
+        self.assertEqual(tile_cache._BLOCK_CACHE_LIMIT, 96 * 1024 * 1024)
+
+        open_api_service._CACHE.clear()
+        sample = {
+            "latitude": 32.06,
+            "longitude": 118.80,
+            "hourly": {
+                "time": [f"2026-12-30T{h % 24:02d}:00" for h in range(336)],
+                "temperature_2m": [round(10.0 + (h % 24) * 0.4, 2) for h in range(336)],
+                "wind_speed_100m": [round(4.0 + (h % 12) * 0.5, 2) for h in range(336)],
+                "shortwave_radiation": [round(max(0.0, 600.0 - abs((h % 24) - 12) * 80.0), 1) for h in range(336)],
+            },
+        }
+        open_api_service._cache_set("k_a", sample, "forecast")
+        stored_blob = open_api_service._CACHE["k_a"][3]
+        self.assertIsInstance(stored_blob, bytes)
+        self.assertLess(len(stored_blob), 4000)
+        self.assertEqual(open_api_service._cache_get("k_a"), sample)
+
+        # 验证 MAX_CACHE_BYTES 超限时自动淘汰旧缓存
+        with patch.object(open_api_service, "MAX_CACHE_BYTES", len(stored_blob) + 100):
+            open_api_service._cache_set("k_b", sample, "forecast")
+            self.assertNotIn("k_a", open_api_service._CACHE)
+            self.assertIn("k_b", open_api_service._CACHE)
+        open_api_service._CACHE.clear()
+
+
 if __name__ == "__main__":
     unittest.main()
