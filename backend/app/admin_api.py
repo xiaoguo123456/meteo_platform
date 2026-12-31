@@ -811,6 +811,7 @@ def _query_api_request_logs(
     *,
     cutoff_iso: str,
     errors_only: bool = False,
+    client_type: str = "",
     q: str = "",
     page: int = 1,
     page_size: int = 20,
@@ -819,6 +820,10 @@ def _query_api_request_logs(
     params: list[Any] = [cutoff_iso]
     if errors_only:
         clauses.append("l.status_code >= 400")
+    ct_clean = (client_type or "").strip().lower()
+    if ct_clean in ("rest", "tile", "cli", "mcp"):
+        clauses.append("l.client_type = ?")
+        params.append(ct_clean)
     q_clean = q.strip().lower()
     if q_clean:
         like_pat = f"%{_escape_like(q_clean)}%"
@@ -885,6 +890,7 @@ def admin_api_stats(
     response: Response,
     days: int = Query(14, ge=7, le=90),
     errors_only: bool = Query(False),
+    client_type: str = Query("", max_length=20),
     q: str = Query("", max_length=120),
     page: int = Query(1, ge=1, le=5000),
     page_size: int = Query(20, ge=1, le=100),
@@ -892,6 +898,7 @@ def admin_api_stats(
 ) -> dict[str, Any]:
     vpp_auth.private(response)
     initialize()
+    open_api_store.flush_tile_usage_buffers()
     open_api_store.maybe_prune_request_logs()
     day_list = _day_range(days)
     start_day = day_list[0]
@@ -900,7 +907,11 @@ def admin_api_stats(
     with vpp_store.db() as c:
         daily_rows = c.execute(
             """
-            SELECT day, SUM(request_count) AS calls, SUM(error_count) AS errs, SUM(cache_hit_count) AS hits
+            SELECT day,
+                   SUM(request_count) AS calls,
+                   SUM(tile_count) AS tile_calls,
+                   SUM(error_count) AS errs,
+                   SUM(cache_hit_count) AS hits
             FROM api_usage_daily
             WHERE day >= ?
             GROUP BY day
@@ -910,7 +921,12 @@ def admin_api_stats(
 
         top_users_rows = c.execute(
             """
-            SELECT u.id, u.email, SUM(d.request_count) AS calls, SUM(d.error_count) AS errs
+            SELECT u.id,
+                   u.email,
+                   SUM(d.request_count) AS calls,
+                   SUM(CASE WHEN d.request_count > d.tile_count THEN d.request_count - d.tile_count ELSE 0 END) AS data_calls,
+                   SUM(d.tile_count) AS tile_calls,
+                   SUM(d.error_count) AS errs
             FROM api_usage_daily d
             JOIN users u ON u.id = d.user_id
             WHERE d.day >= ?
@@ -921,13 +937,35 @@ def admin_api_stats(
             (start_day,),
         ).fetchall()
 
+        ep_rows = c.execute(
+            """
+            SELECT endpoint,
+                   client_type,
+                   SUM(request_count) AS cnt,
+                   SUM(error_count) AS errs,
+                   SUM(cache_hit_count) AS hits,
+                   SUM(latency_sum_ms) AS lat_sum
+            FROM api_endpoint_daily
+            WHERE day >= ?
+            GROUP BY endpoint, client_type
+            """,
+            (start_day,),
+        ).fetchall()
+
+        active_tile_keys = int(
+            c.execute(
+                "SELECT COUNT(*) FROM api_keys WHERE scope='tiles_only' AND status='active'"
+            ).fetchone()[0]
+            or 0
+        )
+
         sample_rows = c.execute(
             """
             SELECT l.endpoint, l.latency_ms, l.client_type
             FROM api_request_logs l
-            WHERE l.created_at >= ?
+            WHERE l.created_at >= ? AND l.client_type != 'tile'
             ORDER BY l.id DESC
-            LIMIT 1000
+            LIMIT 2000
             """,
             (cutoff_iso,),
         ).fetchall()
@@ -936,6 +974,7 @@ def admin_api_stats(
             c,
             cutoff_iso=cutoff_iso,
             errors_only=errors_only,
+            client_type=client_type,
             q=q,
             page=page,
             page_size=page_size,
@@ -943,46 +982,141 @@ def admin_api_stats(
         retention = open_api_store.log_retention_policy(c)
 
     daily_map = {
-        r["day"]: (int(r["calls"]), int(r["errs"]), int(r["hits"]))
+        r["day"]: (int(r["calls"] or 0), int(r["tile_calls"] or 0), int(r["errs"] or 0), int(r["hits"] or 0))
         for r in daily_rows
     }
     daily = []
     total_calls = 0
+    total_tile_calls = 0
     total_errors = 0
     total_hits = 0
     for d in day_list:
-        calls, errs, hits = daily_map.get(d, (0, 0, 0))
+        calls, tile_c, errs, hits = daily_map.get(d, (0, 0, 0, 0))
+        data_c = max(0, calls - tile_c)
         total_calls += calls
+        total_tile_calls += tile_c
         total_errors += errs
         total_hits += hits
-        daily.append({"day": d, "calls": calls, "errors": errs, "cache_hits": hits})
+        daily.append(
+            {
+                "day": d,
+                "calls": calls,
+                "data_calls": data_c,
+                "tile_calls": tile_c,
+                "errors": errs,
+                "cache_hits": hits,
+            }
+        )
 
-    endpoint_counts: dict[str, int] = {}
-    client_counts: dict[str, int] = {}
+    total_data_calls = max(0, total_calls - total_tile_calls)
+    data_hits = max(0, total_hits - total_tile_calls)
+    cache_hit_rate = (
+        round(min(100.0, data_hits / total_data_calls * 100), 1)
+        if total_data_calls
+        else (100.0 if total_tile_calls else 0.0)
+    )
+    err_denom = total_data_calls if total_data_calls else total_calls
+    error_rate = round(total_errors / err_denom * 100, 2) if err_denom else 0.0
+
+    # 仅使用非瓦片明细计算常规数据与 AI 接口的延迟分位数，避免瓦片 1ms 缓存批记录拉低 P95
     latencies: list[int] = []
+    ep_latencies: dict[str, list[int]] = {}
     for r in sample_rows:
+        lat = int(r["latency_ms"] or 0)
         ep = r["endpoint"] or "unknown"
-        ct = r["client_type"] or "rest"
-        endpoint_counts[ep] = endpoint_counts.get(ep, 0) + 1
-        client_counts[ct] = client_counts.get(ct, 0) + 1
-        latencies.append(int(r["latency_ms"]))
-
+        latencies.append(lat)
+        ep_latencies.setdefault(ep, []).append(lat)
     latencies.sort()
     avg_ms = round(sum(latencies) / len(latencies)) if latencies else 0
     p95_ms = latencies[min(len(latencies) - 1, int(len(latencies) * 0.95))] if latencies else 0
 
-    endpoints = sorted(
-        [{"endpoint": k, "count": v} for k, v in endpoint_counts.items()],
-        key=lambda x: x["count"],
-        reverse=True,
-    )
-    clients = sorted(
-        [{"client": k, "count": v} for k, v in client_counts.items()],
-        key=lambda x: x["count"],
-        reverse=True,
-    )
+    ep_p95: dict[str, int] = {}
+    for ep_key, vals in ep_latencies.items():
+        vals.sort()
+        ep_p95[ep_key] = vals[min(len(vals) - 1, int(len(vals) * 0.95))]
+
+    # 按日级全量聚合表汇总数据接口分布、瓦片模型/图层分布与调用通道分布
+    ep_agg: dict[str, dict[str, int]] = {}
+    tile_agg: dict[str, int] = {}
+    client_counts: dict[str, int] = {}
+    for r in ep_rows:
+        ep = str(r["endpoint"] or "unknown")
+        ct = str(r["client_type"] or "rest").lower()
+        cnt = int(r["cnt"] or 0)
+        errs = int(r["errs"] or 0)
+        hits = int(r["hits"] or 0)
+        lat_sum = int(r["lat_sum"] or 0)
+        if cnt <= 0:
+            continue
+        is_tile_row = ct == "tile" or ep.startswith("tile:") or ep == "/api/v1/meteo/tiles"
+        norm_ct = "tile" if is_tile_row else ct
+        client_counts[norm_ct] = client_counts.get(norm_ct, 0) + cnt
+        if is_tile_row:
+            tkey = ep[5:] if ep.startswith("tile:") else "east_asia/tiles"
+            tile_agg[tkey] = tile_agg.get(tkey, 0) + cnt
+        else:
+            bucket = ep_agg.setdefault(ep, {"count": 0, "errors": 0, "hits": 0, "lat_sum": 0})
+            bucket["count"] += cnt
+            bucket["errors"] += errs
+            bucket["hits"] += hits
+            bucket["lat_sum"] += lat_sum
+
+    ep_total = sum(v["count"] for v in ep_agg.values())
+    endpoints = []
+    for ep_key, v in sorted(ep_agg.items(), key=lambda kv: kv[1]["count"], reverse=True):
+        cnt = v["count"]
+        errs = v["errors"]
+        hits = v["hits"]
+        avg_ep = round(v["lat_sum"] / cnt) if cnt else 0
+        endpoints.append(
+            {
+                "endpoint": ep_key,
+                "count": cnt,
+                "errors": errs,
+                "error_rate": round(errs / cnt * 100, 2) if cnt else 0.0,
+                "cache_hit_rate": round(hits / cnt * 100, 1) if cnt else 0.0,
+                "avg_ms": avg_ep,
+                "p95_ms": ep_p95.get(ep_key, avg_ep),
+                "share": round(cnt / ep_total * 100, 1) if ep_total else 0.0,
+            }
+        )
+
+    tile_total = sum(tile_agg.values())
+    tile_layers = []
+    for tkey, cnt in sorted(tile_agg.items(), key=lambda kv: kv[1], reverse=True):
+        if "/" in tkey:
+            model_id, layer_id = tkey.split("/", 1)
+        else:
+            model_id, layer_id = tkey, "tiles"
+        tile_layers.append(
+            {
+                "key": tkey,
+                "model": model_id,
+                "layer": layer_id,
+                "count": cnt,
+                "share": round(cnt / tile_total * 100, 1) if tile_total else 0.0,
+            }
+        )
+
+    client_total = sum(client_counts.values())
+    clients = [
+        {
+            "client": k,
+            "count": v,
+            "share": round(v / client_total * 100, 1) if client_total else 0.0,
+        }
+        for k, v in sorted(client_counts.items(), key=lambda kv: kv[1], reverse=True)
+    ]
+
     top_users = [
-        {"id": int(r["id"]), "email": r["email"], "calls": int(r["calls"]), "errors": int(r["errs"])}
+        {
+            "id": int(r["id"]),
+            "email": r["email"],
+            "calls": int(r["calls"] or 0),
+            "data_calls": int(r["data_calls"] or 0),
+            "tile_calls": int(r["tile_calls"] or 0),
+            "errors": int(r["errs"] or 0),
+        }
         for r in top_users_rows
     ]
 
@@ -990,14 +1124,18 @@ def admin_api_stats(
         "days": days,
         "summary": {
             "total_calls": total_calls,
+            "data_calls": total_data_calls,
+            "tile_calls": total_tile_calls,
+            "active_tile_keys": active_tile_keys,
             "total_errors": total_errors,
-            "error_rate": round(total_errors / total_calls * 100, 2) if total_calls else 0.0,
-            "cache_hit_rate": round(total_hits / total_calls * 100, 1) if total_calls else 0.0,
+            "error_rate": error_rate,
+            "cache_hit_rate": cache_hit_rate,
             "avg_latency_ms": avg_ms,
             "p95_latency_ms": p95_ms,
         },
         "daily": daily,
         "endpoints": endpoints,
+        "tile_layers": tile_layers,
         "clients": clients,
         "top_users": top_users,
         "recent_logs": recent_logs,
@@ -1011,14 +1149,16 @@ def admin_api_logs(
     response: Response,
     days: int = Query(14, ge=1, le=90),
     errors_only: bool = Query(False),
+    client_type: str = Query("", max_length=20),
     q: str = Query("", max_length=120),
     page: int = Query(1, ge=1, le=5000),
     page_size: int = Query(20, ge=1, le=100),
     _admin=Depends(vpp_auth.require_admin),
 ) -> dict[str, Any]:
-    """轻量分页查询保留窗口内的 API 明细请求日志（支持关键字检索与仅看异常）。"""
+    """轻量分页查询保留窗口内的 API 明细请求日志（支持通道筛选、关键字检索与仅看异常）。"""
     vpp_auth.private(response)
     initialize()
+    open_api_store.flush_tile_usage_buffers()
     open_api_store.maybe_prune_request_logs()
     cutoff_iso = (_now_cn() - timedelta(days=days)).astimezone(timezone.utc).isoformat()
     with vpp_store.db() as c:
@@ -1026,6 +1166,7 @@ def admin_api_logs(
             c,
             cutoff_iso=cutoff_iso,
             errors_only=errors_only,
+            client_type=client_type,
             q=q,
             page=page,
             page_size=page_size,

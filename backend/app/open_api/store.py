@@ -1,6 +1,7 @@
 """开放平台 API Token 存储、配额统计、滑动窗口限流与请求日志。"""
 from __future__ import annotations
 
+import atexit
 import hashlib
 import os
 import re
@@ -47,7 +48,7 @@ _token_daily_mem: OrderedDict[tuple[int, str], int] = OrderedDict()
 _internal_daily: OrderedDict[tuple[str, str, str], int] = OrderedDict()
 _tile_daily_mem: OrderedDict[tuple[int, str], int] = OrderedDict()
 _tile_token_cache: OrderedDict[str, tuple[float, dict[str, Any] | None]] = OrderedDict()
-_tile_usage_buf: dict[tuple[int, str], dict[str, Any]] = {}
+_tile_usage_buf: dict[tuple[int, str, str], dict[str, Any]] = {}
 _TILE_TOKEN_CACHE_TTL_SEC = 30.0
 _TILE_TOKEN_CACHE_MAX = 1024
 _TILE_USAGE_FLUSH_COUNT = 50
@@ -360,9 +361,22 @@ def initialize() -> None:
                 request_count INTEGER NOT NULL DEFAULT 0,
                 error_count INTEGER NOT NULL DEFAULT 0,
                 cache_hit_count INTEGER NOT NULL DEFAULT 0,
+                tile_count INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (api_key_id, day)
             );
             CREATE INDEX IF NOT EXISTS idx_api_usage_user_day ON api_usage_daily(user_id, day);
+
+            CREATE TABLE IF NOT EXISTS api_endpoint_daily (
+                day TEXT NOT NULL,
+                endpoint TEXT NOT NULL,
+                client_type TEXT NOT NULL DEFAULT 'rest',
+                request_count INTEGER NOT NULL DEFAULT 0,
+                error_count INTEGER NOT NULL DEFAULT 0,
+                cache_hit_count INTEGER NOT NULL DEFAULT 0,
+                latency_sum_ms INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (day, endpoint, client_type)
+            );
+            CREATE INDEX IF NOT EXISTS idx_api_ep_daily_day ON api_endpoint_daily(day);
 
             CREATE TABLE IF NOT EXISTS api_request_logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -388,6 +402,9 @@ def initialize() -> None:
             c.execute("ALTER TABLE api_keys ADD COLUMN scope TEXT NOT NULL DEFAULT 'all'")
         if "allowed_referers" not in cols:
             c.execute("ALTER TABLE api_keys ADD COLUMN allowed_referers TEXT NOT NULL DEFAULT ''")
+        usage_cols = {r[1] for r in c.execute("PRAGMA table_info(api_usage_daily)")}
+        if "tile_count" not in usage_cols:
+            c.execute("ALTER TABLE api_usage_daily ADD COLUMN tile_count INTEGER NOT NULL DEFAULT 0")
         mig = c.execute(
             "SELECT value FROM meta WHERE key='open_api_daily_limit_migration'"
         ).fetchone()
@@ -405,6 +422,32 @@ def initialize() -> None:
             c.execute(
                 "INSERT OR REPLACE INTO meta(key, value) VALUES('open_api_daily_limit_migration', ?)",
                 ("2026-12-200k",),
+            )
+        ep_mig = c.execute(
+            "SELECT value FROM meta WHERE key='api_endpoint_daily_backfill_v1'"
+        ).fetchone()
+        if not ep_mig:
+            # 将现存明细日志一次性汇总回填到日级聚合表，避免上线初期接口/通道分布为空
+            c.execute(
+                """
+                INSERT OR IGNORE INTO api_endpoint_daily(
+                    day, endpoint, client_type, request_count, error_count, cache_hit_count, latency_sum_ms
+                )
+                SELECT
+                    date(substr(created_at, 1, 19), '+8 hours') AS day,
+                    COALESCE(NULLIF(endpoint, ''), 'unknown') AS endpoint,
+                    COALESCE(NULLIF(client_type, ''), 'rest') AS client_type,
+                    COUNT(*) AS request_count,
+                    SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END) AS error_count,
+                    SUM(CASE WHEN cache_hit != 0 THEN 1 ELSE 0 END) AS cache_hit_count,
+                    SUM(COALESCE(latency_ms, 0)) AS latency_sum_ms
+                FROM api_request_logs
+                WHERE created_at IS NOT NULL AND length(created_at) >= 19
+                GROUP BY 1, 2, 3
+                """
+            )
+            c.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES('api_endpoint_daily_backfill_v1', '1')"
             )
         _prune_logs_in_conn(c)
     with _log_prune_lock:
@@ -632,6 +675,7 @@ def _format_key_row(row: Any, total_requests: int) -> dict[str, Any]:
 
 def user_dashboard(user_id: int) -> dict[str, Any]:
     initialize()
+    flush_tile_usage_buffers()
     today = _today_cn()
     month_like = f"{_month_prefix_cn()}-%"
     now_cn = datetime.now(SHANGHAI_TZ)
@@ -1293,14 +1337,26 @@ def record_usage(
         c.execute("UPDATE api_keys SET last_used_at=? WHERE id=?", (now_iso, api_key_id))
         c.execute(
             """
-            INSERT INTO api_usage_daily(api_key_id, user_id, day, request_count, error_count, cache_hit_count)
-            VALUES (?, ?, ?, 1, ?, ?)
+            INSERT INTO api_usage_daily(api_key_id, user_id, day, request_count, error_count, cache_hit_count, tile_count)
+            VALUES (?, ?, ?, 1, ?, ?, 0)
             ON CONFLICT(api_key_id, day) DO UPDATE SET
                 request_count = request_count + 1,
                 error_count = error_count + excluded.error_count,
                 cache_hit_count = cache_hit_count + excluded.cache_hit_count
             """,
             (api_key_id, user_id, today, is_err, is_hit),
+        )
+        c.execute(
+            """
+            INSERT INTO api_endpoint_daily(day, endpoint, client_type, request_count, error_count, cache_hit_count, latency_sum_ms)
+            VALUES (?, ?, ?, 1, ?, ?, ?)
+            ON CONFLICT(day, endpoint, client_type) DO UPDATE SET
+                request_count = request_count + 1,
+                error_count = error_count + excluded.error_count,
+                cache_hit_count = cache_hit_count + excluded.cache_hit_count,
+                latency_sum_ms = latency_sum_ms + excluded.latency_sum_ms
+            """,
+            (today, endpoint or "unknown", client_type or "rest", is_err, is_hit, max(0, int(latency_ms))),
         )
         c.execute(
             """
@@ -1494,19 +1550,109 @@ def check_playground_tile_rate_limit(
     return True, None
 
 
+def _normalize_tile_target(tile_target: str, summary: str) -> str:
+    raw = (tile_target or "").strip().lower()
+    if raw and "/" in raw:
+        parts = [p.strip() for p in raw.split("/", 1)]
+        if parts[0] and parts[1]:
+            return f"{parts[0][:32]}/{parts[1][:32]}"
+    for tok in (summary or "").strip().split():
+        if "/" in tok:
+            parts = [p.strip().lower() for p in tok.split("/", 1)]
+            if parts[0] and parts[1]:
+                return f"{parts[0][:32]}/{parts[1][:32]}"
+    return "east_asia/tiles"
+
+
+def _flush_tile_entries(entries: list[dict[str, Any]]) -> int:
+    valid = [e for e in entries if int(e.get("count") or 0) > 0]
+    if not valid:
+        return 0
+    initialize()
+    now_iso = _utc_now().isoformat()
+    total_flushed = 0
+    with vpp_store.db() as c:
+        for item in valid:
+            cnt = int(item["count"])
+            total_flushed += cnt
+            target = str(item.get("tile_target") or "east_asia/tiles")
+            ctype = str(item.get("client_type") or "tile")
+            c.execute("UPDATE api_keys SET last_used_at=? WHERE id=?", (now_iso, item["api_key_id"]))
+            c.execute(
+                """
+                INSERT INTO api_usage_daily(api_key_id, user_id, day, request_count, error_count, cache_hit_count, tile_count)
+                VALUES (?, ?, ?, ?, 0, ?, ?)
+                ON CONFLICT(api_key_id, day) DO UPDATE SET
+                    request_count = request_count + excluded.request_count,
+                    cache_hit_count = cache_hit_count + excluded.cache_hit_count,
+                    tile_count = tile_count + excluded.tile_count
+                """,
+                (item["api_key_id"], item["user_id"], item["day"], cnt, cnt, cnt),
+            )
+            c.execute(
+                """
+                INSERT INTO api_endpoint_daily(day, endpoint, client_type, request_count, error_count, cache_hit_count, latency_sum_ms)
+                VALUES (?, ?, ?, ?, 0, ?, ?)
+                ON CONFLICT(day, endpoint, client_type) DO UPDATE SET
+                    request_count = request_count + excluded.request_count,
+                    cache_hit_count = cache_hit_count + excluded.cache_hit_count,
+                    latency_sum_ms = latency_sum_ms + excluded.latency_sum_ms
+                """,
+                (item["day"], f"tile:{target}", "tile", cnt, cnt, cnt),
+            )
+            c.execute(
+                """
+                INSERT INTO api_request_logs(api_key_id, user_id, key_name, endpoint, params_summary, status_code, latency_ms, cache_hit, client_type, created_at)
+                VALUES (?, ?, ?, ?, ?, 200, 1, 1, ?, ?)
+                """,
+                (
+                    item["api_key_id"],
+                    item["user_id"],
+                    item["key_name"],
+                    "/api/v1/meteo/tiles",
+                    f"{target} (×{cnt} 张)"[:180],
+                    ctype,
+                    now_iso,
+                ),
+            )
+    return total_flushed
+
+
+def flush_tile_usage_buffers() -> int:
+    """将内存中尚未满批的鉴权瓦片调用计数立即落库，确保后台与控制台实时可见且不漏记。"""
+    with _rate_lock:
+        if not _tile_usage_buf:
+            return 0
+        pending = list(_tile_usage_buf.values())
+        _tile_usage_buf.clear()
+    return _flush_tile_entries(pending)
+
+
+def _atexit_flush_tile_usage() -> None:
+    try:
+        flush_tile_usage_buffers()
+    except Exception:
+        pass
+
+
+atexit.register(_atexit_flush_tile_usage)
+
+
 def record_tile_usage_batched(
     *,
     api_key_id: int,
     user_id: int,
     key_name: str,
     summary: str = "east_asia tiles",
-    client_type: str = "rest",
+    tile_target: str = "",
+    client_type: str = "tile",
     force_flush: bool = False,
 ) -> None:
-    """批量归集瓦片调用量（每 50 张或每 60 秒落库 1 次），防止地图拖动写爆 SQLite 与请求日志表。"""
+    """批量归集鉴权瓦片调用量（每 50 张、每 60 秒或后台查询触发落库），按模型/图层精准记账。"""
     today = _today_cn()
     now_mono = time.monotonic()
-    buf_key = (int(api_key_id), today)
+    norm_target = _normalize_tile_target(tile_target, summary)
+    buf_key = (int(api_key_id), today, norm_target)
     flush_payload: dict[str, Any] | None = None
 
     with _rate_lock:
@@ -1517,10 +1663,11 @@ def record_tile_usage_batched(
                 "user_id": int(user_id),
                 "key_name": key_name,
                 "day": today,
+                "tile_target": norm_target,
                 "count": 0,
                 "first_mono": now_mono,
                 "summary": summary,
-                "client_type": client_type,
+                "client_type": "tile" if client_type in ("", "rest", "tile") else client_type,
             }
             _tile_usage_buf[buf_key] = entry
         entry["count"] += 1
@@ -1528,37 +1675,6 @@ def record_tile_usage_batched(
         if force_flush or entry["count"] >= _TILE_USAGE_FLUSH_COUNT or (now_mono - entry["first_mono"]) >= _TILE_USAGE_FLUSH_SEC:
             flush_payload = _tile_usage_buf.pop(buf_key, None)
 
-    if not flush_payload or flush_payload["count"] <= 0:
-        return
-
-    initialize()
-    now_iso = _utc_now().isoformat()
-    cnt = int(flush_payload["count"])
-    with vpp_store.db() as c:
-        c.execute("UPDATE api_keys SET last_used_at=? WHERE id=?", (now_iso, flush_payload["api_key_id"]))
-        c.execute(
-            """
-            INSERT INTO api_usage_daily(api_key_id, user_id, day, request_count, error_count, cache_hit_count)
-            VALUES (?, ?, ?, ?, 0, ?)
-            ON CONFLICT(api_key_id, day) DO UPDATE SET
-                request_count = request_count + excluded.request_count,
-                cache_hit_count = cache_hit_count + excluded.cache_hit_count
-            """,
-            (flush_payload["api_key_id"], flush_payload["user_id"], flush_payload["day"], cnt, cnt),
-        )
-        c.execute(
-            """
-            INSERT INTO api_request_logs(api_key_id, user_id, key_name, endpoint, params_summary, status_code, latency_ms, cache_hit, client_type, created_at)
-            VALUES (?, ?, ?, ?, ?, 200, 1, 1, ?, ?)
-            """,
-            (
-                flush_payload["api_key_id"],
-                flush_payload["user_id"],
-                flush_payload["key_name"],
-                "/api/v1/meteo/tiles",
-                f"{flush_payload['summary']} (×{cnt} tiles)"[:180],
-                flush_payload["client_type"],
-                now_iso,
-            ),
-        )
+    if flush_payload:
+        _flush_tile_entries([flush_payload])
 

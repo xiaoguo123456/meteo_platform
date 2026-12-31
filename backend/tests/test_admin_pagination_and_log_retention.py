@@ -286,6 +286,102 @@ class AdminPaginationAndLogRetentionTests(unittest.TestCase):
         self.assertEqual(r_q.status_code, 200)
         self.assertEqual(r_q.json()["total"], 12)
 
+        r_mcp = self.client.get("/api/admin/api-logs", params={"days": 14, "client_type": "mcp"})
+        self.assertEqual(r_mcp.status_code, 200)
+        self.assertEqual(r_mcp.json()["total"], 4)
+        self.assertTrue(all(it["client_type"] == "mcp" for it in r_mcp.json()["items"]))
+
+    def test_admin_api_stats_dual_track_tile_rollups_and_channel_filter(self) -> None:
+        uid, kid = self._seed_user("tiledev@example.com", token_status="active")
+        assert kid is not None
+        tile_key = open_api_store.create_key(
+            uid,
+            "前端地图瓦片",
+            scope="tiles_only",
+            allowed_referers=["map.example.com"],
+        )
+
+        # 写入 6 次常规数据接口（高延迟 120ms，2 次异常）与 2 次 MCP 调用
+        for i in range(6):
+            open_api_store.record_usage(
+                api_key_id=kid,
+                user_id=uid,
+                key_name="专属 Token",
+                endpoint="/api/v1/meteo/weather",
+                params_summary=f"beijing-{i}",
+                status_code=500 if i < 2 else 200,
+                latency_ms=120,
+                cache_hit=(i >= 3),
+                client_type="rest",
+            )
+        for i in range(2):
+            open_api_store.record_usage(
+                api_key_id=kid,
+                user_id=uid,
+                key_name="专属 Token",
+                endpoint="/mcp/get_city_weather",
+                params_summary=f"mcp-{i}",
+                status_code=200,
+                latency_ms=80,
+                cache_hit=True,
+                client_type="mcp",
+            )
+
+        # 写入少量鉴权瓦片（远低于 50 张批上限，故意不传 force_flush，验证查询后台自动落库不漏记）
+        for _ in range(12):
+            open_api_store.record_tile_usage_batched(
+                api_key_id=tile_key["id"],
+                user_id=uid,
+                key_name=tile_key["name"],
+                tile_target="ifs01/temperature",
+                summary="ifs01/temperature",
+                client_type="tile",
+            )
+        for _ in range(5):
+            open_api_store.record_tile_usage_batched(
+                api_key_id=tile_key["id"],
+                user_id=uid,
+                key_name=tile_key["name"],
+                tile_target="himawari9/sat_infrared",
+                summary="himawari9/sat_infrared",
+                client_type="tile",
+            )
+
+        r = self.client.get("/api/admin/api-stats", params={"days": 14})
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        summary = body["summary"]
+        self.assertEqual(summary["data_calls"], 8)
+        self.assertEqual(summary["tile_calls"], 17)
+        self.assertEqual(summary["total_calls"], 25)
+        self.assertEqual(summary["active_tile_keys"], 1)
+        self.assertEqual(summary["total_errors"], 2)
+        # 延迟只统计数据/AI 接口（80ms / 120ms），不被瓦片 1ms 缓存批记录拉低
+        self.assertGreaterEqual(summary["avg_latency_ms"], 100)
+        self.assertEqual(summary["p95_latency_ms"], 120)
+
+        # 按模型×图层精准拆解瓦片张数
+        tile_layers = {it["key"]: it["count"] for it in body["tile_layers"]}
+        self.assertEqual(tile_layers, {"ifs01/temperature": 12, "himawari9/sat_infrared": 5})
+
+        # 通道占比按真实请求数/瓦片张数汇总（而非明细日志行数）
+        clients = {it["client"]: it["count"] for it in body["clients"]}
+        self.assertEqual(clients["tile"], 17)
+        self.assertEqual(clients["rest"], 6)
+        self.assertEqual(clients["mcp"], 2)
+
+        # 活跃用户 Top 10 同时给出数据次与瓦片张数
+        user_row = next(u for u in body["top_users"] if u["email"] == "tiledev@example.com")
+        self.assertEqual(user_row["data_calls"], 8)
+        self.assertEqual(user_row["tile_calls"], 17)
+        self.assertEqual(user_row["errors"], 2)
+
+        # 明细日志支持 client_type=tile 精准筛选
+        r_tile_logs = self.client.get("/api/admin/api-logs", params={"days": 14, "client_type": "tile"})
+        self.assertEqual(r_tile_logs.status_code, 200)
+        self.assertEqual(r_tile_logs.json()["total"], 2)
+        self.assertTrue(all(it["client_type"] == "tile" for it in r_tile_logs.json()["items"]))
+
     def test_admin_feedback_pagination(self) -> None:
         now_iso = datetime.now(timezone.utc).isoformat()
         with vpp_store.db() as c:

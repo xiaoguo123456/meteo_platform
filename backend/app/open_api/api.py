@@ -1453,21 +1453,32 @@ def playground_tiles_legend(request: Request, layer: str):
     )
 
 
+_TILE_URI_TARGET_RE = re.compile(r"^/api/v1/meteo/tiles/([^/?#]+)/([^/?#]+)/")
+
+
+def _extract_tile_target_from_uri(orig_uri: str) -> str:
+    m = _TILE_URI_TARGET_RE.match((orig_uri or "").strip())
+    if not m:
+        return "east_asia/tiles"
+    model = m.group(1).strip().lower()[:32]
+    layer = m.group(2).strip().lower()[:32]
+    return f"{model}/{layer}" if model and layer else "east_asia/tiles"
+
+
 @router.get("/api/_internal/tiles-auth", include_in_schema=False)
 def internal_tiles_auth(
     request: Request,
     apikey: Optional[str] = Query(default=None),
 ):
     """仅供本机 Nginx auth_request 子请求调用的高速瓦片鉴权与限流入口。"""
+    orig_uri = request.headers.get("x-original-uri") or ""
     eff_apikey = apikey
-    if not eff_apikey:
-        orig_uri = request.headers.get("x-original-uri") or ""
-        if "?" in orig_uri:
-            from urllib.parse import parse_qs
+    if not eff_apikey and "?" in orig_uri:
+        from urllib.parse import parse_qs
 
-            qs = parse_qs(orig_uri.split("?", 1)[1], keep_blank_values=False)
-            if qs.get("apikey"):
-                eff_apikey = qs["apikey"][0]
+        qs = parse_qs(orig_uri.split("?", 1)[1], keep_blank_values=False)
+        if qs.get("apikey"):
+            eff_apikey = qs["apikey"][0]
     key_info, err_msg, status, rate_headers = _verify_tile_request_token(request, eff_apikey, consume=True)
     if not key_info:
         # Nginx auth_request 仅识别 2xx/401/403（其余状态码会被转成 500）；
@@ -1479,12 +1490,14 @@ def internal_tiles_auth(
             status_code=out_status,
             headers={**_TILE_CORS_HEADERS, **rate_headers, "Cache-Control": "no-store"},
         )
+    tile_target = _extract_tile_target_from_uri(orig_uri)
     store.record_tile_usage_batched(
         api_key_id=key_info["id"],
         user_id=key_info["user_id"],
         key_name=key_info["name"],
-        summary="east_asia tiles",
-        client_type=_detect_client_type(request),
+        summary=tile_target,
+        tile_target=tile_target,
+        client_type="tile",
     )
     return Response(status_code=204, headers={**rate_headers, "Cache-Control": "no-store"})
 
@@ -1516,12 +1529,14 @@ async def v1_meteo_tile(
         )
 
     if not prechecked:
+        tile_target = f"{model.strip().lower()[:32]}/{layer.strip().lower()[:32]}"
         store.record_tile_usage_batched(
             api_key_id=key_info["id"],
             user_id=key_info["user_id"],
             key_name=key_info["name"],
-            summary=f"tile {model}/{layer} z={z}",
-            client_type=_detect_client_type(request),
+            summary=tile_target,
+            tile_target=tile_target,
+            client_type="tile",
         )
 
     try:

@@ -120,20 +120,57 @@ export type ApiLogsResponse = PaginationMeta & {
   items: ApiLogRow[];
 };
 
+export type ApiEndpointStat = {
+  endpoint: string;
+  count: number;
+  errors?: number;
+  error_rate?: number;
+  cache_hit_rate?: number;
+  avg_ms?: number;
+  p95_ms?: number;
+  share?: number;
+};
+
+export type ApiTileLayerStat = {
+  key: string;
+  model: string;
+  layer: string;
+  count: number;
+  share: number;
+};
+
 export type ApiStatsData = {
   days: number;
   summary: {
     total_calls: number;
+    data_calls?: number;
+    tile_calls?: number;
+    active_tile_keys?: number;
     total_errors: number;
     error_rate: number;
     cache_hit_rate: number;
     avg_latency_ms: number;
     p95_latency_ms: number;
   };
-  daily: { day: string; calls: number; errors: number; cache_hits: number }[];
-  endpoints: { endpoint: string; count: number }[];
-  clients: { client: string; count: number }[];
-  top_users: { id: number; email: string; calls: number; errors: number }[];
+  daily: {
+    day: string;
+    calls: number;
+    data_calls?: number;
+    tile_calls?: number;
+    errors: number;
+    cache_hits: number;
+  }[];
+  endpoints: ApiEndpointStat[];
+  tile_layers?: ApiTileLayerStat[];
+  clients: { client: string; count: number; share?: number }[];
+  top_users: {
+    id: number;
+    email: string;
+    calls: number;
+    data_calls?: number;
+    tile_calls?: number;
+    errors: number;
+  }[];
   recent_logs: ApiLogRow[];
   logs_pagination?: PaginationMeta;
   retention?: ApiLogRetention;
