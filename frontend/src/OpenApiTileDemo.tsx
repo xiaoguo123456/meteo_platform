@@ -101,8 +101,34 @@ interface DemoLayerItem {
 
 type CachedTileEntry = { status: 'ok'; url: string } | { status: 'empty' };
 
-const MAX_TILE_CACHE_ENTRIES = 180;
-const TILE_FETCH_CONCURRENCY = 6;
+const MAX_TILE_CACHE_ENTRIES = 1200;
+const TILE_FETCH_CONCURRENCY = 8;
+const PREFETCH_CONCURRENCY = 4;
+const PREFETCH_LOOKAHEAD_PLAYING = 3;
+const PREFETCH_LOOKAHEAD_IDLE = 1;
+
+function playbackFrameIntervalMs(modelId: string | undefined): number {
+  if (modelId === 'nowcast') return 320;
+  if (modelId === 'himawari9') return 380;
+  return 520;
+}
+
+async function createDecodedTileUrl(blob: Blob): Promise<string> {
+  const objUrl = URL.createObjectURL(blob);
+  if (typeof Image !== 'undefined') {
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = objUrl;
+    if (typeof img.decode === 'function') {
+      try {
+        await img.decode();
+      } catch {
+        /* ignore decode errors in headless/older browsers */
+      }
+    }
+  }
+  return objUrl;
+}
 
 const DEMO_LAYERS: DemoLayerItem[] = [
   { id: 'precip_nowcast', label: '短临降水', unit: 'mm/h', group: '基础气象图层', defaultModel: 'nowcast', supportedModels: ['nowcast'] },
@@ -206,6 +232,10 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
 
   // 受控瓦片缓存：精确区分 200（有图）与 204（空瓦片），429/网络波动不拉黑并自动退避重试
   const tileCacheRef = useRef<Map<string, CachedTileEntry>>(new Map());
+  const inflightTilesRef = useRef<Map<string, Promise<boolean>>>(new Map());
+  const protectedTileKeysRef = useRef<Set<string>>(new Set());
+  const lastReadyFrameRef = useRef<{ scope: string; ts: string } | null>(null);
+  const unmountedRef = useRef(false);
   const [tileVersion, setTileVersion] = useState(0);
   const [tileRetryNonce, setTileRetryNonce] = useState(0);
   const [tileWarning, setTileWarning] = useState('');
@@ -279,16 +309,24 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
 
   // 组件卸载时释放所有 ObjectURL
   useEffect(() => {
+    unmountedRef.current = false;
     const cache = tileCacheRef.current;
+    const inflight = inflightTilesRef.current;
     return () => {
+      unmountedRef.current = true;
       for (const entry of cache.values()) {
         if (entry.status === 'ok') URL.revokeObjectURL(entry.url);
       }
       cache.clear();
+      inflight.clear();
     };
   }, []);
 
-  const putTileCache = useCallback((key: string, entry: CachedTileEntry) => {
+  const putTileCache = useCallback((key: string, entry: CachedTileEntry, notify = true) => {
+    if (unmountedRef.current) {
+      if (entry.status === 'ok') URL.revokeObjectURL(entry.url);
+      return;
+    }
     const cache = tileCacheRef.current;
     const prev = cache.get(key);
     if (prev && prev.status === 'ok' && (entry.status !== 'ok' || prev.url !== entry.url)) {
@@ -296,14 +334,17 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
     }
     cache.delete(key);
     cache.set(key, entry);
-    while (cache.size > MAX_TILE_CACHE_ENTRIES) {
-      const oldestKey = cache.keys().next().value;
-      if (oldestKey == null) break;
-      const oldest = cache.get(oldestKey);
-      if (oldest && oldest.status === 'ok') URL.revokeObjectURL(oldest.url);
-      cache.delete(oldestKey);
+    if (cache.size > MAX_TILE_CACHE_ENTRIES) {
+      const protectedKeys = protectedTileKeysRef.current;
+      for (const oldestKey of cache.keys()) {
+        if (cache.size <= MAX_TILE_CACHE_ENTRIES) break;
+        if (protectedKeys.has(oldestKey)) continue;
+        const oldest = cache.get(oldestKey);
+        if (oldest && oldest.status === 'ok') URL.revokeObjectURL(oldest.url);
+        cache.delete(oldestKey);
+      }
     }
-    setTileVersion((v) => v + 1);
+    if (notify) setTileVersion((v) => v + 1);
   }, []);
 
   // 拉取东亚瓦片目录
@@ -440,20 +481,23 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
     [center.lon, center.lat, zoom, viewportSize.w, viewportSize.h],
   );
 
+  const eastAsiaCoords = useMemo(
+    () => visibleTiles.filter((t) => t.inEastAsia),
+    [visibleTiles],
+  );
+
   const eastAsiaTiles = useMemo(
     () =>
       !meta || !activeFrame
         ? []
-        : visibleTiles
-            .filter((t) => t.inEastAsia)
-            .map((t) => ({
-              ...t,
-              src: `/api/open-api/playground/tiles/${meta.model}/${meta.layer}/${meta.run_key}/${activeFrame.ts}/${t.z}/${t.x}/${t.y}.webp`,
-            })),
-    [meta, activeFrame, visibleTiles],
+        : eastAsiaCoords.map((t) => ({
+            ...t,
+            src: `/api/open-api/playground/tiles/${meta.model}/${meta.layer}/${meta.run_key}/${activeFrame.ts}/${t.z}/${t.x}/${t.y}.webp`,
+          })),
+    [meta, activeFrame, eastAsiaCoords],
   );
 
-  // 可取消的限并发瓦片拉取器：区分 204 空瓦片与 429/弱网波动，绝不永久拉黑失败瓦片
+  // 可取消的限并发瓦片拉取器：支持复用预取在途请求、离屏解码，并区分 204 空瓦片与 429/弱网波动
   useEffect(() => {
     if (!eastAsiaTiles.length) {
       setTilesFetching(false);
@@ -477,20 +521,35 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
     setTileWarning('');
 
     const fetchOne = async (src: string) => {
+      if (tileCacheRef.current.has(src)) return;
+      const inflight = inflightTilesRef.current.get(src);
+      if (inflight) {
+        await inflight;
+        if (abort.signal.aborted) return;
+        if (tileCacheRef.current.has(src)) {
+          setTileVersion((v) => v + 1);
+          return;
+        }
+      }
+
       for (let attempt = 0; attempt < 3; attempt += 1) {
         if (abort.signal.aborted) return;
         try {
           const resp = await fetch(src, { signal: abort.signal });
           if (abort.signal.aborted) return;
           if (resp.status === 204) {
-            putTileCache(src, { status: 'empty' });
+            putTileCache(src, { status: 'empty' }, true);
             return;
           }
           if (resp.ok) {
             const blob = await resp.blob();
             if (abort.signal.aborted) return;
-            const objUrl = URL.createObjectURL(blob);
-            putTileCache(src, { status: 'ok', url: objUrl });
+            const objUrl = await createDecodedTileUrl(blob);
+            if (abort.signal.aborted) {
+              putTileCache(src, { status: 'ok', url: objUrl }, false);
+              return;
+            }
+            putTileCache(src, { status: 'ok', url: objUrl }, true);
             return;
           }
           if (resp.status === 429) {
@@ -576,14 +635,115 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
     };
   }, [eastAsiaTiles, tileVersion]);
 
-  // 等当前帧瓦片加载完成再推进下一帧（避免弱网或冷缓存时请求堆积触发 429）
+  // 双缓冲显示帧：切帧或拖动时间轴时保持上一完整帧不动，等新帧所有瓦片解码就绪后一次性切换
+  const currentScope = meta ? `${meta.model}|${meta.layer}|${meta.run_key}` : '';
+  if (meta && activeFrame && frameReady) {
+    lastReadyFrameRef.current = { scope: currentScope, ts: activeFrame.ts };
+  } else if (lastReadyFrameRef.current && lastReadyFrameRef.current.scope !== currentScope) {
+    lastReadyFrameRef.current = null;
+  }
+  const renderTs =
+    meta && activeFrame
+      ? frameReady
+        ? activeFrame.ts
+        : lastReadyFrameRef.current?.scope === currentScope
+          ? lastReadyFrameRef.current.ts
+          : activeFrame.ts
+      : null;
+
+  const displayTiles = useMemo(
+    () =>
+      !meta || !renderTs
+        ? []
+        : eastAsiaCoords.map((t) => ({
+            ...t,
+            src: `/api/open-api/playground/tiles/${meta.model}/${meta.layer}/${meta.run_key}/${renderTs}/${t.z}/${t.x}/${t.y}.webp`,
+          })),
+    [meta, renderTs, eastAsiaCoords],
+  );
+
+  // 保护当前展示帧与目标帧的缓存键不被 LRU 回收，避免释放正在渲染的 ObjectURL
+  const protectedKeys = new Set<string>();
+  for (const t of eastAsiaTiles) protectedKeys.add(t.src);
+  for (const t of displayTiles) protectedKeys.add(t.src);
+  protectedTileKeysRef.current = protectedKeys;
+
+  // 当前帧就绪后静默预取后续 1~3 帧（不触发额外重渲染，遇 429 自动停手）
+  useEffect(() => {
+    if (!frameReady || !meta || meta.times.length < 2 || !eastAsiaCoords.length || tileWarning) return;
+    const lookahead = playing ? PREFETCH_LOOKAHEAD_PLAYING : PREFETCH_LOOKAHEAD_IDLE;
+    const queue: string[] = [];
+    for (let step = 1; step <= lookahead; step += 1) {
+      const targetFrame = meta.times[(frameIndex + step) % meta.times.length];
+      if (!targetFrame) continue;
+      for (const t of eastAsiaCoords) {
+        const src = `/api/open-api/playground/tiles/${meta.model}/${meta.layer}/${meta.run_key}/${targetFrame.ts}/${t.z}/${t.x}/${t.y}.webp`;
+        if (!tileCacheRef.current.has(src) && !inflightTilesRef.current.has(src)) {
+          queue.push(src);
+        }
+      }
+    }
+    if (!queue.length) return;
+
+    let cancelled = false;
+    let cursor = 0;
+
+    const prefetchOne = (src: string): Promise<boolean> => {
+      const existing = inflightTilesRef.current.get(src);
+      if (existing) return existing;
+      const promise = (async () => {
+        try {
+          const resp = await fetch(src);
+          if (unmountedRef.current) return false;
+          if (resp.status === 204) {
+            putTileCache(src, { status: 'empty' }, false);
+            return true;
+          }
+          if (resp.ok) {
+            const blob = await resp.blob();
+            if (unmountedRef.current) return false;
+            const objUrl = await createDecodedTileUrl(blob);
+            putTileCache(src, { status: 'ok', url: objUrl }, false);
+            return true;
+          }
+          if (resp.status === 429) {
+            cancelled = true;
+          }
+          return false;
+        } catch {
+          return false;
+        } finally {
+          inflightTilesRef.current.delete(src);
+        }
+      })();
+      inflightTilesRef.current.set(src, promise);
+      return promise;
+    };
+
+    const workerCount = Math.min(PREFETCH_CONCURRENCY, queue.length);
+    for (let i = 0; i < workerCount; i += 1) {
+      void (async () => {
+        while (!cancelled && !unmountedRef.current && cursor < queue.length) {
+          const idx = cursor;
+          cursor += 1;
+          await prefetchOne(queue[idx]);
+        }
+      })();
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [frameReady, playing, meta, frameIndex, eastAsiaCoords, tileWarning, putTileCache]);
+
+  // 等当前帧瓦片加载完成再推进下一帧（结合双缓冲与前瞻预取，兼顾丝滑播放与限流安全）
   useEffect(() => {
     if (!playing || !meta || meta.times.length < 2) return;
     if (tileWarning) {
       setPlaying(false);
       return;
     }
-    const delay = frameReady ? 950 : 4500;
+    const delay = frameReady ? playbackFrameIntervalMs(meta.model) : 4500;
     const timer = window.setTimeout(() => {
       const next = (frameIndex + 1) % meta.times.length;
       setFrameIndex(next);
@@ -936,14 +1096,14 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
             role="application"
             aria-label="东亚气象瓦片交互地图"
           >
-            {/* XYZ 实时气象瓦片层 */}
+            {/* XYZ 实时气象瓦片层（双缓冲就绪切换 + 复用同坐标 img 节点消除闪烁） */}
             <div className="oa-demo-tile-layer" style={{ opacity }}>
-              {eastAsiaTiles.map((t) => {
+              {displayTiles.map((t) => {
                 const entry = tileCacheRef.current.get(t.src);
                 if (!entry || entry.status !== 'ok') return null;
                 return (
                   <img
-                    key={t.src}
+                    key={`${t.z}/${t.x}/${t.y}`}
                     src={entry.url}
                     alt=""
                     draggable={false}
