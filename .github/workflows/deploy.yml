@@ -224,10 +224,14 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: 构建并推送不可变后端镜像到 GHCR
+        id: build_push_1
+        continue-on-error: true
         uses: docker/build-push-action@v6
         with:
           context: backend
           push: true
+          provenance: false
+          sbom: false
           tags: |
             ${{ steps.img.outputs.tag }}
             ${{ steps.img.outputs.repo }}:latest
@@ -237,6 +241,54 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: GHCR 推送异常，等待 10s 后重试（第 2 次）
+        if: steps.build_push_1.outcome == 'failure'
+        run: sleep 10
+
+      - name: 重试构建并推送不可变后端镜像到 GHCR（第 2 次）
+        id: build_push_2
+        if: steps.build_push_1.outcome == 'failure'
+        continue-on-error: true
+        uses: docker/build-push-action@v6
+        with:
+          context: backend
+          push: true
+          provenance: false
+          sbom: false
+          tags: |
+            ${{ steps.img.outputs.tag }}
+            ${{ steps.img.outputs.repo }}:latest
+          build-args: |
+            QC_METEO_VERSION=${{ needs.gate.outputs.qc_meteo_version }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: GHCR 推送仍异常，等待 10s 后无缓存兜底重推（第 3 次）
+        if: steps.build_push_1.outcome == 'failure' && steps.build_push_2.outcome == 'failure'
+        run: sleep 10
+
+      - name: 无缓存兜底构建并推送后端镜像到 GHCR（第 3 次）
+        if: steps.build_push_1.outcome == 'failure' && steps.build_push_2.outcome == 'failure'
+        uses: docker/build-push-action@v6
+        with:
+          context: backend
+          push: true
+          provenance: false
+          sbom: false
+          no-cache: true
+          tags: |
+            ${{ steps.img.outputs.tag }}
+            ${{ steps.img.outputs.repo }}:latest
+          build-args: |
+            QC_METEO_VERSION=${{ needs.gate.outputs.qc_meteo_version }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
           cache-to: type=gha,mode=max
 
       - name: 配置 SSH
