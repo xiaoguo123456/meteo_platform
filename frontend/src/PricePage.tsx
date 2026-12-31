@@ -4,6 +4,7 @@ import './price.css';
 import {fetchJson} from './net';
 import {CompareAndMapView,NEXUS_MODELS,RiskRadarCard,UnifiedNexusBoard,type NexusModelId} from './PriceNexusSection';
 import type {ForecastFocus} from './priceForecastData';
+import PriceDartPanel from './PriceDartPanel';
 import PriceForecastPanel from './PriceForecastPanel';
 import TradingBriefingModal from './TradingBriefingModal';
 
@@ -171,11 +172,11 @@ let priceStatusCache:Status|null=null;
 let priceDatesCache:DateItem[]=[];
 const priceDayCache=new Map<string,Day>();
 
-function parsePriceHashParams(): { area: string; tab: 'single' | 'forecast' | 'compare' | null; briefing: boolean } {
+function parsePriceHashParams(): { area: string; tab: 'single' | 'forecast' | 'dart' | 'compare' | null; briefing: boolean } {
   const qs = location.hash.split('?')[1] || '';
   const params = new URLSearchParams(qs);
   const rawTab = params.get('tab');
-  const tab = rawTab === 'forecast' || rawTab === 'compare' || rawTab === 'single' ? rawTab : null;
+  const tab = rawTab === 'forecast' || rawTab === 'dart' || rawTab === 'compare' || rawTab === 'single' ? rawTab : null;
   return {
     area: (params.get('area') || '').trim(),
     tab,
@@ -194,7 +195,7 @@ export default function PricePage({forecastFocus}:{forecastFocus?:ForecastFocus}
     return cached.provinces.some(p=>p.area_code===DEFAULT_AREA)?DEFAULT_AREA:cached.provinces[0]?.area_code??'';
   });
   const [error,setError]=useState(''),[loading,setLoading]=useState(()=>!priceDayCache.has('')),[tick,setTick]=useState(0);
-  const [viewTab,setViewTab]=useState<'single'|'forecast'|'compare'>(forecastFocus?'forecast':(initialHash.tab??'single'));
+  const [viewTab,setViewTab]=useState<'single'|'forecast'|'dart'|'compare'>(forecastFocus?'forecast':(initialHash.tab??'single'));
   const [briefingOpen,setBriefingOpen]=useState(initialHash.briefing);
   const [showNexus,setShowNexus]=useState(true);
   const [nexusModel,setNexusModel]=useState<NexusModelId>('ifs');
@@ -237,6 +238,7 @@ export default function PricePage({forecastFocus}:{forecastFocus?:ForecastFocus}
   const latestCompletedDate=useMemo(()=>day?options.find(o=>o.date<day.date&&o.has_curve)?.date??null:null,[options,day]);
   const lacksRealtime=Boolean(day?.is_today&&(!province||!province.slots.some(s=>s.real_time!=null))&&!day.averages.some(a=>a.real_time!=null));
   const selectProvinceFromTable=(code:string)=>{setViewTab('single');setArea(code);window.setTimeout(()=>chartCardRef.current?.scrollIntoView({behavior:'smooth',block:'nearest'}),30);};
+  const inspectAreaDate=(targetArea:string,targetDate:string)=>{setArea(targetArea);setDate(targetDate);setViewTab('single');window.setTimeout(()=>chartCardRef.current?.scrollIntoView({behavior:'smooth',block:'nearest'}),40);};
 
   return <main className="price-page">
     <header className="price-heading">
@@ -252,15 +254,16 @@ export default function PricePage({forecastFocus}:{forecastFocus?:ForecastFocus}
               status.state==='expired'?<>{clockWithYear(status.checked_at)} 检测到失效，需要更新 token</>:
               status.state==='missing'?<>需要写入 token 后才能拉取</>:<>{status.message||'等待首次拉取'}</>}</small></div>
         </div>}
-        {viewTab!=='forecast'&&day&&<DatePicker options={options} value={day.date} onChange={setDate}/>}
+        {viewTab!=='forecast'&&viewTab!=='dart'&&day&&<DatePicker options={options} value={day.date} onChange={setDate}/>}
       </div>
     </header>
 
     <div className="price-mode-tabs-row">
       <div className="price-mode-tabs" role="tablist" aria-label="现货电价分析视图">
-        <button type="button" role="tab" aria-selected={viewTab==='single'} className={viewTab==='single'?'active':''} onClick={()=>setViewTab('single')}>单省三轨联动（电价 × 出力 × 气象）</button>
-        <button type="button" role="tab" aria-selected={viewTab==='forecast'} className={viewTab==='forecast'?'active':''} onClick={()=>setViewTab('forecast')}>日前电价预测与储能计划</button>
-        <button type="button" role="tab" aria-selected={viewTab==='compare'} className={viewTab==='compare'?'active':''} onClick={()=>setViewTab('compare')}>跨省电价对比 &amp; 全国地图</button>
+        <button type="button" role="tab" aria-selected={viewTab==='single'} className={viewTab==='single'?'active':''} onClick={()=>setViewTab('single')}>单省三轨联动</button>
+        <button type="button" role="tab" aria-selected={viewTab==='forecast'} className={viewTab==='forecast'?'active':''} onClick={()=>setViewTab('forecast')}>日前预测与储能</button>
+        <button type="button" role="tab" aria-selected={viewTab==='dart'} className={viewTab==='dart'?'active':''} onClick={()=>setViewTab('dart')}>DART 价差分析</button>
+        <button type="button" role="tab" aria-selected={viewTab==='compare'} className={viewTab==='compare'?'active':''} onClick={()=>setViewTab('compare')}>跨省对比 &amp; 地图</button>
       </div>
       <button type="button" className="pf-briefing-btn" onClick={()=>setBriefingOpen(true)}>
         08:00 交易晨报
@@ -268,7 +271,9 @@ export default function PricePage({forecastFocus}:{forecastFocus?:ForecastFocus}
     </div>
 
     {viewTab==='forecast'?(
-      <PriceForecastPanel defaultAreaCode={area||DEFAULT_AREA} focus={forecastFocus}/>
+      <PriceForecastPanel defaultAreaCode={area||DEFAULT_AREA} focus={forecastFocus} onInspectDate={inspectAreaDate}/>
+    ):viewTab==='dart'?(
+      <PriceDartPanel defaultAreaCode={area||DEFAULT_AREA} onInspectDay={inspectAreaDate}/>
     ):<>
       {error&&<div className="price-error"><span>{error}</span><button type="button" onClick={()=>setTick(t=>t+1)}>重试</button></div>}
       {!day&&loading?<div className="price-empty">读取中…</div>:day&&<>

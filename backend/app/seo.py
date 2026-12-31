@@ -1239,6 +1239,34 @@ def _render_briefing_sections(br: dict[str, Any]) -> str:
 
     parts: list[str] = []
 
+    ai_strat = br.get("ai_strategy") or {}
+    ai_bullets = ai_strat.get("bullets") or []
+    ai_events = ai_strat.get("external_events") or []
+    if ai_bullets or ai_strat.get("headline"):
+        hl_html = f'<p class="seo-note" style="margin-bottom:10px;color:#1d2129;font-weight:500;">{_esc(ai_strat.get("headline"))}</p>' if ai_strat.get("headline") else ""
+        b_rows = "".join(
+            f'<li><strong>[{_esc(b.get("tag") or "策略")}]</strong> {_esc(b.get("text") or "")}</li>'
+            for b in ai_bullets
+            if isinstance(b, dict) and b.get("text")
+        )
+        ev_rows = "".join(
+            f'<li><a href="{_esc(ev.get("url") or "")}" target="_blank" rel="noopener noreferrer">{_esc(ev.get("title") or "")}</a>：{_esc(ev.get("impact") or "")}</li>'
+            for ev in ai_events
+            if isinstance(ev, dict) and ev.get("url") and ev.get("title")
+        )
+        ev_block = f'<ul style="margin:8px 0 0;padding-left:18px;font-size:13px;color:#4e5969;">{ev_rows}</ul>' if ev_rows else ""
+        parts.append(
+            f"""
+    <section class="seo-section">
+      <div class="seo-section-head">
+        <h2>盘前交易策略综述</h2>
+      </div>
+      {hl_html}
+      <ul style="margin:0;padding-left:18px;line-height:1.8;font-size:14px;">{b_rows}</ul>
+      {ev_block}
+    </section>"""
+        )
+
     if top_arb:
         rows = []
         for idx, p in enumerate(top_arb, 1):

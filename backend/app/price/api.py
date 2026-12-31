@@ -416,6 +416,27 @@ async def risk_radar_endpoint(response: Response):
     return data
 
 
+@router.get('/dart')
+def dart_endpoint(
+    response: Response,
+    area_code: str = Query('320000000000', min_length=6, max_length=20),
+    days: int = Query(30, ge=0, le=365),
+    request: Request = None,
+):
+    """返回指定电网区近 N 天日前-实时价差（DART = RT - DA）分时统计、胜率与热力矩阵。"""
+    if request is not None:
+        rate_headers = _guard_public_price_endpoint(request, 'price-dart')
+        for k, v in rate_headers.items():
+            response.headers[k] = v
+    from . import dart
+    try:
+        data = dart.province_dart_analysis(area_code=area_code, days=days)
+    except ValueError as err:
+        raise HTTPException(400, str(err)) from err
+    response.headers['Cache-Control'] = 'public, max-age=120'
+    return data
+
+
 @router.get('/forecast')
 async def price_forecast_endpoint(
     request: Request,

@@ -39,6 +39,21 @@ export type StorageCyclePlan = {
   hourly_action: { hour: number; action: 'charge' | 'discharge' | 'mixed' | 'idle'; charge_mwh: number; discharge_mwh: number }[];
 };
 
+export type AnalogDayItem = {
+  date: string;
+  weekday: string;
+  is_rest_day: boolean;
+  similarity_pct: number;
+  tags: string[];
+  da_hourly: number[];
+  rt_hourly: number[] | null;
+  da_avg: number;
+  da_min: number;
+  da_max: number;
+  da_spread: number;
+  dart_avg: number | null;
+};
+
 export type ProvinceForecastItem = {
   area_code: string;
   name: string;
@@ -91,6 +106,8 @@ export type ProvinceForecastItem = {
     one_cycle: StorageCyclePlan | null;
     two_cycle: StorageCyclePlan | null;
   };
+  analog_days?: AnalogDayItem[];
+  analog_pool_days?: number;
 };
 
 export type ForecastFocus = {

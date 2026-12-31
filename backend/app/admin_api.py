@@ -1301,3 +1301,44 @@ async def admin_test_briefing_webhook(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
+
+@router.get("/api/admin/ai-intel/recent")
+def admin_list_ai_attributions(
+    response: Response,
+    limit: int = Query(20, ge=1, le=100),
+    _admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    """管理员查看近期已缓存的异常电价 AI 归因列表。"""
+    from .grid import ai_intel
+
+    vpp_auth.private(response)
+    return {"items": ai_intel.list_recent_attributions(limit=limit)}
+
+
+@router.post("/api/admin/ai-intel/run")
+async def admin_run_ai_intel(
+    response: Response,
+    scope: str = Query("all", pattern="^(all|briefing|anomalies)$"),
+    force: bool = Query(False),
+    _admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    """管理员手动触发盘前晨报 LLM 策略综述或异常电价 Tavily+LLM 自动归因。"""
+    from .grid import ai_intel
+    from .grid import briefing as grid_briefing
+
+    vpp_auth.private(response)
+    out: dict[str, Any] = {"ok": True, "scope": scope}
+    if scope in ("all", "briefing"):
+        br = await grid_briefing.build_daily_briefing(model="ensemble")
+        strat = await ai_intel.generate_briefing_ai_strategy(br, force=force)
+        if strat is not None:
+            br = await grid_briefing.build_daily_briefing(model="ensemble")
+            grid_briefing.save_briefing_archive(br)
+        out["briefing_ai_ready"] = strat is not None
+        out["briefing_target_date"] = br.get("target_date")
+    if scope in ("all", "anomalies"):
+        attrs = await ai_intel.run_daily_anomaly_attributions(lookback_days=3, max_per_run=5)
+        out["anomalies_attributed"] = len(attrs)
+    return out
+
+

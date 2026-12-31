@@ -52,6 +52,20 @@ type NexusDispatchSignal = {
   forecast_hourly?: SpotDispatchHour[] | null;
 };
 
+type PriceAiAttribution = {
+  area_code: string;
+  trade_date: string;
+  area_name: string;
+  trigger_tags: string[];
+  severity_score: number;
+  primary_driver: string;
+  primary_driver_label: string;
+  confidence: 'high' | 'medium' | 'low';
+  summary: string;
+  factors: string[];
+  sources: { title: string; url: string }[];
+};
+
 type NexusResponse = {
   area_code: string;
   name: string;
@@ -72,6 +86,7 @@ type NexusResponse = {
   correlation_power_price: number | null;
   insights: string[];
   dispatch_signal?: NexusDispatchSignal | null;
+  ai_attribution?: PriceAiAttribution | null;
 };
 
 type RadarItem = {
@@ -1101,6 +1116,39 @@ export function UnifiedNexusBoard({
               <li key={i}>{line}</li>
             ))}
           </ul>
+        </div>
+      )}
+
+      {/* 异常交易日 AI + 全网情报归因（仅异常日出现） */}
+      {data?.ai_attribution && (
+        <div className="nexus-ai-attr" onPointerEnter={() => setHoverMinute(null)}>
+          <div className="nexus-ai-attr-head">
+            <span className="nexus-ai-attr-badge">异常交易日归因</span>
+            <span className="nexus-ai-attr-driver">{data.ai_attribution.primary_driver_label}</span>
+            {data.ai_attribution.trigger_tags.map((tag) => (
+              <span key={tag} className="nexus-ai-attr-chip">{tag}</span>
+            ))}
+            <span className={`nexus-ai-attr-conf conf-${data.ai_attribution.confidence}`}>
+              {data.ai_attribution.confidence === 'high' ? '高置信' : data.ai_attribution.confidence === 'medium' ? '中置信' : '待核验'}
+            </span>
+          </div>
+          {data.ai_attribution.summary && <p className="nexus-ai-attr-summary">{data.ai_attribution.summary}</p>}
+          {data.ai_attribution.factors.length > 0 && (
+            <ul className="nexus-ai-attr-factors">
+              {data.ai_attribution.factors.map((f, i) => (
+                <li key={i}>{f}</li>
+              ))}
+            </ul>
+          )}
+          {data.ai_attribution.sources.length > 0 && (
+            <div className="nexus-ai-attr-sources">
+              {data.ai_attribution.sources.map((src) => (
+                <a key={src.url} href={src.url} target="_blank" rel="noopener noreferrer">
+                  {src.title}
+                </a>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>

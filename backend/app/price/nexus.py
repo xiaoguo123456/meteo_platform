@@ -471,6 +471,14 @@ async def province_nexus(area_code: str, trade_date: str = '', model: str = 'ifs
     except Exception:
         dispatch_signal = None
 
+    ai_attribution = None
+    try:
+        from ..grid import ai_intel
+
+        ai_attribution = ai_intel.get_price_attribution(area_code, trade_date)
+    except Exception:
+        ai_attribution = None
+
     return {
         'area_code': area_code,
         'name': bucket['name'],
@@ -491,6 +499,7 @@ async def province_nexus(area_code: str, trade_date: str = '', model: str = 'ifs
         'correlation_power_price': corr,
         'insights': insights,
         'dispatch_signal': dispatch_signal,
+        'ai_attribution': ai_attribution,
     }
 
 

@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict';
+import { hasPriceHistory, rankPlans, validateForecast, type SpotForecastResponse } from '../src/priceForecastData';
+
+const makeHourly = () =>
+  Array.from({ length: 24 }, (_, hour) => ({
+    hour,
+    time: `${String(hour).padStart(2, '0')}:00`,
+    p10: 150,
+    p50: 260,
+    p90: 380,
+    band_width: 230,
+    valley_prob_pct: 12,
+    neg_prob_pct: 0,
+    peak_prob_pct: 8,
+    net_load_gw: 52,
+    re_avail_gw: 18,
+    re_curtail_gw: 0,
+    price_stress: 0.2,
+    net_load_spread_gw: 2.1,
+  }));
+
+const sample: SpotForecastResponse = {
+  generated_at: '2026-12-29T08:00:00+08:00',
+  target_date: '2026-12-30',
+  model: 'ensemble',
+  unit: '元/MWh',
+  province_count: 1,
+  storage_config: { power_mw: 10, capacity_mwh: 20, round_trip_eff: 0.85, degradation_cost: 50 },
+  national_highlights: {
+    high_valley_count: 0,
+    high_peak_count: 0,
+    high_divergence_count: 0,
+    top_arbitrage_province: '江苏',
+    top_arbitrage_yuan_mwh: 120,
+  },
+  provinces: [
+    {
+      area_code: '320000000000',
+      name: '江苏',
+      region: '华东',
+      target_date: '2026-12-30',
+      calibration_mode: 'online_ridge_supply_stack',
+      price_available: true,
+      train_price_days: 30,
+      train_paired_days: 20,
+      p_floor: 0,
+      p_cap: 1500,
+      curtail_gwh: 0,
+      re_util_pct: 100,
+      curtail_risk: 'low',
+      bottleneck_note: '',
+      divergence: {
+        models_used: ['ifs', 'aifs', 'gfs', 'grapes'],
+        max_nl_spread_gw: 3.2,
+        max_re_spread_gw: 2.4,
+        divergence_index_pct: 5.5,
+        level: 'low',
+        peak_hour: 13,
+      },
+      summary: {
+        p50_avg: 260,
+        p50_min: 180,
+        p50_min_hour: 12,
+        p50_max: 420,
+        p50_max_hour: 19,
+        p50_spread: 240,
+        avg_band_width: 230,
+        max_valley_prob_pct: 18,
+        max_valley_hour: 12,
+        max_neg_prob_pct: 0,
+        max_peak_prob_pct: 10,
+        max_peak_hour: 19,
+        hist_7d_avg: 255,
+        hist_7d_std: 45,
+      },
+      hourly: makeHourly(),
+      storage_plan: {
+        power_mw: 10,
+        capacity_mwh: 20,
+        round_trip_eff: 0.85,
+        degradation_cost: 50,
+        recommended_mode: 'one_cycle',
+        recommendation: '建议 1 充 1 放',
+        confidence: 'high',
+        one_cycle: {
+          max_cycles: 1,
+          charge_windows: [{ start: '11:00', end: '13:00', hours: 2, energy_mwh: 20 }],
+          discharge_windows: [{ start: '18:00', end: '20:00', hours: 2, energy_mwh: 17 }],
+          charge_mwh: 20,
+          discharge_mwh: 17,
+          avg_charge_price: 180,
+          avg_discharge_price: 420,
+          gross_spread: 240,
+          net_revenue_yuan: 2400,
+          net_revenue_wan: 0.24,
+          net_per_mwh: 120,
+          conservative_yuan: 1100,
+          upside_yuan: 3600,
+          hourly_action: [],
+        },
+        two_cycle: null,
+      },
+      analog_days: [
+        {
+          date: '2026-12-18',
+          weekday: '周五',
+          is_rest_day: false,
+          similarity_pct: 92.4,
+          tags: ['同作息', '净负荷形态相近'],
+          da_hourly: Array(24).fill(260),
+          rt_hourly: Array(24).fill(275),
+          da_avg: 260,
+          da_min: 180,
+          da_max: 410,
+          da_spread: 230,
+          dart_avg: 15,
+        },
+      ],
+      analog_pool_days: 28,
+    },
+  ],
+};
+
+assert.equal(validateForecast(sample), '');
+assert.equal(hasPriceHistory(sample.provinces[0]), true);
+assert.equal(rankPlans(sample.provinces, 'auto').length, 1);
+assert.equal(sample.provinces[0].analog_days?.[0].similarity_pct, 92.4);
+console.log('通过：电价预测与历史相似日数据结构校验');

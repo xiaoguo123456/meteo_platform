@@ -39,16 +39,33 @@ const fmtWins = (wins: StorageWindow[]) =>
 
 const fmtYuan = (v: number) => (Math.abs(v) >= 10000 ? `${(v / 10000).toFixed(2)} 万` : `${v.toFixed(0)} 元`);
 
+const ANALOG_COLORS = ['#722ed1', '#0ea5e9', '#d97706'] as const;
+
 function FanPriceChart({
   item,
   cyclePlan,
+  showAnalogs,
+  onToggleAnalogs,
+  activeAnalogDate,
+  onSelectAnalogDate,
+  onInspectDate,
 }: {
   item: ProvinceForecastItem;
   cyclePlan: StorageCyclePlan | null;
+  showAnalogs: boolean;
+  onToggleAnalogs: () => void;
+  activeAnalogDate: string | null;
+  onSelectAnalogDate: (d: string | null) => void;
+  onInspectDate?: (areaCode: string, date: string) => void;
 }) {
   const [hover, setHover] = useState<number | null>(null);
   const hours = item.hourly;
-  const allVals = hours.flatMap((h) => [h.p10, h.p50, h.p90]);
+  const analogs = item.analog_days ?? [];
+  const visibleAnalogs = showAnalogs ? analogs : [];
+  const allVals = [
+    ...hours.flatMap((h) => [h.p10, h.p50, h.p90]),
+    ...visibleAnalogs.flatMap((a) => a.da_hourly),
+  ];
   const loRaw = Math.min(0, ...allVals);
   const hiRaw = Math.max(520, ...allVals);
   const pad = Math.max((hiRaw - loRaw) * 0.08, 20);
@@ -81,6 +98,15 @@ function FanPriceChart({
     () => hours.map((r, i) => `${i === 0 ? 'M' : 'L'}${x(r.hour).toFixed(2)},${y(r.p10).toFixed(2)}`).join(' '),
     [hours, lo, span],
   );
+  const analogPaths = useMemo(
+    () =>
+      visibleAnalogs.map((a, idx) => ({
+        date: a.date,
+        color: ANALOG_COLORS[idx % ANALOG_COLORS.length],
+        path: a.da_hourly.map((v, h) => `${h === 0 ? 'M' : 'L'}${x(h).toFixed(2)},${y(v).toFixed(2)}`).join(' '),
+      })),
+    [visibleAnalogs, lo, span],
+  );
 
   const yTicks = useMemo(() => {
     const step = span > 700 ? 200 : span > 350 ? 100 : 50;
@@ -102,25 +128,38 @@ function FanPriceChart({
 
   const active = hover != null ? hours[hover] : null;
   const activeAct = hover != null ? actionByHour.get(hover) : null;
+  const highlightedAnalog = activeAnalogDate ? visibleAnalogs.find((a) => a.date === activeAnalogDate) : visibleAnalogs[0];
 
   return (
     <div className="pf-chart-box">
       <div className="pf-chart-legend">
-        <span><i className="pf-lg-band" />P10–P90 预测区间</span>
-        <span><i className="pf-lg-p50" />P50 定量预测 (元/MWh)</span>
-        <span><i className="pf-lg-chg" />充电时段</span>
-        <span><i className="pf-lg-dis" />放电时段</span>
+        <span><i className="pf-lg-band" />P10–P90 区间</span>
+        <span><i className="pf-lg-p50" />P50 预测</span>
+        <span><i className="pf-lg-chg" />充电</span>
+        <span><i className="pf-lg-dis" />放电</span>
+        {analogs.length > 0 && (
+          <button
+            type="button"
+            className={`pf-analog-toggle${showAnalogs ? ' active' : ''}`}
+            aria-pressed={showAnalogs}
+            onClick={onToggleAnalogs}
+          >
+            历史相似日 ({analogs.length})
+          </button>
+        )}
         {active && (
           <div className="pf-hover-readout">
             <strong>{active.time}</strong>
             <span>P50 <b>{active.p50.toFixed(1)}</b></span>
-            <span>区间 [{active.p10.toFixed(0)}, {active.p90.toFixed(0)}]</span>
+            <span>[{active.p10.toFixed(0)}, {active.p90.toFixed(0)}]</span>
             <span>深谷 {active.valley_prob_pct.toFixed(0)}%</span>
             <span>冲高 {active.peak_prob_pct.toFixed(0)}%</span>
-            <span>净负荷 {active.net_load_gw.toFixed(1)} GW</span>
+            {highlightedAnalog && hover != null && highlightedAnalog.da_hourly[hover] != null && (
+              <span>相似日({highlightedAnalog.date.slice(5)}) <b>{highlightedAnalog.da_hourly[hover].toFixed(0)}</b></span>
+            )}
             {activeAct && activeAct.action !== 'idle' && (
               <em className={`pf-act-pill ${activeAct.action}`}>
-                {activeAct.action === 'mixed' ? `分时充 ${activeAct.charge_mwh.toFixed(1)} / 放 ${activeAct.discharge_mwh.toFixed(1)} MWh` : activeAct.action === 'charge' ? `充 ${activeAct.charge_mwh.toFixed(1)} MWh` : `放 ${activeAct.discharge_mwh.toFixed(1)} MWh`}
+                {activeAct.action === 'mixed' ? `充 ${activeAct.charge_mwh.toFixed(1)} / 放 ${activeAct.discharge_mwh.toFixed(1)} MWh` : activeAct.action === 'charge' ? `充 ${activeAct.charge_mwh.toFixed(1)} MWh` : `放 ${activeAct.discharge_mwh.toFixed(1)} MWh`}
               </em>
             )}
           </div>
@@ -179,6 +218,23 @@ function FanPriceChart({
             )}
             {/* P10–P90 预测区间与曲线 */}
             <path d={bandPath} fill="rgba(22, 93, 255, 0.14)" />
+            {/* 历史相似日实盘日前曲线 */}
+            {analogPaths.map((ap) => {
+              const isSelected = activeAnalogDate === ap.date;
+              const dimmed = activeAnalogDate != null && !isSelected;
+              return (
+                <path
+                  key={`an-${ap.date}`}
+                  d={ap.path}
+                  fill="none"
+                  stroke={ap.color}
+                  strokeWidth={isSelected ? 2.0 : 1.25}
+                  strokeOpacity={dimmed ? 0.2 : isSelected ? 0.95 : 0.6}
+                  strokeDasharray={isSelected ? undefined : '3 2.5'}
+                  vectorEffect="non-scaling-stroke"
+                />
+              );
+            })}
             <path d={p90Path} fill="none" stroke="rgba(22, 93, 255, 0.35)" strokeWidth={1.1} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
             <path d={p10Path} fill="none" stroke="rgba(22, 93, 255, 0.35)" strokeWidth={1.1} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
             <path d={p50Path} fill="none" stroke="#165dff" strokeWidth={2.2} vectorEffect="non-scaling-stroke" />
@@ -192,6 +248,55 @@ function FanPriceChart({
           <span key={h}>{String(h).padStart(2, '0')}:00</span>
         ))}
       </div>
+
+      {showAnalogs && analogs.length > 0 && (
+        <div className="pf-analog-strip" onMouseLeave={() => onSelectAnalogDate(null)}>
+          {analogs.map((a, idx) => {
+            const color = ANALOG_COLORS[idx % ANALOG_COLORS.length];
+            const selected = activeAnalogDate === a.date;
+            return (
+              <div
+                key={a.date}
+                className={`pf-analog-card${selected ? ' active' : ''}`}
+                onMouseEnter={() => onSelectAnalogDate(a.date)}
+                onClick={() => onSelectAnalogDate(selected ? null : a.date)}
+              >
+                <div className="pf-analog-head">
+                  <span className="pf-analog-date">
+                    <i style={{ background: color }} />
+                    <b>{a.date}</b>
+                    <small>{a.weekday}</small>
+                  </span>
+                  <span className="pf-analog-sim">{a.similarity_pct.toFixed(0)}%</span>
+                </div>
+                <div className="pf-analog-nums">
+                  <span>日前 {a.da_min.toFixed(0)}–{a.da_max.toFixed(0)} 元</span>
+                  {a.dart_avg != null && (
+                    <em className={a.dart_avg >= 0 ? 'dart-pos' : 'dart-neg'}>
+                      DART {a.dart_avg > 0 ? '+' : ''}{a.dart_avg.toFixed(0)}
+                    </em>
+                  )}
+                </div>
+                <div className="pf-analog-foot">
+                  <span className="pf-analog-tags">{a.tags.join(' · ')}</span>
+                  {onInspectDate && (
+                    <button
+                      type="button"
+                      className="pf-analog-jump"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onInspectDate(item.area_code, a.date);
+                      }}
+                    >
+                      查看当日
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
@@ -204,6 +309,7 @@ export default function PriceForecastPanel({
   roundTripEff = 0.85,
   degradationCost = 50,
   onOpenBriefing,
+  onInspectDate,
 }: {
   focus?: ForecastFocus;
   defaultAreaCode?: string;
@@ -212,10 +318,13 @@ export default function PriceForecastPanel({
   roundTripEff?: number;
   degradationCost?: number;
   onOpenBriefing?: () => void;
+  onInspectDate?: (areaCode: string, date: string) => void;
 }) {
   const [model, setModel] = useState<ModelOpt>(focus?.model || 'ensemble');
   const [cycleMode, setCycleMode] = useState<CycleMode>(focus?.stress ? 'stress' : 'auto');
   const [selectedArea, setSelectedArea] = useState<string>(focus?.area || defaultAreaCode);
+  const [showAnalogs, setShowAnalogs] = useState(true);
+  const [activeAnalogDate, setActiveAnalogDate] = useState<string | null>(null);
   const [tomorrow, setTomorrow] = useState(tomorrowCst);
   const [fixedDay, setFixedDay] = useState(focus?.date);
   const day = fixedDay && fixedDay > tomorrow ? fixedDay : tomorrow;
@@ -380,7 +489,18 @@ export default function PriceForecastPanel({
           </div>
         </dl>
 
-        <FanPriceChart item={activeItem} cyclePlan={activeCyclePlan} />
+        <FanPriceChart
+          item={activeItem}
+          cyclePlan={activeCyclePlan}
+          showAnalogs={showAnalogs}
+          onToggleAnalogs={() => {
+            setShowAnalogs((v) => !v);
+            setActiveAnalogDate(null);
+          }}
+          activeAnalogDate={activeAnalogDate}
+          onSelectAnalogDate={setActiveAnalogDate}
+          onInspectDate={onInspectDate}
+        />
 
         <div className="pf-meta-foot">
           <span>
@@ -421,7 +541,10 @@ export default function PriceForecastPanel({
                   <tr
                     key={p.area_code}
                     className={`has-curve${active ? ' active' : ''}`}
-                    onClick={() => setSelectedArea(p.area_code)}
+                    onClick={() => {
+                      setSelectedArea(p.area_code);
+                      setActiveAnalogDate(null);
+                    }}
                   >
                     <td>{idx + 1}</td>
                     <td>

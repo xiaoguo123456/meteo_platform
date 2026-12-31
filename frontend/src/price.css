@@ -1713,6 +1713,541 @@
   .pf-brief-cols { grid-template-columns: 1fr; }
 }
 
+/* 历史相似日（Analog Days）叠加与卡片条 */
+.pf-analog-toggle {
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-2);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color .15s, background-color .15s, color .15s;
+}
+.pf-analog-toggle:hover { border-color: var(--brand); color: var(--brand); }
+.pf-analog-toggle.active {
+  border-color: rgba(114, 46, 209, 0.45);
+  background: rgba(114, 46, 209, 0.08);
+  color: #531dab;
+}
+.pf-analog-strip {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.pf-analog-card {
+  border: 1px solid var(--border-light);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--bg-page);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  cursor: pointer;
+  transition: border-color .15s, background-color .15s;
+}
+.pf-analog-card:hover,
+.pf-analog-card.active {
+  border-color: var(--brand-border);
+  background: #f7faff;
+}
+.pf-analog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.pf-analog-date {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-1);
+}
+.pf-analog-date i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.pf-analog-date b { font-family: var(--font-mono); font-weight: 600; }
+.pf-analog-date small { color: var(--text-3); font-size: 11px; }
+.pf-analog-sim {
+  font: 600 11px/1 var(--font-mono);
+  color: #165dff;
+  background: #e8f3ff;
+  padding: 3px 6px;
+  border-radius: 4px;
+}
+.pf-analog-nums {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font: 500 11.5px var(--font-mono);
+  color: var(--text-2);
+}
+.pf-analog-nums em { font-style: normal; font-weight: 600; }
+.pf-analog-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.pf-analog-tags {
+  font-size: 11px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pf-analog-jump {
+  border: 0;
+  background: transparent;
+  color: var(--brand);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.pf-analog-jump:hover { text-decoration: underline; }
+
+/* DART（实时 − 日前）价差分析视图 */
+.dart-root {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.dart-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  margin-bottom: 14px;
+}
+.dart-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+.dart-title-group h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.dart-range-tag {
+  font: 500 11.5px var(--font-mono);
+  color: var(--text-3);
+  background: var(--bg-page);
+  border: 1px solid var(--border-light);
+  border-radius: 5px;
+  padding: 3px 8px;
+}
+.dart-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.dart-kpis {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.dart-pos { color: #d93025 !important; }
+.dart-neg { color: #0b8a85 !important; }
+.dart-flat { color: var(--text-2) !important; }
+
+.dart-empty-state {
+  padding: 20px 12px;
+  text-align: center;
+  color: var(--text-2);
+  font-size: 13px;
+}
+.dart-empty-state p { margin: 0 0 12px; }
+.dart-quick-areas {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.dart-quick-btn {
+  border: 1px solid var(--border-default);
+  background: var(--bg-page);
+  color: var(--text-1);
+  border-radius: 6px;
+  padding: 5px 11px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.dart-quick-btn span {
+  font-family: var(--font-mono);
+  color: var(--text-3);
+  margin-left: 4px;
+}
+.dart-quick-btn:hover { border-color: var(--brand); color: var(--brand); }
+
+.dart-chart-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 10px;
+}
+.dart-chart-head strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.dart-legend,
+.dart-readout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  font-size: 12px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.dart-readout b { font-family: var(--font-mono); color: var(--text-1); }
+.dart-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.dart-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; }
+.dart-legend i.pos { background: #f53f3f; }
+.dart-legend i.neg { background: #0fc6c2; }
+
+.dart-bars-wrap {
+  position: relative;
+  border: 1px solid var(--border-light);
+  border-radius: 8px;
+  background: var(--bg-page);
+  padding: 12px 8px 8px;
+}
+.dart-zero-line {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: 84px;
+  height: 1px;
+  background: rgba(134, 144, 156, 0.45);
+  pointer-events: none;
+}
+.dart-bars-grid {
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+  gap: 2px;
+  align-items: stretch;
+}
+.dart-bar-col {
+  border: 0;
+  background: transparent;
+  padding: 0 1px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  cursor: pointer;
+  border-radius: 4px;
+}
+.dart-bar-col:hover,
+.dart-bar-col.active {
+  background: rgba(22, 93, 255, 0.08);
+}
+.dart-bar-half {
+  width: 100%;
+  height: 72px;
+  display: flex;
+  justify-content: center;
+}
+.dart-bar-half.top { align-items: flex-end; }
+.dart-bar-half.bottom { align-items: flex-start; }
+.dart-bar-half i {
+  width: 68%;
+  max-width: 16px;
+  min-width: 4px;
+  display: block;
+}
+.dart-bar-half i.bar-pos {
+  background: linear-gradient(180deg, #f53f3f 0%, #ff7d00 100%);
+  border-radius: 3px 3px 0 0;
+}
+.dart-bar-half i.bar-neg {
+  background: linear-gradient(180deg, #0fc6c2 0%, #165dff 100%);
+  border-radius: 0 0 3px 3px;
+}
+.dart-bar-hour {
+  margin-top: 6px;
+  font: 500 10.5px/1.1 var(--font-mono);
+  color: var(--text-2);
+}
+.dart-bar-win {
+  margin-top: 3px;
+  font: 500 10px/1.1 var(--font-mono);
+  color: var(--text-3);
+}
+.dart-bar-win.hi { color: #d93025; font-weight: 600; }
+.dart-bar-win.lo { color: #0b8a85; font-weight: 600; }
+
+.dart-regime-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+.dart-regime-card {
+  border: 1px solid var(--border-light);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--bg-page);
+}
+.dart-regime-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.dart-regime-head strong { font-size: 13px; color: var(--text-1); }
+.dart-regime-head span { font: 500 11px var(--font-mono); color: var(--text-3); }
+.dart-regime-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.dart-regime-metrics div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dart-regime-metrics span { font-size: 10.5px; color: var(--text-3); }
+.dart-regime-metrics b { font: 600 12.5px var(--font-mono); color: var(--text-1); }
+
+.dart-matrix-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border-light);
+  border-radius: 8px;
+}
+.dart-matrix-table {
+  width: 100%;
+  min-width: 680px;
+  border-collapse: separate;
+  border-spacing: 2px;
+  background: var(--bg-surface);
+  font-variant-numeric: tabular-nums;
+}
+.dart-matrix-table th {
+  font: 500 10.5px var(--font-mono);
+  color: var(--text-3);
+  padding: 5px 2px;
+  text-align: center;
+}
+.dart-matrix-table th.sticky-col,
+.dart-matrix-table td.sticky-col {
+  position: sticky;
+  left: 0;
+  background: var(--bg-surface);
+  z-index: 1;
+  text-align: left;
+  padding: 3px 8px;
+  white-space: nowrap;
+}
+.dart-matrix-table td.sticky-col b {
+  font: 600 11.5px var(--font-mono);
+  color: var(--text-1);
+  margin-right: 5px;
+}
+.dart-matrix-table td.sticky-col span {
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+.dart-matrix-table td.sticky-col span.rest {
+  color: #165dff;
+  font-weight: 500;
+}
+.dart-matrix-table tbody tr.clickable { cursor: pointer; }
+.dart-matrix-table tbody tr.clickable:hover td.sticky-col { background: #f2f6ff; }
+.dart-cell {
+  height: 20px;
+  min-width: 20px;
+  border-radius: 3px;
+  transition: outline-color .1s;
+}
+.dart-cell:hover {
+  outline: 1.5px solid var(--text-1);
+  outline-offset: -1px;
+}
+.dart-day-avg {
+  font: 600 11px var(--font-mono);
+  text-align: right;
+  padding: 0 6px;
+  white-space: nowrap;
+}
+
+@media (max-width: 900px) {
+  .pf-analog-strip { grid-template-columns: 1fr; }
+  .dart-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dart-bar-win { display: none; }
+}
+
+/* 盘前晨报 AI 交易策略综述 */
+.pf-brief-ai {
+  border: 1px solid rgba(22, 93, 255, 0.22);
+  border-radius: 8px;
+  background: linear-gradient(180deg, #f5f8ff 0%, #ffffff 100%);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pf-brief-ai-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pf-brief-ai-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: #165dff;
+  background: #e8f3ff;
+  padding: 2px 8px;
+  border-radius: 4px;
+}
+.pf-brief-ai-head small {
+  font: 500 11px var(--font-mono);
+  color: var(--text-3);
+}
+.pf-brief-ai-lead {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-1);
+  line-height: 1.5;
+}
+.pf-brief-ai-bullets {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pf-brief-ai-bullets li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.55;
+}
+.pf-brief-ai-tag {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #4e5969;
+  background: #eef1f6;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+.pf-brief-ai-events {
+  border-top: 1px dashed var(--border-light);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.pf-brief-ai-events a {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 11.5px;
+  color: var(--brand);
+  text-decoration: none;
+}
+.pf-brief-ai-events a:hover b { text-decoration: underline; }
+.pf-brief-ai-events a span { color: var(--text-3); }
+
+/* 单省异常交易日 AI 归因卡片 */
+.nexus-ai-attr {
+  margin-top: 10px;
+  border: 1px solid rgba(255, 125, 0, 0.28);
+  border-radius: 8px;
+  background: #fffcf7;
+  padding: 10px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.nexus-ai-attr-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.nexus-ai-attr-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: #d25f00;
+  background: #fff0e0;
+  padding: 2px 7px;
+  border-radius: 4px;
+}
+.nexus-ai-attr-driver {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.nexus-ai-attr-chip {
+  font-size: 10.5px;
+  color: #c53030;
+  background: #fff1f0;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+.nexus-ai-attr-conf {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+.nexus-ai-attr-conf.conf-high { background: #e8ffea; color: #008026; }
+.nexus-ai-attr-conf.conf-medium { background: #e8f3ff; color: #165dff; }
+.nexus-ai-attr-conf.conf-low { background: #f2f3f5; color: #86909c; }
+.nexus-ai-attr-summary {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-1);
+  line-height: 1.5;
+}
+.nexus-ai-attr-factors {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.5;
+}
+.nexus-ai-attr-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding-top: 4px;
+  border-top: 1px dashed #f0e4d4;
+}
+.nexus-ai-attr-sources a {
+  font-size: 11.5px;
+  color: var(--brand);
+  text-decoration: none;
+}
+.nexus-ai-attr-sources a:hover { text-decoration: underline; }
+
+
+
 
 
 

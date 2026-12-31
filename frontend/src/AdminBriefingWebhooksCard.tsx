@@ -67,6 +67,7 @@ export default function AdminBriefingWebhooksCard() {
   const [testingId, setTestingId] = useState<number | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<WebhookRow | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [aiRunning, setAiRunning] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   const load = useCallback(async () => {
@@ -88,6 +89,33 @@ export default function AdminBriefingWebhooksCard() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const handleRunAiIntel = async () => {
+    setAiRunning(true);
+    setNotice(null);
+    try {
+      const res = await mutateJson<{
+        ok: boolean;
+        briefing_ai_ready?: boolean;
+        briefing_target_date?: string;
+        anomalies_attributed?: number;
+      }>('/api/admin/ai-intel/run?scope=all&force=true', {
+        method: 'POST',
+        timeout: 90000,
+      });
+      const brTxt = res.briefing_ai_ready
+        ? `晨报策略已更新（${res.briefing_target_date || ''}）`
+        : '晨报策略未生成（请检查 LLM 配置）';
+      setNotice({
+        ok: Boolean(res.briefing_ai_ready || (res.anomalies_attributed ?? 0) > 0),
+        text: `${brTxt}；新增异常日归因 ${res.anomalies_attributed ?? 0} 条`,
+      });
+    } catch (e) {
+      setNotice({ ok: false, text: (e as Error).message });
+    } finally {
+      setAiRunning(false);
+    }
+  };
 
   const handleCreate = async () => {
     if (!name.trim() || !url.trim()) {
@@ -179,9 +207,14 @@ export default function AdminBriefingWebhooksCard() {
     <div className="admin-card">
       <div className="admin-card-head">
         <h2 className="admin-card-title">每日 08:00 盘前交易晨报 · Webhook 自动推送管理</h2>
-        <button type="button" className="admin-btn" onClick={() => void load()} disabled={loading}>
-          刷新状态
-        </button>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button type="button" className="admin-btn" onClick={() => void handleRunAiIntel()} disabled={aiRunning}>
+            {aiRunning ? '生成中…' : '更新 AI 晨报与归因'}
+          </button>
+          <button type="button" className="admin-btn" onClick={() => void load()} disabled={loading}>
+            刷新状态
+          </button>
+        </div>
       </div>
 
       {notice && (

@@ -2,11 +2,20 @@ import { useEffect, useRef, useState } from 'react';
 import { fetchJson } from './net';
 import './price.css';
 
+type BriefingAiStrategy = {
+  headline: string;
+  bullets: { tag: string; text: string }[];
+  external_events: { title: string; url: string; impact: string }[];
+  model_used?: string;
+  updated_at?: string;
+};
+
 type BriefingPayload = {
   generated_at: string;
   target_date: string;
   model: string;
   headline: string;
+  ai_strategy?: BriefingAiStrategy | null;
   markdown: string;
   ensemble_meta?: {
     available_models: string[];
@@ -176,6 +185,36 @@ export default function TradingBriefingModal({
                     {(data.ensemble_meta?.available_models || [data.model]).map((m) => m.toUpperCase()).join(' / ')}
                   </small>
                 </div>
+
+                {data.ai_strategy && (data.ai_strategy.headline || data.ai_strategy.bullets.length > 0) && (
+                  <div className="pf-brief-ai">
+                    <div className="pf-brief-ai-head">
+                      <span className="pf-brief-ai-badge">AI 交易策略综述</span>
+                      {data.ai_strategy.updated_at && <small>{data.ai_strategy.updated_at.slice(11, 16)} CST</small>}
+                    </div>
+                    {data.ai_strategy.headline && <p className="pf-brief-ai-lead">{data.ai_strategy.headline}</p>}
+                    {data.ai_strategy.bullets.length > 0 && (
+                      <ul className="pf-brief-ai-bullets">
+                        {data.ai_strategy.bullets.map((b, i) => (
+                          <li key={i}>
+                            <span className="pf-brief-ai-tag">{b.tag}</span>
+                            <span>{b.text}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {data.ai_strategy.external_events.length > 0 && (
+                      <div className="pf-brief-ai-events">
+                        {data.ai_strategy.external_events.map((ev) => (
+                          <a key={ev.url} href={ev.url} target="_blank" rel="noopener noreferrer">
+                            <b>{ev.title}</b>
+                            <span>{ev.impact}</span>
+                          </a>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="pf-brief-sec">
                   <h4>1. 明日储能套利 Top 5（10MW/20MWh）</h4>

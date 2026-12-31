@@ -27,7 +27,9 @@ from . import verification
 CST = timezone(timedelta(hours=8))
 
 _BASE_MODELS: tuple[str, ...] = ("ifs", "gfs", "aifs", "grapes")
+_WEEKDAY_CN: tuple[str, ...] = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 _HIST_HOURLY_CACHE: dict[str, Any] = {"stamp": None, "data": None}
+_HIST_RT_CACHE: dict[str, Any] = {"stamp": None, "data": None}
 _FORECAST_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
 _FORECAST_CACHE_TTL = 1800.0
 
@@ -1296,6 +1298,154 @@ def load_historical_hourly_da() -> dict[str, dict[str, np.ndarray]]:
     return out
 
 
+def load_historical_hourly_rt() -> dict[str, dict[str, np.ndarray]]:
+    """缓存读取 `price.sqlite` 中完整 24h 实时实盘出清电价（仅在完整实时日变更时失效）。"""
+    price_store.initialize()
+    stamp = price_arb.storage_curves_version()
+    if _HIST_RT_CACHE["stamp"] == stamp and _HIST_RT_CACHE["data"] is not None:
+        return _HIST_RT_CACHE["data"]
+
+    curves_96 = price_arb.load_all_96_curves()
+    out: dict[str, dict[str, np.ndarray]] = {}
+    for code, by_date in curves_96.items():
+        code_map: dict[str, np.ndarray] = {}
+        for d_str, entry in by_date.items():
+            if not entry.get("rt_complete"):
+                continue
+            arr96 = np.asarray(entry["real_time"], dtype=float)
+            if len(arr96) == 96 and np.isfinite(arr96).all():
+                code_map[d_str] = np.mean(arr96.reshape(24, 4), axis=1)
+        if code_map:
+            out[code] = code_map
+
+    _HIST_RT_CACHE["stamp"] = stamp
+    _HIST_RT_CACHE["data"] = out
+    return out
+
+
+def _profile_similarity(a: np.ndarray, b: np.ndarray, level_scale: float) -> float:
+    """结合 24h 形态相关度与绝对量级接近度，输出 [0, 1] 区间相似度。"""
+    l1_dist = float(np.mean(np.abs(a - b)))
+    l1_sim = math.exp(-l1_dist / max(level_scale, 1e-3))
+    sa = float(np.std(a))
+    sb = float(np.std(b))
+    if sa > 1e-5 and sb > 1e-5:
+        corr = float(np.corrcoef(a, b)[0, 1])
+        if math.isfinite(corr):
+            shape_sim = 0.5 * (max(-1.0, min(1.0, corr)) + 1.0)
+            return 0.55 * l1_sim + 0.45 * shape_sim
+    return l1_sim
+
+
+def find_analog_days(
+    *,
+    target_date: str,
+    target_hours: list[dict[str, Any]],
+    hist_da_by_date: dict[str, np.ndarray],
+    hist_phys_by_date: dict[str, list[dict[str, Any]]],
+    hist_rt_by_date: dict[str, np.ndarray] | None = None,
+    top_k: int = 3,
+    min_similarity: float = 0.55,
+) -> tuple[list[dict[str, Any]], int]:
+    """严格因果检索历史相似日（Analog Days）：仅使用 d < target_date 且同时具备完整物理快照与实盘日前价的历史日。
+
+    返回 (top_analogs, pool_days)。
+    """
+    if not complete_physical_day(target_hours) or not hist_da_by_date or not hist_phys_by_date:
+        return [], 0
+
+    try:
+        t_dt = date.fromisoformat(target_date)
+    except ValueError:
+        return [], 0
+    t_doy = t_dt.timetuple().tm_yday
+    t_rest = bool(vpp_forecast.rest_day(target_date))
+
+    t_phys = _extract_phys_24(target_hours)
+    t_load_mean = max(0.1, float(np.mean(t_phys["load"])))
+    t_nl_ratio = t_phys["nl"] / t_load_mean
+    t_re_pen = t_phys["re"] / np.maximum(t_phys["load"], 0.1)
+    t_ps = t_phys["ps"]
+
+    rt_map = hist_rt_by_date or {}
+    scored: list[tuple[float, dict[str, Any]]] = []
+    pool_days = 0
+
+    for d_str in sorted(hist_da_by_date.keys()):
+        if d_str >= target_date:
+            continue
+        snap_rows = hist_phys_by_date.get(d_str)
+        if not snap_rows or not complete_physical_day(snap_rows):
+            continue
+        da_arr = hist_da_by_date[d_str]
+        if len(da_arr) != 24 or not np.isfinite(da_arr).all():
+            continue
+        try:
+            d_dt = date.fromisoformat(d_str)
+            c_phys = _extract_phys_24(snap_rows)
+        except ValueError:
+            continue
+
+        pool_days += 1
+        c_load_mean = max(0.1, float(np.mean(c_phys["load"])))
+        c_nl_ratio = c_phys["nl"] / c_load_mean
+        c_re_pen = c_phys["re"] / np.maximum(c_phys["load"], 0.1)
+        c_ps = c_phys["ps"]
+
+        sim_nl = _profile_similarity(t_nl_ratio, c_nl_ratio, 0.25)
+        sim_re = _profile_similarity(t_re_pen, c_re_pen, 0.22)
+        sim_ps = _profile_similarity(t_ps, c_ps, 0.55)
+
+        c_rest = bool(vpp_forecast.rest_day(d_str))
+        rest_score = 1.0 if c_rest == t_rest else 0.35
+        doy_diff = abs(d_dt.timetuple().tm_yday - t_doy)
+        circ_diff = min(doy_diff, 365 - doy_diff)
+        season_score = 0.5 * (1.0 + math.cos(2.0 * math.pi * circ_diff / 365.25))
+        sim_cal = 0.65 * rest_score + 0.35 * season_score
+
+        total = 0.35 * sim_nl + 0.30 * sim_re + 0.20 * sim_ps + 0.15 * sim_cal
+        if total < min_similarity:
+            continue
+
+        tags: list[str] = ["同作息" if c_rest == t_rest else "跨作息"]
+        if sim_re >= sim_nl and sim_re >= 0.80:
+            tags.append("风光出力相近")
+        elif sim_nl >= 0.80:
+            tags.append("净负荷形态相近")
+        elif sim_ps >= 0.78:
+            tags.append("供需压力相近")
+
+        rt_arr = rt_map.get(d_str)
+        has_rt = rt_arr is not None and len(rt_arr) == 24 and bool(np.isfinite(rt_arr).all())
+        da_avg = float(np.mean(da_arr))
+        da_min = float(np.min(da_arr))
+        da_max = float(np.max(da_arr))
+        dart_avg = _r1(float(np.mean(rt_arr - da_arr))) if has_rt else None
+
+        scored.append(
+            (
+                total,
+                {
+                    "date": d_str,
+                    "weekday": _WEEKDAY_CN[d_dt.weekday()],
+                    "is_rest_day": c_rest,
+                    "similarity_pct": round(min(99.5, max(0.0, total * 100.0)), 1),
+                    "tags": tags[:2],
+                    "da_hourly": [_r1(v) for v in da_arr],
+                    "rt_hourly": [_r1(v) for v in rt_arr] if has_rt else None,
+                    "da_avg": _r1(da_avg),
+                    "da_min": _r1(da_min),
+                    "da_max": _r1(da_max),
+                    "da_spread": _r1(da_max - da_min),
+                    "dart_avg": dart_avg,
+                },
+            )
+        )
+
+    scored.sort(key=lambda item: (-item[0], item[1]["date"]), reverse=False)
+    return [item[1] for item in scored[: max(1, int(top_k))]], pool_days
+
+
 def attach_price_forecasts_to_dispatch(
     dispatch_payload: dict[str, Any],
     *,
@@ -1416,6 +1566,7 @@ async def get_spot_price_forecast(
 
     spot_signals = dispatch_payload.get("spot_signals") or {}
     hist_da = load_historical_hourly_da()
+    hist_rt = load_historical_hourly_rt()
 
     # 筛选目标省份
     codes = [area_code] if (area_code and area_code in spot_signals) else list(spot_signals.keys())
@@ -1427,6 +1578,14 @@ async def get_spot_price_forecast(
         engine_version=dispatch_payload.get("engine_version"),
         before_date=ref_date,
         lookback_days=60,
+        area_codes=codes if area_code else None,
+        data_dir=data_dir,
+    )
+    analog_snaps_broad = verification.load_historical_snapshots(
+        model=None,
+        engine_version=None,
+        before_date=ref_date,
+        lookback_days=120,
         area_codes=codes if area_code else None,
         data_dir=data_dir,
     )
@@ -1444,7 +1603,9 @@ async def get_spot_price_forecast(
         chosen_date = ref_date
         prev_rows = by_date.get((date.fromisoformat(chosen_date) - timedelta(days=1)).isoformat())
         area_da = hist_da.get(code) or {}
+        area_rt = hist_rt.get(code) or {}
         area_snaps = hist_snaps.get(code) or {}
+        analog_pool_snaps = {**(analog_snaps_broad.get(code) or {}), **area_snaps}
 
         fc = forecast_province_day_causal(
             area_code=code,
@@ -1466,12 +1627,21 @@ async def get_spot_price_forecast(
             )
             if not fc["train_paired_days"] and storage_plan["confidence"] == "high":
                 storage_plan["confidence"] = "medium"
+            analog_days, analog_pool_days = find_analog_days(
+                target_date=chosen_date,
+                target_hours=by_date[chosen_date],
+                hist_da_by_date=area_da,
+                hist_phys_by_date=analog_pool_snaps,
+                hist_rt_by_date=area_rt,
+                top_k=3,
+            )
         else:
             storage_plan = {
                 "power_mw": power_mw, "capacity_mwh": capacity_mwh, "round_trip_eff": round_trip_eff,
                 "degradation_cost": degradation_cost, "recommended_mode": "hold", "stress_mode": "hold", "confidence": "low",
                 "recommendation": "缺少历史电价", "one_cycle": None, "two_cycle": None,
             }
+            analog_days, analog_pool_days = [], 0
 
         # 多日（48–72h）曲线仅在查单省时完整展开以控制全国总览体积
         multi_day: list[dict[str, Any]] = []
@@ -1519,6 +1689,8 @@ async def get_spot_price_forecast(
                     "peak_hour": peak_div["hour"],
                 },
                 "storage_plan": storage_plan,
+                "analog_days": analog_days,
+                "analog_pool_days": analog_pool_days,
                 **({"multi_day": multi_day} if multi_day else {}),
             }
         )

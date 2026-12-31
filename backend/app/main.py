@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
@@ -319,6 +319,62 @@ async def site_forecast_data(request: Request, station_id: str = "zhangbei-wind"
         )
     except (ValueError, RuntimeError, httpx.HTTPError) as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
+
+
+@app.get("/api/site-forecast/trading")
+async def site_forecast_trading_data(
+    request: Request,
+    station_id: str = "zhangbei-wind",
+    date: str = Query(default="", pattern=r"^$|^\d{4}-\d{2}-\d{2}$"),
+) -> Response:
+    """单站四模型融合功率预测 + 本省现货电价联动收益测算。"""
+    authenticated, rate_headers = _guard_internal_site_endpoint(request, "site-forecast-trading")
+    cache_headers = (
+        {"Cache-Control": "private, no-store"}
+        if authenticated
+        else {
+            "Cache-Control": "public, max-age=0, s-maxage=60, stale-while-revalidate=120",
+            "CDN-Cache-Control": "max-age=60, stale-while-revalidate=120",
+            "Vary": "Authorization, Cookie",
+        }
+    )
+    from . import site_trading
+
+    try:
+        raw = await site_trading.station_trading_view(station_id, target_date=date)
+        payload = {k: v for k, v in raw.items() if not k.startswith("_internal_")}
+        return JSONResponse(payload, headers={**rate_headers, **cache_headers})
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except (RuntimeError, httpx.HTTPError) as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+
+
+@app.get("/api/site-forecast/export-96")
+async def site_forecast_export_96_csv(
+    request: Request,
+    station_id: str = "zhangbei-wind",
+    date: str = Query(default="", pattern=r"^$|^\d{4}-\d{2}-\d{2}$"),
+) -> Response:
+    """导出单站标准 96 点（15 分钟）四模型融合与本省现货电价申报参考 CSV。"""
+    _, rate_headers = _guard_internal_site_endpoint(request, "site-forecast-export")
+    from . import site_trading
+
+    try:
+        filename, csv_text = await site_trading.export_station_96_csv(station_id, target_date=date)
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except (RuntimeError, httpx.HTTPError) as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    return Response(
+        content=csv_text.encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            **rate_headers,
+            "Cache-Control": "no-store",
+            "Content-Disposition": f'attachment; filename="{filename}"',
+        },
+    )
 
 
 @app.get("/api/site-satellite")

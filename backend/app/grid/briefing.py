@@ -428,9 +428,25 @@ def render_briefing_markdown(briefing: dict[str, Any]) -> str:
         f"## 晴川观象 · 电力现货盘前晨报（目标日 {t_date}）",
         f"> 生成时间：{gen_at} CST ｜ 融合模型：{models_str}",
         f"> **核心研判**：{briefing['headline']}",
+    ]
+
+    ai_strat = briefing.get("ai_strategy")
+    if isinstance(ai_strat, dict) and (ai_strat.get("headline") or ai_strat.get("bullets")):
+        lines.append("")
+        lines.append("### 盘前交易策略综述（AI 研判）")
+        if ai_strat.get("headline"):
+            lines.append(f"> {ai_strat['headline']}")
+        for b in (ai_strat.get("bullets") or [])[:4]:
+            if isinstance(b, dict) and b.get("text"):
+                lines.append(f"- **[{b.get('tag') or '策略'}]** {b['text']}")
+        for ev in (ai_strat.get("external_events") or [])[:3]:
+            if isinstance(ev, dict) and ev.get("title") and ev.get("url"):
+                lines.append(f"- **外部动态**：[{ev['title']}]({ev['url']}) — {ev.get('impact') or ''}")
+
+    lines.extend([
         "",
         "### 1. 明日储能套利收益 Top 5（10MW/20MWh · RTE 85%）",
-    ]
+    ])
     for idx, p in enumerate(sections["top_arbitrage"][:5], 1):
         lines.append(
             f"{idx}. **{p['name']}**（{p['recommendation']}）：预期净收益 **{p['best_net_per_mwh']:.0f} 元/MWh**（约 **{p['best_net_wan']:.2f} 万元/日**）｜"
@@ -531,6 +547,7 @@ async def build_daily_briefing(
         disp_data.get("engine_version"),
         price_arb.da_curves_version(),
         verification.db_stamp(data_dir),
+        archive_stamp(data_dir),
         datetime.now(CST).date().isoformat(),
     )
     cached_briefing = _BRIEFING_CACHE.get(briefing_key)
@@ -678,12 +695,21 @@ async def build_daily_briefing(
         hl_parts.append(f"{pf_data['national_highlights']['high_divergence_count']} 省四模式分歧度高（警惕 DART 偏离）")
     headline = "；".join(x for x in hl_parts if x)
 
+    ai_strategy = None
+    try:
+        from . import ai_intel
+
+        ai_strategy = await asyncio.to_thread(ai_intel.get_briefing_ai_strategy, t_date, data_dir=data_dir)
+    except Exception:
+        ai_strategy = None
+
     briefing: dict[str, Any] = {
         "generated_at": datetime.now(CST).isoformat(timespec="seconds"),
         "target_date": t_date,
         "model": pf_data.get("model", model),
         "ensemble_meta": pf_data.get("ensemble_meta"),
         "headline": headline,
+        "ai_strategy": ai_strategy,
         "highlights": pf_data.get("national_highlights") or {},
         "sections": {
             "top_arbitrage": top_arb,
@@ -830,6 +856,29 @@ async def send_webhook_briefing(
     }
 
 
+async def _enrich_briefing_with_ai(
+    br: dict[str, Any],
+    *,
+    data_dir: Path | None = None,
+) -> dict[str, Any]:
+    """在 Worker 后台任务中按需补全 LLM 盘前交易策略综述并重渲染 Markdown 归档（失败静默降级）。"""
+    if br.get("ai_strategy"):
+        return br
+    try:
+        from . import ai_intel
+
+        strat = await ai_intel.generate_briefing_ai_strategy(br, data_dir=data_dir)
+        if strat is not None:
+            enriched = {**br, "ai_strategy": strat}
+            enriched["markdown"] = render_briefing_markdown(enriched)
+            await asyncio.to_thread(save_briefing_archive, enriched, data_dir=data_dir)
+            _BRIEFING_CACHE.clear()
+            return enriched
+    except Exception as exc:
+        log.warning("briefing AI enrichment skipped: %s", exc)
+    return br
+
+
 async def run_scheduled_briefings_once(*, now_cst: datetime | None = None, data_dir: Path | None = None) -> int:
     """检查到达每日推送时间窗且今日尚未发送的启用 Webhook，执行幂等推送。"""
     initialize(data_dir)
@@ -855,6 +904,7 @@ async def run_scheduled_briefings_once(*, now_cst: datetime | None = None, data_
         return 0
 
     br = await build_daily_briefing(data_dir=data_dir)
+    br = await _enrich_briefing_with_ai(br, data_dir=data_dir)
     sent_count = 0
     for h in due:
         try:
@@ -867,7 +917,7 @@ async def run_scheduled_briefings_once(*, now_cst: datetime | None = None, data_
 
 
 async def ensure_daily_briefing_archived(*, now_cst: datetime | None = None, data_dir: Path | None = None) -> bool:
-    """每日自动归档一份盘前交易晨报至 SQLite（即使未配置企业 Webhook 也持续沉淀 SEO 晨报专栏）。"""
+    """每日自动归档一份盘前交易晨报至 SQLite（即使未配置企业 Webhook 也持续沉淀 SEO 晨报专栏与 AI 策略综述）。"""
     initialize(data_dir)
     now_dt = now_cst or datetime.now(CST)
     today_str = now_dt.date().isoformat()
@@ -880,11 +930,12 @@ async def ensure_daily_briefing_archived(*, now_cst: datetime | None = None, dat
         if now_dt.hour < 7 or (now_dt.hour == 7 and now_dt.minute < 30):
             return False
     br = await build_daily_briefing(model="ensemble", data_dir=data_dir)
+    br = await _enrich_briefing_with_ai(br, data_dir=data_dir)
     return bool(br.get("target_date"))
 
 
 async def briefing_loop() -> None:
-    """后台守护任务：每 60 秒检查一次北京时间 08:00 盘前晨报定时推送，并每日沉淀一份归档供专栏页展示。"""
+    """后台守护任务：每 60 秒检查一次北京时间 08:00 盘前晨报定时推送，并定期沉淀 AI 晨报归档与异常电价归因。"""
     import time as _time
 
     await asyncio.sleep(25.0)
@@ -906,4 +957,12 @@ async def briefing_loop() -> None:
                 raise
             except Exception as exc:
                 log.warning("daily briefing archive skipped: %s", exc)
+            try:
+                from . import ai_intel
+
+                await ai_intel.run_daily_anomaly_attributions(lookback_days=3, max_per_run=5)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("daily anomaly attribution skipped: %s", exc)
         await asyncio.sleep(60.0)
