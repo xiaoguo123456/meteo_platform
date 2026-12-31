@@ -180,6 +180,38 @@ function fmtPowerShort(mw: number) {
   return `${Math.round(mw)} MW`;
 }
 
+function parseInsightRow(raw: string): { label: string; tone: 'valley' | 'peak' | 'neg' | 'rt' | 'info'; text: string } {
+  const normalized = raw.replace(/\b(\d{4,}(?:\.\d+)?)\s*MW\b/g, (_, num) => `${(Number(num) / 1000).toFixed(1)} GW`);
+  if (/^午间/.test(normalized)) {
+    return { label: '午间压价', tone: 'valley', text: normalized.replace(/^午间(?:光伏\/风电合力|新能源最高|风光)?/, '风光') };
+  }
+  if (/^晚(?:高)?峰/.test(normalized)) {
+    return { label: '晚峰冲高', tone: 'peak', text: normalized.replace(/^晚(?:高)?峰\s*(?:17:00–21:00\s*)?(?:光伏退出使新能源净)?/, '') };
+  }
+  if (/负电价/.test(normalized)) {
+    return { label: '负电价', tone: 'neg', text: normalized.replace(/^(?:当日|全天)出现\s*/, '') };
+  }
+  if (/^实时均价/.test(normalized)) {
+    return { label: '实时偏差', tone: 'rt', text: normalized };
+  }
+  return { label: '联动', tone: 'info', text: normalized };
+}
+
+const INSIGHT_NUM_RE = /([+-]?\d+(?:\.\d+)?\s*(?:GW|MW|元\/MWh|元|W\/m²|°C|%|小时))/g;
+
+function renderHighlightedInsight(text: string) {
+  const parts = text.split(INSIGHT_NUM_RE);
+  return parts.map((part, idx) =>
+    idx % 2 === 1 ? (
+      <strong key={idx} className="nexus-insight-num">
+        {part}
+      </strong>
+    ) : (
+      part
+    ),
+  );
+}
+
 function fmtPowerAxis(mw: number, useGw: boolean) {
   if (mw <= 0) return '0';
   if (useGw) {
@@ -1133,85 +1165,103 @@ export function UnifiedNexusBoard({
       </div>
 
       {/* 38 节点联调 · 省网净负荷与动态弃电风险信号 */}
-      {showNexus && dispatchSignal && (
-        <div
-          className={`nexus-dispatch-strip risk-${dispatchSignal.curtail_risk}`}
-          onPointerEnter={() => setHoverMinute(null)}
-        >
-          <div className="nexus-dispatch-head">
-            <div className="nexus-dispatch-title">
-              <span className="nexus-dispatch-tag">38 节点联合调度</span>
-              <span>
-                {province.name}（所属 <b>{dispatchSignal.region}</b> 同步电网）· 预报日{' '}
-                <b>{dispatchSignal.target_date}</b>
+      {showNexus && dispatchSignal && (() => {
+        const dispatchHourly = dispatchSignal.forecast_hourly?.length
+          ? dispatchSignal.forecast_hourly
+          : dispatchSignal.day_hourly;
+        const minNetLoadPt = dispatchHourly?.length
+          ? dispatchHourly.reduce((best, h) => (h.net_load_gw < best.net_load_gw ? h : best), dispatchHourly[0])
+          : null;
+        return (
+          <div
+            className={`nexus-dispatch-strip risk-${dispatchSignal.curtail_risk}`}
+            onPointerEnter={() => setHoverMinute(null)}
+          >
+            <div className="nexus-dispatch-head">
+              <div className="nexus-dispatch-title">
+                <span className="nexus-dispatch-tag">38 节点联合调度</span>
+                <span>
+                  {province.name} · <b>{dispatchSignal.region}</b>电网 · <b>{dispatchSignal.target_date}</b>
+                </span>
+              </div>
+              <span className={`nexus-dispatch-risk risk-${dispatchSignal.curtail_risk}`}>
+                {dispatchSignal.curtail_risk === 'high'
+                  ? '弃电触底高风险'
+                  : dispatchSignal.curtail_risk === 'medium'
+                  ? '局部弃电预警'
+                  : '消纳顺畅'}
               </span>
             </div>
-            <span className={`nexus-dispatch-risk risk-${dispatchSignal.curtail_risk}`}>
-              {dispatchSignal.curtail_risk === 'high'
-                ? '弃电触底高风险'
-                : dispatchSignal.curtail_risk === 'medium'
-                ? '局部弃电预警'
-                : '消纳顺畅'}
-            </span>
-          </div>
-          <div className="nexus-dispatch-metrics">
-            <div className="nexus-dispatch-metric">
-              <span>预计新能源消纳率 / 弃电</span>
-              <strong className={dispatchSignal.re_util_pct < 92 ? 'warn' : ''}>
-                {dispatchSignal.re_util_pct.toFixed(1)}% · {dispatchSignal.curtail_gwh.toFixed(1)} GWh
-              </strong>
-              <small>
-                触底 {dispatchSignal.curtail_hours} 小时 · 峰弃 {dispatchSignal.peak_curtail_gw.toFixed(2)} GW
-              </small>
+            <div className="nexus-dispatch-metrics">
+              <div className="nexus-dispatch-metric">
+                <span>消纳率 / 弃电</span>
+                <strong className={dispatchSignal.re_util_pct < 92 ? 'warn' : ''}>
+                  {dispatchSignal.re_util_pct.toFixed(1)}% · {dispatchSignal.curtail_gwh.toFixed(1)} GWh
+                </strong>
+                {(dispatchSignal.curtail_hours > 0 || dispatchSignal.peak_curtail_gw >= 0.05) && (
+                  <small>
+                    触底 {dispatchSignal.curtail_hours}h · 峰弃 {dispatchSignal.peak_curtail_gw.toFixed(2)} GW
+                  </small>
+                )}
+              </div>
+              <div className="nexus-dispatch-metric">
+                <span>净负荷谷值</span>
+                <strong>{dispatchSignal.net_load_min_gw.toFixed(1)} GW</strong>
+                {minNetLoadPt && <small>{String(minNetLoadPt.hour).padStart(2, '0')}:00 谷底</small>}
+              </div>
+              <div className="nexus-dispatch-metric">
+                <span>午谷 → 晚峰爬坡</span>
+                <strong>+{dispatchSignal.evening_net_load_ramp_gw.toFixed(1)} GW</strong>
+                <small>
+                  峰值 {dispatchSignal.net_load_max_gw.toFixed(1)} GW
+                  {dispatchSignal.peak_stress_hour != null
+                    ? ` · 晚峰 ${String(dispatchSignal.peak_stress_hour).padStart(2, '0')}:00`
+                    : ''}
+                </small>
+              </div>
+              <div className="nexus-dispatch-metric">
+                <span>省间净送受</span>
+                <strong>
+                  {dispatchSignal.net_export_gwh >= 0 ? '净送出 +' : '净受电 '}
+                  {dispatchSignal.net_export_gwh.toFixed(1)} GWh
+                </strong>
+              </div>
             </div>
-            <div className="nexus-dispatch-metric">
-              <span>省网净负荷谷值</span>
-              <strong>{dispatchSignal.net_load_min_gw.toFixed(1)} GW</strong>
-              <small>净负荷压低越深，午间深谷/负价概率越高</small>
-            </div>
-            <div className="nexus-dispatch-metric">
-              <span>午谷 → 晚峰净负荷爬坡</span>
-              <strong>+{dispatchSignal.evening_net_load_ramp_gw.toFixed(1)} GW</strong>
-              <small>
-                峰值净负荷 {dispatchSignal.net_load_max_gw.toFixed(1)} GW
-                {dispatchSignal.peak_stress_hour != null
-                  ? ` · 晚峰预警 ${String(dispatchSignal.peak_stress_hour).padStart(2, '0')}:00`
-                  : ''}
-              </small>
-            </div>
-            <div className="nexus-dispatch-metric">
-              <span>省间通道净外送 / 受入</span>
-              <strong>
-                {dispatchSignal.net_export_gwh >= 0 ? '净送出 +' : '净受电 '}
-                {dispatchSignal.net_export_gwh.toFixed(1)} GWh
-              </strong>
-              <small>含 72 条特高压直流、交流与省内瓶颈断面</small>
-            </div>
-          </div>
-          {dispatchSignal.bottleneck_note && (
-            <p className="nexus-dispatch-note">省内送受分化提示：{dispatchSignal.bottleneck_note}</p>
-          )}
-        </div>
-      )}
-
-      {/* 当日气象 × 电价归因摘要 */}
-      {showNexus && data?.insights && data.insights.length > 0 && (
-        <div className="nexus-insights" onPointerEnter={() => setHoverMinute(null)}>
-          <div className="nexus-insights-head">
-            <span className="nexus-insights-tag">当日气象 × 电价归因</span>
-            {data.correlation_power_price != null && (
-              <span className="nexus-insights-sub">
-                省域风光出力与日前电价相关系数 <b>r = {data.correlation_power_price >= 0 ? '+' : ''}{data.correlation_power_price.toFixed(2)}</b>
-              </span>
+            {dispatchSignal.bottleneck_note && (
+              <p className="nexus-dispatch-note">省内分化：{dispatchSignal.bottleneck_note}</p>
             )}
           </div>
-          <ul>
-            {data.insights.map((line, i) => (
-              <li key={i}>{line}</li>
-            ))}
-          </ul>
-        </div>
-      )}
+        );
+      })()}
+
+      {/* 当日气象 × 电价归因摘要 */}
+      {showNexus && data?.insights && data.insights.length > 0 && (() => {
+        const cleaned =
+          data.correlation_power_price != null && data.insights.length > 1
+            ? data.insights.filter((line) => !/(?:负|正)相关（r\s*=/.test(line))
+            : data.insights;
+        const rows = (cleaned.length ? cleaned : data.insights).map(parseInsightRow);
+        return (
+          <div className="nexus-insights" onPointerEnter={() => setHoverMinute(null)}>
+            <div className="nexus-insights-head">
+              <span className="nexus-insights-tag">当日气象 × 电价归因</span>
+              {data.correlation_power_price != null && (
+                <span className="nexus-insights-sub">
+                  出力×电价 <b>r = {data.correlation_power_price >= 0 ? '+' : ''}{data.correlation_power_price.toFixed(2)}</b>
+                </span>
+              )}
+            </div>
+            <div className="nexus-insights-list">
+              {rows.map((row, i) => (
+                <div key={i} className="nexus-insight-row">
+                  <span className={`nexus-insight-chip tone-${row.tone}`}>{row.label}</span>
+                  <span>{renderHighlightedInsight(row.text)}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* 异常交易日 AI + 全网情报归因（仅异常日出现） */}
       {data?.ai_attribution && (
@@ -1288,21 +1338,19 @@ export function RiskRadarCard({
   }, [data, showAll]);
 
   const badgeLabel = (level: 'high' | 'medium' | 'low') => (level === 'high' ? '高' : level === 'medium' ? '中' : '低');
+  const highValleyCount = data?.high_valley_count ?? data?.items.filter((i) => i.valley_risk === 'high').length ?? 0;
+  const highPeakCount = data?.high_peak_count ?? data?.items.filter((i) => i.peak_risk === 'high').length ?? 0;
+  const highCurtailCount = data?.high_curtail_count ?? data?.items.filter((i) => i.dispatch_curtail_risk === 'high').length ?? 0;
 
   return (
     <section className="price-card">
       <div className="price-section-head">
-        <div>
-          <h2>明日高 / 负电价风险雷达{data?.target_date ? ` · ${data.target_date}` : ''}</h2>
-          <span>结合未来 24h 38 节点动态消纳/弃电推演、省域风光骤降窗口、负荷气温极值与近 14 天现货价格弹性综合预警</span>
-        </div>
+        <h2>明日高 / 负电价风险雷达{data?.target_date ? ` · ${data.target_date}` : ''}</h2>
         {data && (
           <div className="radar-head-actions">
-            <span className="radar-stat-pill valley">深谷/负价高风险 {data.high_valley_count} 省</span>
-            <span className="radar-stat-pill peak">晚峰冲高高风险 {data.high_peak_count} 省</span>
-            {(data.high_curtail_count ?? 0) > 0 && (
-              <span className="radar-stat-pill curtail">联调弃电高危 {data.high_curtail_count} 省</span>
-            )}
+            <span className="radar-stat-pill valley">深谷高危 {highValleyCount} 省</span>
+            <span className="radar-stat-pill peak">晚峰高危 {highPeakCount} 省</span>
+            {highCurtailCount > 0 && <span className="radar-stat-pill curtail">弃电高危 {highCurtailCount} 省</span>}
             <button type="button" className="price-note-action" onClick={() => setShowAll((v) => !v)}>
               {showAll ? '只看重点省份' : `展开全部 ${data.items.length} 省`}
             </button>
@@ -1318,6 +1366,10 @@ export function RiskRadarCard({
         <div className="radar-grid">
           {visibleItems.map((item) => {
             const clickable = curveCodes.has(item.area_code);
+            const curtailHours = item.dispatch_curtail_hours ?? 0;
+            const negDays = item.hist_neg_days ?? 0;
+            const bottleneck = item.dispatch_bottleneck_note?.trim() || '';
+            const hasSignals = curtailHours > 0 || negDays > 0 || Boolean(bottleneck);
             return (
               <div
                 key={item.area_code}
@@ -1327,42 +1379,73 @@ export function RiskRadarCard({
                 }}
               >
                 <div className="radar-item-head">
-                  <strong>{item.name}</strong>
+                  <div className="radar-item-title">
+                    <strong>{item.name}</strong>
+                    {item.load_city && <span className="radar-item-city">{item.load_city}</span>}
+                  </div>
                   <div className="radar-badges">
-                    <span className={`radar-badge valley-${item.valley_risk}`}>深谷/负价 · {badgeLabel(item.valley_risk)}</span>
-                    <span className={`radar-badge peak-${item.peak_risk}`}>晚峰冲高 · {badgeLabel(item.peak_risk)}</span>
+                    <span className={`radar-badge valley-${item.valley_risk}`}>深谷·{badgeLabel(item.valley_risk)}</span>
+                    <span className={`radar-badge peak-${item.peak_risk}`}>晚峰·{badgeLabel(item.peak_risk)}</span>
                   </div>
                 </div>
-                <div className="radar-metrics">
-                  <span>
-                    午间风光占比 <b>{item.midday_cf.toFixed(0)}%</b>
-                  </span>
-                  <span>
-                    晚峰回落 <b>-{item.evening_drop_cf.toFixed(0)}%</b>
-                  </span>
-                  <span>
-                    {item.load_city}{' '}
-                    <b>{item.temp_min != null && item.temp_max != null ? `${Math.round(item.temp_min)}°/${Math.round(item.temp_max)}°C` : '—'}</b>
-                  </span>
+
+                <div className="radar-kpi-grid">
+                  <div className="radar-kpi">
+                    <span>午间风光</span>
+                    <strong>{item.midday_cf.toFixed(0)}%</strong>
+                  </div>
+                  <div className="radar-kpi">
+                    <span>晚峰回落</span>
+                    <strong>-{item.evening_drop_cf.toFixed(0)}%</strong>
+                  </div>
+                  <div className="radar-kpi">
+                    <span>负荷气温</span>
+                    <strong>
+                      {item.temp_min != null && item.temp_max != null
+                        ? `${Math.round(item.temp_min)}°/${Math.round(item.temp_max)}°C`
+                        : '—'}
+                    </strong>
+                  </div>
                 </div>
+
                 {item.dispatch_util_pct != null && (
-                  <div className="radar-dispatch-row">
-                    <span>
-                      联调消纳 <b className={item.dispatch_util_pct < 92 ? 'warn' : ''}>{item.dispatch_util_pct.toFixed(1)}%</b>
-                    </span>
-                    {item.dispatch_curtail_gwh != null && (
-                      <span>
-                        弃电 <b className={item.dispatch_curtail_gwh >= 5 ? 'warn' : ''}>{item.dispatch_curtail_gwh.toFixed(1)} GWh</b>
-                      </span>
+                  <div className="radar-kpi-grid is-dispatch">
+                    <div className="radar-kpi">
+                      <span>联调消纳</span>
+                      <strong className={item.dispatch_util_pct < 92 ? 'warn' : ''}>{item.dispatch_util_pct.toFixed(1)}%</strong>
+                    </div>
+                    <div className="radar-kpi">
+                      <span>预计弃电</span>
+                      <strong className={(item.dispatch_curtail_gwh ?? 0) >= 5 ? 'warn' : ''}>
+                        {item.dispatch_curtail_gwh != null ? `${item.dispatch_curtail_gwh.toFixed(1)} GWh` : '—'}
+                      </strong>
+                    </div>
+                    <div className="radar-kpi">
+                      <span>省间通道</span>
+                      <strong>
+                        {item.dispatch_net_export_gwh != null
+                          ? item.dispatch_net_export_gwh >= 0
+                            ? `送+${item.dispatch_net_export_gwh.toFixed(0)}G`
+                            : `受${item.dispatch_net_export_gwh.toFixed(0)}G`
+                          : '—'}
+                      </strong>
+                    </div>
+                  </div>
+                )}
+
+                {hasSignals && (
+                  <div className="radar-signals">
+                    {curtailHours > 0 && (
+                      <span className={`radar-signal-chip ${curtailHours >= 4 ? 'warn' : ''}`}>触底 {curtailHours}h</span>
                     )}
-                    {item.dispatch_net_export_gwh != null && (
-                      <span>
-                        通道 <b>{item.dispatch_net_export_gwh >= 0 ? `送+${item.dispatch_net_export_gwh.toFixed(0)}` : `受${item.dispatch_net_export_gwh.toFixed(0)}`} GWh</b>
+                    {negDays > 0 && <span className="radar-signal-chip valley">近14天 {negDays}天负价</span>}
+                    {bottleneck && (
+                      <span className="radar-signal-note" title={bottleneck}>
+                        {bottleneck}
                       </span>
                     )}
                   </div>
                 )}
-                <p className="radar-reason">{item.reason}</p>
               </div>
             );
           })}

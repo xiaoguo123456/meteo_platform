@@ -709,6 +709,9 @@ def _build_insights(
     da_min = min(valid_da)
     neg_hours = sum(1 for v in valid_da if v < 0) * 0.25
 
+    def _fmt_power(mw: float) -> str:
+        return f"{mw / 1000:.1f} GW" if mw >= 1000 else f"{mw:.0f} MW"
+
     # 1. 午间 11:00–14:00 新能源大发与电价压低
     midday = [h for h in hourly if 11 <= h['hour'] <= 14]
     midday_da = [v for v in da_96[44:60] if v is not None]
@@ -718,13 +721,13 @@ def _build_insights(
         diff = da_mean - mid_price
         if diff >= 25:
             insights.append(
-                f"午间光伏/风电合力出力达 {peak_mid['total_mw']:.0f} MW（占装机 {peak_mid['renewable_cf']:.0f}%，GHI {peak_mid['ghi'] or 0:.0f} W/m²），"
-                f"同期日前均价 {mid_price:.1f} 元/MWh，较全天均价低 {diff:.1f} 元。"
+                f"午间风光出力 {_fmt_power(peak_mid['total_mw'])}（占装机 {peak_mid['renewable_cf']:.0f}%，GHI {peak_mid['ghi'] or 0:.0f} W/m²），"
+                f"日前均价 {mid_price:.1f} 元/MWh，较全天均价低 {diff:.1f} 元。"
             )
         else:
             insights.append(
-                f"午间新能源最高出力 {peak_mid['total_mw']:.0f} MW（占装机 {peak_mid['renewable_cf']:.0f}%），"
-                f"同期日前均价 {mid_price:.1f} 元/MWh。"
+                f"午间新能源最高出力 {_fmt_power(peak_mid['total_mw'])}（占装机 {peak_mid['renewable_cf']:.0f}%），"
+                f"日前均价 {mid_price:.1f} 元/MWh。"
             )
 
     # 2. 晚高峰 17:00–21:00 净出力爬坡与峰价
@@ -736,19 +739,19 @@ def _build_insights(
         drop_mw = mid_max_mw - eve_min_mw
         eve_peak = max(eve_da)
         eve_temp = next((h['temperature'] for h in eve if h['temperature'] is not None), None)
-        temp_note = f"，负荷中心（{bucket['load_city']}）气温 {eve_temp:.1f}°C" if eve_temp is not None else ''
+        temp_note = f"，{bucket['load_city']} {eve_temp:.1f}°C" if eve_temp is not None else ''
         if drop_mw > 0:
             insights.append(
-                f"晚高峰 17:00–21:00 光伏退出使新能源净出力回落 {drop_mw:.0f} MW{temp_note}，日前电价冲高至 {eve_peak:.1f} 元/MWh。"
+                f"晚峰 17:00–21:00 出力回落 {_fmt_power(drop_mw)}{temp_note}，日前电价冲高至 {eve_peak:.1f} 元/MWh。"
             )
 
-    # 3. 负电价或相关性显著提示
+    # 3. 负电价提醒（相关系数已由顶栏独立展示，仅在归因不足 2 条时作补充）
     if neg_hours > 0:
-        insights.append(f"当日出现 {neg_hours:g} 小时负电价（最低 {da_min:.1f} 元/MWh），深谷充电套利空间显著（全天峰谷差 {da_max - da_min:.1f} 元/MWh）。")
-    elif corr is not None and corr <= -0.45:
-        insights.append(f"当日 {name} 新能源出力与日前电价呈明显负相关（r = {corr:.2f}），风光大发直接主导峰谷价差形态。")
-    elif corr is not None and corr >= 0.35:
-        insights.append(f"当日新能源出力与电价呈正相关（r = {corr:+.2f}），说明负荷波动或外送通道因素强于风光出力压价效应。")
+        insights.append(f"全天出现 {neg_hours:g} 小时负电价（最低 {da_min:.1f} 元/MWh），峰谷差 {da_max - da_min:.1f} 元/MWh。")
+    elif len(insights) < 2 and corr is not None and corr <= -0.45:
+        insights.append(f"{name}新能源出力与日前电价呈负相关（r = {corr:.2f}），风光大发主导峰谷价差。")
+    elif len(insights) < 2 and corr is not None and corr >= 0.35:
+        insights.append(f"新能源出力与电价呈正相关（r = {corr:+.2f}），负荷与外送因素占主导。")
 
     # 4. 实时-日前偏差
     valid_rt = [v for v in rt_96 if v is not None]
@@ -757,7 +760,7 @@ def _build_insights(
         bias = rt_mean - da_mean
         if abs(bias) >= 20:
             direction = '高于' if bias > 0 else '低于'
-            insights.append(f"实时均价 {rt_mean:.1f} 元/MWh，整体{direction}日前均价 {abs(bias):.1f} 元/MWh，存在日内滚动调仓空间。")
+            insights.append(f"实时均价 {rt_mean:.1f} 元/MWh，{direction}日前均价 {abs(bias):.1f} 元/MWh。")
 
     return insights[:4]
 
