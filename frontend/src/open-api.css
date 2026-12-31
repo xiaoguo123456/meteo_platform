@@ -122,7 +122,7 @@
   white-space: nowrap;
 }
 
-.oa-tag-blue { background: #E8F3FF; color: #165DFF; }
+.oa-tag-blue { background: #EEF3FA; color: #2B529A; }
 .oa-tag-green { background: #E8FFEA; color: #00B42A; }
 .oa-tag-orange { background: #FFF7E8; color: #FF7D00; }
 .oa-tag-red { background: #FFECE8; color: #F53F3F; }
@@ -326,8 +326,8 @@
 .oa-method-badge {
   padding: 3px 8px;
   border-radius: 4px;
-  background: #E8F3FF;
-  color: #165DFF;
+  background: #EEF3FA;
+  color: #2B529A;
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.03em;
@@ -1483,14 +1483,14 @@
 .oa-docs3-badge-new {
   display: inline-flex;
   align-items: center;
-  padding: 1px 5px;
+  padding: 1px 6px;
   border-radius: 4px;
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0.03em;
-  background: #e8f3ff;
-  color: #165dff;
-  line-height: 1.4;
+  background: #edf2fa;
+  color: #2b529a;
+  line-height: 1.45;
 }
 
 /* ── 开发文档三栏可扩展布局（高德开放平台模式） ── */
@@ -1618,8 +1618,8 @@
 }
 
 .oa-docs3-item.active {
-  background: #e8f3ff;
-  color: #165dff;
+  background: #f0f4fa;
+  color: #1e4e9e;
   font-weight: 600;
 }
 
@@ -1639,8 +1639,8 @@
 }
 
 .oa-docs3-item.active .oa-docs3-item-tag {
-  background: #d9e8ff;
-  color: #165dff;
+  background: #e1eaf7;
+  color: #2b529a;
 }
 
 .oa-docs3-sidebar-foot {
@@ -1706,7 +1706,7 @@
   border: 1px solid #e5e6eb;
   border-radius: 8px;
   padding: 16px;
-  background: #fafbfc;
+  background: #ffffff;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1714,8 +1714,8 @@
 }
 
 .oa-product-card:hover {
-  border-color: #94bfff;
-  box-shadow: 0 4px 14px rgba(22, 93, 255, 0.06);
+  border-color: #c9cdd4;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.05);
 }
 
 .oa-product-card-top {
@@ -1751,11 +1751,18 @@
   gap: 6px;
 }
 
+.oa-product-tags .oa-tag {
+  background: #f4f5f7;
+  color: #4e5969;
+  border: 1px solid #ebedf0;
+  font-size: 11.5px;
+}
+
 .oa-product-links {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  border-top: 1px solid #ebedf0;
+  gap: 2px;
+  border-top: 1px solid #f0f1f4;
   padding-top: 10px;
   margin-top: auto;
 }
@@ -1766,18 +1773,30 @@
   justify-content: space-between;
   border: none;
   background: transparent;
-  padding: 5px 6px;
-  border-radius: 5px;
-  font-size: 12.5px;
+  padding: 6px 8px;
+  margin: 0 -8px;
+  border-radius: 6px;
+  font-size: 13px;
   font-weight: 500;
-  color: #165dff;
+  color: #272e3b;
   cursor: pointer;
   text-align: left;
-  transition: background 0.15s ease;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.oa-product-link-arrow {
+  color: #9ca3af;
+  transition: transform 0.15s ease, color 0.15s ease;
 }
 
 .oa-product-link-btn:hover {
-  background: #e8f3ff;
+  background: #f4f6f9;
+  color: #1e4e9e;
+}
+
+.oa-product-link-btn:hover .oa-product-link-arrow {
+  color: #1e4e9e;
+  transform: translateX(2px);
 }
 
 .oa-dict-search {
@@ -1851,7 +1870,7 @@
 }
 
 .oa-doc-pager-btn:hover {
-  border-color: #165dff;
+  border-color: #94a3b8;
 }
 
 .oa-doc-pager-next {
@@ -1907,8 +1926,8 @@
 }
 
 .oa-docs3-toc-btn:hover {
-  color: #165dff;
-  background: #f2f7ff;
+  color: #1e4e9e;
+  background: #f4f6f9;
 }
 
 .oa-docs3-toc-links {
@@ -1921,11 +1940,12 @@
 
 .oa-docs3-toc-links a {
   font-size: 12px;
-  color: #165dff;
+  color: #4e5969;
   text-decoration: none;
 }
 
 .oa-docs3-toc-links a:hover {
+  color: #1e4e9e;
   text-decoration: underline;
 }
 
@@ -1991,9 +2011,9 @@
 }
 
 .oa-demo-layer-btn.active {
-  background: #e8f3ff;
-  border-color: #94bfff;
-  color: #165dff;
+  background: #f0f4fa;
+  border-color: #c8d8f0;
+  color: #1e4e9e;
   font-weight: 600;
 }
 
@@ -2010,7 +2030,7 @@
 }
 
 .oa-demo-layer-btn.active .oa-demo-layer-unit {
-  color: #165dff;
+  color: #2b529a;
 }
 
 .oa-demo-gallery-foot {

@@ -315,7 +315,7 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onNavi
                     <p className="oa-product-summary">{line.summary}</p>
                     <div className="oa-product-tags">
                       {line.highlights.map((h) => (
-                        <span key={h} className="oa-tag oa-tag-blue">
+                        <span key={h} className="oa-tag">
                           {h}
                         </span>
                       ))}
@@ -329,7 +329,7 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onNavi
                           onClick={() => selectDoc(d.id)}
                         >
                           <span>{d.title}</span>
-                          <span aria-hidden="true">→</span>
+                          <span className="oa-product-link-arrow" aria-hidden="true">→</span>
                         </button>
                       ))}
                     </div>
@@ -341,7 +341,7 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onNavi
             <section id="doc-sec-quickstart" className="oa-card">
               <div className="oa-card-head">
                 <h3 className="oa-card-title">通用接入约定</h3>
-                <span className="oa-tag oa-tag-blue">Base URL: {origin}</span>
+                <span className="oa-tag">Base URL: {origin}</span>
               </div>
               <div className="oa-table-wrap">
                 <table className="oa-table">
