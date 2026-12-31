@@ -806,8 +806,28 @@ export default function GridDispatchPanel({
                   72h 强降水预警 <b>{hn.storm_alert_basin_count} 流域</b>
                 </span>
               )}
-              <span className="gd-hn-pill">
-                核电基荷 <b>{hn.national_nuclear_gw.toFixed(1)} GW</b>（{hn.nuclear_unit_count} 台 · {hn.nuclear_seasonal_avail_pct.toFixed(0)}%）
+              <span
+                className="gd-hn-pill has-tip"
+                tabIndex={0}
+                aria-describedby="gd-nuc-avail-tip"
+              >
+                核电基荷 <b>{hn.national_nuclear_gw.toFixed(1)} GW</b>（{hn.nuclear_unit_count} 台 · 可用率 {hn.nuclear_seasonal_avail_pct.toFixed(0)}%）
+                <i className="gd-info-dot" aria-hidden="true">?</i>
+                <span id="gd-nuc-avail-tip" className="gd-hn-tip" role="tooltip">
+                  <span className="gd-hn-tip-head">
+                    <strong>当月核电季节可用率 {hn.nuclear_seasonal_avail_pct.toFixed(0)}%</strong>
+                    <em>可用约 {((hn.national_nuclear_gw * hn.nuclear_seasonal_avail_pct) / 100).toFixed(1)} GW</em>
+                  </span>
+                  <span className="gd-hn-tip-desc">
+                    {hn.national_nuclear_gw.toFixed(1)} GW 为全国 {hn.nuclear_unit_count} 台机组总装机，可用率反映换料大修对实际在运基荷的影响：
+                  </span>
+                  <span className="gd-hn-tip-rows">
+                    <span><b>7–8 月（迎峰度夏）</b><em>96%</em></span>
+                    <span><b>12–1 月（迎峰度冬）</b><em>94%</em></span>
+                    <span><b>3–5 / 10–11 月（大修季）</b><em>84%–87%</em></span>
+                  </span>
+                  <span className="gd-hn-tip-foot">沿海遇 ≥ 24 m/s 强风/台风时自动叠加减载。</span>
+                </span>
               </span>
               {hn.basins.length > 9 && (
                 <button type="button" className="gd-link-btn" onClick={() => setBasinsExpanded((v) => !v)}>
