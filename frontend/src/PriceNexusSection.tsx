@@ -16,6 +16,15 @@ export type PriceProvince = {
   slots: PriceSlot[];
 };
 
+export type PriceAverage = {
+  area_code: string;
+  area_name: string;
+  day_ahead: number | null;
+  real_time: number | null;
+  solar_mechanism_price: number | null;
+  wind_mechanism_price: number | null;
+};
+
 export type NexusModelId = 'ifs' | 'aifs' | 'gfs' | 'grapes';
 
 type NexusHour = {
@@ -647,7 +656,6 @@ export function UnifiedNexusBoard({
 
   const hasNegPrice = pLo < 0;
   const loadCity = data?.grid?.load_city || '负荷中心';
-  const modelDisplay = NEXUS_MODELS.find(([id]) => id === (data?.model || model))?.[2] ?? (data?.model || model).toUpperCase();
   const hasTooltip = guideX != null && (activeSlot != null || (showNexus && hoveredHour != null));
   const activeTooltipTrack: 'price' | 'power' | 'meteo' = showNexus && hourly.length > 0 ? hoverTrack : 'price';
 
@@ -810,13 +818,10 @@ export function UnifiedNexusBoard({
             {curtailBands.length > 0 && (
               <span className="nexus-legend-item">
                 <i className="swatch-curt" />
-                38节点联调弃电窗
+                联调弃电窗
               </span>
             )}
           </div>
-          <span className="nexus-pane-meta">
-            {province.points} 点 · {province.resolution.join('/')} 分钟间隔 · 元/MWh
-          </span>
         </div>
 
         <div className="nexus-pane-row">
@@ -991,7 +996,7 @@ export function UnifiedNexusBoard({
                         className={meteoTab === 'resource' ? 'active' : ''}
                         onClick={() => setMeteoTab('resource')}
                       >
-                        风光资源（GHI + 100m风速）
+                        风光资源
                       </button>
                       <button
                         type="button"
@@ -1000,44 +1005,44 @@ export function UnifiedNexusBoard({
                         className={meteoTab === 'temp' ? 'active' : ''}
                         onClick={() => setMeteoTab('temp')}
                       >
-                        负荷气温（{loadCity}
-                        {tempBounds.rawMin != null && tempBounds.rawMax != null
-                          ? ` ${Math.round(tempBounds.rawMin)}°–${Math.round(tempBounds.rawMax)}°C`
-                          : ''}
-                        ）
+                        气温云量
                       </button>
                     </div>
                     {meteoTab === 'resource' ? (
                       <>
                         <span className="nexus-legend-item">
                           <i className="swatch-area" style={{ background: 'rgba(245, 158, 11, 0.35)', borderColor: '#d97706' }} />
-                          左轴：短波辐射 GHI (W/m²)
+                          GHI (W/m²)
                         </span>
                         {hasClearSky && (
                           <span className="nexus-legend-item">
                             <i className="swatch-dashed" />
-                            晴空理论
+                            晴空
                           </span>
                         )}
                         <span className="nexus-legend-item">
                           <i style={{ background: '#0284c7' }} />
-                          右轴：100m 风速 (m/s)
+                          100m 风速 (m/s)
                         </span>
                       </>
                     ) : (
                       <>
                         <span className="nexus-legend-item">
                           <i style={{ background: '#e11d48' }} />
-                          左轴：{loadCity} 2m 气温 (°C)
+                          {loadCity} 气温 (°C)
                         </span>
                         <span className="nexus-legend-item">
                           <i className="swatch-area" style={{ background: 'rgba(100, 116, 139, 0.25)', borderColor: '#64748b' }} />
-                          右轴：总云量 (%)
+                          总云量 (%)
                         </span>
                       </>
                     )}
                   </div>
-                  <span className="nexus-pane-meta">{modelDisplay}</span>
+                  {tempBounds.rawMin != null && tempBounds.rawMax != null && (
+                    <span className="nexus-pane-meta">
+                      {loadCity} {Math.round(tempBounds.rawMin)}°–{Math.round(tempBounds.rawMax)}°C
+                    </span>
+                  )}
                 </div>
 
                 <div className="nexus-pane-row">
@@ -1301,15 +1306,19 @@ export function UnifiedNexusBoard({
 
 export function RiskRadarCard({
   curveCodes,
+  activeAreaCode,
+  embedded = false,
   onSelectArea,
 }: {
-  curveCodes: Set<string>;
+  curveCodes?: Set<string>;
+  activeAreaCode?: string;
+  embedded?: boolean;
   onSelectArea: (areaCode: string) => void;
 }) {
   const [data, setData] = useState<RadarResponse | null>(() => radarCache);
   const [loading, setLoading] = useState(() => !radarCache);
   const [error, setError] = useState('');
-  const [showAll, setShowAll] = useState(false);
+  const [filter, setFilter] = useState<'focus' | 'valley' | 'peak' | 'curtail' | 'all'>('focus');
 
   useEffect(() => {
     if (radarCache) return;
@@ -1328,142 +1337,200 @@ export function RiskRadarCard({
     return () => abort.abort();
   }, []);
 
-  const visibleItems = useMemo(() => {
-    if (!data) return [];
-    if (showAll) return data.items;
-    const flagged = data.items.filter(
-      (i) => i.valley_risk !== 'low' || i.peak_risk !== 'low' || i.dispatch_curtail_risk === 'high',
-    );
-    return (flagged.length ? flagged : data.items).slice(0, 8);
-  }, [data, showAll]);
-
   const badgeLabel = (level: 'high' | 'medium' | 'low') => (level === 'high' ? '高' : level === 'medium' ? '中' : '低');
   const highValleyCount = data?.high_valley_count ?? data?.items.filter((i) => i.valley_risk === 'high').length ?? 0;
   const highPeakCount = data?.high_peak_count ?? data?.items.filter((i) => i.peak_risk === 'high').length ?? 0;
   const highCurtailCount = data?.high_curtail_count ?? data?.items.filter((i) => i.dispatch_curtail_risk === 'high').length ?? 0;
 
+  const visibleItems = useMemo(() => {
+    if (!data) return [];
+    if (filter === 'all') return data.items;
+    if (filter === 'valley') return data.items.filter((i) => i.valley_risk === 'high');
+    if (filter === 'peak') return data.items.filter((i) => i.peak_risk === 'high');
+    if (filter === 'curtail') return data.items.filter((i) => i.dispatch_curtail_risk === 'high');
+    const flagged = data.items.filter(
+      (i) => i.valley_risk !== 'low' || i.peak_risk !== 'low' || i.dispatch_curtail_risk === 'high',
+    );
+    return (flagged.length ? flagged : data.items).slice(0, 8);
+  }, [data, filter]);
+
+  const filterBar = data && (
+    <div className={embedded ? 'radar-embedded-bar' : 'radar-head-actions'}>
+      <button
+        type="button"
+        className={`radar-filter-pill${filter === 'focus' ? ' active' : ''}`}
+        onClick={() => setFilter('focus')}
+      >
+        重点预警
+      </button>
+      <button
+        type="button"
+        className={`radar-filter-pill valley${filter === 'valley' ? ' active' : ''}`}
+        onClick={() => setFilter(filter === 'valley' ? 'focus' : 'valley')}
+      >
+        深谷高危 {highValleyCount}
+      </button>
+      <button
+        type="button"
+        className={`radar-filter-pill peak${filter === 'peak' ? ' active' : ''}`}
+        onClick={() => setFilter(filter === 'peak' ? 'focus' : 'peak')}
+      >
+        晚峰高危 {highPeakCount}
+      </button>
+      {highCurtailCount > 0 && (
+        <button
+          type="button"
+          className={`radar-filter-pill curtail${filter === 'curtail' ? ' active' : ''}`}
+          onClick={() => setFilter(filter === 'curtail' ? 'focus' : 'curtail')}
+        >
+          弃电高危 {highCurtailCount}
+        </button>
+      )}
+      <button
+        type="button"
+        className={`radar-filter-pill${filter === 'all' ? ' active' : ''}`}
+        onClick={() => setFilter(filter === 'all' ? 'focus' : 'all')}
+      >
+        全部 {data.items.length} 省
+      </button>
+      {embedded && data.target_date && <span className="radar-embedded-date">目标日 {data.target_date}</span>}
+    </div>
+  );
+
+  const body = loading && !data ? (
+    <div className="nexus-empty">正在扫描明日全国风险信号…</div>
+  ) : error ? (
+    <div className="nexus-empty">{error}</div>
+  ) : visibleItems.length === 0 ? (
+    <div className="nexus-empty">当前筛选条件下暂无风险省份</div>
+  ) : (
+    <div className={`radar-grid${embedded ? ' is-embedded' : ''}`}>
+      {visibleItems.map((item) => {
+        const clickable = curveCodes ? curveCodes.has(item.area_code) : true;
+        const selected = activeAreaCode === item.area_code;
+        const curtailHours = item.dispatch_curtail_hours ?? 0;
+        const negDays = item.hist_neg_days ?? 0;
+        const bottleneck = item.dispatch_bottleneck_note?.trim() || '';
+        const hasSignals = curtailHours > 0 || negDays > 0 || Boolean(bottleneck);
+        return (
+          <div
+            key={item.area_code}
+            className={`radar-item${clickable ? ' clickable' : ''}${selected ? ' is-selected' : ''}`}
+            onClick={() => {
+              if (clickable) onSelectArea(item.area_code);
+            }}
+          >
+            <div className="radar-item-head">
+              <div className="radar-item-title">
+                <strong>{item.name}</strong>
+                {item.load_city && <span className="radar-item-city">{item.load_city}</span>}
+              </div>
+              <div className="radar-badges">
+                <span className={`radar-badge valley-${item.valley_risk}`}>深谷·{badgeLabel(item.valley_risk)}</span>
+                <span className={`radar-badge peak-${item.peak_risk}`}>晚峰·{badgeLabel(item.peak_risk)}</span>
+              </div>
+            </div>
+
+            <div className="radar-kpi-grid">
+              <div className="radar-kpi">
+                <span>午间风光</span>
+                <strong>{item.midday_cf.toFixed(0)}%</strong>
+              </div>
+              <div className="radar-kpi">
+                <span>晚峰回落</span>
+                <strong>-{item.evening_drop_cf.toFixed(0)}%</strong>
+              </div>
+              <div className="radar-kpi">
+                <span>负荷气温</span>
+                <strong>
+                  {item.temp_min != null && item.temp_max != null
+                    ? `${Math.round(item.temp_min)}°/${Math.round(item.temp_max)}°C`
+                    : '—'}
+                </strong>
+              </div>
+            </div>
+
+            {item.dispatch_util_pct != null && (
+              <div className="radar-kpi-grid is-dispatch">
+                <div className="radar-kpi">
+                  <span>联调消纳</span>
+                  <strong className={item.dispatch_util_pct < 92 ? 'warn' : ''}>{item.dispatch_util_pct.toFixed(1)}%</strong>
+                </div>
+                <div className="radar-kpi">
+                  <span>预计弃电</span>
+                  <strong className={(item.dispatch_curtail_gwh ?? 0) >= 5 ? 'warn' : ''}>
+                    {item.dispatch_curtail_gwh != null ? `${item.dispatch_curtail_gwh.toFixed(1)} GWh` : '—'}
+                  </strong>
+                </div>
+                <div className="radar-kpi">
+                  <span>省间通道</span>
+                  <strong>
+                    {item.dispatch_net_export_gwh != null
+                      ? item.dispatch_net_export_gwh >= 0
+                        ? `送+${item.dispatch_net_export_gwh.toFixed(0)}G`
+                        : `受${item.dispatch_net_export_gwh.toFixed(0)}G`
+                      : '—'}
+                  </strong>
+                </div>
+              </div>
+            )}
+
+            {hasSignals && (
+              <div className="radar-signals">
+                {curtailHours > 0 && (
+                  <span className={`radar-signal-chip ${curtailHours >= 4 ? 'warn' : ''}`}>触底 {curtailHours}h</span>
+                )}
+                {negDays > 0 && <span className="radar-signal-chip valley">近14天 {negDays}天负价</span>}
+                {bottleneck && (
+                  <span className="radar-signal-note" title={bottleneck}>
+                    {bottleneck}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  if (embedded) {
+    return (
+      <div className="radar-embedded-wrap">
+        {filterBar}
+        {body}
+      </div>
+    );
+  }
+
   return (
     <section className="price-card">
       <div className="price-section-head">
         <h2>明日高 / 负电价风险雷达{data?.target_date ? ` · ${data.target_date}` : ''}</h2>
-        {data && (
-          <div className="radar-head-actions">
-            <span className="radar-stat-pill valley">深谷高危 {highValleyCount} 省</span>
-            <span className="radar-stat-pill peak">晚峰高危 {highPeakCount} 省</span>
-            {highCurtailCount > 0 && <span className="radar-stat-pill curtail">弃电高危 {highCurtailCount} 省</span>}
-            <button type="button" className="price-note-action" onClick={() => setShowAll((v) => !v)}>
-              {showAll ? '只看重点省份' : `展开全部 ${data.items.length} 省`}
-            </button>
-          </div>
-        )}
+        {filterBar}
       </div>
-
-      {loading && !data ? (
-        <div className="nexus-empty">正在扫描全国 29 省明日风光出力与气温负荷风险…</div>
-      ) : error ? (
-        <div className="nexus-empty">{error}</div>
-      ) : (
-        <div className="radar-grid">
-          {visibleItems.map((item) => {
-            const clickable = curveCodes.has(item.area_code);
-            const curtailHours = item.dispatch_curtail_hours ?? 0;
-            const negDays = item.hist_neg_days ?? 0;
-            const bottleneck = item.dispatch_bottleneck_note?.trim() || '';
-            const hasSignals = curtailHours > 0 || negDays > 0 || Boolean(bottleneck);
-            return (
-              <div
-                key={item.area_code}
-                className={`radar-item ${clickable ? 'clickable' : ''}`}
-                onClick={() => {
-                  if (clickable) onSelectArea(item.area_code);
-                }}
-              >
-                <div className="radar-item-head">
-                  <div className="radar-item-title">
-                    <strong>{item.name}</strong>
-                    {item.load_city && <span className="radar-item-city">{item.load_city}</span>}
-                  </div>
-                  <div className="radar-badges">
-                    <span className={`radar-badge valley-${item.valley_risk}`}>深谷·{badgeLabel(item.valley_risk)}</span>
-                    <span className={`radar-badge peak-${item.peak_risk}`}>晚峰·{badgeLabel(item.peak_risk)}</span>
-                  </div>
-                </div>
-
-                <div className="radar-kpi-grid">
-                  <div className="radar-kpi">
-                    <span>午间风光</span>
-                    <strong>{item.midday_cf.toFixed(0)}%</strong>
-                  </div>
-                  <div className="radar-kpi">
-                    <span>晚峰回落</span>
-                    <strong>-{item.evening_drop_cf.toFixed(0)}%</strong>
-                  </div>
-                  <div className="radar-kpi">
-                    <span>负荷气温</span>
-                    <strong>
-                      {item.temp_min != null && item.temp_max != null
-                        ? `${Math.round(item.temp_min)}°/${Math.round(item.temp_max)}°C`
-                        : '—'}
-                    </strong>
-                  </div>
-                </div>
-
-                {item.dispatch_util_pct != null && (
-                  <div className="radar-kpi-grid is-dispatch">
-                    <div className="radar-kpi">
-                      <span>联调消纳</span>
-                      <strong className={item.dispatch_util_pct < 92 ? 'warn' : ''}>{item.dispatch_util_pct.toFixed(1)}%</strong>
-                    </div>
-                    <div className="radar-kpi">
-                      <span>预计弃电</span>
-                      <strong className={(item.dispatch_curtail_gwh ?? 0) >= 5 ? 'warn' : ''}>
-                        {item.dispatch_curtail_gwh != null ? `${item.dispatch_curtail_gwh.toFixed(1)} GWh` : '—'}
-                      </strong>
-                    </div>
-                    <div className="radar-kpi">
-                      <span>省间通道</span>
-                      <strong>
-                        {item.dispatch_net_export_gwh != null
-                          ? item.dispatch_net_export_gwh >= 0
-                            ? `送+${item.dispatch_net_export_gwh.toFixed(0)}G`
-                            : `受${item.dispatch_net_export_gwh.toFixed(0)}G`
-                          : '—'}
-                      </strong>
-                    </div>
-                  </div>
-                )}
-
-                {hasSignals && (
-                  <div className="radar-signals">
-                    {curtailHours > 0 && (
-                      <span className={`radar-signal-chip ${curtailHours >= 4 ? 'warn' : ''}`}>触底 {curtailHours}h</span>
-                    )}
-                    {negDays > 0 && <span className="radar-signal-chip valley">近14天 {negDays}天负价</span>}
-                    {bottleneck && (
-                      <span className="radar-signal-note" title={bottleneck}>
-                        {bottleneck}
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
+      {body}
     </section>
   );
 }
 
 export function CompareAndMapView({
   provinces,
+  averages = [],
   date,
+  dateLabel,
+  activeAreaCode,
   onSelectProvinceForDetail,
 }: {
   provinces: PriceProvince[];
+  averages?: PriceAverage[];
   date: string;
+  dateLabel?: string;
+  activeAreaCode?: string;
   onSelectProvinceForDetail: (areaCode: string) => void;
 }) {
+  const [topMode, setTopMode] = useState<'map' | 'averages'>(() => (provinces.length > 0 ? 'map' : 'averages'));
+  const [avgQuery, setAvgQuery] = useState('');
   const [mapMetric, setMapMetric] = useState<'avg' | 'spread' | 'neg'>('spread');
   const [marketKind, setMarketKind] = useState<'day_ahead' | 'real_time'>('day_ahead');
   const [picked, setPicked] = useState<string[]>(() => {
@@ -1476,6 +1543,14 @@ export function CompareAndMapView({
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   useEffect(() => {
+    if (provinces.length === 0 && averages.length > 0) {
+      setTopMode('averages');
+    } else if (provinces.length > 0 && averages.length === 0) {
+      setTopMode('map');
+    }
+  }, [provinces.length, averages.length]);
+
+  useEffect(() => {
     const avail = new Set(provinces.map((p) => p.area_code));
     setPicked((prev) => {
       const kept = prev.filter((c) => avail.has(c));
@@ -1486,7 +1561,7 @@ export function CompareAndMapView({
 
   const areasParam = picked.join(',');
   useEffect(() => {
-    if (!areasParam) {
+    if (!areasParam || provinces.length === 0) {
       setCompareData(null);
       return;
     }
@@ -1498,7 +1573,7 @@ export function CompareAndMapView({
       .then(setCompareData)
       .catch(() => {});
     return () => abort.abort();
-  }, [areasParam, date]);
+  }, [areasParam, date, provinces.length]);
 
   const toggleProvince = (code: string) => {
     setPicked((prev) => {
@@ -1506,6 +1581,17 @@ export function CompareAndMapView({
       return prev.length >= 6 ? [...prev.slice(1), code] : [...prev, code];
     });
   };
+
+  const curveCodeSet = useMemo(() => new Set(provinces.map((p) => p.area_code)), [provinces]);
+  const topAvgAbs = useMemo(
+    () => Math.max(...averages.map((a) => Math.abs(a.day_ahead ?? 0)), 1),
+    [averages],
+  );
+  const filteredAverages = useMemo(() => {
+    const q = avgQuery.trim();
+    if (!q) return averages;
+    return averages.filter((a) => a.area_name.includes(q));
+  }, [averages, avgQuery]);
 
   const mapValues = useMemo(() => {
     const result: Record<string, GridMapDatum> = {};
@@ -1541,7 +1627,7 @@ export function CompareAndMapView({
         value: val,
         displayValue,
         label: p.name,
-        sub: `最高 ${mx.toFixed(0)} / 最低 ${mn.toFixed(0)} 元/MWh · 点击进入三轨分析`,
+        sub: `最高 ${mx.toFixed(0)} / 最低 ${mn.toFixed(0)} 元/MWh`,
         areaCode: p.area_code,
       };
     }
@@ -1581,187 +1667,308 @@ export function CompareAndMapView({
   return (
     <>
       <section className="price-card">
-        <div className="price-section-head">
-          <div>
-            <h2>全国电力现货地图 · {date}</h2>
-            <span>点击任意有曲线省份直接切换至单省三轨联动复盘视图</span>
+        <div className="price-section-head compare-top-head">
+          <div className="compare-top-left">
+            <h2>{topMode === 'map' ? `全国电力现货地图 · ${dateLabel || date}` : `各省日均价与机制价 · ${dateLabel || date}`}</h2>
+            {provinces.length > 0 && averages.length > 0 && (
+              <div className="nexus-model-tabs" role="tablist" aria-label="全国视图切换">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={topMode === 'map'}
+                  className={topMode === 'map' ? 'active' : ''}
+                  onClick={() => setTopMode('map')}
+                >
+                  地图分布
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={topMode === 'averages'}
+                  className={topMode === 'averages' ? 'active' : ''}
+                  onClick={() => setTopMode('averages')}
+                >
+                  日均价表 ({averages.length})
+                </button>
+              </div>
+            )}
           </div>
-          <div className="nexus-model-tabs" role="group" aria-label="地图填色指标">
-            {(
-              [
-                ['spread', '日前峰谷价差'],
-                ['avg', '日前日均价'],
-                ['neg', '负电价时长'],
-              ] as const
-            ).map(([id, label]) => (
-              <button key={id} type="button" className={mapMetric === id ? 'active' : ''} onClick={() => setMapMetric(id)}>
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <ChinaGridMap
-          title={mapMetric === 'spread' ? '各省日前峰谷价差分布' : mapMetric === 'avg' ? '各省日前日均价分布' : '各省日前负电价时长分布'}
-          unit={mapMetric === 'neg' ? '小时' : '元/MWh'}
-          palette={mapMetric === 'neg' ? 'amber' : 'blue'}
-          values={mapValues}
-          onSelect={(areaCode) => onSelectProvinceForDetail(areaCode)}
-        />
-      </section>
 
-      <section className="price-card">
-        <div className="price-section-head">
-          <div>
-            <h2>跨省分时电价同图对比（最多 6 省）</h2>
-            <span>
-              {compareData?.max_inter_province_spread != null
-                ? `所选省份同刻最大跨省价差 ${compareData.max_inter_province_spread.toFixed(1)} 元/MWh（出现于 ${compareData.max_inter_province_time}）`
-                : '点选下方省份标签叠加对比 96 点分时曲线'}
-            </span>
-          </div>
-          <div className="nexus-model-tabs">
-            <button type="button" className={marketKind === 'day_ahead' ? 'active' : ''} onClick={() => setMarketKind('day_ahead')}>
-              日前电价
-            </button>
-            <button type="button" className={marketKind === 'real_time' ? 'active' : ''} onClick={() => setMarketKind('real_time')}>
-              实时电价
-            </button>
-          </div>
-        </div>
-
-        <div className="compare-chips">
-          {provinces.map((p) => {
-            const idx = picked.indexOf(p.area_code);
-            const active = idx >= 0;
-            return (
-              <button
-                key={p.area_code}
-                type="button"
-                className={`compare-chip ${active ? 'active' : ''}`}
-                style={active ? { borderColor: COMPARE_COLORS[idx % COMPARE_COLORS.length], color: COMPARE_COLORS[idx % COMPARE_COLORS.length] } : undefined}
-                onClick={() => toggleProvince(p.area_code)}
-              >
-                {active && <i style={{ background: COMPARE_COLORS[idx % COMPARE_COLORS.length] }} />}
-                {p.name}
-              </button>
-            );
-          })}
-        </div>
-
-        {allVals.length > 0 ? (
-          <>
-            <div className="price-legend">
-              {series.map((s, idx) => (
-                <span key={s.area_code}>
-                  <i style={{ background: COMPARE_COLORS[idx % COMPARE_COLORS.length] }} />
-                  {s.name}
-                </span>
+          {topMode === 'map' && provinces.length > 0 ? (
+            <div className="nexus-model-tabs" role="group" aria-label="地图填色指标">
+              {(
+                [
+                  ['spread', '日前峰谷价差'],
+                  ['avg', '日前日均价'],
+                  ['neg', '负电价时长'],
+                ] as const
+              ).map(([id, label]) => (
+                <button key={id} type="button" className={mapMetric === id ? 'active' : ''} onClick={() => setMapMetric(id)}>
+                  {label}
+                </button>
               ))}
-              <em>统一 96 点（15 分钟）对齐 · 元/MWh</em>
             </div>
-            <div className="price-chart">
-              <div className="price-chart-y">
-                {ticks.map((t) => (
-                  <span key={t} style={{ top: `${y(t)}%` }}>
-                    {t}
-                  </span>
-                ))}
-              </div>
-              <div className="price-chart-plot nexus-plot-box" onPointerMove={pickSlot} onPointerDown={pickSlot} onPointerLeave={() => setHoverIdx(null)}>
-                <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="跨省现货电价叠加对比曲线">
-                  {INNER_HOUR_GUIDES.map((h) => (
-                    <path key={h} d={`M${(h / 24) * 100} 0V100`} className="nexus-vgrid" vectorEffect="non-scaling-stroke" />
-                  ))}
-                  {ticks.map((t) => (
-                    <path key={t} d={`M0 ${y(t)}H100`} className={t === 0 ? 'price-zero' : 'price-grid'} vectorEffect="non-scaling-stroke" />
-                  ))}
-                  {series.map((s, idx) => (
-                    <path
-                      key={s.area_code}
-                      d={path(s[marketKind])}
-                      stroke={COMPARE_COLORS[idx % COMPARE_COLORS.length]}
-                      className="price-line"
-                      vectorEffect="non-scaling-stroke"
-                    />
-                  ))}
-                </svg>
-                {hoverIdx != null && (
-                  <>
-                    <span className="price-guide" style={{ left: `${x(hoverIdx)}%` }} />
-                    {series.map((s, idx) => {
-                      const v = s[marketKind][hoverIdx];
-                      if (v == null) return null;
-                      return (
-                        <span
-                          key={s.area_code}
-                          className="nexus-dot sm"
-                          style={{ left: `${x(hoverIdx)}%`, top: `${y(v)}%`, background: COMPARE_COLORS[idx % COMPARE_COLORS.length] }}
-                        />
-                      );
-                    })}
-                    <div
-                      className="price-tip"
-                      style={{
-                        left: `${x(hoverIdx)}%`,
-                        transform: `translateX(${hoverIdx > 72 ? '-100%' : hoverIdx < 24 ? '0' : '-50%'})`,
-                      }}
-                    >
-                      <strong>{slotLabel(hoverIdx)}</strong>
-                      {series.map((s, idx) => (
-                        <span key={s.area_code}>
-                          <i style={{ background: COMPARE_COLORS[idx % COMPARE_COLORS.length] }} />
-                          {s.name} {fmtPrice(s[marketKind][hoverIdx])}
-                        </span>
-                      ))}
-                    </div>
-                  </>
-                )}
-              </div>
-              <div className="price-chart-x">
-                {HOUR_TICKS.map((h) => (
-                  <span key={h} className={h % 6 ? 'minor' : ''} style={{ left: `${(h / 24) * 100}%` }}>
-                    {String(h).padStart(2, '0')}:00
-                  </span>
-                ))}
-              </div>
+          ) : (
+            <div className="compare-avg-actions">
+              <span className="compare-unit-tag">元/MWh</span>
+              <input
+                type="search"
+                className="compare-search-input"
+                placeholder="筛选省份…"
+                value={avgQuery}
+                onChange={(e) => setAvgQuery(e.target.value)}
+                aria-label="筛选省份"
+              />
             </div>
+          )}
+        </div>
 
-            <div className="price-table-wrap" style={{ marginTop: 18 }}>
-              <table className="price-table">
-                <thead>
-                  <tr>
-                    <th>省份</th>
-                    <th>日前均价</th>
-                    <th>实时均价</th>
-                    <th>日前峰谷差</th>
-                    <th>日前最高</th>
-                    <th>日前最低</th>
-                    <th>负价时长</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {series.map((s, idx) => (
-                    <tr key={s.area_code} className="has-curve" onClick={() => onSelectProvinceForDetail(s.area_code)}>
-                      <td>
-                        <span className="compare-dot-inline" style={{ background: COMPARE_COLORS[idx % COMPARE_COLORS.length] }} />
-                        {s.name}
-                      </td>
-                      <td>{fmtPrice(s.stats.da_avg)}</td>
-                      <td>{fmtPrice(s.stats.rt_avg)}</td>
-                      <td>{fmtPrice(s.stats.spread)}</td>
-                      <td>{fmtPrice(s.stats.da_max)}</td>
-                      <td>{fmtPrice(s.stats.da_min)}</td>
-                      <td>{s.stats.neg_hours} 小时</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </>
+        {topMode === 'map' && provinces.length > 0 ? (
+          <ChinaGridMap
+            title={mapMetric === 'spread' ? '各省日前峰谷价差分布' : mapMetric === 'avg' ? '各省日前日均价分布' : '各省日前负电价时长分布'}
+            unit={mapMetric === 'neg' ? '小时' : '元/MWh'}
+            palette={mapMetric === 'neg' ? 'amber' : 'blue'}
+            values={mapValues}
+            selectedProvinceCode={activeAreaCode?.slice(0, 6)}
+            onSelect={(areaCode) => onSelectProvinceForDetail(areaCode)}
+          />
         ) : (
-          <div className="price-chart-empty">所选省份当日暂无该口径分时曲线</div>
+          <div className="price-table-wrap is-scroll-table">
+            <table className="price-table">
+              <thead>
+                <tr>
+                  <th>地区</th>
+                  <th className="bar-col">日前均价</th>
+                  <th>实时均价</th>
+                  <th>光伏机制价</th>
+                  <th>风电机制价</th>
+                  {provinces.length > 0 && <th>对比</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {filteredAverages.map((a) => {
+                  const hasCurve = curveCodeSet.has(a.area_code);
+                  const active = hasCurve && a.area_code === activeAreaCode;
+                  const isPicked = picked.includes(a.area_code);
+                  return (
+                    <tr
+                      key={a.area_code}
+                      className={`${hasCurve ? 'has-curve' : ''}${active ? ' active' : ''}`}
+                      tabIndex={hasCurve ? 0 : undefined}
+                      aria-selected={hasCurve ? active : undefined}
+                      onClick={hasCurve ? () => onSelectProvinceForDetail(a.area_code) : undefined}
+                      onKeyDown={
+                        hasCurve
+                          ? (e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                onSelectProvinceForDetail(a.area_code);
+                              }
+                            }
+                          : undefined
+                      }
+                    >
+                      <td>{a.area_name}</td>
+                      <td className="bar-col">
+                        <div>
+                          <span className="price-bar">
+                            <i className={(a.day_ahead ?? 0) < 0 ? 'negative' : ''} style={{ width: `${(Math.abs(a.day_ahead ?? 0) / topAvgAbs) * 100}%` }} />
+                          </span>
+                          <b>{fmtPrice(a.day_ahead)}</b>
+                        </div>
+                      </td>
+                      <td>{fmtPrice(a.real_time)}</td>
+                      <td>{fmtPrice(a.solar_mechanism_price)}</td>
+                      <td>{fmtPrice(a.wind_mechanism_price)}</td>
+                      {provinces.length > 0 && (
+                        <td>
+                          {hasCurve ? (
+                            <button
+                              type="button"
+                              className={`compare-pick-btn${isPicked ? ' active' : ''}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleProvince(a.area_code);
+                              }}
+                            >
+                              {isPicked ? '已对比' : '+ 对比'}
+                            </button>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+                {filteredAverages.length === 0 && (
+                  <tr>
+                    <td colSpan={provinces.length > 0 ? 6 : 5} className="compare-empty-cell">
+                      无匹配省份
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         )}
       </section>
+
+      {provinces.length > 0 && (
+        <section className="price-card">
+          <div className="price-section-head compare-top-head">
+            <div className="compare-top-left">
+              <h2>跨省分时电价对比</h2>
+              {compareData?.max_inter_province_spread != null && (
+                <span className="compare-spread-badge">
+                  最大跨省价差 <b>{compareData.max_inter_province_spread.toFixed(1)}</b> 元/MWh · {compareData.max_inter_province_time}
+                </span>
+              )}
+            </div>
+            <div className="nexus-model-tabs">
+              <button type="button" className={marketKind === 'day_ahead' ? 'active' : ''} onClick={() => setMarketKind('day_ahead')}>
+                日前电价
+              </button>
+              <button type="button" className={marketKind === 'real_time' ? 'active' : ''} onClick={() => setMarketKind('real_time')}>
+                实时电价
+              </button>
+            </div>
+          </div>
+
+          <div className="compare-chips">
+            {provinces.map((p) => {
+              const idx = picked.indexOf(p.area_code);
+              const active = idx >= 0;
+              return (
+                <button
+                  key={p.area_code}
+                  type="button"
+                  className={`compare-chip ${active ? 'active' : ''}`}
+                  style={active ? { borderColor: COMPARE_COLORS[idx % COMPARE_COLORS.length], color: COMPARE_COLORS[idx % COMPARE_COLORS.length] } : undefined}
+                  onClick={() => toggleProvince(p.area_code)}
+                >
+                  {active && <i style={{ background: COMPARE_COLORS[idx % COMPARE_COLORS.length] }} />}
+                  {p.name}
+                </button>
+              );
+            })}
+          </div>
+
+          {allVals.length > 0 ? (
+            <>
+              <div className="price-legend">
+                {series.map((s, idx) => (
+                  <span key={s.area_code}>
+                    <i style={{ background: COMPARE_COLORS[idx % COMPARE_COLORS.length] }} />
+                    {s.name}
+                  </span>
+                ))}
+                <em>元/MWh</em>
+              </div>
+              <div className="price-chart">
+                <div className="price-chart-y">
+                  {ticks.map((t) => (
+                    <span key={t} style={{ top: `${y(t)}%` }}>
+                      {t}
+                    </span>
+                  ))}
+                </div>
+                <div className="price-chart-plot nexus-plot-box" onPointerMove={pickSlot} onPointerDown={pickSlot} onPointerLeave={() => setHoverIdx(null)}>
+                  <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="跨省现货电价叠加对比曲线">
+                    {INNER_HOUR_GUIDES.map((h) => (
+                      <path key={h} d={`M${(h / 24) * 100} 0V100`} className="nexus-vgrid" vectorEffect="non-scaling-stroke" />
+                    ))}
+                    {ticks.map((t) => (
+                      <path key={t} d={`M0 ${y(t)}H100`} className={t === 0 ? 'price-zero' : 'price-grid'} vectorEffect="non-scaling-stroke" />
+                    ))}
+                    {series.map((s, idx) => (
+                      <path
+                        key={s.area_code}
+                        d={path(s[marketKind])}
+                        stroke={COMPARE_COLORS[idx % COMPARE_COLORS.length]}
+                        className="price-line"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    ))}
+                  </svg>
+                  {hoverIdx != null && (
+                    <>
+                      <span className="price-guide" style={{ left: `${x(hoverIdx)}%` }} />
+                      {series.map((s, idx) => {
+                        const v = s[marketKind][hoverIdx];
+                        if (v == null) return null;
+                        return (
+                          <span
+                            key={s.area_code}
+                            className="nexus-dot sm"
+                            style={{ left: `${x(hoverIdx)}%`, top: `${y(v)}%`, background: COMPARE_COLORS[idx % COMPARE_COLORS.length] }}
+                          />
+                        );
+                      })}
+                      <div
+                        className="price-tip"
+                        style={{
+                          left: `${x(hoverIdx)}%`,
+                          transform: `translateX(${hoverIdx > 72 ? '-100%' : hoverIdx < 24 ? '0' : '-50%'})`,
+                        }}
+                      >
+                        <strong>{slotLabel(hoverIdx)}</strong>
+                        {series.map((s, idx) => (
+                          <span key={s.area_code}>
+                            <i style={{ background: COMPARE_COLORS[idx % COMPARE_COLORS.length] }} />
+                            {s.name} {fmtPrice(s[marketKind][hoverIdx])}
+                          </span>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                </div>
+                <div className="price-chart-x">
+                  {HOUR_TICKS.map((h) => (
+                    <span key={h} className={h % 6 ? 'minor' : ''} style={{ left: `${(h / 24) * 100}%` }}>
+                      {String(h).padStart(2, '0')}:00
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              <div className="price-table-wrap" style={{ marginTop: 18 }}>
+                <table className="price-table">
+                  <thead>
+                    <tr>
+                      <th>省份</th>
+                      <th>日前均价</th>
+                      <th>实时均价</th>
+                      <th>日前峰谷差</th>
+                      <th>日前最高</th>
+                      <th>日前最低</th>
+                      <th>负价时长</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {series.map((s, idx) => (
+                      <tr key={s.area_code} className="has-curve" onClick={() => onSelectProvinceForDetail(s.area_code)}>
+                        <td>
+                          <span className="compare-dot-inline" style={{ background: COMPARE_COLORS[idx % COMPARE_COLORS.length] }} />
+                          {s.name}
+                        </td>
+                        <td>{fmtPrice(s.stats.da_avg)}</td>
+                        <td>{fmtPrice(s.stats.rt_avg)}</td>
+                        <td>{fmtPrice(s.stats.spread)}</td>
+                        <td>{fmtPrice(s.stats.da_max)}</td>
+                        <td>{fmtPrice(s.stats.da_min)}</td>
+                        <td>{s.stats.neg_hours} 小时</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          ) : (
+            <div className="price-chart-empty">所选省份当日暂无该口径分时曲线</div>
+          )}
+        </section>
+      )}
     </>
   );
 }

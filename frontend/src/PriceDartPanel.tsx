@@ -183,7 +183,8 @@ export default function PriceDartPanel({
             <h2>{data?.name ?? 'DART 价差'} · 实时 − 日前</h2>
             {data?.has_data && data.first_date && data.last_date && (
               <span className="dart-range-tag">
-                {data.first_date} 至 {data.last_date} · {data.paired_days} 天
+                {data.first_date} — {data.last_date}
+                {days === 0 || data.paired_days !== days ? ` · ${data.paired_days} 天` : ''}
               </span>
             )}
           </div>
@@ -248,21 +249,24 @@ export default function PriceDartPanel({
               <div>
                 <dt>全天均值 DART</dt>
                 <dd className={dartTone(data.summary.mean_dart)}>
-                  {signed(data.summary.mean_dart)}
-                  <small>元/MWh · 中位 {signed(data.summary.median_dart)}</small>
+                  <span>
+                    {signed(data.summary.mean_dart)}
+                    <em className="dart-kpi-unit">元/MWh</em>
+                  </span>
+                  <small>中位 {signed(data.summary.median_dart)} 元</small>
                 </dd>
               </div>
               <div>
                 <dt>实时高于日前占比</dt>
                 <dd>
-                  {data.summary.rt_higher_pct.toFixed(1)}%
+                  <span>{data.summary.rt_higher_pct.toFixed(1)}%</span>
                   <small>平均绝对偏离 {data.summary.abs_mean_dart.toFixed(1)} 元</small>
                 </dd>
               </div>
               <div>
                 <dt>实时溢价最高时段</dt>
                 <dd className="dart-pos">
-                  {data.summary.max_pos_hour.time}
+                  <span>{data.summary.max_pos_hour.time}</span>
                   <small>
                     {signed(data.summary.max_pos_hour.mean_dart)} 元 · 胜率 {data.summary.max_pos_hour.rt_higher_pct.toFixed(0)}%
                   </small>
@@ -271,7 +275,7 @@ export default function PriceDartPanel({
               <div>
                 <dt>实时折价最高时段</dt>
                 <dd className="dart-neg">
-                  {data.summary.max_neg_hour.time}
+                  <span>{data.summary.max_neg_hour.time}</span>
                   <small>
                     {signed(data.summary.max_neg_hour.mean_dart)} 元 · 胜率 {data.summary.max_neg_hour.rt_higher_pct.toFixed(0)}%
                   </small>
@@ -280,7 +284,7 @@ export default function PriceDartPanel({
             </dl>
 
             <div className="dart-chart-head">
-              <strong>24 小时分时 DART 均值与胜率</strong>
+              <strong>24 小时分时 DART 与胜率</strong>
               {activeHour ? (
                 <div className="dart-readout">
                   <b>{activeHour.time}</b>
@@ -294,7 +298,6 @@ export default function PriceDartPanel({
                 <div className="dart-legend">
                   <span><i className="pos" />RT &gt; DA</span>
                   <span><i className="neg" />RT &lt; DA</span>
-                  <span>底部为 RT&gt;DA 占比</span>
                 </div>
               )}
             </div>
@@ -322,7 +325,10 @@ export default function PriceDartPanel({
                         {!isPos && <i className="bar-neg" style={{ height: `${Math.max(pct, 3)}%` }} />}
                       </span>
                       <span className="dart-bar-hour">{String(h.hour).padStart(2, '0')}</span>
-                      <span className={`dart-bar-win ${h.rt_higher_pct >= 60 ? 'hi' : h.rt_higher_pct <= 40 ? 'lo' : ''}`}>
+                      <span
+                        className={`dart-bar-win ${h.rt_higher_pct >= 60 ? 'hi' : h.rt_higher_pct <= 40 ? 'lo' : ''}`}
+                        title="实时高于日前占比 (RT>DA)"
+                      >
                         {Math.round(h.rt_higher_pct)}%
                       </span>
                     </button>

@@ -152,8 +152,7 @@ export default function TradingBriefingModal({
       <div className="pf-modal-panel" onClick={(e) => e.stopPropagation()}>
         <div className="pf-modal-head">
           <div>
-            <span className="pf-kicker">DAILY 08:00 PRE-BIDDING BRIEFING · 飞书 / 钉钉 / 企业微信同源晨报</span>
-            <h3>电力现货盘前交易晨报 {data ? `· 目标日 ${data.target_date}` : ''}</h3>
+            <h3>电力现货盘前交易晨报 {data ? `· ${data.target_date}` : ''}</h3>
           </div>
           <div className="pf-modal-actions">
             <button type="button" className="pf-modal-btn" onClick={() => setShowMd((v) => !v)}>
@@ -169,7 +168,7 @@ export default function TradingBriefingModal({
         </div>
 
         <div className="pf-modal-body">
-          {loading && !data && <div className="price-empty">正在汇集 29 省定量电价、四模式分歧与 90m-DEM 流域水情生成晨报…</div>}
+          {loading && !data && <div className="price-empty">正在汇总 29 省电价预测、模式分歧与流域水情…</div>}
           {error && <div className="price-error"><span>{error}</span></div>}
 
           {data && (

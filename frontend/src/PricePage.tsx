@@ -2,7 +2,7 @@ import {Suspense,lazy,useEffect,useMemo,useRef,useState} from 'react';
 import type {KeyboardEvent} from 'react';
 import './price.css';
 import {fetchJson} from './net';
-import {CompareAndMapView,NEXUS_MODELS,RiskRadarCard,UnifiedNexusBoard,type NexusModelId} from './PriceNexusSection';
+import {CompareAndMapView,NEXUS_MODELS,UnifiedNexusBoard,type NexusModelId} from './PriceNexusSection';
 import type {ForecastFocus} from './priceForecastData';
 import PriceDartPanel from './PriceDartPanel';
 import PriceForecastPanel from './PriceForecastPanel';
@@ -240,7 +240,6 @@ export default function PricePage({forecastFocus}:{forecastFocus?:ForecastFocus}
     return()=>abort.abort();},[date,tick]);
   const province=day?.provinces.find(p=>p.area_code===area);
   const curveCodes=useMemo(()=>new Set(day?.provinces.map(p=>p.area_code)),[day]);
-  const top=Math.max(...(day?.averages??[]).map(a=>Math.abs(a.day_ahead??0)),1);
   const options=dates.some(d=>d.date===day?.date)||!day?dates:[{date:day.date,has_curve:false,has_average:false},...dates];
   const latestCompletedDate=useMemo(()=>day?options.find(o=>o.date<day.date&&o.has_curve)?.date??null:null,[options,day]);
   const lacksRealtime=Boolean(day?.is_today&&(!province||!province.slots.some(s=>s.real_time!=null))&&!day.averages.some(a=>a.real_time!=null));
@@ -254,13 +253,22 @@ export default function PricePage({forecastFocus}:{forecastFocus?:ForecastFocus}
         <h1>现货出清电价与联动看板</h1>
       </div>
       <div className="price-heading-side">
-        {status&&<div className={`price-token price-token-${status.state}`} title={status.message||undefined}>
-          <span className="price-token-dot"/>
-          <div><strong>{STATE_TEXT[status.state]}</strong>
-            <small>{status.state==='valid'?<>预计 {clockWithYear(status.estimated_expire_at)} 失效 · 最近数据 {clock(status.last_data_at)}</>:
-              status.state==='expired'?<>{clockWithYear(status.checked_at)} 检测到失效，需要更新 token</>:
-              status.state==='missing'?<>需要写入 token 后才能拉取</>:<>{status.message||'等待首次拉取'}</>}</small></div>
-        </div>}
+        {status&&(status.state==='valid'?(
+          <div
+            className="price-token price-token-valid is-compact"
+            title={`${STATE_TEXT.valid}${status.estimated_expire_at?` · 预计 ${clockWithYear(status.estimated_expire_at)} 到期`:''}${status.message?` · ${status.message}`:''}`}
+          >
+            <span className="price-token-dot"/>
+            <span>{status.last_data_at?`${clock(status.last_data_at)} 更新`:STATE_TEXT.valid}</span>
+          </div>
+        ):(
+          <div className={`price-token price-token-${status.state}`} title={status.message||undefined}>
+            <span className="price-token-dot"/>
+            <div><strong>{STATE_TEXT[status.state]}</strong>
+              <small>{status.state==='expired'?<>{clockWithYear(status.checked_at)} 检测到失效，需要更新 token</>:
+                status.state==='missing'?<>需要写入 token 后才能拉取</>:<>{status.message||'等待首次拉取'}</>}</small></div>
+          </div>
+        ))}
         {viewTab!=='forecast'&&viewTab!=='dart'&&viewTab!=='verification'&&day&&<DatePicker options={options} value={day.date} onChange={setDate}/>}
       </div>
     </header>
@@ -296,16 +304,23 @@ export default function PricePage({forecastFocus}:{forecastFocus?:ForecastFocus}
       {error&&<div className="price-error"><span>{error}</span><button type="button" onClick={()=>setTick(t=>t+1)}>重试</button></div>}
       {!day&&loading?<div className="price-empty">读取中…</div>:day&&<>
         {viewTab==='compare'?(
-          day.provinces.length
-            ?<CompareAndMapView provinces={day.provinces} date={day.date} onSelectProvinceForDetail={selectProvinceFromTable}/>
-            :<div className="price-empty">{dayName(day.date)}暂无分时曲线可供跨省对比，请切换有分时曲线的交易日。</div>
+          (day.provinces.length||day.averages.length)
+            ?<CompareAndMapView
+                provinces={day.provinces}
+                averages={day.averages}
+                date={day.date}
+                dateLabel={dayName(day.date)}
+                activeAreaCode={area}
+                onSelectProvinceForDetail={selectProvinceFromTable}
+              />
+            :<div className="price-empty">{dayName(day.date)}暂无现货出清数据，请切换其他交易日。</div>
         ):<>
           {day.provinces.length?<section className="price-card" ref={chartCardRef}>
             <div className="price-card-toolbar">
               <div className="price-card-title">
                 <h2>{province?.name??'分时出清曲线'}</h2>
                 <span>元/MWh</span>
-                {province&&<em className="price-toolbar-meta">{province.points} 点 · {province.resolution.join('/')} 分钟间隔 · 拉取于 {clock(province.fetched_at)}</em>}
+                {province&&<em className="price-toolbar-meta">{province.points} 点 · {province.resolution.join('/')} 分钟 · {clock(province.fetched_at)} 更新</em>}
               </div>
               <div className="price-toolbar-actions">
                 {showNexus&&<div className="nexus-model-tabs" role="group" aria-label="数值天气预报模式">
@@ -321,43 +336,17 @@ export default function PricePage({forecastFocus}:{forecastFocus?:ForecastFocus}
               <Stats province={province}/>
               <UnifiedNexusBoard province={province} date={day.date} showNexus={showNexus} model={nexusModel}/>
               {day.is_today&&<div className="price-note">
-                <span>{lacksRealtime?'当天实时价尚未出清，目前仅展示日前出清曲线。':'当天实时价可能含预出清值，以晚间最后一次拉取为准。'}</span>
-                {latestCompletedDate&&<button type="button" className="price-note-action" onClick={()=>setDate(latestCompletedDate)}>查看最新完整日（{latestCompletedDate}，含实时价）</button>}
+                <span>{lacksRealtime?'当日实时价尚未出清，暂仅展示日前曲线':'当日实时价含预出清，以晚间结算为准'}</span>
+                {latestCompletedDate&&<button type="button" className="price-note-action" onClick={()=>setDate(latestCompletedDate)}>切换最近完整日（{latestCompletedDate.slice(5)}）</button>}
               </div>}
             </>}
           </section>:<div className="price-empty">{day.is_today
-            ?<>{dayName(day.date)}还没有分时曲线。{status?.state!=='valid'?'token 失效或未配置，暂时无法拉取。':'等待下一次拉取。'}</>
-            :<>{dayName(day.date)}没有分时曲线：明细接口只能查当天，这一天没有在当天拉到。{day.averages.length>0&&'下面是各省日均价。'}</>}</div>}
-
-          <RiskRadarCard curveCodes={curveCodes} onSelectArea={selectProvinceFromTable}/>
-
-          {day.averages.length>0&&<section className="price-card">
-            <div className="price-section-head"><h2>各省日均价</h2><span>{dayName(day.date)} · 按日前均价排序（元/MWh）{curveCodes.size>0?' · 点击有曲线省份切换上方分时图':''}</span></div>
-            <div className="price-table-wrap"><table className="price-table">
-              <thead><tr><th>地区</th><th className="bar-col">日前均价</th><th>实时均价</th><th>光伏机制价</th><th>风电机制价</th></tr></thead>
-              <tbody>{day.averages.map(a=>{
-                const clickable=curveCodes.has(a.area_code);
-                const active=clickable&&a.area_code===area;
-                return <tr
-                  key={a.area_code}
-                  className={`${clickable?'has-curve':''}${active?' active':''}`}
-                  tabIndex={clickable?0:undefined}
-                  aria-selected={clickable?active:undefined}
-                  title={clickable?'点击切换上方分时出清曲线':undefined}
-                  onClick={clickable?()=>selectProvinceFromTable(a.area_code):undefined}
-                  onKeyDown={clickable?e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();selectProvinceFromTable(a.area_code);}}:undefined}
-                >
-                  <td>{a.area_name}</td>
-                  <td className="bar-col"><div><span className="price-bar"><i className={(a.day_ahead??0)<0?'negative':''} style={{width:`${Math.abs(a.day_ahead??0)/top*100}%`}}/></span><b>{price(a.day_ahead)}</b></div></td>
-                  <td>{price(a.real_time)}</td><td>{price(a.solar_mechanism_price)}</td><td>{price(a.wind_mechanism_price)}</td>
-                </tr>;
-              })}</tbody>
-            </table></div>
-          </section>}
+            ?<>{dayName(day.date)}暂无分时曲线，{status?.state!=='valid'?'请检查数据源配置。':'等待数据更新。'}</>
+            :<>{dayName(day.date)}暂无分时曲线。{day.averages.length>0&&<button type="button" className="price-note-action" style={{marginLeft:10}} onClick={()=>setViewTab('compare')}>查看当日各省日均价 →</button>}</>}</div>}
         </>}
       </>}
     </>}
     <TradingBriefingModal open={briefingOpen} onClose={()=>setBriefingOpen(false)}/>
-    <p className="price-source">数据来自第三方小程序的非公开接口，未经官方核验，仅供参考。</p>
+    <p className="price-source">现货出清数据仅供参考，以交易中心正式结算为准。</p>
   </main>;
 }
