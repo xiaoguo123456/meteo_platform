@@ -307,7 +307,7 @@ export default function StationTradingCard({
             <div className="st-legend">
               <span><i style={{ background: '#165dff' }} />融合 P50</span>
               {modelPaths.map((m) => (
-                <span key={m.id}><i className="dashed" style={{ background: m.color }} />{m.label}</span>
+                <span key={m.id}><i className="dashed" style={{ color: m.color }} />{m.label}</span>
               ))}
               {priceVisible && <span><i style={{ background: '#ff7d00' }} />本省电价</span>}
             </div>
