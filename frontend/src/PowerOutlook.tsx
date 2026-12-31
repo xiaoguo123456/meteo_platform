@@ -102,7 +102,7 @@ type Outlook = {
 };
 
 type OutlookScope = 'all' | 'centralized' | 'distributed';
-type OutlookTab = 'overview' | 'dispatch' | 'distributed' | 'broadcast';
+type OutlookTab = 'overview' | 'dispatch' | 'hydro' | 'distributed';
 type TrendTab = 'regional' | 'national';
 
 const models: [string, string][] = [
@@ -497,6 +497,8 @@ export default function PowerOutlook({
   const [alertFlash, setAlertFlash] = useState(false);
   const [datasetModalOpen, setDatasetModalOpen] = useState(false);
   const [datasetInitialScope, setDatasetInitialScope] = useState<DatasetScopeId>('all');
+  const [broadcastModalOpen, setBroadcastModalOpen] = useState(false);
+  const [dispatchDrill, setDispatchDrill] = useState<{ nodeId: string; region: string } | null>(null);
   const [feedData, setFeedData] = useState<NewStationsFeedResponse | null>(() => initialFeed?.data ?? null);
   const [feedLoading, setFeedLoading] = useState(() => !initialFeed);
   const [dispatchData, setDispatchData] = useState<GridDispatchPayload | null>(
@@ -505,6 +507,15 @@ export default function PowerOutlook({
   const alertCardRef = useRef<HTMLElement | null>(null);
   const trendCardRef = useRef<HTMLElement | null>(null);
   const flashTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!broadcastModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setBroadcastModalOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [broadcastModalOpen]);
 
   useEffect(() => {
     const cached = retryKey === 0 ? readTimedCache(outlookClientCache, OUTLOOK_FRESH_MS) : null;
@@ -547,10 +558,11 @@ export default function PowerOutlook({
       setDispatchData(gridDispatchClientCache.get('72:ifs') ?? null);
       return;
     }
-    // 默认概览页先让路给主态势接口和地图，主数据就绪后再空闲补拉调度横幅；切入调度 Tab 则立即拉取
-    if (activeTab !== 'dispatch' && !data) return;
+    // 默认概览页先让路给主态势接口和地图，主数据就绪后再空闲补拉；切入调度/水核电 Tab 则立即拉取
+    const needsDispatch = activeTab === 'dispatch' || activeTab === 'hydro';
+    if (!needsDispatch && !data) return;
     const abort = new AbortController();
-    const delayMs = activeTab === 'dispatch' ? 0 : 250;
+    const delayMs = needsDispatch ? 0 : 250;
     const timer = window.setTimeout(() => {
       fetchJson<GridDispatchPayload>('/api/grid/dispatch?hours=72&model=ifs', {
         signal: abort.signal,
@@ -717,36 +729,40 @@ export default function PowerOutlook({
           <h1>新能源态势</h1>
         </div>
         <div className="outlook-heading-actions">
-          <div className="outlook-scope-switch" role="tablist" aria-label="全国新能源统计口径">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={scope === 'all'}
-              className={`outlook-scope-btn ${scope === 'all' ? 'active' : ''}`}
-              onClick={() => handleScopeChange('all')}
-            >
-              全国全口径
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={scope === 'centralized'}
-              className={`outlook-scope-btn ${scope === 'centralized' ? 'active' : ''}`}
-              onClick={() => handleScopeChange('centralized')}
-            >
-              仅集中式场站
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={scope === 'distributed'}
-              className={`outlook-scope-btn ${scope === 'distributed' ? 'dpv-active' : ''}`}
-              onClick={() => handleScopeChange('distributed')}
-            >
-              仅分布式光伏
-            </button>
-          </div>
-          <span className="outlook-heading-divider" aria-hidden="true" />
+          {activeTab === 'overview' && (
+            <>
+              <div className="outlook-scope-switch" role="tablist" aria-label="全国新能源统计口径">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={scope === 'all'}
+                  className={`outlook-scope-btn ${scope === 'all' ? 'active' : ''}`}
+                  onClick={() => handleScopeChange('all')}
+                >
+                  全国全口径
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={scope === 'centralized'}
+                  className={`outlook-scope-btn ${scope === 'centralized' ? 'active' : ''}`}
+                  onClick={() => handleScopeChange('centralized')}
+                >
+                  仅集中式场站
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={scope === 'distributed'}
+                  className={`outlook-scope-btn ${scope === 'distributed' ? 'dpv-active' : ''}`}
+                  onClick={() => handleScopeChange('distributed')}
+                >
+                  仅分布式光伏
+                </button>
+              </div>
+              <span className="outlook-heading-divider" aria-hidden="true" />
+            </>
+          )}
           <button
             type="button"
             className="outlook-dataset-btn"
@@ -818,79 +834,6 @@ export default function PowerOutlook({
 
       {!loading && !error && data && (
         <>
-          <section className="outlook-kpis">
-            <div>
-              <span>
-                {scope === 'distributed'
-                  ? '分布式光伏容量'
-                  : scope === 'all'
-                    ? '全国纳入总容量'
-                    : '集中式场站容量'}
-              </span>
-              <strong>
-                {gwFromKw(activeCapacityKw)} <small>GW</small>
-              </strong>
-              {dpv && (
-                <em className="outlook-kpi-sub">
-                  {scope === 'all'
-                    ? `集中 ${gwFromKw(totals?.capacity_kw, 1)} + 分布 ${dpv.total_distributed_gw.toFixed(1)} GW`
-                    : scope === 'distributed'
-                      ? `工商业 ${dpv.commercial_gw.toFixed(1)} / 户用 ${dpv.household_gw.toFixed(1)} GW`
-                      : `独立分布式另计 ${dpv.total_distributed_gw.toFixed(1)} GW`}
-                </em>
-              )}
-            </div>
-            <div>
-              <span>当前预测出力</span>
-              <strong>
-                {gwFromKw(selectedPoint?.p50_kw ?? totals?.current_kw)} <small>GW</small>
-              </strong>
-              {scope === 'all' && selectedDistPoint && (
-                <em className="outlook-kpi-sub">含独立分布式 {gwFromKw(selectedDistPoint.p50_kw)} GW</em>
-              )}
-            </div>
-            <div className={Math.abs(selectedRamp) > 0 ? 'accent' : ''}>
-              <span>{isLastHour ? '当小时变化' : '下一小时爬坡'}</span>
-              <strong>
-                {selectedRamp >= 0 ? '+' : ''}{gwFromKw(selectedRamp)} <small>GW</small>
-              </strong>
-            </div>
-            <div>
-              <span>集合一致性</span>
-              <strong>
-                {selectedPoint?.confidence ?? totals?.confidence ?? 0}
-                <small>%</small>
-              </strong>
-            </div>
-            <div
-              className={`${data.alerts.length ? 'warning is-clickable' : ''}`}
-              role={data.alerts.length ? 'button' : undefined}
-              tabIndex={data.alerts.length ? 0 : undefined}
-              onClick={data.alerts.length ? handleJumpToAlerts : undefined}
-              onKeyDown={
-                data.alerts.length
-                  ? (e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        handleJumpToAlerts();
-                      }
-                    }
-                  : undefined
-              }
-            >
-              <span>预警事件</span>
-              <strong>
-                {data.alerts.length}
-                <small> 个</small>
-              </strong>
-              {data.alerts.length > 0 && (
-                <em className="outlook-kpi-sub outlook-kpi-jump">
-                  {data.alerts.length > 4 ? `点击展开全部 ${data.alerts.length} 条 ▸` : '点击定位爬坡预警 ▸'}
-                </em>
-              )}
-            </div>
-          </section>
-
           <section className="outlook-workbench-bar" aria-label="新能源态势模块切换与时间轴">
             <div className="outlook-module-tabs" role="tablist" aria-label="新能源态势工作台模块">
               <button
@@ -910,7 +853,17 @@ export default function PowerOutlook({
                 className={`outlook-module-tab ${activeTab === 'dispatch' ? 'active' : ''}`}
                 onClick={() => setActiveTab('dispatch')}
               >
-                <span className="outlook-module-tab-label">消纳与跨区调度</span>
+                <span className="outlook-module-tab-label">消纳与调度</span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'hydro'}
+                className={`outlook-module-tab is-hydro ${activeTab === 'hydro' ? 'active' : ''}`}
+                onClick={() => setActiveTab('hydro')}
+              >
+                <span className="outlook-module-tab-label">水电与核电</span>
               </button>
 
               {dpv && (
@@ -921,23 +874,12 @@ export default function PowerOutlook({
                   className={`outlook-module-tab is-dpv ${activeTab === 'distributed' ? 'active' : ''}`}
                   onClick={() => setActiveTab('distributed')}
                 >
-                  <span className="outlook-module-tab-label">分布式光伏台账</span>
+                  <span className="outlook-module-tab-label">分布式光伏</span>
                 </button>
               )}
-
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'broadcast'}
-                className={`outlook-module-tab is-feed ${activeTab === 'broadcast' ? 'active' : ''}`}
-                onClick={() => setActiveTab('broadcast')}
-              >
-                <i className="outlook-module-live-dot" aria-hidden="true" />
-                <span className="outlook-module-tab-label">新增场站播报</span>
-              </button>
             </div>
 
-            {activeTab !== 'broadcast' && activeTab !== 'dispatch' && activeSeries.length > 1 && (
+            {activeTab !== 'dispatch' && activeTab !== 'hydro' && activeSeries.length > 1 && (
               <div className="outlook-inline-timeline">
                 <span className="outlook-inline-time-current">
                   预报时刻 <strong>{timeLabel(selectedPoint?.time)}</strong>
@@ -968,13 +910,106 @@ export default function PowerOutlook({
           {activeTab === 'dispatch' && (
             <div className="outlook-tab-panel" role="tabpanel" aria-label="全国8大电网区动态消纳与跨区调度模块">
               <Suspense fallback={<div className="outlook-loading">正在加载全国 8 大电网动态调度看板...</div>}>
-                <GridDispatchPanel initialData={dispatchData} />
+                <GridDispatchPanel
+                  initialData={dispatchData}
+                  view="dispatch"
+                  initialDrill={dispatchDrill}
+                  onConsumeDrill={() => setDispatchDrill(null)}
+                />
+              </Suspense>
+            </div>
+          )}
+
+          {activeTab === 'hydro' && (
+            <div className="outlook-tab-panel" role="tabpanel" aria-label="流域水电来水与核电基荷模块">
+              <Suspense fallback={<div className="outlook-loading">正在加载流域水电与核电基荷看板...</div>}>
+                <GridDispatchPanel
+                  initialData={dispatchData}
+                  view="hydro"
+                  onJumpToDispatchNode={(nodeId, region) => {
+                    setDispatchDrill({ nodeId, region });
+                    setActiveTab('dispatch');
+                  }}
+                />
               </Suspense>
             </div>
           )}
 
           {activeTab === 'overview' && (
             <>
+              <section className="outlook-kpis">
+                <div>
+                  <span>
+                    {scope === 'distributed'
+                      ? '分布式光伏容量'
+                      : scope === 'all'
+                        ? '全国纳入总容量'
+                        : '集中式场站容量'}
+                  </span>
+                  <strong>
+                    {gwFromKw(activeCapacityKw)} <small>GW</small>
+                  </strong>
+                  {dpv && (
+                    <em className="outlook-kpi-sub">
+                      {scope === 'all'
+                        ? `集中 ${gwFromKw(totals?.capacity_kw, 1)} + 分布 ${dpv.total_distributed_gw.toFixed(1)} GW`
+                        : scope === 'distributed'
+                          ? `工商业 ${dpv.commercial_gw.toFixed(1)} / 户用 ${dpv.household_gw.toFixed(1)} GW`
+                          : `独立分布式另计 ${dpv.total_distributed_gw.toFixed(1)} GW`}
+                    </em>
+                  )}
+                </div>
+                <div>
+                  <span>当前预测出力</span>
+                  <strong>
+                    {gwFromKw(selectedPoint?.p50_kw ?? totals?.current_kw)} <small>GW</small>
+                  </strong>
+                  {scope === 'all' && selectedDistPoint && (
+                    <em className="outlook-kpi-sub">含独立分布式 {gwFromKw(selectedDistPoint.p50_kw)} GW</em>
+                  )}
+                </div>
+                <div className={Math.abs(selectedRamp) > 0 ? 'accent' : ''}>
+                  <span>{isLastHour ? '当小时变化' : '下一小时爬坡'}</span>
+                  <strong>
+                    {selectedRamp >= 0 ? '+' : ''}{gwFromKw(selectedRamp)} <small>GW</small>
+                  </strong>
+                </div>
+                <div>
+                  <span>集合一致性</span>
+                  <strong>
+                    {selectedPoint?.confidence ?? totals?.confidence ?? 0}
+                    <small>%</small>
+                  </strong>
+                </div>
+                <div
+                  className={`${data.alerts.length ? 'warning is-clickable' : ''}`}
+                  role={data.alerts.length ? 'button' : undefined}
+                  tabIndex={data.alerts.length ? 0 : undefined}
+                  onClick={data.alerts.length ? handleJumpToAlerts : undefined}
+                  onKeyDown={
+                    data.alerts.length
+                      ? (e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handleJumpToAlerts();
+                          }
+                        }
+                      : undefined
+                  }
+                >
+                  <span>预警事件</span>
+                  <strong>
+                    {data.alerts.length}
+                    <small> 个</small>
+                  </strong>
+                  {data.alerts.length > 0 && (
+                    <em className="outlook-kpi-sub outlook-kpi-jump">
+                      {data.alerts.length > 4 ? `点击展开全部 ${data.alerts.length} 条 ▸` : '点击定位爬坡预警 ▸'}
+                    </em>
+                  )}
+                </div>
+              </section>
+
               {dispatchData && (
                 <div className="outlook-dispatch-ribbon" role="region" aria-label="全国动态消纳与弃电实时概览">
                   <div className="outlook-dispatch-ribbon-left">
@@ -995,7 +1030,7 @@ export default function PowerOutlook({
                     className="outlook-dispatch-ribbon-btn"
                     onClick={() => setActiveTab('dispatch')}
                   >
-                    进入 8 大电网动态调度看板 ▸
+                    进入消纳与调度看板 ▸
                   </button>
                 </div>
               )}
@@ -1024,7 +1059,7 @@ export default function PowerOutlook({
                   initialData={feedData}
                   initialLoading={feedLoading}
                   onOpenStation={onOpenStation}
-                  onViewAll={() => setActiveTab('broadcast')}
+                  onViewAll={() => setBroadcastModalOpen(true)}
                 />
               </div>
 
@@ -1293,22 +1328,56 @@ export default function PowerOutlook({
             </div>
           )}
 
-          {activeTab === 'broadcast' && (
-            <div className="outlook-tab-panel" role="tabpanel" aria-label="每日新增场站播报模块">
-              <NewStationsFeed
-                capacityUnit="MW"
-                variant="full"
-                initialData={feedData}
-                initialLoading={feedLoading}
-                onOpenStation={onOpenStation}
-              />
-            </div>
-          )}
-
           {data.errors.length > 0 && (
             <div className="outlook-footnote">部分模型暂不可用，当前结果已按可用模型汇总。</div>
           )}
         </>
+      )}
+
+      {broadcastModalOpen && (
+        <div
+          className="outlook-feed-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="每日新增场站播报"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setBroadcastModalOpen(false);
+          }}
+        >
+          <div className="outlook-feed-modal">
+            <div className="outlook-feed-modal-head">
+              <div className="outlook-feed-modal-title">
+                <span className="nsf-live-dot" aria-hidden="true" />
+                <strong>每日新增场站播报</strong>
+              </div>
+              <button
+                type="button"
+                className="outlook-feed-modal-close"
+                aria-label="关闭播报弹窗"
+                onClick={() => setBroadcastModalOpen(false)}
+              >
+                ×
+              </button>
+            </div>
+            <div className="outlook-feed-modal-body">
+              <NewStationsFeed
+                capacityUnit="MW"
+                variant="full"
+                embedded
+                initialData={feedData}
+                initialLoading={feedLoading}
+                onOpenStation={
+                  onOpenStation
+                    ? (stationId) => {
+                        setBroadcastModalOpen(false);
+                        onOpenStation(stationId);
+                      }
+                    : undefined
+                }
+              />
+            </div>
+          </div>
+        </div>
       )}
 
       <StationDatasetModal

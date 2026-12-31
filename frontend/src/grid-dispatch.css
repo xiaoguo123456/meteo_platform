@@ -256,17 +256,26 @@
   gap: 6px;
 }
 
+.gd-kpi-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .gd-kpi-label {
   display: block;
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--text-3);
+  white-space: nowrap;
 }
 
 .gd-risk-tag {
-  padding: 1px 6px;
+  padding: 2px 6px;
   border-radius: 4px;
   font-size: 10px;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .gd-risk-tag.risk-high {
@@ -290,6 +299,7 @@
   font: 600 19px/1.2 var(--font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--text-1);
+  white-space: nowrap;
 }
 
 .gd-kpi-val small {
@@ -311,26 +321,34 @@
 
 .gd-kpi-sub {
   display: block;
-  margin-top: 5px;
+  margin-top: 6px;
   font-style: normal;
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--text-3);
-  line-height: 1.4;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
 }
 
 .gd-kpi-sub b {
   color: var(--text-1);
-}
-
-.gd-inline-jump {
-  margin-left: 6px;
-  color: #cb2634;
-  font-size: 11px;
   font-weight: 600;
 }
 
+.gd-inline-jump {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #ffece8;
+  color: #cb2634;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .gd-inline-jump:hover {
-  text-decoration: underline;
+  background: #ffd8d1;
 }
 
 /* 主双轨调度图 */
@@ -533,9 +551,37 @@
 .gd-subpane-head {
   display: flex;
   justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
   margin: 10px 0 4px 60px;
   font-size: 11px;
   color: var(--text-3);
+}
+
+.gd-subpane-legend {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.gd-subpane-legend strong {
+  color: var(--text-2);
+  font-weight: 600;
+}
+
+.gd-subpane-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.gd-subpane-legend i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
 }
 
 .gd-timeline {
@@ -1549,10 +1595,23 @@
   color: var(--text-1);
 }
 
-/* D+1 实盘自动复盘与四模式打榜 */
+.gd-intra-compact {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 410px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+/* D+1 实盘自动复盘与四模式打榜（独立卡片样式，适配现货电价页） */
 .gd-ver-card {
-  margin-bottom: 0;
-  padding: 18px 20px;
+  margin-bottom: 18px;
+  padding: 20px 22px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: 12px;
+  box-shadow: var(--shadow-sm);
 }
 
 .gd-ver-kpi-row {

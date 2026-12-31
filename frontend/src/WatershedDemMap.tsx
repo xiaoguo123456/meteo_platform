@@ -94,9 +94,6 @@ export default function WatershedDemMap({
   selectedBasinId,
   onSelectBasin,
   onDrillBasin,
-  hydroSource,
-  l6Count = 258,
-  zoneCount = 35,
 }: {
   basins: HydroBasinDemItem[];
   selectedBasinId: string;
@@ -238,19 +235,14 @@ export default function WatershedDemMap({
     <div className="gd-dem-wrap">
       <div className="gd-dem-toolbar">
         <div className="gd-dem-meta">
-          <span className="gd-dem-badge">90m SRTM HydroBASINS · {l6Count} 子集水区 → {zoneCount} 高程带</span>
-          <span className="gd-dem-sub">
-            {hydroSource?.includes('xinanjiang')
-              ? '新安江蓄满产流 + HBV-Snow 融雪 + 河网 DAG 演进 × GloFAS 实时同化'
-              : 'Copernicus GLO-90 DEM 流域边界 × GloFAS 实时径流'}
-          </span>
+          <span className="gd-dem-badge">流域水情交互地图</span>
         </div>
         <div className="gd-dem-tabs" role="tablist" aria-label="流域地图着色图层">
           {(
             [
               ['anomaly', '水情距平 %'],
               ['forcing', '72h 雨雪强迫'],
-              ['elevation', '90m DEM 高程'],
+              ['elevation', '高程分布'],
             ] as const
           ).map(([k, label]) => (
             <button
@@ -271,7 +263,7 @@ export default function WatershedDemMap({
         {/* 左：真实 90m-DEM 18 大水电流域多边形地图 */}
         <div className="gd-dem-canvas" onMouseLeave={() => setHoverId(null)}>
           {geo && projected ? (
-            <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="全国 18 大水电流域 90m-DEM 产汇流地图">
+            <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="全国 18 大水电流域水情地图">
               <defs>
                 <marker
                   id={`dagArrow_${uid}`}
@@ -409,7 +401,7 @@ export default function WatershedDemMap({
               </g>
             </svg>
           ) : (
-            <div className="gd-dem-loading">正在加载 90m-DEM 流域底图…</div>
+            <div className="gd-dem-loading">正在加载流域底图…</div>
           )}
 
           {/* 图例条 */}
@@ -475,12 +467,9 @@ export default function WatershedDemMap({
             {/* 4 项实时物理指标 */}
             <div className="gd-dem-kpis">
               <div className="gd-dem-kpi">
-                <span>融合断面流量</span>
+                <span>断面流量</span>
                 <strong>{fmtFlow(activeBasin.discharge_m3s)} <small>m³/s</small></strong>
-                <em>
-                  常年 {fmtFlow(activeBasin.clim_m3s)}
-                  {activeBasin.glofas_m3s != null ? ` · GloFAS ${fmtFlow(activeBasin.glofas_m3s)}` : ''}
-                </em>
+                <em>常年 {fmtFlow(activeBasin.clim_m3s)} m³/s</em>
               </div>
               <div className="gd-dem-kpi">
                 <span>未来 72h 流域雨雪</span>
@@ -490,7 +479,7 @@ export default function WatershedDemMap({
                 </em>
               </div>
               <div className="gd-dem-kpi">
-                <span>新安江土壤湿 / 雪包</span>
+                <span>土壤湿 / 积雪</span>
                 <strong>{(activeBasin.soil_wetness_pct ?? activeBasin.wetness_pct).toFixed(0)}<small>%</small></strong>
                 <em>积雪 SWE {(activeBasin.swe_mm ?? 0).toFixed(1)} mm</em>
               </div>
@@ -503,10 +492,10 @@ export default function WatershedDemMap({
               </div>
             </div>
 
-            {/* 90m-DEM 四高程带面积分布（决定雨雪相态与春季融雪） */}
+            {/* 四高程带面积分布 */}
             <div className="gd-dem-hypso">
               <div className="gd-dem-hypso-head">
-                <span>Copernicus 90m-DEM 高程带分布</span>
+                <span>高程带分布</span>
                 <span>
                   均海拔 <b>{Math.round(activeBasin.elev_mean_m ?? 0)} m</b> · 汇流滞时 <b>{(activeBasin.routing_lag_hours ?? 18).toFixed(0)}h</b>
                 </span>
@@ -541,7 +530,7 @@ export default function WatershedDemMap({
             {hydroSpark && (
               <div className="gd-dem-spark-box">
                 <div className="gd-dem-hypso-head">
-                  <span>未来 72h 融合产汇流过程线</span>
+                  <span>未来 72h 径流过程线</span>
                   <span>
                     洪峰 <b>{fmtFlow(hydroSpark.pkVal)} m³/s</b>
                     {(activeBasin.storm_delta_pct ?? 0) >= 8 && (

@@ -68,6 +68,7 @@ type Props = {
   initialData?: NewStationsFeedResponse | null;
   initialLoading?: boolean;
   onViewAll?: () => void;
+  embedded?: boolean;
 };
 
 const SOURCE_CODE_LABELS: Record<string, string> = {
@@ -373,6 +374,7 @@ export default function NewStationsFeed({
   initialData,
   initialLoading,
   onViewAll,
+  embedded = false,
 }: Props) {
   const controlled = initialData !== undefined;
   const [data, setData] = useState<NewStationsFeedResponse | null>(initialData ?? null);
@@ -631,13 +633,11 @@ export default function NewStationsFeed({
     <>
       <section className="outlook-card nsf-card" aria-label="每日新增场站播报">
         <div className="nsf-head">
-          <div className="nsf-head-left">
-            <span className="nsf-kicker">
-              <i className="nsf-live-dot" aria-hidden="true" />
-              DAILY STATION BROADCAST
-            </span>
-            <h2>每日新增场站播报</h2>
-          </div>
+          {!embedded && (
+            <div className="nsf-head-left">
+              <h2>每日新增场站播报</h2>
+            </div>
+          )}
           <div className="nsf-head-right">
             <div className="nsf-summary-pills">
               <div className={summary && summary.today_count > 0 ? 'accent' : ''}>

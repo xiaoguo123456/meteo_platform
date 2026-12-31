@@ -1,4 +1,4 @@
-import {useEffect,useMemo,useRef,useState} from 'react';
+import {Suspense,lazy,useEffect,useMemo,useRef,useState} from 'react';
 import type {KeyboardEvent} from 'react';
 import './price.css';
 import {fetchJson} from './net';
@@ -7,6 +7,8 @@ import type {ForecastFocus} from './priceForecastData';
 import PriceDartPanel from './PriceDartPanel';
 import PriceForecastPanel from './PriceForecastPanel';
 import TradingBriefingModal from './TradingBriefingModal';
+
+const GridVerificationCard=lazy(()=>import('./GridVerificationCard'));
 
 type Slot={start:number;end:number;label:string;day_ahead:number|null;real_time:number|null};
 type Province={area_code:string;name:string;basis:'end'|'start';points:number;resolution:number[];fetched_at:string;slots:Slot[]};
@@ -172,11 +174,16 @@ let priceStatusCache:Status|null=null;
 let priceDatesCache:DateItem[]=[];
 const priceDayCache=new Map<string,Day>();
 
-function parsePriceHashParams(): { area: string; tab: 'single' | 'forecast' | 'dart' | 'compare' | null; briefing: boolean } {
+type PriceViewTab = 'single' | 'forecast' | 'dart' | 'compare' | 'verification';
+
+function parsePriceHashParams(): { area: string; tab: PriceViewTab | null; briefing: boolean } {
   const qs = location.hash.split('?')[1] || '';
   const params = new URLSearchParams(qs);
   const rawTab = params.get('tab');
-  const tab = rawTab === 'forecast' || rawTab === 'dart' || rawTab === 'compare' || rawTab === 'single' ? rawTab : null;
+  const tab =
+    rawTab === 'forecast' || rawTab === 'dart' || rawTab === 'compare' || rawTab === 'single' || rawTab === 'verification'
+      ? rawTab
+      : null;
   return {
     area: (params.get('area') || '').trim(),
     tab,
@@ -195,7 +202,7 @@ export default function PricePage({forecastFocus}:{forecastFocus?:ForecastFocus}
     return cached.provinces.some(p=>p.area_code===DEFAULT_AREA)?DEFAULT_AREA:cached.provinces[0]?.area_code??'';
   });
   const [error,setError]=useState(''),[loading,setLoading]=useState(()=>!priceDayCache.has('')),[tick,setTick]=useState(0);
-  const [viewTab,setViewTab]=useState<'single'|'forecast'|'dart'|'compare'>(forecastFocus?'forecast':(initialHash.tab??'single'));
+  const [viewTab,setViewTab]=useState<PriceViewTab>(forecastFocus?'forecast':(initialHash.tab??'single'));
   const [briefingOpen,setBriefingOpen]=useState(initialHash.briefing);
   const [showNexus,setShowNexus]=useState(true);
   const [nexusModel,setNexusModel]=useState<NexusModelId>('ifs');
@@ -254,7 +261,7 @@ export default function PricePage({forecastFocus}:{forecastFocus?:ForecastFocus}
               status.state==='expired'?<>{clockWithYear(status.checked_at)} 检测到失效，需要更新 token</>:
               status.state==='missing'?<>需要写入 token 后才能拉取</>:<>{status.message||'等待首次拉取'}</>}</small></div>
         </div>}
-        {viewTab!=='forecast'&&viewTab!=='dart'&&day&&<DatePicker options={options} value={day.date} onChange={setDate}/>}
+        {viewTab!=='forecast'&&viewTab!=='dart'&&viewTab!=='verification'&&day&&<DatePicker options={options} value={day.date} onChange={setDate}/>}
       </div>
     </header>
 
@@ -264,6 +271,7 @@ export default function PricePage({forecastFocus}:{forecastFocus?:ForecastFocus}
         <button type="button" role="tab" aria-selected={viewTab==='forecast'} className={viewTab==='forecast'?'active':''} onClick={()=>setViewTab('forecast')}>日前预测与储能</button>
         <button type="button" role="tab" aria-selected={viewTab==='dart'} className={viewTab==='dart'?'active':''} onClick={()=>setViewTab('dart')}>DART 价差分析</button>
         <button type="button" role="tab" aria-selected={viewTab==='compare'} className={viewTab==='compare'?'active':''} onClick={()=>setViewTab('compare')}>跨省对比 &amp; 地图</button>
+        <button type="button" role="tab" aria-selected={viewTab==='verification'} className={viewTab==='verification'?'active':''} onClick={()=>setViewTab('verification')}>日前复盘</button>
       </div>
       <button type="button" className="pf-briefing-btn" onClick={()=>setBriefingOpen(true)}>
         08:00 交易晨报
@@ -274,6 +282,16 @@ export default function PricePage({forecastFocus}:{forecastFocus?:ForecastFocus}
       <PriceForecastPanel defaultAreaCode={area||DEFAULT_AREA} focus={forecastFocus} onInspectDate={inspectAreaDate}/>
     ):viewTab==='dart'?(
       <PriceDartPanel defaultAreaCode={area||DEFAULT_AREA} onInspectDay={inspectAreaDate}/>
+    ):viewTab==='verification'?(
+      <Suspense fallback={<div className="price-empty">正在加载日前复盘…</div>}>
+        <GridVerificationCard
+          onSelectProvince={(provName,areaCode)=>{
+            if(areaCode&&curveCodes.has(areaCode)){selectProvinceFromTable(areaCode);return;}
+            const match=day?.provinces.find(p=>p.name===provName||p.name.startsWith(provName));
+            if(match)selectProvinceFromTable(match.area_code);
+          }}
+        />
+      </Suspense>
     ):<>
       {error&&<div className="price-error"><span>{error}</span><button type="button" onClick={()=>setTick(t=>t+1)}>重试</button></div>}
       {!day&&loading?<div className="price-empty">读取中…</div>:day&&<>
