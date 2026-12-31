@@ -564,6 +564,10 @@
   background: #FAFBFC;
 }
 
+.oa-table td:first-child code {
+  white-space: nowrap;
+}
+
 /* 进度条 */
 .oa-progress {
   width: 100%;
@@ -1497,7 +1501,7 @@
 /* ── 开发文档三栏可扩展布局（高德开放平台模式） ── */
 .oa-docs3-layout {
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr) 184px;
+  grid-template-columns: 264px minmax(0, 1fr) 184px;
   gap: 16px;
   align-items: start;
 }
@@ -1824,7 +1828,8 @@
   font-size: 12.5px;
   color: #1d2129;
   overflow-x: auto;
-  word-break: break-all;
+  white-space: nowrap;
+  padding: 2px 0;
 }
 
 .oa-endpoint-meta {

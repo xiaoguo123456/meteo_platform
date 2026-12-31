@@ -1252,14 +1252,20 @@ def _tile_error_response(err: TileApiError, extra_headers: dict[str, str] | None
 
 def _check_playground_tile_quota(request: Request) -> None:
     logged_in = False
+    is_admin = False
     client_key = f"ip:{client_ip(request)}"
     try:
         user = current_user(request)
         logged_in = True
+        is_admin = bool(user.get("is_admin"))
         client_key = f"user:{user['id']}"
     except HTTPException:
         pass
-    ok, limit_err = store.check_playground_tile_rate_limit(client_key, logged_in=logged_in)
+    ok, limit_err = store.check_playground_tile_rate_limit(
+        client_key,
+        logged_in=logged_in,
+        is_admin=is_admin,
+    )
     if not ok:
         raise HTTPException(status_code=429, detail=limit_err)
 

@@ -98,6 +98,11 @@ interface DemoLayerItem {
   supportedModels: string[];
 }
 
+type CachedTileEntry = { status: 'ok'; url: string } | { status: 'empty' };
+
+const MAX_TILE_CACHE_ENTRIES = 180;
+const TILE_FETCH_CONCURRENCY = 6;
+
 const DEMO_LAYERS: DemoLayerItem[] = [
   { id: 'temperature', label: '2m 气温', unit: '°C', group: '基础气象图层', defaultModel: 'auto', supportedModels: ['ifs01', 'grapes', 'ifs025', 'aifs'] },
   { id: 'wind', label: '10m 风速', unit: 'm/s', group: '基础气象图层', defaultModel: 'auto', supportedModels: ['ifs01', 'grapes', 'ifs025', 'aifs'] },
@@ -147,6 +152,24 @@ function readInitialQuery(): { model: string; layer: string } {
   return { model: validModel, layer: layerItem.id };
 }
 
+function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 let cachedCoastlines: CoastlineFeatureCollection | null = null;
 
 export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateTab }: Props) {
@@ -158,6 +181,7 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
   const [metaLoading, setMetaLoading] = useState(true);
   const [metaError, setMetaError] = useState('');
   const [frameIndex, setFrameIndex] = useState(0);
+  const [sliderIndex, setSliderIndex] = useState(0);
   const [playing, setPlaying] = useState(false);
 
   const [center, setCenter] = useState<{ lon: number; lat: number }>({
@@ -168,8 +192,14 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
   const [opacity, setOpacity] = useState<number>(0.82);
   const [showGrid, setShowGrid] = useState<boolean>(false);
   const [pointerInfo, setPointerInfo] = useState<{ lon: number; lat: number; x: number; y: number } | null>(null);
-  const [hiddenTileKeys, setHiddenTileKeys] = useState<Record<string, true>>({});
   const [coastlines, setCoastlines] = useState<CoastlineFeatureCollection | null>(cachedCoastlines);
+
+  // 受控瓦片缓存：精确区分 200（有图）与 204（空瓦片），429/网络波动不拉黑并自动退避重试
+  const tileCacheRef = useRef<Map<string, CachedTileEntry>>(new Map());
+  const [tileVersion, setTileVersion] = useState(0);
+  const [tileRetryNonce, setTileRetryNonce] = useState(0);
+  const [tileWarning, setTileWarning] = useState('');
+  const [tilesFetching, setTilesFetching] = useState(false);
 
   const [codeMode, setCodeMode] = useState<'visual' | 'data'>('visual');
   const [codeTab, setCodeTab] = useState<string>('amap');
@@ -194,6 +224,35 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
     () => DEMO_LAYERS.find((d) => d.id === layer) ?? DEMO_LAYERS[0],
     [layer],
   );
+
+  // 组件卸载时释放所有 ObjectURL
+  useEffect(() => {
+    const cache = tileCacheRef.current;
+    return () => {
+      for (const entry of cache.values()) {
+        if (entry.status === 'ok') URL.revokeObjectURL(entry.url);
+      }
+      cache.clear();
+    };
+  }, []);
+
+  const putTileCache = useCallback((key: string, entry: CachedTileEntry) => {
+    const cache = tileCacheRef.current;
+    const prev = cache.get(key);
+    if (prev && prev.status === 'ok' && (entry.status !== 'ok' || prev.url !== entry.url)) {
+      URL.revokeObjectURL(prev.url);
+    }
+    cache.delete(key);
+    cache.set(key, entry);
+    while (cache.size > MAX_TILE_CACHE_ENTRIES) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey == null) break;
+      const oldest = cache.get(oldestKey);
+      if (oldest && oldest.status === 'ok') URL.revokeObjectURL(oldest.url);
+      cache.delete(oldestKey);
+    }
+    setTileVersion((v) => v + 1);
+  }, []);
 
   // 拉取东亚瓦片目录
   useEffect(() => {
@@ -252,8 +311,8 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
     async (targetModel: string, targetLayer: string, signal?: AbortSignal) => {
       setMetaLoading(true);
       setMetaError('');
+      setTileWarning('');
       setPlaying(false);
-      setHiddenTileKeys({});
       try {
         const qs = new URLSearchParams({ model: targetModel, layer: targetLayer });
         const data = await fetchJson<TileMetaResponse>(`/api/open-api/playground/tile-meta?${qs}`, {
@@ -265,7 +324,9 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
         if (signal?.aborted) return;
         setMeta(data);
         const defIdx = data.times.findIndex((t) => t.ts === data.default_ts);
-        setFrameIndex(defIdx >= 0 ? defIdx : 0);
+        const nextIdx = defIdx >= 0 ? defIdx : 0;
+        setFrameIndex(nextIdx);
+        setSliderIndex(nextIdx);
         setZoom((z) => Math.min(z, data.max_zoom));
       } catch (e) {
         if (signal?.aborted) return;
@@ -284,14 +345,14 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
     return () => abort.abort();
   }, [model, layer, loadMeta]);
 
-  // 时间轴播放动画
+  // 拖动时间轴时去抖提交帧，避免每划过一格瞬发 15 个请求
   useEffect(() => {
-    if (!playing || !meta || meta.times.length < 2) return;
-    const timer = window.setInterval(() => {
-      setFrameIndex((prev) => (prev + 1) % meta.times.length);
-    }, 900);
-    return () => window.clearInterval(timer);
-  }, [playing, meta]);
+    if (sliderIndex === frameIndex) return;
+    const timer = window.setTimeout(() => {
+      setFrameIndex(sliderIndex);
+    }, 140);
+    return () => window.clearTimeout(timer);
+  }, [sliderIndex, frameIndex]);
 
   // 切换图层或模型并同步 hash query
   const selectLayer = (item: DemoLayerItem) => {
@@ -318,6 +379,7 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
   };
 
   const activeFrame = meta?.times[frameIndex] ?? meta?.times[0] ?? null;
+  const displayedFrame = meta?.times[sliderIndex] ?? activeFrame;
   const effectiveModel = meta?.model ?? (model === 'auto' ? 'ifs01' : model);
   const maxZoom = meta?.max_zoom ?? (currentLayerSpec.group === '卫星实况' ? 6 : 8);
 
@@ -325,6 +387,158 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
     () => computeVisibleTiles(center.lon, center.lat, zoom, viewportSize.w, viewportSize.h),
     [center.lon, center.lat, zoom, viewportSize.w, viewportSize.h],
   );
+
+  const eastAsiaTiles = useMemo(
+    () =>
+      !meta || !activeFrame
+        ? []
+        : visibleTiles
+            .filter((t) => t.inEastAsia)
+            .map((t) => ({
+              ...t,
+              src: `/api/open-api/playground/tiles/${meta.model}/${meta.layer}/${meta.run_key}/${activeFrame.ts}/${t.z}/${t.x}/${t.y}.webp`,
+            })),
+    [meta, activeFrame, visibleTiles],
+  );
+
+  // 可取消的限并发瓦片拉取器：区分 204 空瓦片与 429/弱网波动，绝不永久拉黑失败瓦片
+  useEffect(() => {
+    if (!eastAsiaTiles.length) {
+      setTilesFetching(false);
+      return;
+    }
+    const missing = eastAsiaTiles
+      .map((t) => t.src)
+      .filter((src) => !tileCacheRef.current.has(src));
+
+    if (!missing.length) {
+      setTilesFetching(false);
+      setTileWarning('');
+      return;
+    }
+
+    const abort = new AbortController();
+    let cursor = 0;
+    let failedCount = 0;
+    let hitRateLimit = false;
+    setTilesFetching(true);
+    setTileWarning('');
+
+    const fetchOne = async (src: string) => {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        if (abort.signal.aborted) return;
+        try {
+          const resp = await fetch(src, { signal: abort.signal });
+          if (abort.signal.aborted) return;
+          if (resp.status === 204) {
+            putTileCache(src, { status: 'empty' });
+            return;
+          }
+          if (resp.ok) {
+            const blob = await resp.blob();
+            if (abort.signal.aborted) return;
+            const objUrl = URL.createObjectURL(blob);
+            putTileCache(src, { status: 'ok', url: objUrl });
+            return;
+          }
+          if (resp.status === 429) {
+            hitRateLimit = true;
+            if (attempt < 2) {
+              await waitAbortable(1400 * (attempt + 1), abort.signal);
+              continue;
+            }
+            failedCount += 1;
+            return;
+          }
+          if (resp.status >= 500 && attempt < 2) {
+            await waitAbortable(700 * (attempt + 1), abort.signal);
+            continue;
+          }
+          failedCount += 1;
+          return;
+        } catch (err) {
+          if (abort.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+            return;
+          }
+          if (attempt < 2) {
+            try {
+              await waitAbortable(700 * (attempt + 1), abort.signal);
+            } catch {
+              return;
+            }
+            continue;
+          }
+          failedCount += 1;
+          return;
+        }
+      }
+    };
+
+    const workerCount = Math.min(TILE_FETCH_CONCURRENCY, missing.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (!abort.signal.aborted && cursor < missing.length) {
+        const idx = cursor;
+        cursor += 1;
+        await fetchOne(missing[idx]);
+      }
+    });
+
+    void Promise.all(workers).finally(() => {
+      if (abort.signal.aborted) return;
+      setTilesFetching(false);
+      if (failedCount > 0) {
+        setTileWarning(
+          hitRateLimit
+            ? `有 ${failedCount} 块瓦片触发限流，请稍候点击重试`
+            : `有 ${failedCount} 块瓦片加载失败，请点击重试`,
+        );
+      } else {
+        setTileWarning('');
+      }
+    });
+
+    return () => {
+      abort.abort();
+    };
+  }, [eastAsiaTiles, putTileCache, tileRetryNonce]);
+
+  const { settledCount, frameReady, allEmpty } = useMemo(() => {
+    void tileVersion;
+    if (!eastAsiaTiles.length) {
+      return { settledCount: 0, frameReady: false, allEmpty: false };
+    }
+    let settled = 0;
+    let empty = 0;
+    for (const t of eastAsiaTiles) {
+      const entry = tileCacheRef.current.get(t.src);
+      if (entry) {
+        settled += 1;
+        if (entry.status === 'empty') empty += 1;
+      }
+    }
+    const ready = settled === eastAsiaTiles.length;
+    return {
+      settledCount: settled,
+      frameReady: ready,
+      allEmpty: ready && empty === eastAsiaTiles.length,
+    };
+  }, [eastAsiaTiles, tileVersion]);
+
+  // 等当前帧瓦片加载完成再推进下一帧（避免弱网或冷缓存时请求堆积触发 429）
+  useEffect(() => {
+    if (!playing || !meta || meta.times.length < 2) return;
+    if (tileWarning) {
+      setPlaying(false);
+      return;
+    }
+    const delay = frameReady ? 950 : 4500;
+    const timer = window.setTimeout(() => {
+      const next = (frameIndex + 1) % meta.times.length;
+      setFrameIndex(next);
+      setSliderIndex(next);
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [playing, meta, frameIndex, frameReady, tileWarning]);
 
   // 绘制 Canvas 经纬网格、东亚覆盖框、矢量海岸线与可选瓦片网格
   useEffect(() => {
@@ -474,6 +688,16 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
 
   const changeZoom = (delta: number) => {
     setZoom((z) => Math.max(3, Math.min(maxZoom, z + delta)));
+  };
+
+  const jumpToDaytime = () => {
+    if (!meta) return;
+    const idx = meta.times.findIndex((item) => /T0[36]:00/.test(item.iso));
+    if (idx >= 0) {
+      setPlaying(false);
+      setFrameIndex(idx);
+      setSliderIndex(idx);
+    }
   };
 
   const cityMarkers = useMemo(() => {
@@ -631,32 +855,25 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
           >
             {/* XYZ 实时气象瓦片层 */}
             <div className="oa-demo-tile-layer" style={{ opacity }}>
-              {meta &&
-                activeFrame &&
-                visibleTiles
-                  .filter((t) => t.inEastAsia)
-                  .map((t) => {
-                    const src = `/api/open-api/playground/tiles/${meta.model}/${meta.layer}/${meta.run_key}/${activeFrame.ts}/${t.z}/${t.x}/${t.y}.webp`;
-                    if (hiddenTileKeys[src]) return null;
-                    return (
-                      <img
-                        key={src}
-                        src={src}
-                        alt=""
-                        draggable={false}
-                        className="oa-demo-tile-img"
-                        style={{
-                          left: t.left,
-                          top: t.top,
-                          width: TILE_SIZE,
-                          height: TILE_SIZE,
-                        }}
-                        onError={() =>
-                          setHiddenTileKeys((prev) => (prev[src] ? prev : { ...prev, [src]: true }))
-                        }
-                      />
-                    );
-                  })}
+              {eastAsiaTiles.map((t) => {
+                const entry = tileCacheRef.current.get(t.src);
+                if (!entry || entry.status !== 'ok') return null;
+                return (
+                  <img
+                    key={t.src}
+                    src={entry.url}
+                    alt=""
+                    draggable={false}
+                    className="oa-demo-tile-img"
+                    style={{
+                      left: t.left,
+                      top: t.top,
+                      width: TILE_SIZE,
+                      height: TILE_SIZE,
+                    }}
+                  />
+                );
+              })}
             </div>
 
             {/* 海岸线、经纬网与可选瓦片边界 Canvas */}
@@ -683,7 +900,11 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
                   <span className="oa-num">{meta.resolution}</span>
                 </>
               )}
-              {metaLoading && <span className="oa-demo-hud-badge">加载中…</span>}
+              {(metaLoading || tilesFetching) && (
+                <span className="oa-demo-hud-badge oa-num">
+                  {metaLoading ? '加载中…' : `瓦片 ${settledCount}/${eastAsiaTiles.length}`}
+                </span>
+              )}
             </div>
 
             {/* 右上角缩放控件 */}
@@ -730,43 +951,38 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
               </div>
             )}
 
-            {/* 空帧状态提示（如夜间短波辐射为 0 或当前帧无降水） */}
-            {!metaLoading &&
-              !metaError &&
-              meta &&
-              activeFrame &&
-              (() => {
-                const eaTiles = visibleTiles.filter((t) => t.inEastAsia);
-                if (!eaTiles.length) return null;
-                const allEmpty = eaTiles.every(
-                  (t) =>
-                    hiddenTileKeys[
-                      `/api/open-api/playground/tiles/${meta.model}/${meta.layer}/${meta.run_key}/${activeFrame.ts}/${t.z}/${t.x}/${t.y}.webp`
-                    ],
-                );
-                if (!allEmpty) return null;
-                const jumpToDaytime = () => {
-                  const idx = meta.times.findIndex((item) => /T0[36]:00/.test(item.iso));
-                  if (idx >= 0) {
-                    setPlaying(false);
-                    setFrameIndex(idx);
-                  }
-                };
-                return (
-                  <div className="oa-demo-empty-pill" role="status">
-                    <span>
-                      {meta.layer === 'radiation'
-                        ? '当前时刻为东亚夜间（短波辐射 0 W/m²）'
-                        : '当前视野该时刻无有效覆盖'}
-                    </span>
-                    {meta.layer === 'radiation' && (
-                      <button type="button" className="oa-demo-empty-btn" onClick={jumpToDaytime}>
-                        跳至白昼正午
-                      </button>
-                    )}
-                  </div>
-                );
-              })()}
+            {/* 瓦片局部限流/弱网重试提示 */}
+            {tileWarning && !metaError && (
+              <div className="oa-demo-empty-pill" role="status">
+                <span>{tileWarning}</span>
+                <button
+                  type="button"
+                  className="oa-demo-empty-btn"
+                  onClick={() => {
+                    setTileWarning('');
+                    setTileRetryNonce((v) => v + 1);
+                  }}
+                >
+                  重试
+                </button>
+              </div>
+            )}
+
+            {/* 空帧状态提示（仅当全部东亚瓦片确认为 204 空响应时触发） */}
+            {!metaLoading && !metaError && !tileWarning && meta && activeFrame && allEmpty && (
+              <div className="oa-demo-empty-pill" role="status">
+                <span>
+                  {meta.layer === 'radiation'
+                    ? '当前时刻为东亚夜间（短波辐射 0 W/m²）'
+                    : '当前视野该时刻无有效覆盖'}
+                </span>
+                {meta.layer === 'radiation' && (
+                  <button type="button" className="oa-demo-empty-btn" onClick={jumpToDaytime}>
+                    跳至白昼正午
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* 错误 / 同步中提示遮罩 */}
             {metaError && !metaLoading && (
@@ -810,18 +1026,20 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
               className="oa-demo-slider"
               min={0}
               max={Math.max(0, (meta?.times.length ?? 1) - 1)}
-              value={Math.min(frameIndex, Math.max(0, (meta?.times.length ?? 1) - 1))}
+              value={Math.min(sliderIndex, Math.max(0, (meta?.times.length ?? 1) - 1))}
               disabled={!meta || meta.times.length < 2}
               onChange={(e) => {
                 setPlaying(false);
-                setFrameIndex(Number(e.target.value));
+                setSliderIndex(Number(e.target.value));
               }}
+              onPointerUp={() => setFrameIndex(sliderIndex)}
+              onKeyUp={() => setFrameIndex(sliderIndex)}
               aria-label="预报或观测时刻"
             />
             <div className="oa-demo-time-meta oa-num">
-              <strong>{activeFrame ? formatTileTimeCn(activeFrame.iso) : '—'}</strong>
+              <strong>{displayedFrame ? formatTileTimeCn(displayedFrame.iso) : '—'}</strong>
               <span className="oa-tag">
-                {meta ? `${frameIndex + 1} / ${meta.frame_count}` : '0 / 0'}
+                {meta ? `${sliderIndex + 1} / ${meta.frame_count}` : '0 / 0'}
               </span>
               {meta?.run_time && (
                 <span className="oa-demo-run-label">

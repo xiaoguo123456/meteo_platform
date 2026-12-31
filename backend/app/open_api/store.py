@@ -1150,10 +1150,17 @@ def verify_and_consume_tile_token(
     )
 
 
-def check_playground_tile_rate_limit(client_key: str, *, logged_in: bool) -> tuple[bool, str | None]:
-    """文档与示例中心地图预览专用瓦片限流：比 JSON 试调更宽松以支持平滑拖拽与时间轴播放。"""
-    rpm_limit = 240 if logged_in else 150
-    daily_limit = 6000 if logged_in else 2000
+def check_playground_tile_rate_limit(
+    client_key: str,
+    *,
+    logged_in: bool,
+    is_admin: bool = False,
+) -> tuple[bool, str | None]:
+    """文档与示例中心地图预览专用瓦片限流：支持平滑拖拽、切换图层与时间轴播放。"""
+    if is_admin:
+        return True, None
+    rpm_limit = 600 if logged_in else 360
+    daily_limit = 15000 if logged_in else 5000
     now_mono = time.monotonic()
     today = _today_cn()
     bucket_key = f"pgtile:{client_key}"
