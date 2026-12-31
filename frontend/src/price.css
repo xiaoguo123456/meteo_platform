@@ -1493,50 +1493,7 @@
 .pf-act-pill.charge { background: #e8fffb; color: #009a89; }
 .pf-act-pill.discharge { background: #ffece8; color: #cb2634; }
 
-.pf-chart-grid {
-  --pf-chart-h: 240px;
-  display: grid;
-  grid-template-columns: 42px minmax(0, 1fr);
-  grid-template-rows: var(--pf-chart-h);
-  height: var(--pf-chart-h);
-  align-items: stretch;
-  overflow: hidden;
-}
-.pf-y-axis {
-  position: relative;
-  font: 500 10.5px/1 var(--font-mono);
-  color: var(--text-3);
-}
-.pf-y-axis span {
-  position: absolute;
-  right: 8px;
-  transform: translateY(-50%);
-}
-.pf-svg-wrap {
-  position: relative;
-  height: 100%;
-  min-height: 0;
-  border: 1px solid var(--border-light);
-  border-radius: 7px;
-  background: #fff;
-  cursor: crosshair;
-  overflow: hidden;
-}
-.pf-svg-wrap svg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  display: block;
-}
-.pf-x-axis {
-  display: flex;
-  justify-content: space-between;
-  padding-left: 42px;
-  margin-top: 6px;
-  font: 500 10.5px/1 var(--font-mono);
-  color: var(--text-3);
-}
+/* 日前电价预测主图复用 components/ChartFrame（见 ui-primitives.css） */
 .pf-meta-foot {
   display: flex;
   flex-wrap: wrap;

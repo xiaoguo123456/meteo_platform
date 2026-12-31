@@ -1,0 +1,1078 @@
+// 确定性前端冒烟测试接口夹具：供 ui-smoke.mjs 离线驱动 #station / #price / #outlook / #vpp 核心路由渲染真实图表与卡片。
+
+const ONE_BY_ONE_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+  'base64',
+);
+
+const BASE_DATE = '2026-12-30';
+
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function addDays(iso, delta) {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + delta);
+  return d.toISOString().slice(0, 10);
+}
+
+function makeStationForecast() {
+  const station = {
+    id: 'gansu-qingyang-b1',
+    name: '甘肃庆阳风光综合新能源示范项目B1区 (华能)等12期',
+    short_name: '甘肃庆阳风光综合新能源示范...',
+    province: '甘肃省',
+    city: '庆阳市',
+    type: 'wind',
+    latitude: 35.73,
+    longitude: 107.64,
+    capacity_kw: 4501000,
+    is_catalog: true,
+  };
+  const days = [];
+  const hourly = [];
+  for (let offset = -7; offset <= 6; offset += 1) {
+    const date = addDays(BASE_DATE, offset);
+    let peak = 0;
+    let energy = 0;
+    for (let h = 0; h < 24; h += 1) {
+      const wave = 0.45 + 0.35 * Math.cos(((h - 2) / 24) * Math.PI * 2) + (offset % 3) * 0.05;
+      const powerKw = Math.max(120000, Math.round(station.capacity_kw * Math.min(0.82, Math.max(0.08, wave))));
+      peak = Math.max(peak, powerKw);
+      energy += powerKw;
+      hourly.push({
+        time: `${date}T${pad2(h)}:00:00+08:00`,
+        temperature: Number((-12 + 4 * Math.sin(((h - 6) / 24) * Math.PI * 2)).toFixed(1)),
+        humidity: 48,
+        wind_speed: Number((5.5 + 4.2 * Math.cos((h / 24) * Math.PI * 2)).toFixed(1)),
+        wind_direction: (280 + h * 4) % 360,
+        cloud_cover: 35,
+        precipitation: 0,
+        radiation: h >= 7 && h <= 17 ? Math.round(420 * Math.sin(((h - 7) / 10) * Math.PI)) : 0,
+        power_kw: powerKw,
+      });
+    }
+    days.push({
+      date,
+      temperature_max: -8,
+      temperature_min: -15,
+      precipitation: 0,
+      wind_speed_max: 11.2,
+      power_peak_kw: peak,
+      energy_kwh: energy,
+    });
+  }
+  const todayMid = hourly[7 * 24 + 10];
+  return {
+    station,
+    model: 'gfs',
+    model_name: 'GFS',
+    source: 'UI Smoke Fixture',
+    updated_at: `${BASE_DATE}T08:00:00+08:00`,
+    today_index: 7,
+    current: todayMid,
+    hourly,
+    days,
+  };
+}
+
+function makeStationTrading() {
+  const hourly = Array.from({ length: 24 }, (_, hour) => {
+    const p50 = Number((2600 - hour * 95 + 220 * Math.sin((hour / 24) * Math.PI * 2)).toFixed(1));
+    const p50Clamped = Math.max(120, p50);
+    const p10 = Number((p50Clamped * 0.78).toFixed(1));
+    const p90 = Number((p50Clamped * 1.18).toFixed(1));
+    const price = Number((180 - 90 * Math.sin(((hour - 4) / 24) * Math.PI * 2) + (hour >= 17 && hour <= 21 ? 75 : 0)).toFixed(1));
+    return {
+      hour,
+      time: `${pad2(hour)}:00`,
+      p10_mw: p10,
+      p50_mw: p50Clamped,
+      p90_mw: p90,
+      spread_mw: Number((p90 - p10).toFixed(1)),
+      models: {
+        ifs: Number((p50Clamped * 1.04).toFixed(1)),
+        aifs: Number((p50Clamped * 0.96).toFixed(1)),
+        gfs: Number((p50Clamped * 1.12).toFixed(1)),
+        grapes: Number((p50Clamped * 0.88).toFixed(1)),
+      },
+      price_da: price,
+      price_rt: Number((price + 12).toFixed(1)),
+      price_p10: Number((price - 30).toFixed(1)),
+      price_p90: Number((price + 35).toFixed(1)),
+      neg_prob_pct: hour === 12 || hour === 13 ? 35 : 4,
+      is_negative: false,
+    };
+  });
+  return {
+    station: {
+      id: 'gansu-qingyang-b1',
+      name: '甘肃庆阳风光综合新能源示范项目B1区 (华能)等12期',
+      short_name: '甘肃庆阳风光综合新能源示范...',
+      province: '甘肃省',
+      city: '庆阳市',
+      type: 'wind',
+      capacity_mw: 4501,
+    },
+    date: BASE_DATE,
+    models_available: ['ifs', 'aifs', 'gfs', 'grapes'],
+    divergence: {
+      max_hour: 9,
+      max_time: '09:00',
+      max_spread_mw: 1197.4,
+      max_spread_pct: 26.6,
+    },
+    market: {
+      status: 'ok',
+      area_code: '620000000000',
+      area_name: '甘肃',
+      source: 'actual',
+      source_label: '实盘出清',
+    },
+    revenue: {
+      energy_mwh: 37577.8,
+      revenue_yuan: 6964100,
+      revenue_wan: 696.41,
+      revenue_p10_wan: 540.2,
+      revenue_p90_wan: 812.6,
+      weighted_price: 185.3,
+      market_avg_price: 176.9,
+      capture_rate_pct: 104.8,
+      negative_hours: 0,
+      negative_risk_hours: 2,
+      negative_energy_mwh: 0,
+      avoidable_loss_yuan: 0,
+      avoidable_loss_wan: 0,
+      negative_windows: ['12:00–14:00'],
+      peak_revenue_hour: 19,
+    },
+    hourly,
+  };
+}
+
+function makePriceSlots(offset = 0) {
+  return Array.from({ length: 96 }, (_, idx) => {
+    const start = idx * 15;
+    const end = start + 15;
+    const h = start / 60;
+    const da = Number((260 + offset - 130 * Math.sin(((h - 6) / 24) * Math.PI * 2) + (h >= 17 && h <= 21 ? 140 : 0)).toFixed(1));
+    const rt = Number((da + 18 * Math.cos((h / 12) * Math.PI)).toFixed(1));
+    return {
+      start,
+      end,
+      label: `${pad2(Math.floor(start / 60))}:${pad2(start % 60)}`,
+      day_ahead: da,
+      real_time: rt,
+    };
+  });
+}
+
+function makePriceDay() {
+  const provinces = [
+    { area_code: '320000000000', name: '江苏', basis: 'end', points: 96, resolution: [15], fetched_at: `${BASE_DATE}T08:05:00+08:00`, slots: makePriceSlots(0) },
+    { area_code: '460000000000', name: '海南', basis: 'end', points: 96, resolution: [15], fetched_at: `${BASE_DATE}T08:05:00+08:00`, slots: makePriceSlots(-45) },
+    { area_code: '370000000000', name: '山东', basis: 'end', points: 96, resolution: [15], fetched_at: `${BASE_DATE}T08:05:00+08:00`, slots: makePriceSlots(-20) },
+  ];
+  return {
+    date: BASE_DATE,
+    is_today: true,
+    provinces,
+    averages: provinces.map((p, idx) => ({
+      area_code: p.area_code,
+      area_name: p.name,
+      day_ahead: 285 - idx * 32,
+      real_time: 292 - idx * 28,
+      solar_mechanism_price: 260,
+      wind_mechanism_price: 278,
+    })),
+  };
+}
+
+function makePriceNexus() {
+  const slots = makePriceSlots(0);
+  return {
+    area_code: '320000000000',
+    name: '江苏',
+    date: BASE_DATE,
+    model: 'ifs',
+    weather_status: 'ok',
+    weather_error: '',
+    grid: {
+      province: '江苏省',
+      load_city: '南京',
+      station_count: 1837,
+      wind_capacity_mw: 24500,
+      solar_capacity_mw: 38200,
+      total_capacity_mw: 62700,
+    },
+    price_slots: slots,
+    hourly: Array.from({ length: 24 }, (_, hour) => ({
+      hour,
+      time: `${pad2(hour)}:00`,
+      wind_mw: 6400 + Math.round(1800 * Math.cos((hour / 24) * Math.PI * 2)),
+      solar_mw: hour >= 7 && hour <= 17 ? Math.round(19500 * Math.sin(((hour - 7) / 10) * Math.PI)) : 0,
+      total_mw: 6400 + (hour >= 7 && hour <= 17 ? Math.round(19500 * Math.sin(((hour - 7) / 10) * Math.PI)) : 0),
+      renewable_cf: 0.34,
+      wind_speed_100m: 6.8,
+      ghi: hour >= 7 && hour <= 17 ? Math.round(620 * Math.sin(((hour - 7) / 10) * Math.PI)) : 0,
+      cloud_cover: 28,
+      temperature: Number((6 + 5 * Math.sin(((hour - 6) / 24) * Math.PI * 2)).toFixed(1)),
+    })),
+    correlation_power_price: -0.68,
+    insights: ['午间光伏大发拉低现货出清均价，晚峰净负荷快速爬坡抬升边际电价。'],
+    dispatch_signal: null,
+    ai_attribution: null,
+  };
+}
+
+function makePriceForecast(targetDate = addDays(BASE_DATE, 1), model = 'ensemble') {
+  const hourly = Array.from({ length: 24 }, (_, hour) => {
+    const p50 = Number((280 - 150 * Math.sin(((hour - 6) / 24) * Math.PI * 2) + (hour >= 18 && hour <= 20 ? 150 : 0)).toFixed(1));
+    return {
+      hour,
+      time: `${pad2(hour)}:00`,
+      p10: Number((p50 - 65).toFixed(1)),
+      p50,
+      p90: Number((p50 + 75).toFixed(1)),
+      band_width: 140,
+      valley_prob_pct: hour >= 11 && hour <= 14 ? 62 : 8,
+      neg_prob_pct: hour === 12 || hour === 13 ? 18 : 0,
+      peak_prob_pct: hour >= 18 && hour <= 20 ? 74 : 5,
+      net_load_gw: 58,
+      re_avail_gw: 24,
+      re_curtail_gw: 0.4,
+      price_stress: 0.35,
+      net_load_spread_gw: 2.3,
+    };
+  });
+  const cyclePlan = {
+    max_cycles: 1,
+    charge_windows: [{ start: '11:00', end: '14:00', hours: 3, energy_mwh: 19.6 }],
+    discharge_windows: [{ start: '18:00', end: '21:00', hours: 3, energy_mwh: 16.7 }],
+    charge_mwh: 19.6,
+    discharge_mwh: 16.7,
+    avg_charge_price: 118,
+    avg_discharge_price: 512,
+    gross_spread: 394,
+    net_revenue_yuan: 6820,
+    net_revenue_wan: 0.682,
+    net_per_mwh: 348,
+    conservative_yuan: 5120,
+    upside_yuan: 8450,
+    hourly_action: Array.from({ length: 24 }, (_, hour) => ({
+      hour,
+      action: hour >= 11 && hour < 14 ? 'charge' : hour >= 18 && hour < 21 ? 'discharge' : 'idle',
+      charge_mwh: hour >= 11 && hour < 14 ? 6.5 : 0,
+      discharge_mwh: hour >= 18 && hour < 21 ? 5.6 : 0,
+    })),
+  };
+  return {
+    generated_at: `${BASE_DATE}T08:00:00+08:00`,
+    target_date: targetDate,
+    model,
+    ensemble_meta: {
+      available_models: ['ifs', 'gfs', 'aifs', 'grapes'],
+      model_count: 4,
+      weights: { ifs: 0.34, gfs: 0.22, aifs: 0.28, grapes: 0.16 },
+      weight_source: 'prior',
+      evaluated_days: 30,
+    },
+    unit: '元/MWh',
+    province_count: 1,
+    storage_config: { power_mw: 10, capacity_mwh: 20, round_trip_eff: 0.85, degradation_cost: 50 },
+    national_highlights: {
+      high_valley_count: 4,
+      high_peak_count: 6,
+      high_divergence_count: 2,
+      top_arbitrage_province: '江苏',
+      top_arbitrage_yuan_mwh: 348,
+    },
+    provinces: [
+      {
+        area_code: '320000000000',
+        name: '江苏',
+        region: '华东',
+        target_date: targetDate,
+        calibration_mode: 'quantile',
+        price_available: true,
+        train_price_days: 30,
+        train_paired_days: 30,
+        p_floor: -50,
+        p_cap: 1500,
+        curtail_gwh: 0.8,
+        re_util_pct: 96.4,
+        curtail_risk: 'medium',
+        bottleneck_note: '午间光伏高发，晚峰爬坡抬价',
+        divergence: {
+          models_used: ['ifs', 'gfs', 'aifs', 'grapes'],
+          max_nl_spread_gw: 2.3,
+          max_re_spread_gw: 1.9,
+          divergence_index_pct: 12.5,
+          level: 'medium',
+          peak_hour: 19,
+        },
+        summary: {
+          p50_avg: 286.4,
+          p50_min: 112.0,
+          p50_min_hour: 12,
+          p50_max: 538.0,
+          p50_max_hour: 19,
+          p50_spread: 426.0,
+          avg_band_width: 140.0,
+          max_valley_prob_pct: 62,
+          max_valley_hour: 12,
+          max_neg_prob_pct: 18,
+          max_peak_prob_pct: 74,
+          max_peak_hour: 19,
+          hist_7d_avg: 274.0,
+          hist_7d_std: 42.5,
+        },
+        hourly,
+        storage_plan: {
+          power_mw: 10,
+          capacity_mwh: 20,
+          round_trip_eff: 0.85,
+          degradation_cost: 50,
+          recommended_mode: 'one_cycle',
+          stress_mode: 'one_cycle',
+          recommendation: '午间深谷充电，晚峰放电',
+          confidence: 'high',
+          one_cycle: cyclePlan,
+          two_cycle: cyclePlan,
+        },
+        analog_pool_days: 30,
+        analog_days: [
+          {
+            date: addDays(BASE_DATE, -5),
+            weekday: '周五',
+            is_rest_day: false,
+            similarity_pct: 91,
+            tags: ['光伏高发', '晚峰爬坡'],
+            da_hourly: hourly.map((h) => Number((h.p50 + 18).toFixed(1))),
+            rt_hourly: hourly.map((h) => Number((h.p50 + 26).toFixed(1))),
+            da_avg: 279,
+            da_min: 118,
+            da_max: 520,
+            da_spread: 402,
+            dart_avg: 14,
+          },
+          {
+            date: addDays(BASE_DATE, -12),
+            weekday: '周六',
+            is_rest_day: true,
+            similarity_pct: 86,
+            tags: ['周末低负荷'],
+            da_hourly: hourly.map((h) => Number((h.p50 - 22).toFixed(1))),
+            rt_hourly: hourly.map((h) => Number((h.p50 - 15).toFixed(1))),
+            da_avg: 265,
+            da_min: 96,
+            da_max: 492,
+            da_spread: 396,
+            dart_avg: -9,
+          },
+          {
+            date: addDays(BASE_DATE, -19),
+            weekday: '周四',
+            is_rest_day: false,
+            similarity_pct: 82,
+            tags: ['寒潮负荷'],
+            da_hourly: hourly.map((h) => Number((h.p50 + 28).toFixed(1))),
+            rt_hourly: hourly.map((h) => Number((h.p50 + 35).toFixed(1))),
+            da_avg: 298,
+            da_min: 132,
+            da_max: 556,
+            da_spread: 424,
+            dart_avg: 21,
+          },
+        ],
+      },
+    ],
+  };
+}
+
+function makePriceDart() {
+  const hourly = Array.from({ length: 24 }, (_, hour) => {
+    const meanDart = Number((28 * Math.sin(((hour - 9) / 24) * Math.PI * 2)).toFixed(1));
+    return {
+      hour,
+      time: `${pad2(hour)}:00`,
+      mean_da: 275,
+      mean_rt: Number((275 + meanDart).toFixed(1)),
+      mean_dart: meanDart,
+      median_dart: Number((meanDart * 0.85).toFixed(1)),
+      p10_dart: Number((meanDart - 42).toFixed(1)),
+      p90_dart: Number((meanDart + 46).toFixed(1)),
+      rt_higher_pct: meanDart >= 0 ? 64 : 36,
+      samples: 30,
+    };
+  });
+  const matrix = Array.from({ length: 7 }, (_, i) => {
+    const d = addDays(BASE_DATE, -(i + 1));
+    const vals = hourly.map((h, idx) => Number((h.mean_dart + ((idx + i) % 5 - 2) * 8).toFixed(1)));
+    return {
+      date: d,
+      weekday: ['周一', '周二', '周三', '周四', '周五', '周六', '周日'][i % 7],
+      is_rest_day: i % 7 >= 5,
+      mean_da: 272,
+      mean_rt: 281,
+      mean_dart: 9.2 - i * 2.1,
+      max_pos_dart: 58,
+      max_neg_dart: -44,
+      hourly_dart: vals,
+    };
+  });
+  return {
+    generated_at: `${BASE_DATE}T08:00:00+08:00`,
+    area_code: '320000000000',
+    name: '江苏',
+    days_requested: 30,
+    total_paired_days: 30,
+    paired_days: 30,
+    first_date: addDays(BASE_DATE, -30),
+    last_date: addDays(BASE_DATE, -1),
+    has_data: true,
+    summary: {
+      mean_dart: 8.4,
+      median_dart: 5.2,
+      abs_mean_dart: 29.6,
+      rt_higher_pct: 56.2,
+      p10_dart: -41.0,
+      p90_dart: 63.5,
+      max_pos_hour: { hour: 19, time: '19:00', mean_dart: 32.4, rt_higher_pct: 71.0 },
+      max_neg_hour: { hour: 12, time: '12:00', mean_dart: -26.8, rt_higher_pct: 29.0 },
+    },
+    hourly,
+    matrix,
+    regimes: [
+      { label: '工作日', days: 22, mean_dart: 11.2, abs_mean_dart: 31.4, rt_higher_pct: 59.0, midday_dart: -18.2, evening_dart: 36.1 },
+      { label: '周末/节假日', days: 8, mean_dart: 1.4, abs_mean_dart: 24.8, rt_higher_pct: 48.0, midday_dart: -29.4, evening_dart: 19.8 },
+    ],
+    available_areas: [
+      { area_code: '320000000000', name: '江苏', paired_days: 30 },
+      { area_code: '370000000000', name: '山东', paired_days: 28 },
+    ],
+  };
+}
+
+function makePowerOutlook() {
+  const series = Array.from({ length: 24 }, (_, h) => {
+    const p50 = Math.round((165 + 48 * Math.sin(((h - 6) / 24) * Math.PI * 2)) * 1e6);
+    return {
+      time: `${BASE_DATE}T${pad2(h)}:00:00+08:00`,
+      p10_kw: Math.round(p50 * 0.85),
+      p50_kw: p50,
+      p90_kw: Math.round(p50 * 1.12),
+      ramp_kw: h === 17 ? -18e6 : 4e6,
+      confidence: 0.86,
+    };
+  });
+  return {
+    generated_at: `${BASE_DATE}T08:00:00+08:00`,
+    hours: 24,
+    station_count: 13367,
+    errors: [],
+    totals: {
+      capacity_kw: 780e6,
+      current_kw: 182e6,
+      next_ramp_kw: 14e6,
+      peak_kw: 228e6,
+      confidence: 0.87,
+      series,
+    },
+    alerts: [
+      {
+        station_id: 'gansu-qingyang-b1',
+        station_name: '甘肃庆阳风光综合新能源示范项目B1区',
+        region: '西北',
+        type: 'wind',
+        time: `${BASE_DATE}T18:00:00+08:00`,
+        ramp_mw: -640,
+        direction: 'down',
+        confidence: 0.84,
+        severity: 'high',
+        message: '晚峰时段风速回落，出力下爬坡显著',
+      },
+    ],
+    regions: [
+      { region: '西北', station_count: 3120, capacity_kw: 210e6, series },
+      { region: '华北', station_count: 2840, capacity_kw: 195e6, series },
+      { region: '华东', station_count: 2410, capacity_kw: 152e6, series },
+    ],
+    provinces: [
+      {
+        province: '甘肃省',
+        station_count: 680,
+        wind_count: 320,
+        solar_count: 360,
+        capacity_kw: 54e6,
+        wind_capacity_kw: 31e6,
+        solar_capacity_kw: 23e6,
+        current_kw: 21e6,
+        wind_current_kw: 13e6,
+        solar_current_kw: 8e6,
+        peak_kw: 29e6,
+        next_ramp_kw: -2.1e6,
+        confidence: 0.86,
+        series,
+      },
+      {
+        province: '江苏省',
+        station_count: 1837,
+        wind_count: 420,
+        solar_count: 1417,
+        capacity_kw: 62.7e6,
+        wind_capacity_kw: 24.5e6,
+        solar_capacity_kw: 38.2e6,
+        current_kw: 22.4e6,
+        wind_current_kw: 9.2e6,
+        solar_current_kw: 13.2e6,
+        peak_kw: 31.8e6,
+        next_ramp_kw: 1.8e6,
+        confidence: 0.88,
+        series,
+      },
+    ],
+    stations: [
+      {
+        station: {
+          id: 'gansu-qingyang-b1',
+          short_name: '甘肃庆阳风光综合新能源示范...',
+          name: '甘肃庆阳风光综合新能源示范项目B1区 (华能)等12期',
+          province: '甘肃省',
+          city: '庆阳市',
+          type: 'wind',
+          latitude: 35.73,
+          longitude: 107.64,
+          capacity_kw: 4501000,
+        },
+        current_kw: 2450000,
+        peak_kw: 3510000,
+        ramp_kw: -320000,
+        ramp_time: `${BASE_DATE}T18:00:00+08:00`,
+        confidence: 0.85,
+        series,
+      },
+    ],
+  };
+}
+
+function makeVppDemoOverview() {
+  const params = {
+    name: '苏州 1MW/2MWh 储能',
+    power_mw: 1,
+    capacity_mwh: 2,
+    charge_efficiency: 0.92,
+    discharge_efficiency: 0.92,
+    soc_min: 0.05,
+    soc_max: 0.95,
+    max_cycles: 1,
+    degradation_cost: 50,
+    capex_per_kwh: 800,
+    om_rate: 0.02,
+    capacity_price: 0,
+    ancillary_income: 0,
+    discharge_subsidy: 0,
+    charge_fee: 0,
+    transmission_fee: 0,
+    aux_price: 0,
+  };
+  const summary = {
+    days: 30,
+    live_days: 15,
+    revenue: 19800,
+    aux_income: 0,
+    subsidy: 0,
+    fee_cost: 0,
+    trans_cost: 0,
+    degradation: 2700,
+    om: 2630,
+    net: 14470,
+    optimal: 18600,
+    capture: 0.78,
+    spot_profit: 17100,
+    classic_profit: 12100,
+    classic_loss_days: 2,
+    algo_gain: 2370,
+    naive_profit: 10400,
+    naive_loss_days: 4,
+    vs_naive_gain: 4070,
+    loss_days: 1,
+    capex: 1600000,
+    annual_cash: 176000,
+    payback_years: 9.1,
+    other: 0,
+    fixed_income: 0,
+    econ: null,
+  };
+  const items = Array.from({ length: 14 }, (_, idx) => {
+    const d = addDays(BASE_DATE, -(13 - idx));
+    return {
+      strategy: 'rolling',
+      bid: { pc: 165, pd: 420, expected: 540, scenarios: 50, source: 'ensemble', idle: false },
+      market: 'real_time',
+      model: 'blend',
+      date: d,
+      kind: idx >= 7 ? 'live' : 'replay',
+      status: 'settled',
+      preliminary: false,
+      charge_mwh: 1.9,
+      discharge_mwh: 1.62,
+      expected: 540,
+      profit: 480 + ((idx % 4) - 1) * 95,
+      optimal: 650,
+      classic_profit: 390,
+      naive_profit: 320,
+    };
+  });
+  return {
+    is_demo: true,
+    preset: '1mw2h',
+    policy: false,
+    active_model: 'blend',
+    models: [
+      { id: 'blend', name: '集成融合' },
+      { id: 'boost', name: 'GBDT' },
+      { id: 'ridge', name: '岭回归' },
+      { id: 'naive', name: '昨日基线' },
+    ],
+    plants: [
+      {
+        id: 1,
+        params,
+        strategies: {
+          rolling: { summary, compare: summary, live: summary, items },
+          fixed: { summary, compare: summary, live: summary, items },
+          bid: { summary, compare: summary, live: summary, items },
+        },
+      },
+    ],
+    items_by_strategy: { rolling: items, fixed: items },
+    accuracy: {
+      day_ahead: { days: 30, mae: { blend: 29.4, boost: 33.2, ridge: 36.8, naive: 48.1 } },
+      real_time: { days: 30, mae: { blend: 35.1, boost: 38.6, ridge: 41.2, naive: 53.7 } },
+    },
+    rolling_accuracy: {
+      days: 30,
+      buckets: ['06:00', '12:00', '18:00'],
+      models: {
+        blend: { '06:00': { mae: 28, day_before_mae: 35 }, '12:00': { mae: 25, day_before_mae: 34 }, '18:00': { mae: 31, day_before_mae: 39 } },
+        boost: {},
+        ridge: {},
+        naive: {},
+      },
+    },
+    ensemble: { days: 30, first: addDays(BASE_DATE, -30), last: BASE_DATE },
+    data: { first: addDays(BASE_DATE, -30), last: BASE_DATE, days: 30, missing: [], incomplete: [] },
+    date_range: { first: addDays(BASE_DATE, -30), last: BASE_DATE },
+    status: { last_run_at: `${BASE_DATE}T08:00:00+08:00`, error: '' },
+    email: '',
+  };
+}
+
+function makeVppDayDetail() {
+  const slots = makePriceSlots(0);
+  const da = slots.map((s) => s.day_ahead);
+  const rt = slots.map((s) => s.real_time);
+  const charge = Array.from({ length: 96 }, (_, i) => (i >= 44 && i < 52 ? 1.0 : 0));
+  const discharge = Array.from({ length: 96 }, (_, i) => (i >= 72 && i < 80 ? 1.0 : 0));
+  const soc = Array.from({ length: 96 }, (_, i) => {
+    if (i < 44) return 0.1;
+    if (i < 52) return Number((0.1 + ((i - 43) / 8) * 0.8).toFixed(3));
+    if (i < 72) return 0.9;
+    if (i < 80) return Number((0.9 - ((i - 71) / 8) * 0.8).toFixed(3));
+    return 0.1;
+  });
+  return {
+    strategy: 'rolling',
+    bid: { pc: 165, pd: 420, expected: 540, scenarios: 50, source: 'ensemble', idle: false },
+    cleared: true,
+    market: 'real_time',
+    model: 'blend',
+    date: BASE_DATE,
+    kind: 'live',
+    created_at: `${BASE_DATE}T08:00:00+08:00`,
+    params: makeVppDemoOverview().plants[0].params,
+    init_soc: 0.1,
+    train_days: 30,
+    predicted: { day_ahead: da.map((v) => v + 12), real_time: rt.map((v) => v - 10) },
+    actual: { day_ahead: da, real_time: rt },
+    charge,
+    discharge,
+    soc,
+  };
+}
+
+const STATION_FORECAST = makeStationForecast();
+const STATION_TRADING = makeStationTrading();
+const PRICE_DAY = makePriceDay();
+const PRICE_NEXUS = makePriceNexus();
+const PRICE_FORECAST = makePriceForecast();
+const PRICE_DART = makePriceDart();
+const POWER_OUTLOOK = makePowerOutlook();
+const VPP_OVERVIEW = makeVppDemoOverview();
+const VPP_DAY = makeVppDayDetail();
+
+function makeStorageRank() {
+  const item = {
+    rank: 1,
+    area_code: '320000000000',
+    province_code: '320000',
+    name: '江苏',
+    status: 'ok',
+    valid_days: 30,
+    rt_days: 30,
+    first_date: addDays(BASE_DATE, -29),
+    last_date: BASE_DATE,
+    avg_da_price: 278.4,
+    avg_spread: 382.5,
+    max_spread: 620.0,
+    negative_hours: 14,
+    negative_charge_share: 0.18,
+    total_profit: 19800,
+    daily_profit: 660,
+    annual_profit_per_mw: 240900,
+    annual_net_cash: 208900,
+    tou_total_profit: 14200,
+    vs_tou_gain: 5600,
+    rt_oracle_total_profit: 23400,
+    rt_extra_potential: 3600,
+    avg_daily_cycles: 1.05,
+    total_discharge_mwh: 52.4,
+    capex: 1600000,
+    om_year: 32000,
+    payback_years: 7.7,
+  };
+  const slots = makePriceSlots(0);
+  const daily = Array.from({ length: 14 }, (_, idx) => ({
+    date: addDays(BASE_DATE, -(13 - idx)),
+    da_avg: 270 + (idx % 5) * 12,
+    rt_avg: 276 + (idx % 4) * 14,
+    spread: 350 + (idx % 6) * 28,
+    neg_hours: idx % 3 === 0 ? 2 : 0,
+    profit: 580 + (idx % 5) * 65,
+    tou_profit: 430 + (idx % 4) * 40,
+    rt_oracle_profit: 720 + (idx % 5) * 70,
+    cycles: 1.0,
+    discharge_mwh: 1.72,
+  }));
+  const detail = {
+    area_code: '320000000000',
+    name: '江苏',
+    summary: item,
+    daily,
+    day_detail: {
+      date: BASE_DATE,
+      market_used: 'day_ahead',
+      day_ahead: slots.map((s) => s.day_ahead),
+      real_time: slots.map((s) => s.real_time),
+      charge: VPP_DAY.charge,
+      discharge: VPP_DAY.discharge,
+      soc: VPP_DAY.soc,
+      profit: 660,
+      gross: 750,
+      degradation: 90,
+      discharge_mwh: 1.68,
+      cycles: 1.0,
+      spread: 412,
+    },
+  };
+  return {
+    rank: {
+      generated_at: `${BASE_DATE}T08:00:00+08:00`,
+      params: {
+        days: 30,
+        power_mw: 1,
+        capacity_mwh: 2,
+        duration_hours: 2,
+        round_trip_eff: 0.85,
+        max_cycles: 1,
+        degradation_cost: 50,
+        capex_per_kwh: 800,
+        om_rate: 0.02,
+        market: 'day_ahead',
+      },
+      window: { first_date: addDays(BASE_DATE, -29), last_date: BASE_DATE, total_days: 30 },
+      summary: {
+        total_areas: 29,
+        active_areas: 26,
+        top_area: '江苏',
+        top_area_code: '320000000000',
+        top_annual_profit_per_mw: 240900,
+        top_payback_years: 7.7,
+        avg_annual_profit_per_mw: 168400,
+        avg_spread: 295.2,
+      },
+      items: [item],
+      top_detail: detail,
+    },
+    detail,
+  };
+}
+
+const STORAGE_RANK = makeStorageRank();
+
+export function resolveMockApi(rawUrl) {
+  const url = new URL(rawUrl, 'http://127.0.0.1');
+  const p = url.pathname;
+
+  if (p === '/api/auth/session') {
+    return { status: 200, json: { authenticated: false, email: null, is_admin: false } };
+  }
+  if (p === '/api/analytics/pv') {
+    return { status: 200, json: { ok: true } };
+  }
+  if (p === '/api/site-stations') {
+    return {
+      status: 200,
+      json: {
+        stations: [
+          STATION_FORECAST.station,
+          {
+            id: 'xinjiang-chongqi',
+            name: 'Xinjiang - Chongqi',
+            short_name: 'Xinjiang - Chongqi',
+            province: '新疆维吾尔自治区',
+            city: '哈密市',
+            type: 'wind',
+            latitude: 42.82,
+            longitude: 93.51,
+            capacity_kw: 4200000,
+          },
+        ],
+        total: 2,
+        has_more: false,
+        counts: { all: 13367, wind: 6420, solar: 6947 },
+        regions: ['甘肃省', '江苏省', '新疆维吾尔自治区'],
+      },
+    };
+  }
+  if (p === '/api/site-forecast') {
+    return { status: 200, json: STATION_FORECAST };
+  }
+  if (p === '/api/site-forecast/trading') {
+    return { status: 200, json: STATION_TRADING };
+  }
+  if (p.startsWith('/api/satellite/himawari/station/')) {
+    return {
+      status: 200,
+      binary: ONE_BY_ONE_PNG,
+      contentType: 'image/png',
+      headers: {
+        'X-Satellite-Bounds': '104.0,32.0,111.0,39.0',
+        'X-Satellite-Time': '202612300000',
+      },
+    };
+  }
+  if (p === '/api/stations/new-feed') {
+    return {
+      status: 200,
+      json: {
+        generated_at: `${BASE_DATE}T08:00:00+08:00`,
+        days: 30,
+        total_new: 2,
+        total_mw: 8701,
+        wind_count: 2,
+        solar_count: 0,
+        items: [
+          {
+            id: 'gansu-qingyang-b1',
+            short_name: '甘肃庆阳风光综合新能源示范...',
+            name: '甘肃庆阳风光综合新能源示范项目B1区 (华能)等12期',
+            province: '甘肃省',
+            city: '庆阳市',
+            type: 'wind',
+            capacity_mw: 4501,
+            discovered_at: `${BASE_DATE}T01:00:00+08:00`,
+          },
+        ],
+      },
+    };
+  }
+  if (p === '/api/price/status') {
+    return {
+      status: 200,
+      json: {
+        state: 'valid',
+        message: '正常',
+        checked_at: `${BASE_DATE}T08:00:00+08:00`,
+        token_updated_at: `${BASE_DATE}T00:00:00+08:00`,
+        issued_at: `${BASE_DATE}T00:00:00+08:00`,
+        estimated_expire_at: '2027-01-30T00:00:00+08:00',
+        last_data_at: `${BASE_DATE}T08:00:00+08:00`,
+        next_run_at: `${BASE_DATE}T09:00:00+08:00`,
+      },
+    };
+  }
+  if (p === '/api/price/dates') {
+    return {
+      status: 200,
+      json: {
+        items: [
+          { date: BASE_DATE, has_curve: true, has_average: true },
+          { date: addDays(BASE_DATE, -1), has_curve: true, has_average: true },
+        ],
+      },
+    };
+  }
+  if (p === '/api/price/day') {
+    return { status: 200, json: PRICE_DAY };
+  }
+  if (p === '/api/price/nexus') {
+    return { status: 200, json: PRICE_NEXUS };
+  }
+  if (p === '/api/price/forecast') {
+    const reqDate = url.searchParams.get('date') || url.searchParams.get('target_date') || addDays(BASE_DATE, 1);
+    const reqModel = url.searchParams.get('model') || 'ensemble';
+    return {
+      status: 200,
+      json: makePriceForecast(reqDate, reqModel),
+    };
+  }
+  if (p === '/api/price/dart') {
+    return { status: 200, json: PRICE_DART };
+  }
+  if (p === '/api/price/risk-radar') {
+    return {
+      status: 200,
+      json: {
+        generated_at: `${BASE_DATE}T08:00:00+08:00`,
+        model: 'ifs',
+        target_date: BASE_DATE,
+        items: [
+          {
+            area_code: '320000000000',
+            province_code: '320000',
+            name: '江苏',
+            load_city: '南京',
+            valley_risk: 'medium',
+            valley_score: 64,
+            peak_risk: 'high',
+            peak_score: 82,
+            midday_cf: 0.56,
+            evening_drop_cf: 0.42,
+            midday_ghi: 610,
+            temp_min: 1,
+            temp_max: 9,
+            wind_avg: 6.2,
+            summary: '午间光伏高发，晚峰净负荷陡升',
+          },
+        ],
+      },
+    };
+  }
+  if (p === '/api/price/compare') {
+    return { status: 200, json: { date: BASE_DATE, provinces: PRICE_DAY.provinces } };
+  }
+  if (p === '/api/power-outlook') {
+    return { status: 200, json: POWER_OUTLOOK };
+  }
+  if (p === '/api/power-outlook/stations') {
+    return {
+      status: 200,
+      json: {
+        total: 1,
+        points: [
+          {
+            id: 'gansu-qingyang-b1',
+            name: '甘肃庆阳风光综合新能源示范项目B1区',
+            short_name: '甘肃庆阳风光综合新能源示范...',
+            province: '甘肃省',
+            type: 'wind',
+            lat: 35.73,
+            lon: 107.64,
+            cap_mw: 4501,
+            cur_mw: 2450,
+          },
+        ],
+      },
+    };
+  }
+  if (p === '/api/price/storage-rank') {
+    return { status: 200, json: STORAGE_RANK.rank };
+  }
+  if (p === '/api/price/storage-detail') {
+    return { status: 200, json: STORAGE_RANK.detail };
+  }
+  if (p === '/api/vpp/demo/live-grid-plan' || p === '/api/vpp/live-grid-plan') {
+    return {
+      status: 200,
+      json: {
+        generated_at: `${BASE_DATE}T08:00:00+08:00`,
+        target_date: addDays(BASE_DATE, 1),
+        area_code: '320000000000',
+        area_name: '江苏',
+        region: '华东',
+        model: 'ensemble',
+        calibration_mode: 'quantile',
+        ensemble_meta: {
+          available_models: ['ifs', 'gfs', 'aifs', 'grapes'],
+          weights: { ifs: 0.34, gfs: 0.22, aifs: 0.28, grapes: 0.16 },
+          weight_source: 'prior',
+        },
+        price_summary: {
+          p50_avg: 286.4,
+          p50_min: 112.0,
+          p50_min_hour: 12,
+          p50_max: 538.0,
+          p50_max_hour: 19,
+          p50_spread: 426.0,
+          max_valley_prob_pct: 62,
+          max_peak_prob_pct: 74,
+        },
+        divergence: {
+          level: 'medium',
+          divergence_index_pct: 12.5,
+          max_nl_spread_gw: 2.3,
+          peak_hour: 19,
+        },
+        grid_signal: {
+          curtail_gwh: 0.8,
+          curtail_hours: 2,
+          re_util_pct: 96.4,
+          evening_net_load_ramp_gw: 14.2,
+          curtail_risk: 'medium',
+          bottleneck_note: '午间光伏高发，晚峰爬坡抬价',
+          related_corridors: [
+            { corridor_id: 'jin-su', name: '锦苏特高压', peak_loading_pct: 84, congested_hours: 3 },
+          ],
+        },
+        schedule: {
+          charge_windows: [{ start: '11:00', end: '14:00', hours: 3, energy_mwh: 1.96 }],
+          discharge_windows: [{ start: '18:00', end: '21:00', hours: 3, energy_mwh: 1.67 }],
+          charge_mwh: 1.96,
+          discharge_mwh: 1.67,
+          expected_profit_yuan: 682,
+          conservative_profit_yuan: 512,
+          upside_profit_yuan: 845,
+        },
+      },
+    };
+  }
+  if (p === '/api/vpp/demo/overview') {
+    return { status: 200, json: VPP_OVERVIEW };
+  }
+  if (p === '/api/vpp/demo/day') {
+    return { status: 200, json: VPP_DAY };
+  }
+  if (p === '/api/vpp/demo/rolling' || p === '/api/vpp/demo/forecast') {
+    return {
+      status: 200,
+      json: {
+        date: BASE_DATE,
+        dates: [BASE_DATE],
+        is_today: true,
+        cutoffs: [6, 12, 18],
+        models: {},
+        day_ahead: VPP_DAY.actual.day_ahead,
+        actual: p.endsWith('/forecast') ? VPP_DAY.actual : VPP_DAY.actual.real_time,
+      },
+    };
+  }
+  if (p === '/api/feedback/unread') {
+    return { status: 200, json: { unread: 0 } };
+  }
+
+  // 未显式建模的可选接口返回 404，避免组件拿到空 {} 后访问嵌套字段崩溃
+  return { status: 404, json: { detail: `unmocked smoke api: ${p}` } };
+}

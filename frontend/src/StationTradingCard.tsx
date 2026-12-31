@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { PointerEvent } from 'react';
 import { fetchJson } from './net';
+import CardHeader from './components/CardHeader';
+import ChartFrame from './components/ChartFrame';
 
 type TradingHour = {
   hour: number;
@@ -202,11 +204,11 @@ export default function StationTradingCard({
 
   return (
     <article className="station-card station-trading-card">
-      <div className="station-card-head">
-        <div className="st-head-left">
-          <span className="station-card-kicker">MULTI-MODEL &amp; SPOT PRICE</span>
-          <div className="st-title-row">
-            <h2>四模型融合与本省电价联动</h2>
+      <CardHeader
+        kicker="MULTI-MODEL & SPOT PRICE"
+        title="四模型融合与本省电价联动"
+        badge={
+          <>
             {data?.market.area_name && (
               <span className={`st-market-badge ${data.market.source ?? 'muted'}`}>
                 {data.market.area_name}
@@ -216,24 +218,26 @@ export default function StationTradingCard({
             {data && data.market.status === 'unmapped' && (
               <span className="st-market-badge muted">暂未接入现货区</span>
             )}
-          </div>
-        </div>
-        <div className="st-head-actions">
-          {hasPrice && (
-            <button
-              type="button"
-              className={`st-toggle-btn${showPrice ? ' active' : ''}`}
-              aria-pressed={showPrice}
-              onClick={() => setShowPrice((v) => !v)}
-            >
-              叠加电价
-            </button>
-          )}
-          <a className="st-export-btn" href={exportUrl} download>
-            导出 96 点 CSV
-          </a>
-        </div>
-      </div>
+          </>
+        }
+        actions={
+          <>
+            {hasPrice && (
+              <button
+                type="button"
+                className={`st-toggle-btn${showPrice ? ' active' : ''}`}
+                aria-pressed={showPrice}
+                onClick={() => setShowPrice((v) => !v)}
+              >
+                叠加电价
+              </button>
+            )}
+            <a className="st-export-btn" href={exportUrl} download>
+              导出 96 点 CSV
+            </a>
+          </>
+        }
+      />
 
       {error && (
         <div className="st-status error">
@@ -303,104 +307,104 @@ export default function StationTradingCard({
             </div>
           )}
 
-          <div className="st-chart-bar">
-            <div className="st-legend">
-              <span><i style={{ background: '#165dff' }} />融合 P50</span>
-              {modelPaths.map((m) => (
-                <span key={m.id}><i className="dashed" style={{ color: m.color }} />{m.label}</span>
-              ))}
-              {priceVisible && <span><i style={{ background: '#ff7d00' }} />本省电价</span>}
-            </div>
-            {active && (
-              <div className="st-readout">
-                <b>{active.time}</b>
-                <span>P50 <b>{active.p50_mw != null ? `${active.p50_mw.toFixed(1)} MW` : '—'}</b></span>
-                <span>分歧 {active.spread_mw.toFixed(1)} MW</span>
-                {priceVisible && active.price_da != null && (
-                  <span className={active.is_negative ? 'neg' : ''}>
-                    电价 <b>{active.price_da.toFixed(1)}</b> 元/MWh
-                  </span>
+          <ChartFrame
+            height={176}
+            ariaLabel="四模型融合功率与本省电价"
+            topBar={
+              <>
+                <div className="st-legend">
+                  <span><i style={{ background: '#165dff' }} />融合 P50</span>
+                  {modelPaths.map((m) => (
+                    <span key={m.id}><i className="dashed" style={{ color: m.color }} />{m.label}</span>
+                  ))}
+                  {priceVisible && <span><i style={{ background: '#ff7d00' }} />本省电价</span>}
+                </div>
+                {active && (
+                  <div className="st-readout">
+                    <b>{active.time}</b>
+                    <span>P50 <b>{active.p50_mw != null ? `${active.p50_mw.toFixed(1)} MW` : '—'}</b></span>
+                    <span>分歧 {active.spread_mw.toFixed(1)} MW</span>
+                    {priceVisible && active.price_da != null && (
+                      <span className={active.is_negative ? 'neg' : ''}>
+                        电价 <b>{active.price_da.toFixed(1)}</b> 元/MWh
+                      </span>
+                    )}
+                  </div>
                 )}
-              </div>
+              </>
+            }
+            leftAxis={
+              <>
+                <span>{powerMax.toFixed(0)}</span>
+                <span>{(powerMax / 2).toFixed(0)}</span>
+                <span>0 MW</span>
+              </>
+            }
+            leftAxisWidth={34}
+            rightAxis={
+              priceVisible ? (
+                <>
+                  <span>{priceRange.hi}</span>
+                  <span>{Math.round((priceRange.hi + priceRange.lo) / 2)}</span>
+                  <span>{priceRange.lo} 元</span>
+                </>
+              ) : undefined
+            }
+            rightAxisWidth={38}
+            xLabels={[0, 4, 8, 12, 16, 20, 24].map((h) => `${String(h).padStart(2, '0')}:00`)}
+            onPointerMove={onMove}
+            onPointerDown={onMove}
+            onPointerLeave={() => setHover(null)}
+            overlay={hover != null ? <span className="station-chart-guide" style={{ left: `${xOf(hover)}%` }} /> : null}
+          >
+            {priceVisible && hours.map((h) => {
+              const negHighlight = h.is_negative || (h.neg_prob_pct != null && h.neg_prob_pct >= 30);
+              if (!negHighlight) return null;
+              return (
+                <rect
+                  key={`neg-${h.hour}`}
+                  x={(h.hour / 24) * 100}
+                  y={10}
+                  width={100 / 24}
+                  height={82}
+                  fill={h.is_negative ? 'rgba(245, 63, 63, 0.13)' : 'rgba(255, 125, 0, 0.10)'}
+                />
+              );
+            })}
+            <path d="M0 92H100" stroke="#e5e6eb" vectorEffect="non-scaling-stroke" />
+            <path d="M0 52H100M0 12H100" stroke="#f2f3f5" strokeDasharray="2 3" vectorEffect="non-scaling-stroke" />
+            {priceVisible && priceRange.lo < 0 && priceRange.hi > 0 && (
+              <line
+                x1={0}
+                x2={100}
+                y1={yPrice(0)}
+                y2={yPrice(0)}
+                stroke="rgba(245, 63, 63, 0.45)"
+                strokeWidth={0.7}
+                strokeDasharray="2 2"
+                vectorEffect="non-scaling-stroke"
+              />
             )}
-          </div>
-
-          <div className={`st-chart-shell${priceVisible ? '' : ' no-price'}`}>
-            <div className="st-y-axis left">
-              <span>{powerMax.toFixed(0)}</span>
-              <span>{(powerMax / 2).toFixed(0)}</span>
-              <span>0 MW</span>
-            </div>
-            <div
-              className="st-svg-wrap"
-              onPointerMove={onMove}
-              onPointerDown={onMove}
-              onPointerLeave={() => setHover(null)}
-            >
-              <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="四模型融合功率与本省电价">
-                {priceVisible && hours.map((h) => {
-                  const negHighlight = h.is_negative || (h.neg_prob_pct != null && h.neg_prob_pct >= 30);
-                  if (!negHighlight) return null;
-                  return (
-                    <rect
-                      key={`neg-${h.hour}`}
-                      x={(h.hour / 24) * 100}
-                      y={10}
-                      width={100 / 24}
-                      height={82}
-                      fill={h.is_negative ? 'rgba(245, 63, 63, 0.13)' : 'rgba(255, 125, 0, 0.10)'}
-                    />
-                  );
-                })}
-                <path d="M0 92H100" stroke="#e5e6eb" vectorEffect="non-scaling-stroke" />
-                <path d="M0 52H100M0 12H100" stroke="#f2f3f5" strokeDasharray="2 3" vectorEffect="non-scaling-stroke" />
-                {priceVisible && priceRange.lo < 0 && priceRange.hi > 0 && (
-                  <line
-                    x1={0}
-                    x2={100}
-                    y1={yPrice(0)}
-                    y2={yPrice(0)}
-                    stroke="rgba(245, 63, 63, 0.45)"
-                    strokeWidth={0.7}
-                    strokeDasharray="2 2"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                )}
-                {bandPath && <path d={bandPath} fill="rgba(22, 93, 255, 0.12)" />}
-                {modelPaths.map((m) => (
-                  <path
-                    key={m.id}
-                    d={m.path}
-                    fill="none"
-                    stroke={m.color}
-                    strokeOpacity={0.55}
-                    strokeWidth={1.1}
-                    strokeDasharray="2.5 2"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                ))}
-                {p50Path && (
-                  <path d={p50Path} fill="none" stroke="#165dff" strokeWidth={2.2} vectorEffect="non-scaling-stroke" />
-                )}
-                {pricePath && (
-                  <path d={pricePath} fill="none" stroke="#ff7d00" strokeWidth={1.9} vectorEffect="non-scaling-stroke" />
-                )}
-              </svg>
-              {hover != null && <span className="station-chart-guide" style={{ left: `${xOf(hover)}%` }} />}
-            </div>
-            {priceVisible && (
-              <div className="st-y-axis right">
-                <span>{priceRange.hi}</span>
-                <span>{Math.round((priceRange.hi + priceRange.lo) / 2)}</span>
-                <span>{priceRange.lo} 元</span>
-              </div>
-            )}
-          </div>
-          <div className={`st-x-axis${priceVisible ? '' : ' no-price'}`}>
-            {[0, 4, 8, 12, 16, 20, 24].map((h) => (
-              <span key={h}>{String(h).padStart(2, '0')}:00</span>
+            {bandPath && <path d={bandPath} fill="rgba(22, 93, 255, 0.12)" />}
+            {modelPaths.map((m) => (
+              <path
+                key={m.id}
+                d={m.path}
+                fill="none"
+                stroke={m.color}
+                strokeOpacity={0.55}
+                strokeWidth={1.1}
+                strokeDasharray="2.5 2"
+                vectorEffect="non-scaling-stroke"
+              />
             ))}
-          </div>
+            {p50Path && (
+              <path d={p50Path} fill="none" stroke="#165dff" strokeWidth={2.2} vectorEffect="non-scaling-stroke" />
+            )}
+            {pricePath && (
+              <path d={pricePath} fill="none" stroke="#ff7d00" strokeWidth={1.9} vectorEffect="non-scaling-stroke" />
+            )}
+          </ChartFrame>
         </>
       )}
     </article>

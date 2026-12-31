@@ -1,0 +1,557 @@
+/**
+ * 轻量级无头浏览器 UI 布局冒烟检查（零外部依赖，直接基于 Node 22 原生 WebSocket + Chrome DevTools Protocol）。
+ *
+ * 用法：
+ *   npm run build && npm run smoke:ui
+ *
+ * 巡检范围（桌面 1280x800 + 窄屏 820x900）：
+ *   - #station（站点预测 + 四模型融合与电价联动 + 悬停稳定性）
+ *   - #price（单省三轨联动 / 日前预测与储能 / DART 价差分析）
+ *   - #outlook（全国新能源态势）
+ *   - #vpp（储能虚拟电厂体验沙盒）
+ *
+ * 门禁检查项：
+ *   1. 零未捕获 JS 异常、零 React ErrorBoundary 崩溃；
+ *   2. 页面无横向溢出（scrollWidth <= innerWidth + 2）；
+ *   3. 图表容器无内部溢出（scrollHeight <= clientHeight + 2）；
+ *   4. 所有 <svg viewBox="0 0 100 100"> 严格约束在其父容器内且高度合理（杜绝 1:1 纵横比撑高）；
+ *   5. 卡片内部相邻块级兄弟元素无垂直重叠，且卡片头部与下一区块间距 >= 8px；
+ *   6. 鼠标悬停 StationTradingCard 图表时图框零垂直跳动。
+ */
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { dirname, extname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { resolveMockApi } from './ui-smoke-fixtures.mjs';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const FRONTEND_ROOT = resolve(__dirname, '..');
+const DIST_DIR = join(FRONTEND_ROOT, 'dist');
+const ARTIFACT_DIR = join(FRONTEND_ROOT, '.smoke-artifacts');
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.json': 'application/json; charset=utf-8',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+};
+
+function findChromeBinary() {
+  const candidates = [
+    process.env.CHROME_BIN,
+    'google-chrome',
+    'google-chrome-stable',
+    'chromium',
+    'chromium-browser',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].filter(Boolean);
+
+  for (const bin of candidates) {
+    if (bin.startsWith('/')) {
+      if (existsSync(bin)) return bin;
+      continue;
+    }
+    try {
+      const resolved = execFileSync('which', [bin], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      if (resolved) return resolved;
+    } catch {
+      // continue
+    }
+  }
+  throw new Error('未找到可用的 Chrome/Chromium 可执行文件，请设置环境变量 CHROME_BIN 或安装 google-chrome/chromium。');
+}
+
+function startStaticAndMockServer() {
+  if (!existsSync(join(DIST_DIR, 'index.html'))) {
+    throw new Error(`未找到构建产物 ${DIST_DIR}/index.html，请先运行 npm run build。`);
+  }
+  return new Promise((resolveServer, reject) => {
+    const server = http.createServer((req, res) => {
+      const rawUrl = req.url || '/';
+      const urlPath = rawUrl.split('?')[0];
+      if (urlPath.startsWith('/api/')) {
+        const mock = resolveMockApi(rawUrl);
+        if (mock.binary) {
+          res.writeHead(mock.status ?? 200, {
+            'Content-Type': mock.contentType || 'application/octet-stream',
+            'Cache-Control': 'no-store',
+            ...(mock.headers || {}),
+          });
+          res.end(mock.binary);
+          return;
+        }
+        res.writeHead(mock.status ?? 200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          ...(mock.headers || {}),
+        });
+        res.end(JSON.stringify(mock.json ?? {}));
+        return;
+      }
+
+      const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
+      let filePath = join(DIST_DIR, rel);
+      if (!existsSync(filePath) || statSync(filePath).isDirectory()) {
+        filePath = join(DIST_DIR, 'index.html');
+      }
+      const ext = extname(filePath);
+      res.writeHead(200, {
+        'Content-Type': MIME[ext] || 'application/octet-stream',
+        'Cache-Control': 'no-store',
+      });
+      res.end(readFileSync(filePath));
+    });
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      resolveServer({ server, origin: `http://127.0.0.1:${addr.port}` });
+    });
+  });
+}
+
+class CdpClient {
+  constructor(wsUrl) {
+    this.wsUrl = wsUrl;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.listeners = new Map();
+    this.ws = null;
+  }
+
+  async connect() {
+    await new Promise((resolveConn, rejectConn) => {
+      const ws = new WebSocket(this.wsUrl);
+      this.ws = ws;
+      ws.addEventListener('open', () => resolveConn());
+      ws.addEventListener('error', (err) => rejectConn(err));
+      ws.addEventListener('message', (event) => {
+        const msg = JSON.parse(String(event.data));
+        if (msg.id != null) {
+          const entry = this.pending.get(msg.id);
+          if (!entry) return;
+          this.pending.delete(msg.id);
+          if (msg.error) entry.reject(new Error(`CDP ${entry.method} failed: ${msg.error.message}`));
+          else entry.resolve(msg.result);
+        } else if (msg.method) {
+          const fns = this.listeners.get(msg.method);
+          if (fns) {
+            for (const fn of fns) fn(msg.params);
+          }
+        }
+      });
+    });
+  }
+
+  on(method, fn) {
+    if (!this.listeners.has(method)) this.listeners.set(method, []);
+    this.listeners.get(method).push(fn);
+  }
+
+  send(method, params = {}) {
+    const id = this.nextId++;
+    return new Promise((resolveCmd, rejectCmd) => {
+      this.pending.set(id, { resolve: resolveCmd, reject: rejectCmd, method });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async eval(expression) {
+    const res = await this.send('Runtime.evaluate', {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (res.exceptionDetails) {
+      throw new Error(`Page eval error: ${res.exceptionDetails.text || JSON.stringify(res.exceptionDetails)}`);
+    }
+    return res.result?.value;
+  }
+
+  close() {
+    try {
+      this.ws?.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function launchChrome(chromeBin) {
+  const userDataDir = join(tmpdir(), `qc-ui-smoke-${process.pid}-${Date.now()}`);
+  mkdirSync(userDataDir, { recursive: true });
+
+  const proc = spawn(
+    chromeBin,
+    [
+      '--headless=new',
+      '--disable-gpu',
+      '--no-sandbox',
+      '--disable-dev-shm-usage',
+      '--disable-background-networking',
+      '--disable-default-apps',
+      '--disable-extensions',
+      '--mute-audio',
+      '--remote-debugging-port=0',
+      `--user-data-dir=${userDataDir}`,
+      'about:blank',
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+
+  const wsUrl = await new Promise((resolveWs, rejectWs) => {
+    let stderrBuf = '';
+    const timer = setTimeout(() => {
+      rejectWs(new Error(`启动 Chrome 超时。stderr:\n${stderrBuf}`));
+    }, 15000);
+
+    const onData = (chunk) => {
+      stderrBuf += chunk.toString('utf8');
+      const match = stderrBuf.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+      if (match) {
+        clearTimeout(timer);
+        resolveWs(match[1]);
+      }
+    };
+    proc.stderr.on('data', onData);
+    proc.on('exit', (code) => {
+      clearTimeout(timer);
+      rejectWs(new Error(`Chrome 提前退出 (code=${code})。stderr:\n${stderrBuf}`));
+    });
+  });
+
+  const baseHttp = wsUrl.replace(/^ws:\/\//, 'http://').replace(/\/devtools\/browser\/.*$/, '');
+  const listRes = await fetch(`${baseHttp}/json/list`);
+  const targets = await listRes.json();
+  const pageTarget = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+  if (!pageTarget) {
+    proc.kill('SIGKILL');
+    throw new Error('未能获取 Chrome 页面调试目标。');
+  }
+
+  return {
+    wsUrl: pageTarget.webSocketDebuggerUrl,
+    cleanup() {
+      try {
+        proc.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      try {
+        rmSync(userDataDir, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+    },
+  };
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function waitForSelector(cdp, selector, timeoutMs = 12000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const ok = await cdp.eval(`Boolean(document.querySelector(${JSON.stringify(selector)}))`);
+    if (ok) return;
+    await sleep(120);
+  }
+  const snippet = await cdp.eval(`(document.body?.innerText || '').slice(0, 300)`);
+  throw new Error(`等待选择器 "${selector}" 超时 (${timeoutMs}ms)。当前页面文本片段：${JSON.stringify(snippet)}`);
+}
+
+async function runLayoutAudit(cdp, routeLabel) {
+  return cdp.eval(`(() => {
+    const issues = [];
+    const describeEl = (el) => {
+      const tag = el.tagName.toLowerCase();
+      const cls = typeof el.className === 'string' && el.className.trim()
+        ? '.' + el.className.trim().split(/\\s+/).slice(0, 3).join('.')
+        : '';
+      return tag + cls;
+    };
+    const isVisible = (el) => {
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0.5 && r.height > 0.5;
+    };
+
+    // 1. 检测 React ErrorBoundary（通过类名或实际渲染的降级提示文案）
+    const errBoundary = document.querySelector('.error-boundary, [data-error-boundary="true"]');
+    const bodyText = document.body?.innerText || '';
+    if (
+      (errBoundary && isVisible(errBoundary)) ||
+      bodyText.includes('当前模块渲染遇到意外异常') ||
+      bodyText.includes('页面版本已更新，需要刷新')
+    ) {
+      issues.push('触发了 ErrorBoundary 降级页');
+    }
+
+    // 2. 整页横向溢出检查
+    const docSw = document.documentElement.scrollWidth;
+    const winW = window.innerWidth;
+    if (docSw > winW + 2) {
+      issues.push(\`整页横向溢出: scrollWidth=\${docSw} > innerWidth=\${winW}\`);
+    }
+
+    // 3. 固定高度图表容器内部溢出检查（scrollHeight > clientHeight）
+    const chartShells = document.querySelectorAll(
+      '.qc-chart-grid, .qc-chart-plot, .price-chart, .vpp-chart, .nexus-plot-box'
+    );
+    for (const el of chartShells) {
+      if (!isVisible(el)) continue;
+      if (el.scrollHeight > el.clientHeight + 2) {
+        issues.push(\`图表容器垂直溢出 \${describeEl(el)}: scrollHeight=\${el.scrollHeight} > clientHeight=\${el.clientHeight}\`);
+      }
+      if (el.scrollWidth > el.clientWidth + 2) {
+        issues.push(\`图表容器横向溢出 \${describeEl(el)}: scrollWidth=\${el.scrollWidth} > clientWidth=\${el.clientWidth}\`);
+      }
+    }
+
+    // 4. 所有 100x100 SVG 必须在父容器内且高度合理（防 1:1 纵横比撑高爆炸）
+    const svgs = document.querySelectorAll('svg[viewBox="0 0 100 100"]');
+    for (const svg of svgs) {
+      if (!isVisible(svg)) continue;
+      const sr = svg.getBoundingClientRect();
+      if (sr.height > 460) {
+        issues.push(\`SVG 高度异常膨胀 (\${sr.height.toFixed(1)}px) in \${describeEl(svg.parentElement || svg)}\`);
+      }
+      const parent = svg.parentElement;
+      if (parent && isVisible(parent)) {
+        const pr = parent.getBoundingClientRect();
+        if (sr.bottom > pr.bottom + 2 || sr.top < pr.top - 2 || sr.right > pr.right + 2 || sr.left < pr.left - 2) {
+          issues.push(\`SVG 越出父容器 \${describeEl(parent)}: svg=[\${sr.top.toFixed(1)}..\${sr.bottom.toFixed(1)}] parent=[\${pr.top.toFixed(1)}..\${pr.bottom.toFixed(1)}]\`);
+        }
+      }
+    }
+
+    // 5. 卡片内部相邻块级兄弟元素重叠检测 + 卡片头部最小留白检测
+    const cards = document.querySelectorAll(
+      '.station-card, .price-card, .outlook-card, .vpp-card, .pf-chart-box, .gd-chart-card'
+    );
+    for (const card of cards) {
+      if (!isVisible(card)) continue;
+      const cardStyle = getComputedStyle(card);
+      const isRowFlex = cardStyle.display.includes('flex') && !cardStyle.flexDirection.startsWith('column');
+      const isGrid = cardStyle.display.includes('grid');
+      if (isRowFlex || isGrid) continue;
+
+      const children = Array.from(card.children).filter((child) => {
+        if (!isVisible(child)) return false;
+        const cs = getComputedStyle(child);
+        return cs.position === 'static' || cs.position === 'relative';
+      });
+      for (let i = 0; i < children.length - 1; i++) {
+        const a = children[i];
+        const b = children[i + 1];
+        const ra = a.getBoundingClientRect();
+        const rb = b.getBoundingClientRect();
+        const overlap = ra.bottom - rb.top;
+        if (overlap > 1) {
+          issues.push(\`卡片兄弟区块垂直重叠 (\${overlap.toFixed(1)}px) in \${describeEl(card)}: \${describeEl(a)} vs \${describeEl(b)}\`);
+        }
+        const isCardHeader =
+          a.classList.contains('qc-card-head') ||
+          a.classList.contains('station-card-head') ||
+          a.classList.contains('outlook-card-head') ||
+          a.classList.contains('price-card-toolbar') ||
+          a.classList.contains('price-section-head') ||
+          a.classList.contains('dart-toolbar');
+        if (isCardHeader) {
+          const gap = rb.top - ra.bottom;
+          if (gap < 8) {
+            issues.push(\`卡片头部与下方内容间距过窄 (\${gap.toFixed(1)}px < 8px) in \${describeEl(card)}: \${describeEl(a)} -> \${describeEl(b)}\`);
+          }
+        }
+      }
+    }
+
+    return {
+      route: ${JSON.stringify(routeLabel)},
+      svgCount: svgs.length,
+      cardCount: cards.length,
+      issues,
+    };
+  })()`);
+}
+
+async function checkHoverStability(cdp, plotSelector, gridSelector) {
+  const rect = await cdp.eval(`(() => {
+    const el = document.querySelector(${JSON.stringify(plotSelector)});
+    if (!el) return null;
+    el.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const r = el.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`);
+  if (!rect) return `未找到悬停目标 ${plotSelector}`;
+
+  const beforeTop = await cdp.eval(`document.querySelector(${JSON.stringify(gridSelector)})?.getBoundingClientRect().top ?? null`);
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: rect.x, y: rect.y });
+  await sleep(120);
+  const afterTop = await cdp.eval(`document.querySelector(${JSON.stringify(gridSelector)})?.getBoundingClientRect().top ?? null`);
+  if (beforeTop == null || afterTop == null) return `未找到图表网格 ${gridSelector}`;
+  const dy = Math.abs(afterTop - beforeTop);
+  if (dy > 1) return `悬停 ${plotSelector} 时图框垂直跳动 ${dy.toFixed(1)}px`;
+  return null;
+}
+
+const ROUTES = [
+  {
+    name: 'station',
+    hash: '#station',
+    waitSelector: '.station-trading-card .qc-chart-plot svg',
+    postCheck: async (cdp) => checkHoverStability(cdp, '.station-trading-card .qc-chart-plot', '.station-trading-card .qc-chart-grid'),
+  },
+  {
+    name: 'price-nexus',
+    hash: '#price',
+    waitSelector: '.nexus-plot-box svg',
+  },
+  {
+    name: 'price-forecast',
+    hash: '#price',
+    waitSelector: '.price-mode-tabs button',
+    beforeAudit: async (cdp) => {
+      await cdp.eval(`(() => {
+        const btn = Array.from(document.querySelectorAll('.price-mode-tabs button')).find((b) => b.textContent?.includes('日前预测与储能'));
+        if (btn) btn.click();
+      })()`);
+      await waitForSelector(cdp, '.pf-chart-box .qc-chart-plot svg');
+    },
+  },
+  {
+    name: 'price-dart',
+    hash: '#price',
+    waitSelector: '.price-mode-tabs button',
+    beforeAudit: async (cdp) => {
+      await cdp.eval(`(() => {
+        const btn = Array.from(document.querySelectorAll('.price-mode-tabs button')).find((b) => b.textContent?.includes('DART'));
+        if (btn) btn.click();
+      })()`);
+      await waitForSelector(cdp, '.dart-bars-grid');
+    },
+  },
+  {
+    name: 'outlook',
+    hash: '#outlook',
+    waitSelector: '.outlook-map-card',
+  },
+  {
+    name: 'vpp-rank',
+    hash: '#vpp',
+    waitSelector: '.vpp-page .price-card',
+  },
+  {
+    name: 'vpp-demo',
+    hash: '#vpp',
+    waitSelector: '.vpp-mode-tabs button',
+    beforeAudit: async (cdp) => {
+      await cdp.eval(`(() => {
+        const btn = Array.from(document.querySelectorAll('.vpp-mode-tabs button')).find((b) => b.textContent?.includes('江苏'));
+        if (btn) btn.click();
+      })()`);
+      await waitForSelector(cdp, '.vpp-chart svg');
+    },
+  },
+];
+
+const VIEWPORTS = [
+  { label: 'desktop', width: 1280, height: 800 },
+  { label: 'tablet', width: 820, height: 900 },
+];
+
+async function main() {
+  rmSync(ARTIFACT_DIR, { recursive: true, force: true });
+  const chromeBin = findChromeBinary();
+  const { server, origin } = await startStaticAndMockServer();
+  const chrome = await launchChrome(chromeBin);
+  const cdp = new CdpClient(chrome.wsUrl);
+
+  const failures = [];
+  const runtimeErrors = [];
+
+  try {
+    await cdp.connect();
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+    await cdp.send('Network.enable');
+    // 拦截外部地图瓦片与第三方域名，确保离线 CI 极速且零网络抖动
+    await cdp.send('Network.setBlockedURLs', {
+      urls: ['*://server.arcgisonline.com/*', '*://fonts.googleapis.com/*', '*://fonts.gstatic.com/*'],
+    });
+
+    cdp.on('Runtime.exceptionThrown', (params) => {
+      const desc = params?.exceptionDetails?.exception?.description || params?.exceptionDetails?.text || 'Unknown JS error';
+      runtimeErrors.push(desc);
+    });
+
+    for (const vp of VIEWPORTS) {
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: vp.width,
+        height: vp.height,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+
+      for (const route of ROUTES) {
+        runtimeErrors.length = 0;
+        const label = `${route.name}@${vp.label}(${vp.width}x${vp.height})`;
+        const url = `${origin}/${route.hash}`;
+        await cdp.send('Page.navigate', { url: 'about:blank' });
+        await sleep(60);
+        await cdp.send('Page.navigate', { url });
+        await waitForSelector(cdp, route.waitSelector, 15000);
+        if (route.beforeAudit) {
+          await route.beforeAudit(cdp);
+        }
+        await sleep(220);
+
+        const audit = await runLayoutAudit(cdp, label);
+        const routeIssues = [...audit.issues];
+        if (runtimeErrors.length > 0) {
+          routeIssues.push(...runtimeErrors.map((e) => `未捕获 JS 异常: ${e}`));
+        }
+        if (route.postCheck && vp.label === 'desktop') {
+          const postErr = await route.postCheck(cdp);
+          if (postErr) routeIssues.push(postErr);
+        }
+
+        if (routeIssues.length > 0) {
+          mkdirSync(ARTIFACT_DIR, { recursive: true });
+          const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+          const shotPath = join(ARTIFACT_DIR, `${route.name}-${vp.label}.png`);
+          writeFileSync(shotPath, Buffer.from(shot.data, 'base64'));
+          failures.push({ label, issues: routeIssues, shotPath });
+          console.error(`✗ ${label} (${routeIssues.length} 项异常)`);
+          for (const msg of routeIssues) console.error(`    - ${msg}`);
+        } else {
+          console.log(`✓ ${label} (cards=${audit.cardCount}, svgs=${audit.svgCount})`);
+        }
+      }
+    }
+  } finally {
+    cdp.close();
+    chrome.cleanup();
+    await new Promise((r) => server.close(r));
+  }
+
+  if (failures.length > 0) {
+    console.error(`\nUI 布局冒烟巡检失败：共 ${failures.length} 个视图存在异常，失败截图已保存至 ${ARTIFACT_DIR}`);
+    process.exit(1);
+  }
+  console.log(`\n全部 ${ROUTES.length * VIEWPORTS.length} 组路由×视口无头浏览器布局冒烟检查通过`);
+}
+
+main().catch((err) => {
+  console.error('UI 冒烟检查执行失败:', err);
+  process.exit(1);
+});

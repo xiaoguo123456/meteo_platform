@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { PointerEvent } from 'react';
 import { fetchJson } from './net';
+import ChartFrame from './components/ChartFrame';
 
 import { hasPriceHistory, planForMode, rankPlans, validateForecast, type CycleMode, type ForecastFocus, type ProvinceForecastItem, type SpotForecastResponse,
   type StorageCyclePlan, type StorageWindow } from './priceForecastData';
@@ -166,88 +167,86 @@ function FanPriceChart({
         )}
       </div>
 
-      <div className="pf-chart-grid">
-        <div className="pf-y-axis">
-          {yTicks.map((v) => (
-            <span key={v} style={{ top: `${y(v)}%` }}>
-              {v}
-            </span>
-          ))}
-        </div>
-        <div
-          className="pf-svg-wrap"
-          onPointerMove={onMove}
-          onPointerDown={onMove}
-          onPointerLeave={() => setHover(null)}
-        >
-          <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label={`${item.name} 日前电价预测 P10/P50/P90 区间`}>
-            {/* 充放电背景时段高亮 */}
-            {hours.map((r) => {
-              const act = actionByHour.get(r.hour);
-              if (!act || act.action === 'idle') return null;
-              return (
-                <rect
-                  key={`bg-${r.hour}`}
-                  x={(r.hour / 24) * 100}
-                  y={0}
-                  width={100 / 24}
-                  height={100}
-                  fill={act.action === 'mixed' ? 'rgba(99, 102, 241, 0.14)' : act.action === 'charge' ? 'rgba(20, 201, 201, 0.14)' : 'rgba(245, 63, 63, 0.12)'}
-                />
-              );
-            })}
-            {/* 网格线 */}
+      <ChartFrame
+        height={240}
+        bordered
+        ariaLabel={`${item.name} 日前电价预测 P10/P50/P90 区间`}
+        leftAxis={
+          <>
             {yTicks.map((v) => (
-              <line
-                key={`g-${v}`}
-                x1={0}
-                x2={100}
-                y1={y(v)}
-                y2={y(v)}
-                stroke={v === 0 ? 'rgba(245,63,63,0.45)' : 'rgba(134,144,156,0.18)'}
-                strokeWidth={v === 0 ? 0.45 : 0.3}
-                vectorEffect="non-scaling-stroke"
-              />
+              <span key={v} style={{ top: `${y(v)}%` }}>
+                {v}
+              </span>
             ))}
-            {/* 150 元深谷门槛 & 500 元高价门槛参考线 */}
-            {150 >= lo && 150 <= hi && (
-              <line x1={0} x2={100} y1={y(150)} y2={y(150)} stroke="#0fc6c2" strokeDasharray="2 2" strokeWidth={0.4} vectorEffect="non-scaling-stroke" />
-            )}
-            {500 >= lo && 500 <= hi && (
-              <line x1={0} x2={100} y1={y(500)} y2={y(500)} stroke="#ff7d00" strokeDasharray="2 2" strokeWidth={0.4} vectorEffect="non-scaling-stroke" />
-            )}
-            {/* P10–P90 预测区间与曲线 */}
-            <path d={bandPath} fill="rgba(22, 93, 255, 0.14)" />
-            {/* 历史相似日实盘日前曲线 */}
-            {analogPaths.map((ap) => {
-              const isSelected = activeAnalogDate === ap.date;
-              const dimmed = activeAnalogDate != null && !isSelected;
-              return (
-                <path
-                  key={`an-${ap.date}`}
-                  d={ap.path}
-                  fill="none"
-                  stroke={ap.color}
-                  strokeWidth={isSelected ? 2.0 : 1.25}
-                  strokeOpacity={dimmed ? 0.2 : isSelected ? 0.95 : 0.6}
-                  strokeDasharray={isSelected ? undefined : '3 2.5'}
-                  vectorEffect="non-scaling-stroke"
-                />
-              );
-            })}
-            <path d={p90Path} fill="none" stroke="rgba(22, 93, 255, 0.35)" strokeWidth={1.1} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
-            <path d={p10Path} fill="none" stroke="rgba(22, 93, 255, 0.35)" strokeWidth={1.1} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
-            <path d={p50Path} fill="none" stroke="#165dff" strokeWidth={2.2} vectorEffect="non-scaling-stroke" />
-          </svg>
-          {hover != null && <span className="price-guide" style={{ left: `${x(hover)}%` }} />}
-        </div>
-      </div>
-
-      <div className="pf-x-axis">
-        {[0, 3, 6, 9, 12, 15, 18, 21, 24].map((h) => (
-          <span key={h}>{String(h).padStart(2, '0')}:00</span>
+          </>
+        }
+        leftAxisWidth={42}
+        leftAxisPositioned
+        axisGap={0}
+        xLabels={[0, 3, 6, 9, 12, 15, 18, 21, 24].map((h) => `${String(h).padStart(2, '0')}:00`)}
+        onPointerMove={onMove}
+        onPointerDown={onMove}
+        onPointerLeave={() => setHover(null)}
+        overlay={hover != null ? <span className="price-guide" style={{ left: `${x(hover)}%` }} /> : null}
+      >
+        {/* 充放电背景时段高亮 */}
+        {hours.map((r) => {
+          const act = actionByHour.get(r.hour);
+          if (!act || act.action === 'idle') return null;
+          return (
+            <rect
+              key={`bg-${r.hour}`}
+              x={(r.hour / 24) * 100}
+              y={0}
+              width={100 / 24}
+              height={100}
+              fill={act.action === 'mixed' ? 'rgba(99, 102, 241, 0.14)' : act.action === 'charge' ? 'rgba(20, 201, 201, 0.14)' : 'rgba(245, 63, 63, 0.12)'}
+            />
+          );
+        })}
+        {/* 网格线 */}
+        {yTicks.map((v) => (
+          <line
+            key={`g-${v}`}
+            x1={0}
+            x2={100}
+            y1={y(v)}
+            y2={y(v)}
+            stroke={v === 0 ? 'rgba(245,63,63,0.45)' : 'rgba(134,144,156,0.18)'}
+            strokeWidth={v === 0 ? 0.45 : 0.3}
+            vectorEffect="non-scaling-stroke"
+          />
         ))}
-      </div>
+        {/* 150 元深谷门槛 & 500 元高价门槛参考线 */}
+        {150 >= lo && 150 <= hi && (
+          <line x1={0} x2={100} y1={y(150)} y2={y(150)} stroke="#0fc6c2" strokeDasharray="2 2" strokeWidth={0.4} vectorEffect="non-scaling-stroke" />
+        )}
+        {500 >= lo && 500 <= hi && (
+          <line x1={0} x2={100} y1={y(500)} y2={y(500)} stroke="#ff7d00" strokeDasharray="2 2" strokeWidth={0.4} vectorEffect="non-scaling-stroke" />
+        )}
+        {/* P10–P90 预测区间与曲线 */}
+        <path d={bandPath} fill="rgba(22, 93, 255, 0.14)" />
+        {/* 历史相似日实盘日前曲线 */}
+        {analogPaths.map((ap) => {
+          const isSelected = activeAnalogDate === ap.date;
+          const dimmed = activeAnalogDate != null && !isSelected;
+          return (
+            <path
+              key={`an-${ap.date}`}
+              d={ap.path}
+              fill="none"
+              stroke={ap.color}
+              strokeWidth={isSelected ? 2.0 : 1.25}
+              strokeOpacity={dimmed ? 0.2 : isSelected ? 0.95 : 0.6}
+              strokeDasharray={isSelected ? undefined : '3 2.5'}
+              vectorEffect="non-scaling-stroke"
+            />
+          );
+        })}
+        <path d={p90Path} fill="none" stroke="rgba(22, 93, 255, 0.35)" strokeWidth={1.1} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
+        <path d={p10Path} fill="none" stroke="rgba(22, 93, 255, 0.35)" strokeWidth={1.1} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
+        <path d={p50Path} fill="none" stroke="#165dff" strokeWidth={2.2} vectorEffect="non-scaling-stroke" />
+      </ChartFrame>
 
       {showAnalogs && analogs.length > 0 && (
         <div className="pf-analog-strip" onMouseLeave={() => onSelectAnalogDate(null)}>

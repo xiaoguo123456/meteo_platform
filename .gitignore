@@ -15,5 +15,6 @@ data/*
 .env.news
 
 .playwright-mcp/
+.smoke-artifacts/
 
 backend/app/build_info.json

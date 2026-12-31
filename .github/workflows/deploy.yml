@@ -169,6 +169,25 @@ jobs:
           npm test
           npm run build
 
+      - name: 执行前端无头浏览器布局冒烟门禁
+        run: |
+          set -eu
+          if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends chromium-browser || sudo apt-get install -y -qq --no-install-recommends chromium
+          fi
+          cd frontend
+          npm run smoke:ui
+
+      - name: 上传 UI 冒烟失败截图
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-ui-smoke-artifacts
+          path: frontend/.smoke-artifacts
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: 写入版本信息（同时打入 GHCR 镜像）
         run: |
           set -eu

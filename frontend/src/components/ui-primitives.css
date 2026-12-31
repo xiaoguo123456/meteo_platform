@@ -1,0 +1,189 @@
+/* 通用卡片头部与单/双轴 SVG 图表壳基础原语（随组件自动按需打包，避免懒加载丢样式） */
+
+.qc-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-bottom: 16px;
+}
+
+.qc-card-head-left {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.qc-card-kicker {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  color: var(--brand, #165dff);
+  line-height: 1.2;
+}
+
+.qc-card-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.qc-card-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-1, #1d2129);
+  margin: 0;
+  line-height: 1.35;
+}
+
+.qc-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.qc-card-meta {
+  font-size: 11px;
+  color: var(--text-3, #86909c);
+  line-height: 1.4;
+}
+
+/* 单/双轴 SVG 图表外壳：显式锁定行高 + overflow: hidden + SVG 绝对定位，杜绝 1:1 纵横比撑高溢出 */
+.qc-chart-frame {
+  --qc-chart-h: 176px;
+  --qc-axis-gap: 6px;
+  --qc-left-axis-w: 34px;
+  --qc-right-axis-w: 38px;
+  --qc-x-pad-l: 0px;
+  --qc-x-pad-r: 0px;
+  min-width: 0;
+}
+
+.qc-chart-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  min-height: 20px;
+  margin-bottom: 10px;
+  font-size: 11.5px;
+  color: var(--text-2, #4e5969);
+}
+
+.qc-chart-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: var(--qc-chart-h);
+  gap: var(--qc-axis-gap);
+  align-items: stretch;
+  height: var(--qc-chart-h);
+  overflow: hidden;
+}
+
+.qc-chart-grid.dual-axis {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+.qc-chart-grid.left-axis {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.qc-chart-grid.right-axis {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.qc-chart-axis-y {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  font: 500 10.5px/1 var(--font-mono, monospace);
+  color: var(--text-3, #86909c);
+  font-variant-numeric: tabular-nums;
+  min-height: 0;
+}
+
+.qc-chart-axis-y.left {
+  text-align: right;
+  min-width: var(--qc-left-axis-w);
+  padding: 6px 0 12px;
+}
+
+.qc-chart-axis-y.right {
+  text-align: left;
+  min-width: var(--qc-right-axis-w);
+  color: #d25f00;
+  padding: 6px 0 12px;
+}
+
+.qc-chart-axis-y.positioned {
+  position: relative;
+  display: block;
+  padding: 0;
+}
+
+.qc-chart-axis-y.positioned span {
+  position: absolute;
+  transform: translateY(-50%);
+}
+
+.qc-chart-axis-y.left.positioned span {
+  right: 8px;
+}
+
+.qc-chart-axis-y.right.positioned span {
+  left: 8px;
+}
+
+.qc-chart-plot {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+
+.qc-chart-plot.bordered {
+  border: 1px solid var(--border-light, #edf0f5);
+  border-radius: 7px;
+  background: #fff;
+}
+
+.qc-chart-plot > svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.qc-chart-plot .station-chart-guide,
+.qc-chart-plot .price-guide {
+  top: 0;
+  bottom: 0;
+  height: auto;
+}
+
+.qc-chart-x-axis {
+  display: flex;
+  justify-content: space-between;
+  padding: 6px var(--qc-x-pad-r) 0 var(--qc-x-pad-l);
+  font: 500 10.5px/1 var(--font-mono, monospace);
+  color: var(--text-3, #86909c);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 680px) {
+  .qc-card-head {
+    align-items: flex-start;
+    margin-bottom: 14px;
+  }
+}
