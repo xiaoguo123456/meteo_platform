@@ -76,10 +76,15 @@ type NexusResponse = {
   grid: {
     province: string;
     load_city: string;
+    load_cities?: string[];
     station_count: number;
     wind_capacity_mw: number;
+    wind_offshore_capacity_mw?: number;
     solar_capacity_mw: number;
+    solar_cent_capacity_mw?: number;
+    solar_dpv_capacity_mw?: number;
     total_capacity_mw: number;
+    weather_point_count?: number;
   };
   price_slots: PriceSlot[];
   hourly: NexusHour[];
@@ -656,7 +661,7 @@ export function UnifiedNexusBoard({
                 <span className="nexus-readout-seg">
                   省内 <b>{data.grid.station_count.toLocaleString('zh-CN')}</b> 座场站 · 风电{' '}
                   <b>{(data.grid.wind_capacity_mw / 1000).toFixed(1)} GW</b> + 光伏{' '}
-                  <b>{(data.grid.solar_capacity_mw / 1000).toFixed(1)} GW</b> · 负荷代表城市：<b>{data.grid.load_city}</b>
+                  <b>{(data.grid.solar_capacity_mw / 1000).toFixed(1)} GW</b> · 负荷气温：<b>{data.grid.load_city}</b>
                 </span>
               ) : (
                 <span className="nexus-readout-seg">正在同步省域场站装机与逐时气象序列…</span>

@@ -441,17 +441,23 @@ class FlowTests(unittest.TestCase):
             return {variable + ('' if m == 0 else f'_member{m:02d}'): [float(m + h % 5) for h in range(48)] for _, variable, _ in weather.FEATURES}
         place = {'hourly': {'time': times, **{k: v for m in range(ensemble.MEMBERS) for k, v in member(m).items()}}}
         calls = []
+        pts = weather.station_points()
         def handle(request):
             calls.append(dict(request.url.params))
-            return httpx.Response(200, json=[place]*len(weather.CITIES))
+            n_req = len(str(request.url.params['latitude']).split(','))
+            return httpx.Response(200, json=[place]*n_req)
         transport = httpx.MockTransport(handle)
         self.assertEqual(asyncio.run(ensemble.refresh(day, 'now', transport)), 1)
         self.assertEqual(asyncio.run(ensemble.refresh(day, 'later', transport)), 0)   # 已有的不覆盖
         self.assertEqual((len(calls), calls[0]['models']), (1, 'ecmwf_ifs025'))
+        self.assertEqual(len(calls[0]['latitude'].split(',')), len(pts))   # 19 簇装机加权点
         members = ensemble.load(day)
         self.assertEqual((len(members), len(members[0]['wind'])), (51, 96))
         self.assertNotEqual(members[0]['wind'], members[50]['wind'])
         self.assertEqual(ensemble.status()['days'], 1)
+        # 兼容历史 6 城结构解析
+        legacy_members = ensemble.parse([place]*len(weather.CITIES), day)
+        self.assertEqual(len(legacy_members), 51)
         sky = {k: [10.0]*96 for k in members[0]}
         variants = ensemble.perturbed(sky, members)
         self.assertEqual(len(variants), 51)

@@ -26,8 +26,8 @@ class Settings(BaseSettings):
     grid_history_token: SecretStr = SecretStr("")
     grid_limits_url: str = ""
     grid_limits_token: SecretStr = SecretStr("")
-    # 仅复用最后一个气象请求的空余位置。设为 0 可按原有点数做对照。
-    grid_extra_weather_points: int = Field(default=48, ge=0, le=48)
+    # 仅复用最后一个 72 点气象请求的空余位置（0..71）。设为 0 可按原有点数做对照。
+    grid_extra_weather_points: int = Field(default=64, ge=0, le=71)
 
     model_config = SettingsConfigDict(env_prefix="METEO_", env_file=".env", extra="ignore")
 

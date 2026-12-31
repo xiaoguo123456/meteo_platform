@@ -128,6 +128,12 @@ def invalidate_grid_dispatch_cache() -> None:
     except Exception:
         pass
     try:
+        from ..price.nexus import invalidate_nexus_cache
+
+        invalidate_nexus_cache()
+    except Exception:
+        pass
+    try:
         from ..http_cache import clear_http_response_cache
 
         clear_http_response_cache()

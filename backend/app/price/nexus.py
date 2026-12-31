@@ -1,10 +1,14 @@
 """「气象 × 新能源出力 × 现货电价」三轨联动、跨省对比与明日高/负电价风险雷达。
 
 设计要点：
-1. 将 29 个电网区精准拆分为「风电装机重心」「光伏装机重心」「省域核心负荷中心」三类代表点，
-   其中河北南网、蒙东、蒙西按实际电网边界切分全量场站目录；
-2. 90 天内交易日与未来 72h 预报走本机 Open-Meteo `/forecast`，超 90 天历史自动回退 ERA5 `/archive`；
-3. 计算逐时风光出力、负荷中心气温与日前电价的 Pearson 相关性与规则归因结论，并在气象源异常时优雅降级。
+1. 将 29 个电网区按统一 38 节点拓扑切分全量在运场站与 2,846 县分布式光伏，按装机容量和球面空间离散度
+   自适应划分为 0.25° 模式原生格点多簇（陆上风电 / 海上风电 / 集中光伏 / 分布式光伏 / 多城负荷加权），
+   并按国家能源局分省口径下限补齐，与 38 节点联合调度引擎保持同源一致；
+2. 逐簇独立调用高精度物理出力引擎（100m 轮毂风速 + 空气密度 + 微地形订正 + 海陆区分；
+   Erbs 散射分解 + Hay-Davies 倾角 POA 转置 + Faiman 电池温升 + 逆变器削峰）后按容量汇总，
+   同时对风速、GHI、总云量与多城负荷气温做容量/负荷加权平均；
+3. 90 天内交易日与未来 72h 预报走本机 Open-Meteo `/forecast`（自动分片并发），超 90 天历史自动回退 ERA5 `/archive`；
+4. 计算逐时风光出力、多城加权负荷气温与日前电价的 Pearson 相关性与规则归因结论，并在气象源异常时优雅降级。
 """
 
 from __future__ import annotations
@@ -14,20 +18,39 @@ import logging
 import math
 import time
 from datetime import date, datetime, timedelta, timezone
-from functools import lru_cache
 from typing import Any
 
 import numpy as np
 
 from .. import site_forecast
 from ..config import get_settings
+from ..grid.calibration import (
+    _NODE_WIND_MICROSCALE,
+    _OFFICIAL_WIND_2025_NATIONAL_GW,
+    _OFFICIAL_WIND_2025_TOP10_GW,
+    _OFFICIAL_WIND_2026Q3_NATIONAL_GW,
+    PhysicsCalibration,
+    _is_offshore_wind,
+    _weighted_kmeans_2d,
+)
+from ..grid.catalog import load_grid_catalog
+from ..grid.physics import solar_cf_poa_vec, wind_cf_100m_vec
+from ..grid.sampling import distance_km, snap
+from ..grid.topology import (
+    GRID_NODE_BY_ID,
+    GRID_NODES,
+    assign_county_to_node,
+    assign_location_to_node,
+    assign_station_to_node,
+    load_centers_for_area,
+)
 from . import arbitrage, store as price_store
 from .fetcher import AREAS
 
 CST = timezone(timedelta(hours=8))
 log = logging.getLogger(__name__)
 
-# 29 个电力现货电网区 → 标准省份 + 核心负荷中心城市坐标（空调/采暖负荷气温代理点）
+# 29 个电力现货电网区 → 标准省份 + 主负荷中心城市（多城负荷权重统一由 grid.topology.load_centers_for_area 提供）
 GRID_PROFILES: dict[str, dict[str, Any]] = {
     '130000000001': {'name': '河北南网', 'province': '河北省', 'load_city': '石家庄', 'load_lat': 38.0428, 'load_lon': 114.5149},
     '140000000000': {'name': '山西', 'province': '山西省', 'load_city': '太原', 'load_lat': 37.8706, 'load_lon': 112.5489},
@@ -60,9 +83,12 @@ GRID_PROFILES: dict[str, dict[str, Any]] = {
     '650000000000': {'name': '新疆', 'province': '新疆维吾尔自治区', 'load_city': '乌鲁木齐', 'load_lat': 43.8256, 'load_lon': 87.6168},
 }
 
-_JIBEI_CITIES = ('张家口', '承德', '唐山', '秦皇岛', '廊坊')
-_MENGDONG_CITIES = ('呼伦贝尔', '兴安', '通辽', '赤峰')
+_PHYS_CAL = PhysicsCalibration()
+_BATCH_CHUNK_SIZE = 64
+_BATCH_MAX_CONCURRENCY = 6
+_NEXUS_WEATHER_VARS = 'temperature_2m,wind_speed_10m,wind_speed_100m,shortwave_radiation,cloud_cover,surface_pressure'
 
+_buckets_cache: dict[str, Any] = {'stamp': None, 'data': None}
 _nexus_weather_cache: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
 _radar_cache: dict[str, Any] = {'ts': 0.0, 'stamp': None, 'data': None}
 _radar_inflight: dict[Any, asyncio.Task[dict[str, Any]]] = {}
@@ -70,104 +96,483 @@ _NEXUS_CACHE_TTL = 900.0
 _RADAR_CACHE_TTL = 1800.0
 
 
+def invalidate_nexus_cache() -> None:
+    """场站或分布式台账更新时清空现货联动聚类、逐省气象与风险雷达缓存。"""
+    _buckets_cache.update({'stamp': None, 'data': None})
+    _nexus_weather_cache.clear()
+    _radar_cache.update({'ts': 0.0, 'stamp': None, 'data': None})
+
+
 def _belongs_to_grid(station: dict[str, Any], area_code: str, profile: dict[str, Any]) -> bool:
-    if site_forecast._normalize_province(station.get('province')) != profile['province']:
+    """与 38 节点拓扑保持完全一致的中英文地名 + 经纬度电网区切分（精准区分冀北/河北南网、蒙东/蒙西）。"""
+    prov = site_forecast._normalize_province(station.get('province'))
+    if prov != profile['province']:
         return False
-    city = str(station.get('city') or '')
-    lat = float(station.get('latitude') or 0.0)
-    lon = float(station.get('longitude') or 0.0)
-    if area_code == '130000000001':  # 河北南网：排除冀北五市
-        if any(c in city for c in _JIBEI_CITIES):
-            return False
-        if not city and lat >= 39.2:
-            return False
-        return True
-    if area_code == '150000000001':  # 蒙东：东四盟或经度 >= 115.5
-        return any(c in city for c in _MENGDONG_CITIES) or (not city and lon >= 115.5)
-    if area_code == '150000000000':  # 蒙西：内蒙古除蒙东外
-        return not (any(c in city for c in _MENGDONG_CITIES) or (not city and lon >= 115.5))
-    return True
+    nid = assign_location_to_node(
+        province=prov,
+        city=str(station.get('city') or ''),
+        district=str(station.get('district') or ''),
+        lat=station.get('latitude'),
+        lon=station.get('longitude'),
+    )
+    node = GRID_NODE_BY_ID.get(nid) if nid else None
+    return bool(node and node.price_area_code == area_code)
 
 
-@lru_cache(maxsize=1)
+def _adaptive_clusters(
+    points: list[tuple[float, float, float]],
+    max_k: int,
+    *,
+    min_wmean_km: float = 42.0,
+    min_max_km: float = 85.0,
+) -> list[tuple[str, float, float, float]]:
+    """按容量与球面离散度自适应划分为 0.25° 格点多簇，同时严格守恒总装机容量。"""
+    if not points:
+        return []
+
+    def _dedup(raw_clusters: list[tuple[float, float, float]]) -> list[tuple[str, float, float, float]]:
+        by_key: dict[str, tuple[str, float, float, float]] = {}
+        for la, lo, mw in raw_clusters:
+            if mw <= 0:
+                continue
+            key, _ = snap(la, lo, step=0.25)
+            prev = by_key.get(key)
+            if prev is not None:
+                tot = prev[3] + mw
+                by_key[key] = (
+                    key,
+                    round((prev[1] * prev[3] + la * mw) / tot, 4),
+                    round((prev[2] * prev[3] + lo * mw) / tot, 4),
+                    tot,
+                )
+            else:
+                by_key[key] = (key, round(la, 4), round(lo, 4), mw)
+        return sorted(by_key.values(), key=lambda x: -x[3])
+
+    data = np.asarray(points, dtype=float)
+    weights = data[:, 2]
+    best = _dedup(_weighted_kmeans_2d(points, 1))
+    k_lim = min(max(1, max_k), len(points))
+    for k in range(2, k_lim + 1):
+        centers = np.array([snap(la, lo, step=0.25)[1] for _, la, lo, _ in best])
+        dists = distance_km(data, centers).min(axis=1)
+        wmean = float(np.average(dists, weights=weights))
+        if wmean < min_wmean_km and float(dists.max()) < min_max_km:
+            break
+        cand = _dedup(_weighted_kmeans_2d(points, k, iters=16))
+        if len(cand) <= len(best):
+            continue
+        best = cand
+    return best
+
+
+def _official_province_scale_factors(
+    stations: list[dict[str, Any]],
+) -> tuple[dict[str, float], dict[str, float]]:
+    """与 grid.calibration.align_clusters_to_official_capacity 完全一致的分省风电/集中光伏下限补齐系数。"""
+    from ..stations.distributed_pv import _OFFICIAL_2026Q3_WAN_KW
+
+    provs = sorted({n.province for n in GRID_NODES})
+    cat_wind_gw: dict[str, float] = {p: 0.0 for p in provs}
+    cat_sc_gw: dict[str, float] = {p: 0.0 for p in provs}
+    for st in stations:
+        nid = assign_station_to_node(st)
+        if not nid or nid not in GRID_NODE_BY_ID:
+            continue
+        prov = GRID_NODE_BY_ID[nid].province
+        gw = float(st.get('capacity_kw') or 0.0) / 1e6
+        if gw <= 0:
+            continue
+        if st.get('type') == 'solar':
+            cat_sc_gw[prov] = cat_sc_gw.get(prov, 0.0) + gw
+        else:
+            cat_wind_gw[prov] = cat_wind_gw.get(prov, 0.0) + gw
+
+    official_sc_gw = {row[0]: float(row[2]) / 100.0 for row in _OFFICIAL_2026Q3_WAN_KW}
+    growth_26q3 = _OFFICIAL_WIND_2026Q3_NATIONAL_GW / _OFFICIAL_WIND_2025_NATIONAL_GW
+    rem_2025_gw = max(0.0, _OFFICIAL_WIND_2025_NATIONAL_GW - sum(_OFFICIAL_WIND_2025_TOP10_GW.values()))
+    rem_cat_gw = sum(gw for prov, gw in cat_wind_gw.items() if prov not in _OFFICIAL_WIND_2025_TOP10_GW)
+    rem_ratio = (rem_2025_gw / rem_cat_gw) if rem_cat_gw > 1e-6 else 1.0
+
+    wind_factors: dict[str, float] = {}
+    solar_factors: dict[str, float] = {}
+    for prov in provs:
+        cw = cat_wind_gw.get(prov, 0.0)
+        tw = (
+            _OFFICIAL_WIND_2025_TOP10_GW[prov] * growth_26q3
+            if prov in _OFFICIAL_WIND_2025_TOP10_GW
+            else cw * rem_ratio * growth_26q3
+        )
+        wind_factors[prov] = (tw / cw) if (cw > 1e-6 and tw > cw * 1.0001) else 1.0
+
+        cs = cat_sc_gw.get(prov, 0.0)
+        ts = official_sc_gw.get(prov, 0.0)
+        solar_factors[prov] = (ts / cs) if (cs > 1e-6 and ts > cs * 1.0001) else 1.0
+    return wind_factors, solar_factors
+
+
 def grid_buckets() -> dict[str, dict[str, Any]]:
-    """按 29 电网区聚合全量场站目录，分别计算风电装机重心、光伏装机重心与总装机。"""
-    by_province: dict[str, list[dict[str, Any]]] = {}
-    for r in site_forecast._all_stations():
-        prov = site_forecast._normalize_province(r.get('province'))
-        if prov:
-            by_province.setdefault(prov, []).append(r)
+    """按 29 电网区聚合全量场站与县域分布式光伏，构建 0.25° 多簇装机加权与多城负荷加权代表点。"""
+    stations, dpv_counties, stamp, _ = load_grid_catalog()
+    if _buckets_cache['stamp'] == stamp and _buckets_cache['data'] is not None:
+        return _buckets_cache['data']
+
+    wind_factors, solar_factors = _official_province_scale_factors(stations)
+    node_to_area = {n.node_id: n.price_area_code for n in GRID_NODES if n.price_area_code}
+
+    # 按现货区拆分陆上风电（保留 node_id 用于微地形订正）、海上风电、集中光伏、分布式光伏
+    w_on_by_area_node: dict[str, dict[str, list[tuple[float, float, float]]]] = {c: {} for c in GRID_PROFILES}
+    w_off_by_area: dict[str, list[tuple[float, float, float]]] = {c: [] for c in GRID_PROFILES}
+    sc_by_area: dict[str, list[tuple[float, float, float]]] = {c: [] for c in GRID_PROFILES}
+    dpv_by_area: dict[str, list[tuple[float, float, float]]] = {c: [] for c in GRID_PROFILES}
+    w_cnt_by_area: dict[str, int] = {c: 0 for c in GRID_PROFILES}
+    s_cnt_by_area: dict[str, int] = {c: 0 for c in GRID_PROFILES}
+
+    for st in stations:
+        nid = assign_station_to_node(st)
+        code = node_to_area.get(nid or '')
+        if not code or code not in GRID_PROFILES:
+            continue
+        mw = float(st.get('capacity_kw') or 0.0) / 1000.0
+        if mw <= 0:
+            continue
+        lat = float(st['latitude'])
+        lon = float(st['longitude'])
+        prov = GRID_NODE_BY_ID[nid].province
+        if st.get('type') == 'solar':
+            s_cnt_by_area[code] += 1
+            sc_by_area[code].append((lat, lon, mw * solar_factors.get(prov, 1.0)))
+        else:
+            w_cnt_by_area[code] += 1
+            adj_mw = mw * wind_factors.get(prov, 1.0)
+            if _is_offshore_wind(st):
+                w_off_by_area[code].append((lat, lon, adj_mw))
+            else:
+                w_on_by_area_node[code].setdefault(nid, []).append((lat, lon, adj_mw))
+
+    for ct in dpv_counties:
+        nid = assign_county_to_node(ct)
+        code = node_to_area.get(nid or '')
+        if not code or code not in GRID_PROFILES:
+            continue
+        mw = float(ct.get('distributed_mw') or 0.0)
+        if mw <= 0:
+            continue
+        dpv_by_area[code].append((float(ct['latitude']), float(ct['longitude']), mw))
 
     buckets: dict[str, dict[str, Any]] = {}
     for code, profile in GRID_PROFILES.items():
-        w_cap = s_cap = 0.0
-        w_lat = w_lon = s_lat = s_lon = 0.0
-        w_cnt = s_cnt = 0
-        for r in by_province.get(profile['province'], ()):
-            if not _belongs_to_grid(r, code, profile):
-                continue
-            cap = float(r.get('capacity_kw') or 0.0)
-            lat = float(r.get('latitude') or 0.0)
-            lon = float(r.get('longitude') or 0.0)
-            if r.get('type') == 'solar':
-                s_cap += cap
-                s_lat += lat * cap
-                s_lon += lon * cap
-                s_cnt += 1
+        unique_points: dict[str, tuple[float, float]] = {}
+
+        def _reg(key: str, la: float, lo: float) -> str:
+            k, coord = snap(la, lo, step=0.25)
+            unique_points[k] = coord
+            return k
+
+        # 1) 陆上风电多簇（按省内子节点分别聚类以保留精确微地形系数）
+        onshore_clusters: list[tuple[str, float, float, float, str]] = []
+        sub_nodes = w_on_by_area_node[code]
+        per_node_k = 6 if len(sub_nodes) <= 1 else 4
+        for nid, pts in sorted(sub_nodes.items()):
+            for key, la, lo, mw in _adaptive_clusters(pts, max_k=per_node_k):
+                k = _reg(key, la, lo)
+                onshore_clusters.append((k, la, lo, mw, nid))
+
+        # 2) 海上风电多簇（独立海风曲线与粗糙度）
+        offshore_clusters: list[tuple[str, float, float, float]] = []
+        for key, la, lo, mw in _adaptive_clusters(w_off_by_area[code], max_k=3):
+            k = _reg(key, la, lo)
+            offshore_clusters.append((k, la, lo, mw))
+
+        # 3) 集中式光伏多簇
+        solar_cent_clusters: list[tuple[str, float, float, float]] = []
+        for key, la, lo, mw in _adaptive_clusters(sc_by_area[code], max_k=6):
+            k = _reg(key, la, lo)
+            solar_cent_clusters.append((k, la, lo, mw))
+
+        # 4) 县域分布式光伏多簇
+        solar_dpv_clusters: list[tuple[str, float, float, float]] = []
+        for key, la, lo, mw in _adaptive_clusters(dpv_by_area[code], max_k=6):
+            k = _reg(key, la, lo)
+            solar_dpv_clusters.append((k, la, lo, mw))
+
+        # 5) 多城负荷加权代表点
+        raw_load = load_centers_for_area(code) or (
+            (profile['load_city'], float(profile['load_lat']), float(profile['load_lon']), 1.0),
+        )
+        load_by_key: dict[str, tuple[str, float, float, float]] = {}
+        load_city_names: list[str] = []
+        for city, la, lo, wt in raw_load:
+            if city not in load_city_names:
+                load_city_names.append(city)
+            k = _reg('', la, lo)
+            prev = load_by_key.get(k)
+            if prev is not None:
+                tot_w = prev[3] + wt
+                load_by_key[k] = (k, (prev[1] * prev[3] + la * wt) / tot_w, (prev[2] * prev[3] + lo * wt) / tot_w, tot_w)
             else:
-                w_cap += cap
-                w_lat += lat * cap
-                w_lon += lon * cap
-                w_cnt += 1
+                load_by_key[k] = (k, la, lo, wt)
+        load_clusters = sorted(load_by_key.values(), key=lambda x: -x[3])
+        load_city_label = (
+            f"{profile['load_city']}等{len(load_city_names)}城"
+            if len(load_city_names) > 1
+            else profile['load_city']
+        )
+
+        w_on_mw = sum(c[3] for c in onshore_clusters)
+        w_off_mw = sum(c[3] for c in offshore_clusters)
+        w_cap_mw = w_on_mw + w_off_mw
+        sc_cap_mw = sum(c[3] for c in solar_cent_clusters)
+        dpv_cap_mw = sum(c[3] for c in solar_dpv_clusters)
+        s_cap_mw = sc_cap_mw + dpv_cap_mw
+
+        w_lat = (
+            (sum(c[1] * c[3] for c in onshore_clusters) + sum(c[1] * c[3] for c in offshore_clusters)) / w_cap_mw
+            if w_cap_mw > 0 else float(profile['load_lat'])
+        )
+        w_lon = (
+            (sum(c[2] * c[3] for c in onshore_clusters) + sum(c[2] * c[3] for c in offshore_clusters)) / w_cap_mw
+            if w_cap_mw > 0 else float(profile['load_lon'])
+        )
+        s_lat = (
+            (sum(c[1] * c[3] for c in solar_cent_clusters) + sum(c[1] * c[3] for c in solar_dpv_clusters)) / s_cap_mw
+            if s_cap_mw > 0 else float(profile['load_lat'])
+        )
+        s_lon = (
+            (sum(c[2] * c[3] for c in solar_cent_clusters) + sum(c[2] * c[3] for c in solar_dpv_clusters)) / s_cap_mw
+            if s_cap_mw > 0 else float(profile['load_lon'])
+        )
+
         buckets[code] = {
             'area_code': code,
             'province_code': code[:6],
             'name': profile['name'],
             'province': profile['province'],
-            'load_city': profile['load_city'],
+            'load_city': load_city_label,
+            'load_cities': load_city_names,
             'load_lat': profile['load_lat'],
             'load_lon': profile['load_lon'],
-            'station_count': w_cnt + s_cnt,
-            'wind_count': w_cnt,
-            'solar_count': s_cnt,
-            'wind_capacity_mw': round(w_cap / 1000.0, 1),
-            'solar_capacity_mw': round(s_cap / 1000.0, 1),
-            'total_capacity_mw': round((w_cap + s_cap) / 1000.0, 1),
-            'wind_lat': round(w_lat / w_cap, 4) if w_cap > 0 else profile['load_lat'],
-            'wind_lon': round(w_lon / w_cap, 4) if w_cap > 0 else profile['load_lon'],
-            'solar_lat': round(s_lat / s_cap, 4) if s_cap > 0 else profile['load_lat'],
-            'solar_lon': round(s_lon / s_cap, 4) if s_cap > 0 else profile['load_lon'],
+            'station_count': w_cnt_by_area[code] + s_cnt_by_area[code],
+            'wind_count': w_cnt_by_area[code],
+            'solar_count': s_cnt_by_area[code],
+            'wind_capacity_mw': round(w_cap_mw, 1),
+            'wind_offshore_capacity_mw': round(w_off_mw, 1),
+            'solar_capacity_mw': round(s_cap_mw, 1),
+            'solar_cent_capacity_mw': round(sc_cap_mw, 1),
+            'solar_dpv_capacity_mw': round(dpv_cap_mw, 1),
+            'total_capacity_mw': round(w_cap_mw + s_cap_mw, 1),
+            'wind_lat': round(w_lat, 4),
+            'wind_lon': round(w_lon, 4),
+            'solar_lat': round(s_lat, 4),
+            'solar_lon': round(s_lon, 4),
+            'wind_onshore_clusters': onshore_clusters,
+            'wind_offshore_clusters': offshore_clusters,
+            'solar_cent_clusters': solar_cent_clusters,
+            'solar_dpv_clusters': solar_dpv_clusters,
+            'load_clusters': load_clusters,
+            'unique_points': unique_points,
+            'weather_point_count': len(unique_points),
         }
+
+    _buckets_cache.update({'stamp': stamp, 'data': buckets})
     return buckets
 
 
-def _wind_power_mw(cap_mw: float, v100: float | None, v10: float | None) -> float:
-    if cap_mw <= 0:
-        return 0.0
-    v = v100 if v100 is not None else (v10 * 1.39 if v10 is not None else None)
-    if v is None or v < 3.0 or v >= 25.0:
-        return 0.0
-    cf = 1.0 if v >= 12.0 else ((v - 3.0) / 9.0) ** 2.2
-    return round(cap_mw * max(0.0, min(1.0, cf)), 1)
+def _clean_series_24(arr: Any, n: int) -> np.ndarray:
+    out = np.full(n, np.nan, dtype=float)
+    if not isinstance(arr, list):
+        return out
+    lim = min(n, len(arr))
+    for i in range(lim):
+        v = arr[i]
+        if v is not None:
+            try:
+                fv = float(v)
+                if math.isfinite(fv):
+                    out[i] = fv
+            except (TypeError, ValueError):
+                pass
+    return out
 
 
-def _solar_power_mw(cap_mw: float, ghi: float | None, cloud: float | None, temp: float | None) -> float:
-    if cap_mw <= 0 or ghi is None or ghi <= 0:
-        return 0.0
-    cloud_factor = 1.0 - 0.15 * max(0.0, min(1.0, (cloud or 0.0) / 100.0))
-    temp_factor = 1.0 - 0.004 * max(0.0, (temp if temp is not None else 20.0) - 25.0)
-    cf = max(0.0, min(1.0, ghi / 850.0)) * cloud_factor * temp_factor
-    return round(cap_mw * max(0.0, min(1.0, cf)), 1)
+def _evaluate_bucket_day(
+    bucket: dict[str, Any],
+    point_payloads: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """逐簇调用高精度物理模型计算省域风光出力，并计算装机/负荷加权逐时气象驱动序列。"""
+    times: list[str] = []
+    for key in bucket['unique_points']:
+        pl = point_payloads.get(key)
+        t_list = (pl.get('hourly') or {}).get('time') if isinstance(pl, dict) else None
+        if t_list:
+            times = [str(t) for t in t_list[:24]]
+            break
+    n_t = min(24, len(times))
+    if n_t == 0:
+        return []
 
+    parsed: dict[str, dict[str, Any]] = {}
+    for key in bucket['unique_points']:
+        pl = point_payloads.get(key)
+        if not isinstance(pl, dict):
+            continue
+        hr = pl.get('hourly') or {}
+        w100 = _clean_series_24(hr.get('wind_speed_100m'), n_t)
+        w10 = _clean_series_24(hr.get('wind_speed_10m'), n_t)
+        ghi = _clean_series_24(hr.get('shortwave_radiation'), n_t)
+        cloud = _clean_series_24(hr.get('cloud_cover'), n_t)
+        t2m = _clean_series_24(hr.get('temperature_2m'), n_t)
+        sp = _clean_series_24(hr.get('surface_pressure'), n_t)
+        parsed[key] = {
+            'elevation': float(pl.get('elevation') or 0.0),
+            'w100': w100,
+            'has_w100': bool(np.isfinite(w100).any()),
+            'w10': w10,
+            'has_w10': bool(np.isfinite(w10).any()),
+            'ghi': ghi,
+            'cloud': cloud,
+            't2m': t2m,
+            'sp': sp if np.isfinite(sp).any() else None,
+        }
 
-def _safe_at(arr: list[Any] | None, idx: int) -> float | None:
-    if not arr or idx >= len(arr) or arr[idx] is None:
-        return None
-    try:
-        v = float(arr[idx])
-        return v if math.isfinite(v) else None
-    except (TypeError, ValueError):
-        return None
+    pc = _PHYS_CAL
+    wind_mw = np.zeros(n_t, dtype=float)
+    solar_mw = np.zeros(n_t, dtype=float)
+
+    w100_num = np.zeros(n_t, dtype=float)
+    w100_den = np.zeros(n_t, dtype=float)
+    ghi_num = np.zeros(n_t, dtype=float)
+    ghi_den = np.zeros(n_t, dtype=float)
+    cloud_num = np.zeros(n_t, dtype=float)
+    cloud_den = np.zeros(n_t, dtype=float)
+    temp_num = np.zeros(n_t, dtype=float)
+    temp_den = np.zeros(n_t, dtype=float)
+
+    onshore_shear = 10.0 ** 0.143
+    offshore_shear = 10.0 ** 0.11
+
+    def _accum(num: np.ndarray, den: np.ndarray, vals: np.ndarray, weight: float) -> None:
+        if weight <= 0:
+            return
+        ok = np.isfinite(vals)
+        if np.any(ok):
+            num[ok] += vals[ok] * weight
+            den[ok] += weight
+
+    # 1) 陆上风电多簇：逐簇应用微地形系数 + 空气密度 + 场群效率
+    for key, _la, _lo, mw, nid in bucket['wind_onshore_clusters']:
+        wd = parsed.get(key)
+        if wd is None or mw <= 0:
+            continue
+        if wd['has_w100'] or wd['has_w10']:
+            cf = wind_cf_100m_vec(
+                wd['w100'] if wd['has_w100'] else None,
+                wd['w10'] if wd['has_w10'] else None,
+                temperature_c=wd['t2m'],
+                surface_pressure_hpa=wd['sp'],
+                elevation_m=wd['elevation'],
+                is_offshore=False,
+                fleet_efficiency=pc.wind_fleet_eff_onshore,
+                wind_speed_scale=_NODE_WIND_MICROSCALE.get(nid, 1.0),
+            )
+            wind_mw += mw * cf
+            v_disp = np.where(np.isfinite(wd['w100']), wd['w100'], wd['w10'] * onshore_shear)
+            _accum(w100_num, w100_den, v_disp, mw)
+
+    # 2) 海上风电多簇：独立海风功率曲线与海陆高程补偿
+    for key, _la, _lo, mw in bucket['wind_offshore_clusters']:
+        wd = parsed.get(key)
+        if wd is None or mw <= 0:
+            continue
+        if wd['has_w100'] or wd['has_w10']:
+            off_scale = 1.24 if wd['elevation'] > 15.0 else 1.00
+            cf = wind_cf_100m_vec(
+                wd['w100'] if wd['has_w100'] else None,
+                wd['w10'] if wd['has_w10'] else None,
+                temperature_c=wd['t2m'],
+                surface_pressure_hpa=wd['sp'],
+                elevation_m=0.0,
+                is_offshore=True,
+                fleet_efficiency=pc.wind_fleet_eff_offshore,
+                wind_speed_scale=off_scale,
+            )
+            wind_mw += mw * cf
+            v_disp = np.where(np.isfinite(wd['w100']), wd['w100'], wd['w10'] * offshore_shear)
+            _accum(w100_num, w100_den, v_disp, mw)
+
+    # 3) 集中式光伏多簇：Erbs + Hay-Davies POA 倾角辐射 + Faiman 电池温升 + 逆变器削峰
+    for key, la, lo, mw in bucket['solar_cent_clusters']:
+        wd = parsed.get(key)
+        if wd is None or mw <= 0:
+            continue
+        cf = solar_cf_poa_vec(
+            wd['ghi'],
+            times,
+            la,
+            lo,
+            temperature_c=wd['t2m'],
+            wind_10m_ms=wd['w10'] if wd['has_w10'] else None,
+            is_distributed=False,
+            dc_ac_ratio=pc.solar_dc_ac_cent,
+            system_pr=pc.solar_pr_cent,
+        )
+        solar_mw += mw * cf
+        _accum(ghi_num, ghi_den, wd['ghi'], mw)
+        _accum(cloud_num, cloud_den, wd['cloud'], mw)
+
+    # 4) 县域分布式光伏多簇：屋顶平缓倾角 + 屋顶散热参数 + 分布式 PR
+    for key, la, lo, mw in bucket['solar_dpv_clusters']:
+        wd = parsed.get(key)
+        if wd is None or mw <= 0:
+            continue
+        cf = solar_cf_poa_vec(
+            wd['ghi'],
+            times,
+            la,
+            lo,
+            temperature_c=wd['t2m'],
+            wind_10m_ms=wd['w10'] if wd['has_w10'] else None,
+            is_distributed=True,
+            dc_ac_ratio=pc.solar_dc_ac_dpv,
+            system_pr=pc.solar_pr_dpv,
+        )
+        solar_mw += mw * cf
+        _accum(ghi_num, ghi_den, wd['ghi'], mw)
+        _accum(cloud_num, cloud_den, wd['cloud'], mw)
+
+    # 5) 多城负荷加权 2m 气温（无光伏/无风电时也用作辐射/云量兜底）
+    for key, _la, _lo, wt in bucket['load_clusters']:
+        wd = parsed.get(key)
+        if wd is None or wt <= 0:
+            continue
+        _accum(temp_num, temp_den, wd['t2m'], wt)
+        if not bucket['solar_cent_clusters'] and not bucket['solar_dpv_clusters']:
+            _accum(ghi_num, ghi_den, wd['ghi'], wt)
+            _accum(cloud_num, cloud_den, wd['cloud'], wt)
+        if not bucket['wind_onshore_clusters'] and not bucket['wind_offshore_clusters']:
+            v_disp = np.where(np.isfinite(wd['w100']), wd['w100'], wd['w10'] * onshore_shear)
+            _accum(w100_num, w100_den, v_disp, wt)
+
+    total_cap = max(float(bucket['total_capacity_mw']), 0.1)
+    hourly: list[dict[str, Any]] = []
+    for h in range(n_t):
+        w_v = round(float(wind_mw[h]), 1)
+        s_v = round(float(solar_mw[h]), 1)
+        tot_v = round(w_v + s_v, 1)
+        cf_pct = round(tot_v / total_cap * 100.0, 1)
+        hourly.append({
+            'hour': h,
+            'time': f'{h:02d}:00',
+            'wind_mw': w_v,
+            'solar_mw': s_v,
+            'total_mw': tot_v,
+            'renewable_cf': cf_pct,
+            'wind_speed_100m': round(float(w100_num[h] / w100_den[h]), 1) if w100_den[h] > 0 else None,
+            'ghi': round(float(ghi_num[h] / ghi_den[h]), 1) if ghi_den[h] > 0 else None,
+            'cloud_cover': round(float(cloud_num[h] / cloud_den[h]), 1) if cloud_den[h] > 0 else None,
+            'temperature': round(float(temp_num[h] / temp_den[h]), 1) if temp_den[h] > 0 else None,
+        })
+    return hourly
 
 
 def _pearson(xs: list[float], ys: list[float]) -> float | None:
@@ -182,6 +587,42 @@ def _pearson(xs: list[float], ys: list[float]) -> float | None:
     return round(r, 3) if math.isfinite(r) else None
 
 
+async def _fetch_open_meteo_chunk(
+    client: Any,
+    url: str,
+    coords: list[tuple[float, float]],
+    base_params: dict[str, Any],
+    used_source: str,
+    sem: asyncio.Semaphore,
+) -> list[dict[str, Any]]:
+    params = {
+        **base_params,
+        'latitude': ','.join(f'{la:.4f}' for la, _ in coords),
+        'longitude': ','.join(f'{lo:.4f}' for _, lo in coords),
+    }
+    async with sem:
+        resp = await client.get(url, params=params, timeout=25)
+    if resp.status_code >= 400:
+        raise RuntimeError(f'{used_source.upper()} 返回 HTTP {resp.status_code}')
+    raw = resp.json()
+    payloads = raw if isinstance(raw, list) else [raw]
+    if len(payloads) != len(coords):
+        raise RuntimeError(f'{used_source.upper()} 返回点数不匹配 ({len(payloads)}/{len(coords)})')
+    first_h = payloads[0].get('hourly') or {}
+    if not (first_h.get('time') or []):
+        raise RuntimeError(f'{used_source.upper()} 返回空时间序列')
+    has_val = any(
+        v is not None
+        for pl in payloads[: min(4, len(payloads))]
+        for k, arr in (pl.get('hourly') or {}).items()
+        if k != 'time' and isinstance(arr, list)
+        for v in arr
+    )
+    if not has_val:
+        raise RuntimeError(f'{used_source.upper()} 该日期无有效气象值')
+    return payloads
+
+
 async def _fetch_open_meteo_batch(
     coords: list[tuple[float, float]],
     hourly_vars: str,
@@ -190,7 +631,9 @@ async def _fetch_open_meteo_batch(
     end_date: str,
     model_id: str = 'ifs',
 ) -> tuple[list[dict[str, Any]], str]:
-    """批量请求本机 Open-Meteo（优先 /forecast，超历史窗口或报错时自动回退 /archive ERA5）。"""
+    """批量分片并发请求本机 Open-Meteo（优先 /forecast，超历史窗口或报错时自动回退 /archive ERA5）。"""
+    if not coords:
+        return [], model_id
     settings = get_settings()
     forecast_url = settings.open_meteo_base_url
     archive_url = forecast_url.replace('/forecast', '/archive')
@@ -205,8 +648,6 @@ async def _fetch_open_meteo_batch(
     use_archive = delta > 88
 
     common = {
-        'latitude': ','.join(f'{la:.4f}' for la, _ in coords),
-        'longitude': ','.join(f'{lo:.4f}' for _, lo in coords),
         'start_date': start_date,
         'end_date': end_date,
         'hourly': hourly_vars,
@@ -223,34 +664,21 @@ async def _fetch_open_meteo_batch(
     if delta >= 5:
         attempts.append((archive_url, {**common, 'models': 'era5_seamless'}, 'era5'))
 
+    chunks = [coords[i : i + _BATCH_CHUNK_SIZE] for i in range(0, len(coords), _BATCH_CHUNK_SIZE)]
     last_err = '气象接口暂不可用'
-    for url, params, used_source in attempts:
+    for url, base_params, used_source in attempts:
+        sem = asyncio.Semaphore(_BATCH_MAX_CONCURRENCY)
         try:
-            resp = await client.get(url, params=params, timeout=22)
-            if resp.status_code >= 400:
-                last_err = f'{used_source.upper()} 返回 HTTP {resp.status_code}'
-                continue
-            raw = resp.json()
-            payloads = raw if isinstance(raw, list) else [raw]
-            if len(payloads) != len(coords):
-                last_err = f'{used_source.upper()} 返回点数不匹配'
-                continue
-            # 验证至少存在有效数值，否则继续回退
-            first_h = (payloads[0].get('hourly') or {})
-            times = first_h.get('time') or []
-            if not times:
-                last_err = f'{used_source.upper()} 返回空时间序列'
-                continue
-            has_val = any(
-                v is not None
-                for k, arr in first_h.items()
-                if k != 'time' and isinstance(arr, list)
-                for v in arr
+            if len(chunks) == 1:
+                payloads = await _fetch_open_meteo_chunk(client, url, chunks[0], base_params, used_source, sem)
+                return payloads, used_source
+            parts = await asyncio.gather(
+                *(_fetch_open_meteo_chunk(client, url, ch, base_params, used_source, sem) for ch in chunks),
             )
-            if not has_val:
-                last_err = f'{used_source.upper()} 该日期无有效气象值'
-                continue
-            return payloads, used_source
+            merged: list[dict[str, Any]] = []
+            for part in parts:
+                merged.extend(part)
+            return merged, used_source
         except Exception as exc:
             last_err = str(exc) or type(exc).__name__
             continue
@@ -367,7 +795,7 @@ async def province_nexus(area_code: str, trade_date: str = '', model: str = 'ifs
         for r, b in zip(raw_rows, starts)
     ]
 
-    # 拉取或命中三点（风电重心、光伏重心、负荷中心）逐时气象
+    # 拉取或命中省域 0.25° 多簇装机加权与多城负荷加权逐时气象
     cache_key = (area_code, trade_date, model)
     now_mono = time.monotonic()
     weather_block = None
@@ -376,48 +804,18 @@ async def province_nexus(area_code: str, trade_date: str = '', model: str = 'ifs
     if cached and now_mono - cached[0] < _NEXUS_CACHE_TTL:
         weather_block = cached[1]
     else:
-        coords = [
-            (bucket['wind_lat'], bucket['wind_lon']),
-            (bucket['solar_lat'], bucket['solar_lon']),
-            (bucket['load_lat'], bucket['load_lon']),
-        ]
+        ordered_keys = sorted(bucket['unique_points'].keys())
+        coords = [bucket['unique_points'][k] for k in ordered_keys]
         try:
             payloads, used_source = await _fetch_open_meteo_batch(
                 coords,
-                'temperature_2m,wind_speed_10m,wind_speed_100m,shortwave_radiation,cloud_cover',
+                _NEXUS_WEATHER_VARS,
                 start_date=trade_date,
                 end_date=trade_date,
                 model_id=model,
             )
-            w_h = payloads[0].get('hourly') or {}
-            s_h = payloads[1].get('hourly') or {}
-            l_h = payloads[2].get('hourly') or {}
-            times = w_h.get('time') or s_h.get('time') or l_h.get('time') or []
-            hourly: list[dict[str, Any]] = []
-            for h in range(min(24, len(times))):
-                v100 = _safe_at(w_h.get('wind_speed_100m'), h)
-                v10 = _safe_at(w_h.get('wind_speed_10m'), h)
-                wind_display = v100 if v100 is not None else (round(v10 * 1.39, 1) if v10 is not None else None)
-                ghi = _safe_at(s_h.get('shortwave_radiation'), h)
-                cloud = _safe_at(s_h.get('cloud_cover'), h)
-                s_temp = _safe_at(s_h.get('temperature_2m'), h)
-                l_temp = _safe_at(l_h.get('temperature_2m'), h)
-                w_mw = _wind_power_mw(bucket['wind_capacity_mw'], v100, v10)
-                s_mw = _solar_power_mw(bucket['solar_capacity_mw'], ghi, cloud, s_temp)
-                tot_mw = round(w_mw + s_mw, 1)
-                cf = round(tot_mw / max(bucket['total_capacity_mw'], 0.1) * 100.0, 1)
-                hourly.append({
-                    'hour': h,
-                    'time': f'{h:02d}:00',
-                    'wind_mw': w_mw,
-                    'solar_mw': s_mw,
-                    'total_mw': tot_mw,
-                    'renewable_cf': cf,
-                    'wind_speed_100m': round(wind_display, 1) if wind_display is not None else None,
-                    'ghi': round(ghi, 1) if ghi is not None else None,
-                    'cloud_cover': round(cloud, 1) if cloud is not None else None,
-                    'temperature': round(l_temp, 1) if l_temp is not None else None,
-                })
+            point_payloads = dict(zip(ordered_keys, payloads))
+            hourly = _evaluate_bucket_day(bucket, point_payloads)
             weather_block = {'source': used_source, 'hourly': hourly}
             if len(_nexus_weather_cache) > 128:
                 _nexus_weather_cache.clear()
@@ -489,10 +887,15 @@ async def province_nexus(area_code: str, trade_date: str = '', model: str = 'ifs
         'grid': {
             'province': bucket['province'],
             'load_city': bucket['load_city'],
+            'load_cities': bucket['load_cities'],
             'station_count': bucket['station_count'],
             'wind_capacity_mw': bucket['wind_capacity_mw'],
+            'wind_offshore_capacity_mw': bucket['wind_offshore_capacity_mw'],
             'solar_capacity_mw': bucket['solar_capacity_mw'],
+            'solar_cent_capacity_mw': bucket['solar_cent_capacity_mw'],
+            'solar_dpv_capacity_mw': bucket['solar_dpv_capacity_mw'],
             'total_capacity_mw': bucket['total_capacity_mw'],
+            'weather_point_count': bucket['weather_point_count'],
         },
         'price_slots': price_slots,
         'hourly': hourly_rows,
@@ -648,41 +1051,31 @@ async def _compute_risk_radar(
     ordered_codes = list(GRID_PROFILES.keys())
     hist = _hist_price_profile(all_curves, lookback=14)
 
-    # 3 组代表点合并成 2 批请求（每批 ≤ 58 点，单机 Open-Meteo 响应 < 1s）
-    wind_solar_coords: list[tuple[float, float]] = []
-    load_coords: list[tuple[float, float]] = []
+    # 将 29 电网区所有 0.25° 多簇代表点统一去重后分片并发拉取，避免跨省/跨技术重复请求
+    all_unique: dict[str, tuple[float, float]] = {}
     for code in ordered_codes:
-        b = buckets[code]
-        wind_solar_coords.append((b['wind_lat'], b['wind_lon']))
-        wind_solar_coords.append((b['solar_lat'], b['solar_lon']))
-        load_coords.append((b['load_lat'], b['load_lon']))
+        all_unique.update(buckets[code]['unique_points'])
+    ordered_keys = sorted(all_unique.keys())
+    coords = [all_unique[k] for k in ordered_keys]
 
-    ws_payloads, used_source = await _fetch_open_meteo_batch(
-        wind_solar_coords,
-        'wind_speed_10m,wind_speed_100m,shortwave_radiation,cloud_cover,temperature_2m',
+    raw_payloads, used_source = await _fetch_open_meteo_batch(
+        coords,
+        _NEXUS_WEATHER_VARS,
         start_date=tomorrow,
         end_date=tomorrow,
         model_id='ifs',
     )
-    load_payloads, _ = await _fetch_open_meteo_batch(
-        load_coords,
-        'temperature_2m',
-        start_date=tomorrow,
-        end_date=tomorrow,
-        model_id=used_source if used_source in site_forecast.MODEL_PARAMS else 'ifs',
-    )
+    point_payloads = dict(zip(ordered_keys, raw_payloads))
 
     dispatch_signals: dict[str, dict[str, Any]] = (disp_payload.get('spot_signals') or {}) if disp_payload else {}
     dispatch_model = disp_payload.get('model') if disp_payload else None
 
     items: list[dict[str, Any]] = []
-    for idx, code in enumerate(ordered_codes):
+    for code in ordered_codes:
         b = buckets[code]
-        w_h = ws_payloads[idx * 2].get('hourly') or {}
-        s_h = ws_payloads[idx * 2 + 1].get('hourly') or {}
-        l_h = load_payloads[idx].get('hourly') or {}
         h_profile = hist.get(code)
         d_sig = dispatch_signals.get(code)
+        hourly_rows = _evaluate_bucket_day(b, point_payloads)
 
         mid_cfs: list[float] = []
         eve_cfs: list[float] = []
@@ -690,23 +1083,19 @@ async def _compute_risk_radar(
         mid_ghis: list[float] = []
         temps: list[float] = []
 
-        for h in range(24):
-            v100 = _safe_at(w_h.get('wind_speed_100m'), h)
-            v10 = _safe_at(w_h.get('wind_speed_10m'), h)
-            ghi = _safe_at(s_h.get('shortwave_radiation'), h)
-            cloud = _safe_at(s_h.get('cloud_cover'), h)
-            s_temp = _safe_at(s_h.get('temperature_2m'), h)
-            l_temp = _safe_at(l_h.get('temperature_2m'), h)
+        wind_cap = max(float(b['wind_capacity_mw']), 0.1)
+        for row in hourly_rows:
+            h = int(row['hour'])
+            tot_cf = float(row['renewable_cf'])
+            w_cf = (float(row['wind_mw']) / wind_cap * 100.0) if b['wind_capacity_mw'] > 0 else 0.0
+            ghi = row.get('ghi')
+            l_temp = row.get('temperature')
             if l_temp is not None:
-                temps.append(l_temp)
-            w_mw = _wind_power_mw(b['wind_capacity_mw'], v100, v10)
-            s_mw = _solar_power_mw(b['solar_capacity_mw'], ghi, cloud, s_temp)
-            tot_cf = (w_mw + s_mw) / max(b['total_capacity_mw'], 0.1) * 100.0
-            w_cf = (w_mw / max(b['wind_capacity_mw'], 0.1) * 100.0) if b['wind_capacity_mw'] > 0 else 0.0
+                temps.append(float(l_temp))
             if 11 <= h <= 14:
                 mid_cfs.append(tot_cf)
                 if ghi is not None:
-                    mid_ghis.append(ghi)
+                    mid_ghis.append(float(ghi))
             if 17 <= h <= 21:
                 eve_cfs.append(tot_cf)
                 eve_wind_cfs.append(w_cf)
@@ -720,7 +1109,7 @@ async def _compute_risk_radar(
         t_min = round(min(temps), 1) if temps else None
 
         # 1. 午间深谷 / 负电价风险评分（0–100），若 38 节点 LP 联合调度已预热则融入动态弃电压力
-        valley_score = min(55.0, mid_cf * 0.85) + min(15.0, mid_ghi / 60.0)
+        valley_score = min(55.0, mid_cf * 0.95) + min(15.0, mid_ghi / 60.0)
         if h_profile:
             if h_profile['neg_days'] > 0:
                 valley_score += min(30.0, 12.0 + h_profile['neg_days'] * 4.0)

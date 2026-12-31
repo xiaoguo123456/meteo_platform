@@ -12,8 +12,9 @@ Point = tuple[float, float, float]  # 纬度、经度、兆瓦
 Cluster = tuple[str, float, float, float]
 
 
-def snap(lat: float, lon: float) -> tuple[str, tuple[float, float]]:
-    la, lo = round(lat * 2) / 2, round(lon * 2) / 2
+def snap(lat: float, lon: float, step: float = 0.25) -> tuple[str, tuple[float, float]]:
+    inv = 1.0 / step
+    la, lo = round(lat * inv) / inv, round(lon * inv) / inv
     return f"{la:.2f},{lo:.2f}", (la, lo)
 
 
@@ -27,16 +28,16 @@ def distance_km(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 
 def _candidate(points: list[Point], clusters: list[Cluster]) -> tuple[float, list[Cluster]] | None:
-    """增设一个中心，用实际取天气的半度格点评估装机加权距离，拒绝退化或空簇。"""
+    """增设一个中心，用实际取天气的 0.25° 模式原生格点评估装机加权距离，拒绝退化或空簇。"""
     if not clusters or len(points) <= len(clusters):
         return None
     data = np.asarray(points, dtype=float)
     weights = data[:, 2]
     centers = np.array([snap(lat, lon)[1] for _, lat, lon, _ in clusters])
     original = distance_km(data, centers).min(axis=1)
-    if original.max() < 50:
+    if original.max() < 35:
         return None
-    # 以距离平方乘装机最远的一组为新中心，在半度网格上迭代到稳定。
+    # 以距离平方乘装机最远的一组为新中心，在 0.25° 模式格点上迭代到稳定。
     idx = int((original ** 2 * weights).argmax())
     centers = np.vstack((centers, snap(*data[idx, :2])[1]))
     for _ in range(12):
@@ -48,7 +49,7 @@ def _candidate(points: list[Point], clusters: list[Cluster]) -> tuple[float, lis
         centroid = np.column_stack([
             np.bincount(assignment, weights=weights * data[:, j]) / mw for j in (0, 1)
         ])
-        snapped = np.round(centroid * 2) / 2
+        snapped = np.round(centroid * 4.0) / 4.0
         if np.array_equal(snapped, centers):
             break
         centers = snapped
@@ -77,10 +78,12 @@ def refine_grid(
     # 保留当前中心被其他节点、技术或负荷中心共用的情况。
     refs = {key: 0 for key in grid}
     for node in nodes.values():
-        refs[node["load_key"]] += 1
+        refs[node["load_key"]] = refs.get(node["load_key"], 0) + 1
+        for key, *_ in node.get("load_clusters") or ():
+            refs[key] = refs.get(key, 0) + 1
     for nid, kind in groups:
         for key, *_ in nodes[nid][kind]:
-            refs[key] += 1
+            refs[key] = refs.get(key, 0) + 1
 
     def offer(group: Group) -> None:
         nid, kind = group
@@ -109,5 +112,5 @@ def refine_grid(
         budget -= 1
         offer(group)
     for key, count in refs.items():
-        if not count:
+        if not count and key in grid:
             del grid[key]

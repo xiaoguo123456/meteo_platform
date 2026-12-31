@@ -191,8 +191,33 @@ class TimeAndWeatherTests(unittest.TestCase):
         self.assertAlmostEqual(sum(cell[3] for cell in cells), sum(r["capacity_kw"] for r in stations) / 1000)
         for node in finer["node_clusters"].values():
             self.assertIn(node["load_key"], finer["unique_points"])
+            for key, *_ in node["load_clusters"]:
+                self.assertIn(key, finer["unique_points"])
             for key, *_ in node["wind_onshore"]:
                 self.assertIn(key, finer["unique_points"])
+
+    def test_multi_city_load_weighting_in_available_series(self):
+        bundle = calibration.build_node_clusters([], [])
+        sd_load = bundle["node_clusters"]["sd"]["load_clusters"]
+        self.assertGreaterEqual(len(sd_load), 3)
+        times = ["2026-07-15T12:00", "2026-07-15T13:00"]
+        pts = {}
+        for k, (la, lo) in bundle["unique_points"].items():
+            # 内陆更热、沿海更凉：济南与青岛形成明显温差
+            t_val = round(38.0 - max(0.0, lo - 117.0) * 2.0, 3)
+            pts[k] = {
+                "elevation": 30.0,
+                "t2m": [t_val, t_val],
+                "w10": [3.0, 3.0],
+                "w100": [5.0, 5.0],
+                "ghi": [600.0, 600.0],
+                "sp": [1010.0, 1010.0],
+                "rh": [65.0, 65.0],
+            }
+        avail = calibration.compute_node_available_series(bundle, {"timestamps": times, "points": pts})
+        exp_sd_t = sum(pts[k]["t2m"][0] * w for k, _, _, w in sd_load) / sum(w for _, _, _, w in sd_load)
+        self.assertAlmostEqual(float(avail["node_temps_c"]["sd"][0]), exp_sd_t, places=4)
+        self.assertNotAlmostEqual(float(avail["node_temps_c"]["sd"][0]), pts[bundle["node_clusters"]["sd"]["load_key"]]["t2m"][0], places=1)
 
     def test_fetch_uses_exact_instant_and_keeps_partial_hub_wind(self):
         fields = dict(time=["2026-12-25T16:00Z", "2026-12-26T01:00"], temperature_2m=[10, 11],

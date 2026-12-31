@@ -504,33 +504,6 @@ def create_station(payload: SiteCreate) -> dict[str, Any]:
     return row
 
 
-def _clamp(value: float, low: float = 0.0, high: float = 1.0) -> float:
-    return max(low, min(high, value))
-
-
-def _solar_cf(radiation: float | None, cloud: float | None) -> float | None:
-    if radiation is None:
-        return None
-    cloud_factor = 1.0 - 0.25 * _clamp((cloud or 0.0) / 100.0)
-    return _clamp(radiation / 850.0) * cloud_factor
-
-
-def _wind_cf(wind: float | None) -> float | None:
-    if wind is None:
-        return None
-    if wind < 3.0 or wind >= 25.0:
-        return 0.0
-    return _clamp((wind - 3.0) / 9.0) if wind < 12.0 else 1.0
-
-
-def _power(station: dict[str, Any], wind: float | None, radiation: float | None, cloud: float | None) -> float | None:
-    if station["type"] == "solar":
-        cf = _solar_cf(radiation, cloud)
-        return None if cf is None else round(station["capacity_kw"] * cf, 1)
-    cf = _wind_cf(wind)
-    return None if cf is None else round(station["capacity_kw"] * cf, 1)
-
-
 def _iso(value: str | None) -> str | None:
     if not value:
         return None
@@ -752,26 +725,6 @@ def _ensemble(values: list[float], capacity_kw: float) -> tuple[float, float, fl
     spread = (high - low) / max(capacity_kw, 1.0)
     confidence = int(round(max(38.0, min(99.0, 98.0 - spread * 180.0))))
     return round(low, 1), round(center, 1), round(high, 1), confidence
-
-
-def _province_buckets(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """把全量站点按省份汇总，使用容量加权中心请求天气。"""
-    buckets: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        province = row.get("province") or "未标注"
-        bucket = buckets.setdefault(province, {"province": province, "station_count": 0, "capacity_kw": 0.0, "wind_capacity_kw": 0.0, "solar_capacity_kw": 0.0, "latitude_weight": 0.0, "longitude_weight": 0.0})
-        capacity = float(row.get("capacity_kw") or 0.0)
-        bucket["station_count"] += 1
-        bucket["capacity_kw"] += capacity
-        bucket[f"{row.get('type', 'wind')}_capacity_kw"] += capacity
-        bucket["latitude_weight"] += float(row.get("latitude") or 0.0) * capacity
-        bucket["longitude_weight"] += float(row.get("longitude") or 0.0) * capacity
-    for bucket in buckets.values():
-        divisor = max(bucket["capacity_kw"], 1.0)
-        bucket["latitude"] = bucket.pop("latitude_weight") / divisor
-        bucket["longitude"] = bucket.pop("longitude_weight") / divisor
-        bucket["region"] = _region_for_province(bucket["province"])
-    return buckets
 
 
 def _snap_grid_cell(lat: float, lon: float, step: float = _WEATHER_GRID_STEP_DEG) -> tuple[str, float, float]:

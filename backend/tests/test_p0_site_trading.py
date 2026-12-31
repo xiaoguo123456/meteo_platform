@@ -87,14 +87,22 @@ class SiteTradingTests(unittest.TestCase):
         self.assertIsNotNone(hebei_south)
         self.assertEqual(hebei_south["area_code"], "130000000001")
 
-        # 蒙东 vs 蒙西正确拆分
+        # 蒙东 vs 蒙西正确拆分（兼容中英文城名）
         mengdong = site_trading.resolve_station_area(
             {"province": "内蒙古自治区", "city": "通辽", "latitude": 43.65, "longitude": 122.24}
+        )
+        mengdong_en = site_trading.resolve_station_area(
+            {"province": "内蒙古自治区", "city": "Tongliao", "latitude": 43.65, "longitude": 122.24}
+        )
+        jibei_en = site_trading.resolve_station_area(
+            {"province": "河北省", "city": "Zhangjiakou", "latitude": 40.85, "longitude": 114.60}
         )
         mengxi = site_trading.resolve_station_area(
             {"province": "内蒙古自治区", "city": "呼和浩特", "latitude": 40.84, "longitude": 111.75}
         )
         self.assertEqual(mengdong["area_code"], "150000000001")
+        self.assertEqual(mengdong_en["area_code"], "150000000001")
+        self.assertIsNone(jibei_en)
         self.assertEqual(mengxi["area_code"], "150000000000")
 
     def test_interpolate_24_to_96_solar_zero_clamp_and_bounds(self) -> None:

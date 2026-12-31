@@ -19,15 +19,19 @@ def member_key(variable, member):
     return variable if member == 0 else f'{variable}_member{member:02d}'
 
 
-def parse(payload, day):
-    """逐小时、多地点、多成员结果转成 [成员][要素][96 点]；缺数据时返回 None。"""
+def parse(payload, day, points=None):
+    """逐小时、多地点、多成员结果转成 [成员][要素][96 点]；支持 19 簇装机加权点与历史 6 城结构，缺数据时返回 None。"""
     places = payload if isinstance(payload, list) else [payload]
+    if points is None:
+        candidate = weather.station_points()
+        if len(places) == len(candidate):
+            points = candidate
     members = []
     for member in range(MEMBERS):
         derived = [{'hourly': {'time': place['hourly']['time'],
                                **{variable + weather.LEAD: place['hourly'][member_key(variable, member)] for _, variable, _ in weather.FEATURES}}}
                    for place in places]
-        found = weather.parse(derived).get(day)
+        found = weather.parse(derived, points=points).get(day)
         if found is None:
             return None
         members.append(found)
@@ -47,17 +51,18 @@ def status():
 
 
 async def refresh(day, now, transport=None):
-    """取目标日的集合预报；已有的不覆盖，保证“实盘当时看到的”不被事后改写。返回新增数量。"""
+    """取目标日的 19 簇装机加权集合预报；已有的不覆盖，保证“实盘当时看到的”不被事后改写。返回新增数量。"""
     store.initialize()
     if load(day) is not None:
         return 0
-    params = {'latitude': ','.join(str(c[1]) for c in weather.CITIES), 'longitude': ','.join(str(c[2]) for c in weather.CITIES),
+    pts = weather.station_points()
+    params = {'latitude': ','.join(str(p['lat']) for p in pts), 'longitude': ','.join(str(p['lon']) for p in pts),
               'hourly': ','.join(variable for _, variable, _ in weather.FEATURES), 'models': MODEL, 'timezone': 'Asia/Shanghai',
               'start_date': day, 'end_date': (Date.fromisoformat(day) + timedelta(days=1)).isoformat()}
     async with httpx.AsyncClient(timeout=60, transport=transport) as http:
         response = await http.get(URL, params=params)
     response.raise_for_status()
-    members = parse(response.json(), day)
+    members = parse(response.json(), day, points=pts)
     if members is None:
         return 0
     with store.db() as c:

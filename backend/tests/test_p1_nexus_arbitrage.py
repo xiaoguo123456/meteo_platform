@@ -149,10 +149,82 @@ class StorageArbitrageAndNexusTests(unittest.TestCase):
     def test_grid_buckets_split_special_grids(self):
         buckets = nexus.grid_buckets()
         self.assertEqual(len(buckets), 29)
-        self.assertGreater(buckets['320000000000']['total_capacity_mw'], 1000)
-        self.assertGreater(buckets['150000000001']['station_count'], 0)  # 蒙东
-        self.assertGreater(buckets['150000000000']['station_count'], 0)  # 蒙西
-        self.assertGreater(buckets['130000000001']['station_count'], 0)  # 河北南网
+        js = buckets['320000000000']
+        self.assertGreater(js['total_capacity_mw'], 100000)
+        self.assertGreater(js['solar_dpv_capacity_mw'], 50000)
+        self.assertGreater(js['weather_point_count'], 10)
+        self.assertGreater(len(js['wind_offshore_clusters']), 0)
+        self.assertGreater(len(js['load_clusters']), 1)
+
+        # 蒙东 / 蒙西 / 河北南网必须按中英文地名和拓扑正确切分（排除冀北，不得漏算英文城名蒙东场站）
+        self.assertGreater(buckets['150000000001']['wind_capacity_mw'], 15000)   # 蒙东
+        self.assertGreater(buckets['150000000000']['wind_capacity_mw'], 50000)   # 蒙西
+        self.assertLess(buckets['130000000001']['wind_capacity_mw'], 15000)      # 河北南网不含冀北风电
+        self.assertFalse(nexus._belongs_to_grid(
+            {'province': '河北省', 'city': 'Zhangjiakou', 'latitude': 40.85, 'longitude': 114.60},
+            '130000000001',
+            nexus.GRID_PROFILES['130000000001'],
+        ))
+        self.assertTrue(nexus._belongs_to_grid(
+            {'province': '内蒙古自治区', 'city': 'Tongliao', 'latitude': 43.65, 'longitude': 122.24},
+            '150000000001',
+            nexus.GRID_PROFILES['150000000001'],
+        ))
+
+    def test_nexus_multi_cluster_weighting_and_nonlinear_physics(self):
+        # 构造不同坐标返回差异化风速/辐射/云量/气温，验证多簇装机加权气象、多城负荷加权气温与无云量重复折减
+        bucket = nexus.grid_buckets()['320000000000']
+        times = [f'2026-12-22T{h:02d}:00' for h in range(24)]
+
+        def make_payloads(cloud_bias: float) -> dict[str, dict]:
+            out = {}
+            for key, (lat, lon) in bucket['unique_points'].items():
+                # 随经纬度线性变化的确定性场，便于精确核验加权平均
+                w100_v = round(4.0 + (lat - 31.0) * 2.0 + (lon - 118.0) * 0.5, 3)
+                ghi_v = round(450.0 + (lat - 31.0) * 40.0, 2)
+                temp_v = round(5.0 + (34.0 - lat) * 3.0, 3)
+                cloud_v = round(min(100.0, max(0.0, cloud_bias + (lon - 118.0) * 5.0)), 2)
+                out[key] = {
+                    'elevation': 5.0,
+                    'hourly': {
+                        'time': times,
+                        'temperature_2m': [temp_v] * 24,
+                        'wind_speed_10m': [w100_v / 1.39] * 24,
+                        'wind_speed_100m': [w100_v] * 24,
+                        'shortwave_radiation': [ghi_v if h == 12 else 0.0 for h in range(24)],
+                        'cloud_cover': [cloud_v] * 24,
+                        'surface_pressure': [1015.0] * 24,
+                    },
+                }
+            return out
+
+        h_clear = nexus._evaluate_bucket_day(bucket, make_payloads(0.0))
+        h_cloudy = nexus._evaluate_bucket_day(bucket, make_payloads(60.0))
+        self.assertEqual(len(h_clear), 24)
+
+        # 1) 100m 风速严格等于陆上+海上各簇按装机容量加权平均
+        all_w = [(k, mw) for k, _, _, mw, _ in bucket['wind_onshore_clusters']] + [
+            (k, mw) for k, _, _, mw in bucket['wind_offshore_clusters']
+        ]
+        p_clear = make_payloads(0.0)
+        exp_w100 = sum(p_clear[k]['hourly']['wind_speed_100m'][12] * mw for k, mw in all_w) / sum(mw for _, mw in all_w)
+        self.assertAlmostEqual(h_clear[12]['wind_speed_100m'], round(exp_w100, 1), places=1)
+
+        # 2) GHI 严格等于集中+分布式各簇按光伏装机容量加权平均
+        all_s = [(k, mw) for k, _, _, mw in bucket['solar_cent_clusters']] + [
+            (k, mw) for k, _, _, mw in bucket['solar_dpv_clusters']
+        ]
+        exp_ghi = sum(p_clear[k]['hourly']['shortwave_radiation'][12] * mw for k, mw in all_s) / sum(mw for _, mw in all_s)
+        self.assertAlmostEqual(h_clear[12]['ghi'], round(exp_ghi, 1), places=1)
+
+        # 3) 负荷气温严格等于多城负荷权重加权平均（并非南京单城气温）
+        l_cls = bucket['load_clusters']
+        exp_temp = sum(p_clear[k]['hourly']['temperature_2m'][12] * wt for k, _, _, wt in l_cls) / sum(wt for _, _, _, wt in l_cls)
+        self.assertAlmostEqual(h_clear[12]['temperature'], round(exp_temp, 1), places=1)
+
+        # 4) 保持 GHI 不变仅改变总云量时，POA 光伏出力不得做重复云量折减
+        self.assertAlmostEqual(h_clear[12]['solar_mw'], h_cloudy[12]['solar_mw'], places=1)
+        self.assertGreater(h_cloudy[12]['cloud_cover'], h_clear[12]['cloud_cover'] + 40.0)
 
     def test_nexus_three_tracks_and_correlation(self):
         # 构造典型晴天午间光伏大发气象（应与山东午间负电价呈明显负相关）
@@ -182,6 +254,7 @@ class StorageArbitrageAndNexusTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200, res.text)
         body = res.json()
         self.assertEqual(body['weather_status'], 'ok')
+        self.assertGreater(body['grid']['weather_point_count'], 10)
         self.assertEqual(len(body['hourly']), 24)
         self.assertEqual(len(body['price_slots']), 96)
         self.assertIsNotNone(body['correlation_power_price'])

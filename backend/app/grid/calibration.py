@@ -31,6 +31,7 @@ from .topology import (
     OFFICIAL_BENCHMARKS,
     assign_county_to_node,
     assign_station_to_node,
+    load_centers_for_node,
 )
 
 
@@ -98,7 +99,7 @@ def _weighted_kmeans_2d(
     k: int,
     iters: int = 12,
 ) -> list[tuple[float, float, float]]:
-    """轻量级装机加权二维聚类：输入 [(lat, lon, weight_mw), ...]，输出 [(clat, clon, sum_mw), ...]。"""
+    """球面等距装机加权二维聚类：输入 [(lat, lon, weight_mw), ...]，输出 [(clat, clon, sum_mw), ...]。"""
     if not points:
         return []
     k_eff = min(max(1, k), len(points))
@@ -108,13 +109,22 @@ def _weighted_kmeans_2d(
             return []
         return [(sum(la * w for la, _, w in points) / tot, sum(lo * w for _, lo, w in points) / tot, tot)]
 
+    tot_w = sum(w for _, _, w in points) or 1.0
+    mean_lat = sum(la * w for la, _, w in points) / tot_w
+    cos_lat_sq = max(0.15, math.cos(math.radians(mean_lat)) ** 2)
+
+    def _dist_sq(la1: float, lo1: float, la2: float, lo2: float) -> float:
+        dla = la1 - la2
+        dlo = lo1 - lo2
+        return dla * dla + dlo * dlo * cos_lat_sq
+
     # 按权重降序选初始中心（保证空间分散）
     ordered = sorted(points, key=lambda x: -x[2])
     centers: list[tuple[float, float]] = [(ordered[0][0], ordered[0][1])]
     while len(centers) < k_eff:
         best_pt = max(
             ordered[: min(len(ordered), 200)],
-            key=lambda pt: pt[2] * min((pt[0] - c[0]) ** 2 + (pt[1] - c[1]) ** 2 for c in centers),
+            key=lambda pt: pt[2] * min(_dist_sq(pt[0], pt[1], c[0], c[1]) for c in centers),
         )
         centers.append((best_pt[0], best_pt[1]))
 
@@ -123,7 +133,7 @@ def _weighted_kmeans_2d(
         for idx, (la, lo, _) in enumerate(points):
             assign[idx] = min(
                 range(k_eff),
-                key=lambda ci: (la - centers[ci][0]) ** 2 + (lo - centers[ci][1]) ** 2,
+                key=lambda ci: _dist_sq(la, lo, centers[ci][0], centers[ci][1]),
             )
         new_centers: list[tuple[float, float]] = []
         for ci in range(k_eff):
@@ -206,6 +216,7 @@ def align_clusters_to_official_capacity(cluster_bundle: dict[str, Any]) -> dict[
     for nid, cl in cluster_bundle["node_clusters"].items():
         new_node_clusters[nid] = {
             "load_key": cl["load_key"],
+            "load_clusters": list(cl.get("load_clusters") or ()),
             "wind_onshore": list(cl["wind_onshore"]),
             "wind_offshore": list(cl["wind_offshore"]),
             "solar_cent": list(cl["solar_cent"]),
@@ -329,19 +340,30 @@ def build_node_clusters(
         sc_tot = sum(x[2] for x in sc_pts[nid])
         dpv_tot = sum(x[2] for x in dpv_pts[nid])
 
-        k_won = 2 if won_tot >= 20000 else 1
-        k_woff = 1
-        k_sc = 2 if sc_tot >= 25000 else 1
-        k_dpv = 1
+        k_won = 3 if won_tot >= 35000 else (2 if won_tot >= 8000 else 1)
+        k_woff = 2 if woff_tot >= 6000 else 1
+        k_sc = 3 if sc_tot >= 40000 else (2 if sc_tot >= 10000 else 1)
+        k_dpv = 3 if dpv_tot >= 40000 else (2 if dpv_tot >= 10000 else 1)
 
         won_cl = [(_snap(la, lo), la, lo, mw) for la, lo, mw in _weighted_kmeans_2d(w_on_pts[nid], k_won)]
         woff_cl = [(_snap(la, lo), la, lo, mw) for la, lo, mw in _weighted_kmeans_2d(w_off_pts[nid], k_woff)]
         sc_cl = [(_snap(la, lo), la, lo, mw) for la, lo, mw in _weighted_kmeans_2d(sc_pts[nid], k_sc)]
         dpv_cl = [(_snap(la, lo), la, lo, mw) for la, lo, mw in _weighted_kmeans_2d(dpv_pts[nid], k_dpv)]
         load_key = _snap(node.load_lat, node.load_lon)
+        load_by_key: dict[str, tuple[str, float, float, float]] = {}
+        for _, la, lo, wt in load_centers_for_node(nid):
+            lk = _snap(la, lo)
+            if lk in load_by_key:
+                prev = load_by_key[lk]
+                tot_w = prev[3] + wt
+                load_by_key[lk] = (lk, (prev[1] * prev[3] + la * wt) / tot_w, (prev[2] * prev[3] + lo * wt) / tot_w, tot_w)
+            else:
+                load_by_key[lk] = (lk, la, lo, wt)
+        load_cl = list(load_by_key.values()) or [(load_key, node.load_lat, node.load_lon, 1.0)]
 
         node_clusters[nid] = {
             "load_key": load_key,
+            "load_clusters": load_cl,
             "wind_onshore": won_cl,
             "wind_offshore": woff_cl,
             "solar_cent": sc_cl,
@@ -516,11 +538,22 @@ def compute_node_available_series(
     for node in GRID_NODES:
         nid = node.node_id
         cl = node_clusters[nid]
-        l_pt = np_pts[cl["load_key"]]
-        node_temps[nid] = l_pt["t2m"]
-        node_wind10[nid] = l_pt["w10"]
-        if l_pt["rh"] is not None:
-            node_rh[nid] = l_pt["rh"]
+        l_clusters = cl.get("load_clusters") or ()
+        valid_l = [(np_pts[k], float(w)) for k, _la, _lo, w in l_clusters if k in np_pts and w > 0]
+        if valid_l:
+            w_tot = sum(w for _, w in valid_l)
+            node_temps[nid] = sum(pt["t2m"] * (w / w_tot) for pt, w in valid_l)
+            node_wind10[nid] = sum(pt["w10"] * (w / w_tot) for pt, w in valid_l)
+            rh_pairs = [(pt["rh"], w) for pt, w in valid_l if pt["rh"] is not None]
+            if rh_pairs:
+                rh_w = sum(w for _, w in rh_pairs)
+                node_rh[nid] = sum(arr * (w / rh_w) for arr, w in rh_pairs)
+        else:
+            l_pt = np_pts[cl["load_key"]]
+            node_temps[nid] = l_pt["t2m"]
+            node_wind10[nid] = l_pt["w10"]
+            if l_pt["rh"] is not None:
+                node_rh[nid] = l_pt["rh"]
 
         w_sum = np.zeros(n_t, dtype=float)
         w_scale_node = _NODE_WIND_MICROSCALE.get(nid, 1.0)
