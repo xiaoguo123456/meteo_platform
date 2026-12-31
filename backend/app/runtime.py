@@ -212,6 +212,7 @@ def start_worker_tasks(supervisor: TaskSupervisor) -> None:
     """Worker 进程内重型落盘与 SQLite 同步协程（错峰启动，避免重启瞬间并发峰值叠加触发 cgroup OOM）。"""
     from .basemap_service import warm_world_imagery
     from .config import get_settings
+    from .ecmwf_ifs01_ea import ifs01_ea_sync_loop
     from .ensemble_china import ensemble_sync_loop
     from .forecast_cache import sync_loop
     from .grid.briefing import briefing_loop
@@ -236,6 +237,7 @@ def start_worker_tasks(supervisor: TaskSupervisor) -> None:
         supervisor.start("grid_limits", lambda: limit_loop(settings), initial_delay=30.0)
     if settings.grid_sources_enabled:
         supervisor.start("grid_sources", lambda: source_loop(settings.data_dir), initial_delay=45.0)
+    supervisor.start("ifs01_ea_sync", ifs01_ea_sync_loop, initial_delay=50.0)
     supervisor.start("ensemble_sync", ensemble_sync_loop, initial_delay=60.0)
     supervisor.start("station_sync", station_sync_loop, initial_delay=75.0)
     supervisor.start("seo_push", seo_push_loop, initial_delay=90.0)

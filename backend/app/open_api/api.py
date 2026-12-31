@@ -1,6 +1,7 @@
 """开放平台 FastAPI 路由：用户密钥管理、Open-Meteo 兼容网关、Playground、CLI/Skill 与 MCP。"""
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Optional
 
@@ -25,6 +26,7 @@ from .energy import (
 )
 from .mcp_server import SERVER_INFO, TOOLS, handle_mcp_post
 from .service import OpenApiError, compare_models, fetch_archive, fetch_elevation, fetch_ensemble, fetch_open_meteo_forecast
+from .tiles import TileApiError, build_legend_payload, build_tiles_catalog, build_tiles_meta, render_tile
 from .warnings import query_warnings
 from .weather import fetch_city_weather
 
@@ -1221,6 +1223,244 @@ async def v1_energy_trading_briefing(
             cache_hit=cache_hit,
             client_type=_detect_client_type(request),
         )
+
+
+# ── 3b. 东亚气象瓦片 API（ECMWF 9km / GRAPES / IFS25 / AIFS / 葵花-9 卫星） ──────
+
+_TILE_CORS_HEADERS: dict[str, str] = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+    "Access-Control-Allow-Headers": "Authorization, X-API-Key",
+    "Access-Control-Expose-Headers": (
+        "X-Tile-Model, X-Tile-Layer, X-Tile-Run, X-Tile-Valid, X-Tile-Mode, "
+        "X-Data-Encoding, X-Data-Min, X-Data-Max, X-Data-Unit, X-Cache-Status"
+    ),
+    "X-Content-Type-Options": "nosniff",
+}
+
+
+def _tile_error_response(err: TileApiError, extra_headers: dict[str, str] | None = None) -> JSONResponse:
+    headers = {**_TILE_CORS_HEADERS, **(extra_headers or {})}
+    if err.retry_after:
+        headers["Retry-After"] = str(err.retry_after)
+    return JSONResponse(
+        {"error": True, "reason": err.message, "detail": err.message},
+        status_code=err.status_code,
+        headers=headers,
+    )
+
+
+def _check_playground_tile_quota(request: Request) -> None:
+    logged_in = False
+    client_key = f"ip:{client_ip(request)}"
+    try:
+        user = current_user(request)
+        logged_in = True
+        client_key = f"user:{user['id']}"
+    except HTTPException:
+        pass
+    ok, limit_err = store.check_playground_tile_rate_limit(client_key, logged_in=logged_in)
+    if not ok:
+        raise HTTPException(status_code=429, detail=limit_err)
+
+
+@router.get("/api/v1/meteo/tiles/catalog")
+def v1_meteo_tiles_catalog(request: Request):
+    """返回东亚气象瓦片能力清单、数据源实时状态、图层图例与标准 XYZ URL 模板。"""
+    payload = build_tiles_catalog(_public_origin(request))
+    return JSONResponse(
+        payload,
+        headers={**_TILE_CORS_HEADERS, "Cache-Control": "public, max-age=60"},
+    )
+
+
+@router.get("/api/v1/meteo/tiles/meta")
+def v1_meteo_tiles_meta(
+    request: Request,
+    model: str = Query(default="auto", description="数据源：auto / ifs01 / grapes / ifs025 / aifs / himawari9"),
+    layer: str = Query(default="temperature", description="气象图层 ID"),
+):
+    """单次查询指定数据源与图层的最新起报批次、可用时间轴、瓦片模板与图例色带。"""
+    try:
+        payload = build_tiles_meta(_public_origin(request), model=model, layer=layer)
+    except TileApiError as err:
+        return _tile_error_response(err)
+    return JSONResponse(
+        payload,
+        headers={**_TILE_CORS_HEADERS, "Cache-Control": "public, max-age=30"},
+    )
+
+
+@router.get("/api/v1/meteo/tiles/legend/{layer}")
+def v1_meteo_tiles_legend(layer: str):
+    """返回指定图层的色带节点、物理量程与 mode=data 数值瓦片解码公式。"""
+    try:
+        payload = build_legend_payload(layer)
+    except TileApiError as err:
+        return _tile_error_response(err)
+    return JSONResponse(
+        payload,
+        headers={**_TILE_CORS_HEADERS, "Cache-Control": "public, max-age=3600"},
+    )
+
+
+@router.get("/api/_internal/tiles-auth", include_in_schema=False)
+def internal_tiles_auth(
+    request: Request,
+    apikey: Optional[str] = Query(default=None),
+):
+    """仅供本机 Nginx auth_request 子请求调用的高速瓦片鉴权与限流入口。"""
+    eff_apikey = apikey
+    if not eff_apikey:
+        orig_uri = request.headers.get("x-original-uri") or ""
+        if "?" in orig_uri:
+            from urllib.parse import parse_qs
+
+            qs = parse_qs(orig_uri.split("?", 1)[1], keep_blank_values=False)
+            if qs.get("apikey"):
+                eff_apikey = qs["apikey"][0]
+    token = _extract_api_token(request, eff_apikey)
+    key_info, err_msg, status, rate_headers = store.verify_and_consume_tile_token(token, consume=True)
+    if not key_info:
+        # Nginx auth_request 仅识别 2xx/401/403（其余状态码会被转成 500）；
+        # 限流 429 时对 Nginx 子请求返回 403，由 Nginx error_page 403 还原为标准 429 JSON。
+        out_status = 403 if (status == 429 and request.headers.get("x-nginx-auth-request") == "1") else status
+        return JSONResponse(
+            {"error": True, "reason": err_msg, "detail": err_msg},
+            status_code=out_status,
+            headers={**_TILE_CORS_HEADERS, **rate_headers, "Cache-Control": "no-store"},
+        )
+    store.record_tile_usage_batched(
+        api_key_id=key_info["id"],
+        user_id=key_info["user_id"],
+        key_name=key_info["name"],
+        summary="east_asia tiles",
+        client_type=_detect_client_type(request),
+    )
+    return Response(status_code=204, headers={**rate_headers, "Cache-Control": "no-store"})
+
+
+@router.get("/api/v1/meteo/tiles/{model}/{layer}/{run}/{ts}/{z}/{x}/{y}.{ext}")
+async def v1_meteo_tile(
+    request: Request,
+    model: str,
+    layer: str,
+    run: str,
+    ts: str,
+    z: int,
+    x: int,
+    y: int,
+    ext: str,
+    mode: str = Query(default="visual", pattern="^(visual|data)$"),
+    apikey: Optional[str] = Query(default=None),
+):
+    """标准东亚气象 XYZ 瓦片接口（EPSG:3857，支持 WebP/PNG 及 visual/data 双模）。"""
+    token = _extract_api_token(request, apikey)
+    # 经 Nginx auth_request 放行后的缓存回源带 X-QC-Tile-Prechecked=1（外网请求头由 Nginx 公共段强制清除），
+    # 后端仍做零开销内存复核（consume=False）确保绝对无法绕过鉴权且不重复扣减 600 RPM。
+    prechecked = request.headers.get("x-qc-tile-prechecked") == "1"
+    key_info, err_msg, status, rate_headers = store.verify_and_consume_tile_token(token, consume=not prechecked)
+    if not key_info:
+        return JSONResponse(
+            {"error": True, "reason": err_msg, "detail": err_msg},
+            status_code=status,
+            headers={**_TILE_CORS_HEADERS, **rate_headers, "Cache-Control": "no-store"},
+        )
+
+    if not prechecked:
+        store.record_tile_usage_batched(
+            api_key_id=key_info["id"],
+            user_id=key_info["user_id"],
+            key_name=key_info["name"],
+            summary=f"tile {model}/{layer} z={z}",
+            client_type=_detect_client_type(request),
+        )
+
+    try:
+        result = await asyncio.to_thread(
+            render_tile,
+            model=model,
+            layer=layer,
+            run=run,
+            ts=ts,
+            z=z,
+            x=x,
+            y=y,
+            ext=ext,
+            mode=mode,
+        )
+    except TileApiError as err:
+        return _tile_error_response(err, rate_headers)
+
+    if result is None:
+        return Response(
+            status_code=204,
+            headers={
+                **_TILE_CORS_HEADERS,
+                **rate_headers,
+                "Cache-Control": "private, max-age=21600, immutable",
+            },
+        )
+
+    cache_ctrl = "private, max-age=21600, immutable" if result.pinned else "private, max-age=60"
+    return Response(
+        content=result.body,
+        media_type=result.content_type,
+        headers={
+            **_TILE_CORS_HEADERS,
+            **rate_headers,
+            **result.headers,
+            "Cache-Control": cache_ctrl,
+        },
+    )
+
+
+@router.get("/api/open-api/playground/tiles/{model}/{layer}/{run}/{ts}/{z}/{x}/{y}.{ext}")
+async def playground_meteo_tile(
+    request: Request,
+    model: str,
+    layer: str,
+    run: str,
+    ts: str,
+    z: int,
+    x: int,
+    y: int,
+    ext: str,
+):
+    """开放平台文档与示例中心专用免登录瓦片体验接口（仅限 visual 模式，受防刷限流保护）。"""
+    _check_playground_tile_quota(request)
+    try:
+        result = await asyncio.to_thread(
+            render_tile,
+            model=model,
+            layer=layer,
+            run=run,
+            ts=ts,
+            z=z,
+            x=x,
+            y=y,
+            ext=ext,
+            mode="visual",
+        )
+    except TileApiError as err:
+        return _tile_error_response(err)
+
+    if result is None:
+        return Response(
+            status_code=204,
+            headers={**_TILE_CORS_HEADERS, "Cache-Control": "public, max-age=21600, immutable"},
+        )
+
+    cache_ctrl = "public, max-age=21600, immutable" if result.pinned else "public, max-age=60"
+    return Response(
+        content=result.body,
+        media_type=result.content_type,
+        headers={
+            **_TILE_CORS_HEADERS,
+            **result.headers,
+            "Cache-Control": cache_ctrl,
+        },
+    )
 
 
 # ── 4. Agent-Native CLI 与 SKILL.md 分发 ─────────────────────────────────────────

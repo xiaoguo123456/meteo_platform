@@ -35,6 +35,15 @@ _rpm_buckets: OrderedDict[str, deque[float]] = OrderedDict()
 _playground_daily: OrderedDict[tuple[str, str], int] = OrderedDict()
 _token_daily_mem: OrderedDict[tuple[int, str], int] = OrderedDict()
 _internal_daily: OrderedDict[tuple[str, str, str], int] = OrderedDict()
+_tile_daily_mem: OrderedDict[tuple[int, str], int] = OrderedDict()
+_tile_token_cache: OrderedDict[str, tuple[float, dict[str, Any] | None]] = OrderedDict()
+_tile_usage_buf: dict[tuple[int, str], dict[str, Any]] = {}
+_TILE_TOKEN_CACHE_TTL_SEC = 30.0
+_TILE_TOKEN_CACHE_MAX = 1024
+_TILE_USAGE_FLUSH_COUNT = 50
+_TILE_USAGE_FLUSH_SEC = 60.0
+DEFAULT_TILE_RPM_LIMIT = max(0, int(os.getenv("OPEN_API_TILE_RPM_LIMIT", "600")))
+DEFAULT_TILE_DAILY_LIMIT = max(0, int(os.getenv("OPEN_API_TILE_DAILY_LIMIT", "500000")))
 _log_prune_lock = threading.Lock()
 _last_global_prune: dict[Path, float] = {}
 _global_write_counts: dict[Path, int] = {}
@@ -82,6 +91,12 @@ def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def invalidate_tile_token_cache() -> None:
+    """密钥状态变更或吊销时立即清空瓦片鉴权内存缓存。"""
+    with _rate_lock:
+        _tile_token_cache.clear()
+
+
 def reset_rate_limit_state() -> None:
     """清空内存限流桶与日志裁剪节流状态（主要供单元测试隔离状态使用）。"""
     with _rate_lock:
@@ -89,6 +104,9 @@ def reset_rate_limit_state() -> None:
         _playground_daily.clear()
         _token_daily_mem.clear()
         _internal_daily.clear()
+        _tile_daily_mem.clear()
+        _tile_token_cache.clear()
+        _tile_usage_buf.clear()
     with _log_prune_lock:
         _last_global_prune.clear()
         _global_write_counts.clear()
@@ -238,6 +256,7 @@ def reset_user_token(user_id: int) -> dict[str, Any]:
     initialize()
     with vpp_store.db() as c:
         c.execute("UPDATE api_keys SET status='revoked' WHERE user_id=? AND status!='revoked'", (user_id,))
+    invalidate_tile_token_cache()
     return get_or_create_user_token(user_id)
 
 
@@ -302,6 +321,7 @@ def update_key(user_id: int, key_id: int, *, name: str | None = None, status: st
             (next_name, next_status, key_id, user_id),
         )
         updated = c.execute("SELECT * FROM api_keys WHERE id=?", (key_id,)).fetchone()
+    invalidate_tile_token_cache()
     return _format_key_row(updated, 0)
 
 
@@ -312,7 +332,10 @@ def revoke_key(user_id: int, key_id: int) -> bool:
             "UPDATE api_keys SET status='revoked' WHERE id=? AND user_id=? AND status!='revoked'",
             (key_id, user_id),
         )
-        return cur.rowcount > 0
+        revoked = cur.rowcount > 0
+    if revoked:
+        invalidate_tile_token_cache()
+    return revoked
 
 
 def _format_key_row(row: Any, total_requests: int) -> dict[str, Any]:
@@ -994,3 +1017,229 @@ def record_usage(
             _prune_user_logs_in_conn(c, user_id)
         if should_prune_global:
             _prune_logs_in_conn(c)
+
+
+def _lookup_tile_token_cached(clean_token: str) -> dict[str, Any] | None:
+    """高并发瓦片鉴权专用的 30 秒内存 Token 查找缓存，避免每张瓦片击打 SQLite。"""
+    key_hash = hash_token(clean_token)
+    now_mono = time.monotonic()
+    with _rate_lock:
+        cached = _tile_token_cache.get(key_hash)
+        if cached is not None and (now_mono - cached[0]) < _TILE_TOKEN_CACHE_TTL_SEC:
+            _tile_token_cache.move_to_end(key_hash)
+            return dict(cached[1]) if cached[1] is not None else None
+
+    initialize()
+    with vpp_store.db() as c:
+        row = c.execute(
+            """
+            SELECT k.id, k.user_id, k.name, k.status, k.expires_at, k.rpm_limit, k.daily_limit, u.email
+            FROM api_keys k
+            JOIN users u ON u.id = k.user_id
+            WHERE k.key_hash=?
+            """,
+            (key_hash,),
+        ).fetchone()
+    entry: dict[str, Any] | None = (
+        {
+            "id": int(row["id"]),
+            "user_id": int(row["user_id"]),
+            "name": str(row["name"]),
+            "status": str(row["status"]),
+            "expires_at": row["expires_at"],
+            "rpm_limit": int(row["rpm_limit"] or 0),
+            "daily_limit": int(row["daily_limit"] or 0),
+            "email": str(row["email"] or ""),
+        }
+        if row
+        else None
+    )
+    with _rate_lock:
+        _tile_token_cache[key_hash] = (now_mono, entry)
+        _tile_token_cache.move_to_end(key_hash)
+        while len(_tile_token_cache) > _TILE_TOKEN_CACHE_MAX:
+            _tile_token_cache.popitem(last=False)
+    return dict(entry) if entry is not None else None
+
+
+def verify_and_consume_tile_token(
+    token: str,
+    *,
+    consume: bool = True,
+) -> tuple[dict[str, Any] | None, str | None, int, dict[str, str]]:
+    """高速校验瓦片 API Token 并执行地图专用滑动限流（默认 600 RPM / 500,000 瓦片/日，管理员免限流）。"""
+    clean = (token or "").strip()
+    if not clean:
+        return None, "缺少 API Token，请在 Header 中传入 Authorization: Bearer <token> 或参数 ?apikey=<token>", 401, {}
+
+    row = _lookup_tile_token_cached(clean)
+    if not row or row["status"] == "revoked":
+        return None, "API Token 无效或已重置", 401, {}
+    if row["status"] != "active":
+        return None, "API Token 未启用", 401, {}
+    if row["expires_at"]:
+        try:
+            if datetime.fromisoformat(str(row["expires_at"])) < _utc_now():
+                return None, "API Token 已过期", 401, {}
+        except ValueError:
+            pass
+
+    is_admin = vpp_auth.is_admin_email(row["email"])
+    base_rpm, base_daily = _effective_token_limits(row["rpm_limit"], row["daily_limit"], is_admin=is_admin)
+    eff_rpm = 0 if is_admin else max(DEFAULT_TILE_RPM_LIMIT, base_rpm * 5 if base_rpm > 0 else 0)
+    eff_daily = 0 if is_admin else max(DEFAULT_TILE_DAILY_LIMIT, base_daily * 5 if base_daily > 0 else 0)
+    rate_headers: dict[str, str] = {}
+
+    if consume and (eff_rpm > 0 or eff_daily > 0):
+        now_mono = time.monotonic()
+        today = _today_cn()
+        user_id = int(row["user_id"])
+        bucket_key = f"tile:{user_id}"
+        daily_key = (user_id, today)
+        with _rate_lock:
+            used_today = _tile_daily_mem.get(daily_key, 0)
+            if eff_daily > 0 and used_today >= eff_daily:
+                rate_headers["X-RateLimit-Limit-Day"] = str(eff_daily)
+                rate_headers["X-RateLimit-Remaining-Day"] = "0"
+                rate_headers["Retry-After"] = "3600"
+                return (
+                    None,
+                    f"今日瓦片请求已达免费软性限额（{eff_daily} 张/日），次日 00:00 (UTC+8) 自动重置",
+                    429,
+                    rate_headers,
+                )
+
+            q = _touch_rpm_bucket(bucket_key)
+            while q and now_mono - q[0] > 60.0:
+                q.popleft()
+            if eff_rpm > 0 and len(q) >= eff_rpm:
+                retry_after = max(1, int(60.0 - (now_mono - q[0])))
+                rate_headers["X-RateLimit-Limit-Minute"] = str(eff_rpm)
+                rate_headers["X-RateLimit-Remaining-Minute"] = "0"
+                rate_headers["Retry-After"] = str(retry_after)
+                return (
+                    None,
+                    f"瓦片请求过于频繁（上限 {eff_rpm} 张/分钟），请约 {retry_after} 秒后重试",
+                    429,
+                    rate_headers,
+                )
+
+            if eff_rpm > 0:
+                q.append(now_mono)
+                rate_headers["X-RateLimit-Limit-Minute"] = str(eff_rpm)
+                rate_headers["X-RateLimit-Remaining-Minute"] = str(max(0, eff_rpm - len(q)))
+            if eff_daily > 0:
+                new_used = used_today + 1
+                _inc_daily_counter(_tile_daily_mem, daily_key, today, 1, new_used)
+                rate_headers["X-RateLimit-Limit-Day"] = str(eff_daily)
+                rate_headers["X-RateLimit-Remaining-Day"] = str(max(0, eff_daily - new_used))
+
+    return (
+        {
+            "id": row["id"],
+            "user_id": row["user_id"],
+            "name": row["name"],
+            "email": row["email"],
+            "is_admin": is_admin,
+            "rpm_limit": eff_rpm,
+            "daily_limit": eff_daily,
+        },
+        None,
+        200,
+        rate_headers,
+    )
+
+
+def check_playground_tile_rate_limit(client_key: str, *, logged_in: bool) -> tuple[bool, str | None]:
+    """文档与示例中心地图预览专用瓦片限流：比 JSON 试调更宽松以支持平滑拖拽与时间轴播放。"""
+    rpm_limit = 240 if logged_in else 150
+    daily_limit = 6000 if logged_in else 2000
+    now_mono = time.monotonic()
+    today = _today_cn()
+    bucket_key = f"pgtile:{client_key}"
+    daily_key = (f"pgtile:{client_key}", today)
+
+    with _rate_lock:
+        used = _playground_daily.get(daily_key, 0)
+        if used >= daily_limit:
+            hint = "请登录后继续预览，或使用个人 API Key 接入瓦片服务" if not logged_in else "今日示例瓦片预览已达上限，请使用 API Key 接入"
+            return False, f"示例瓦片预览已达每日限额（{daily_limit} 张），{hint}"
+
+        q = _touch_rpm_bucket(bucket_key)
+        while q and now_mono - q[0] > 60.0:
+            q.popleft()
+        if len(q) >= rpm_limit:
+            return False, f"瓦片预览过于频繁（{rpm_limit} 张/分钟），请稍候再试"
+        q.append(now_mono)
+        _inc_daily_counter(_playground_daily, daily_key, today, 1, used + 1)
+    return True, None
+
+
+def record_tile_usage_batched(
+    *,
+    api_key_id: int,
+    user_id: int,
+    key_name: str,
+    summary: str = "east_asia tiles",
+    client_type: str = "rest",
+    force_flush: bool = False,
+) -> None:
+    """批量归集瓦片调用量（每 50 张或每 60 秒落库 1 次），防止地图拖动写爆 SQLite 与请求日志表。"""
+    today = _today_cn()
+    now_mono = time.monotonic()
+    buf_key = (int(api_key_id), today)
+    flush_payload: dict[str, Any] | None = None
+
+    with _rate_lock:
+        entry = _tile_usage_buf.get(buf_key)
+        if entry is None:
+            entry = {
+                "api_key_id": int(api_key_id),
+                "user_id": int(user_id),
+                "key_name": key_name,
+                "day": today,
+                "count": 0,
+                "first_mono": now_mono,
+                "summary": summary,
+                "client_type": client_type,
+            }
+            _tile_usage_buf[buf_key] = entry
+        entry["count"] += 1
+        entry["summary"] = summary
+        if force_flush or entry["count"] >= _TILE_USAGE_FLUSH_COUNT or (now_mono - entry["first_mono"]) >= _TILE_USAGE_FLUSH_SEC:
+            flush_payload = _tile_usage_buf.pop(buf_key, None)
+
+    if not flush_payload or flush_payload["count"] <= 0:
+        return
+
+    initialize()
+    now_iso = _utc_now().isoformat()
+    cnt = int(flush_payload["count"])
+    with vpp_store.db() as c:
+        c.execute("UPDATE api_keys SET last_used_at=? WHERE id=?", (now_iso, flush_payload["api_key_id"]))
+        c.execute(
+            """
+            INSERT INTO api_usage_daily(api_key_id, user_id, day, request_count, error_count, cache_hit_count)
+            VALUES (?, ?, ?, ?, 0, ?)
+            ON CONFLICT(api_key_id, day) DO UPDATE SET
+                request_count = request_count + excluded.request_count,
+                cache_hit_count = cache_hit_count + excluded.cache_hit_count
+            """,
+            (flush_payload["api_key_id"], flush_payload["user_id"], flush_payload["day"], cnt, cnt),
+        )
+        c.execute(
+            """
+            INSERT INTO api_request_logs(api_key_id, user_id, key_name, endpoint, params_summary, status_code, latency_ms, cache_hit, client_type, created_at)
+            VALUES (?, ?, ?, ?, ?, 200, 1, 1, ?, ?)
+            """,
+            (
+                flush_payload["api_key_id"],
+                flush_payload["user_id"],
+                flush_payload["key_name"],
+                "/api/v1/meteo/tiles",
+                f"{flush_payload['summary']} (×{cnt} tiles)"[:180],
+                flush_payload["client_type"],
+                now_iso,
+            ),
+        )
+
