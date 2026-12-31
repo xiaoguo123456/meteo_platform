@@ -23,6 +23,108 @@ ROOT = Path(os.getenv('WEATHER_FORECAST_CACHE', str(Path(__file__).resolve().par
 STOP = threading.Event()
 CONCURRENCY = max(1, min(4, int(os.getenv("WEATHER_DOWNLOAD_CONCURRENCY", "4"))))
 INTERVAL = int(os.getenv('WEATHER_POLL_SECONDS', '300'))
+# 新批次发布后保留旧批次的宽限秒数（默认 30 分钟），供在途页面平滑过渡，过期后回收释放磁盘。
+OLD_RUN_GRACE_SECONDS = max(0, int(os.getenv('WEATHER_OLD_RUN_GRACE_SECONDS', '1800')))
+NPZ_COMPRESS_LEVEL = max(1, min(9, int(os.getenv('WEATHER_NPZ_COMPRESS_LEVEL', '4'))))
+_PRESSURE_COMPACT_KEY = 'pressure_d10'
+_PRESSURE_OFFSET_HPA = 1000.0
+_PRESSURE_SCALE = 10.0
+_PRESSURE_NODATA = -32768
+
+
+def _write_compact_npz(target: Path, arrays: dict) -> None:
+    """将原始 float32 网格以紧凑格式落盘（常规要素 float16，气压 0.1 hPa int16 偏移），减少约 40% 磁盘占用。"""
+    with zipfile.ZipFile(target, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=NPZ_COMPRESS_LEVEL) as output:
+        for name, array in arrays.items():
+            if name == 'pressure':
+                arr = np.asarray(array, dtype=np.float32)
+                valid = np.isfinite(arr)
+                quantized = np.full(arr.shape, _PRESSURE_NODATA, dtype=np.int16)
+                if valid.any():
+                    quantized[valid] = np.clip(
+                        np.rint((arr[valid] - _PRESSURE_OFFSET_HPA) * _PRESSURE_SCALE),
+                        -32767,
+                        32767,
+                    ).astype(np.int16)
+                with output.open(f'{_PRESSURE_COMPACT_KEY}.npy', 'w', force_zip64=True) as entry:
+                    np.lib.format.write_array(entry, quantized, allow_pickle=False)
+            else:
+                compact = np.asarray(array, dtype=np.float16)
+                with output.open(f'{name}.npy', 'w', force_zip64=True) as entry:
+                    np.lib.format.write_array(entry, compact, allow_pickle=False)
+
+
+def _decode_pressure_compact(raw: np.ndarray) -> np.ndarray:
+    decoded = np.full(raw.shape, np.nan, dtype=np.float32)
+    valid = raw != _PRESSURE_NODATA
+    if valid.any():
+        decoded[valid] = raw[valid].astype(np.float32) / _PRESSURE_SCALE + _PRESSURE_OFFSET_HPA
+    return decoded
+
+
+def _read_npz_arrays(path: Path, names=None) -> dict:
+    """兼容读取旧版 float32 与新版紧凑格式 NPZ，统一还原为 float32 数组。"""
+    arrays = {}
+    with np.load(path, allow_pickle=False) as snapshot:
+        files = set(snapshot.files)
+        if names is None:
+            for key in snapshot.files:
+                if key == _PRESSURE_COMPACT_KEY:
+                    if 'pressure' not in files:
+                        arrays['pressure'] = _decode_pressure_compact(snapshot[key])
+                else:
+                    arrays[key] = np.asarray(snapshot[key], dtype=np.float32)
+        else:
+            for name in names:
+                if name in files:
+                    arrays[name] = np.asarray(snapshot[name], dtype=np.float32)
+                elif name == 'pressure' and _PRESSURE_COMPACT_KEY in files:
+                    arrays['pressure'] = _decode_pressure_compact(snapshot[_PRESSURE_COMPACT_KEY])
+    return arrays
+
+
+def _parse_iso_utc(value) -> datetime | None:
+    if not value or not isinstance(value, str):
+        return None
+    try:
+        dt = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _existing_published_at(active: dict, folder: Path, key: str) -> str | None:
+    if active.get('key') == key and active.get('published_at'):
+        return active['published_at']
+    pub_path = folder / 'published.json'
+    if pub_path.exists():
+        try:
+            saved = json.loads(pub_path.read_text())
+            if saved.get('published_at'):
+                return saved['published_at']
+        except (OSError, ValueError):
+            pass
+    return None
+
+
+def _cleanup_old_runs(model: str, current_folder: Path, current_status: dict) -> None:
+    """按宽限期回收旧起报目录：发布后 30 分钟内保留 1 份上一批次防在途 404，过期后仅留当前批次。"""
+    folders = sorted(
+        p for p in (ROOT / model).iterdir()
+        if p.is_dir() and len(p.name) == 13 and 'T' in p.name
+    )
+    published = [p for p in folders if (p / 'published.json').exists()]
+    pub_dt = _parse_iso_utc(current_status.get('published_at'))
+    grace_expired = False
+    if pub_dt is not None:
+        age = (datetime.now(timezone.utc) - pub_dt).total_seconds()
+        grace_expired = age >= OLD_RUN_GRACE_SECONDS
+    if grace_expired:
+        keep = {current_folder}
+    else:
+        keep = set(published[-2:]) | {current_folder}
+    for old in (p for p in folders if p not in keep):
+        shutil.rmtree(old, ignore_errors=True)
 
 
 def write_json(path, value):
@@ -125,6 +227,7 @@ def publish(context):
     if status.get('state') == 'ready':
         if active.get('key') and active.get('times') and active.get('run_time') != status.get('run_time'):
             write_json(ROOT/model/active['key']/'published.json', active)
+        status['published_at'] = _existing_published_at(active, folder, status['key']) or datetime.now(timezone.utc).isoformat()
         write_json(folder/'published.json', status)
         write_json(active_path, status)
         pending_path.unlink(missing_ok=True)
@@ -140,8 +243,7 @@ def download(context, index):
     for attempt in range(2):
         try:
             if (folder / f'{index}.npz').exists():
-                with np.load(folder / f'{index}.npz', allow_pickle=False) as snapshot:
-                    arrays = {name:snapshot[name] for name in snapshot.files}
+                arrays = _read_npz_arrays(folder / f'{index}.npz')
                 native = dict(arrays=arrays, valid_time=status['expected_times'][index], run_time=status['run_time'])
                 native['interval_start'] = status['expected_times'][index-1] if index else None
                 prepare_snapshot(folder, index, model, native)
@@ -150,11 +252,7 @@ def download(context, index):
                 return
             native = read_native_snapshot(model, context['manifest'], status['expected_times'][index], blocks)
             encode_grid(native, model)
-            # 低级别无损压缩减少单机 CPU 争用，保持标准 NPZ 格式。
-            with zipfile.ZipFile(temporary, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=1) as output:
-                for name, array in native['arrays'].items():
-                    with output.open(name + '.npy', 'w', force_zip64=True) as entry:
-                        np.lib.format.write_array(entry, array, allow_pickle=False)
+            _write_compact_npz(temporary, native['arrays'])
             fields = ['wind'] + [name for name, array in native['arrays'].items() if name not in ('u', 'v') and np.isfinite(array).any()]
             write_json(folder / f'{index}.json', fields)
             native['interval_start'] = status['expected_times'][index-1] if index else None
@@ -227,13 +325,7 @@ def _sync_once(models):
     for context in contexts:
         if context['status']['state'] != 'ready':
             continue
-        # 保留当前批次与上一份已发布批次，不能让未完成目录挤掉可用旧批次。
-        folders = sorted(p for p in (ROOT/context['status']['model']).iterdir()
-                         if p.is_dir() and len(p.name) == 13 and 'T' in p.name)
-        published = [p for p in folders if (p/'published.json').exists()]
-        keep = set(published[-2:]) | {context['folder']}
-        for old in (p for p in folders if p not in keep):
-            shutil.rmtree(old)
+        _cleanup_old_runs(context['status']['model'], context['folder'], context['status'])
 
 
 async def sync_loop():
@@ -262,9 +354,8 @@ def locate_field(model, field, run_time=None, valid_time=None):
 
 
 def read_cached_native(model, field, status, valid, index):
-    with np.load(ROOT/model/status['key']/f'{index}.npz', allow_pickle=False) as snapshot:
-        names = ('u', 'v') if field == 'wind' else ('u', 'v', field)
-        arrays = {name:snapshot[name] for name in names if name in snapshot.files}
+    names = ('u', 'v') if field == 'wind' else ('u', 'v', field)
+    arrays = _read_npz_arrays(ROOT/model/status['key']/f'{index}.npz', names)
     return {'arrays':arrays, 'valid_time':valid, 'run_time':status['run_time'],
             'interval_start':status['expected_times'][index-1] if index else None}
 

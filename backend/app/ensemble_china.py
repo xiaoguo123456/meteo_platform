@@ -49,7 +49,8 @@ VAR_ORDER = ("temperature_2m", "wind_speed_100m", "ssrd_mj", "tp_mm")
 VAR_INDEX = {name: idx for idx, name in enumerate(VAR_ORDER)}
 
 POLL_SECONDS = int(os.getenv("ENSEMBLE_POLL_SECONDS", "1800"))
-MAX_KEEP_RUNS = 2
+# 完整切换新起报后仅保留 1 批（新批次未同步完整时由 keep_run_ids 临时同时保留旧起报兜底）
+MAX_KEEP_RUNS = 1
 # 已有可用旧批次时，新批次至少达到这些门槛才切换 active_run，避免 S3 偶发 503 导致早期时次缺失引发查询 503
 PROMOTE_MIN_STEPS_WITH_EXISTING = 16
 PROMOTE_MIN_EARLY_STEPS_24H = 4

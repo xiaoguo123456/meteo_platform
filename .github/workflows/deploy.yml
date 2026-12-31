@@ -490,7 +490,7 @@ jobs:
             DEBIAN_FRONTEND=noninteractive apt-get install -y nginx certbot
           fi
 
-          # 6. 前端静态文件采用版本目录 + 软链原子切换（保留上一版自有分包与近 7 天旧 hash 资源）
+          # 6. 前端静态文件采用版本目录 + 软链原子切换（硬链接保留上一版自有分包与近 2 天旧 hash 资源，避免多倍复制占盘）
           WEB_ROOT=/var/www/qingchuan
           RELEASES_DIR=/var/www/qingchuan-releases
           NEW_RELEASE="$RELEASES_DIR/release-$(date -u +%Y%m%d%H%M%S)-$$"
@@ -510,16 +510,18 @@ jobs:
               while IFS= read -r own_name; do
                 [ -n "$own_name" ] || continue
                 if [ -f "$WEB_ROOT/assets/$own_name" ] && [ ! -e "$NEW_RELEASE/assets/$own_name" ]; then
-                  cp -p "$WEB_ROOT/assets/$own_name" "$NEW_RELEASE/assets/$own_name"
+                  ln "$WEB_ROOT/assets/$own_name" "$NEW_RELEASE/assets/$own_name" 2>/dev/null \
+                    || cp -p "$WEB_ROOT/assets/$own_name" "$NEW_RELEASE/assets/$own_name"
                 fi
               done < "$OWN_ASSETS_LIST"
             fi
             while IFS= read -r -d '' old_asset; do
               base="$(basename "$old_asset")"
               if [ ! -e "$NEW_RELEASE/assets/$base" ]; then
-                cp -p "$old_asset" "$NEW_RELEASE/assets/$base"
+                ln "$old_asset" "$NEW_RELEASE/assets/$base" 2>/dev/null \
+                  || cp -p "$old_asset" "$NEW_RELEASE/assets/$base"
               fi
-            done < <(find -L "$WEB_ROOT/assets" -maxdepth 1 -type f -mtime -7 -print0)
+            done < <(find -L "$WEB_ROOT/assets" -maxdepth 1 -type f -mtime -2 -print0)
           fi
           chmod -R a+rX "$NEW_RELEASE"
           ln -sfn "$NEW_RELEASE" "${WEB_ROOT}.next"
@@ -634,15 +636,33 @@ jobs:
             fi
           fi
 
-          # 10. 清理悬空镜像与限制 systemd-journald 日志容量
+          # 10. 清理旧版本后端镜像（仅保留当前运行版本与 1 份回滚镜像 qingchuan-backend:rollback）、构建缓存与限制 journald 日志容量
+          ACTIVE_IMG_IDS="$(docker ps --format '{{.Image}}' | xargs -r -n1 docker image inspect --format '{{.Id}}' 2>/dev/null | sort -u || true)"
+          while IFS=' ' read -r img_ref _img_short; do
+            [ -n "$img_ref" ] || continue
+            case "$img_ref" in
+              ghcr.io/*/meteo-platform-backend:*|qingchuan-backend:*|qingchuan-news-worker:*) ;;
+              *) continue ;;
+            esac
+            if [ "$img_ref" = "$BACKEND_IMAGE" ] || [ "$img_ref" = "qingchuan-backend:rollback" ]; then
+              continue
+            fi
+            full_id="$(docker image inspect --format '{{.Id}}' "$img_ref" 2>/dev/null || true)"
+            if [ -n "$full_id" ] && printf '%s\n' "$ACTIVE_IMG_IDS" | grep -qx "$full_id"; then
+              continue
+            fi
+            echo "[deploy] 清理旧后端镜像标签: $img_ref"
+            docker rmi "$img_ref" || true
+          done < <(docker images --format '{{.Repository}}:{{.Tag}} {{.ID}}')
           docker image prune -f || true
+          docker builder prune -af || true
           install -d /etc/systemd/journald.conf.d
-          NEW_JCONF='[Journal]\nSystemMaxUse=200M\n'
+          NEW_JCONF='[Journal]\nSystemMaxUse=100M\n'
           if ! printf "$NEW_JCONF" | cmp -s - /etc/systemd/journald.conf.d/99-qingchuan-size.conf 2>/dev/null; then
             printf "$NEW_JCONF" > /etc/systemd/journald.conf.d/99-qingchuan-size.conf
             systemctl reload-or-restart systemd-journald || true
           fi
-          journalctl --vacuum-size=200M || true
+          journalctl --vacuum-size=100M || true
           docker compose -f deploy/compose.yml ps
           EOF
 
