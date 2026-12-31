@@ -216,6 +216,7 @@ function makePriceNexus() {
       renewable_cf: 0.34,
       wind_speed_100m: 6.8,
       ghi: hour >= 7 && hour <= 17 ? Math.round(620 * Math.sin(((hour - 7) / 10) * Math.PI)) : 0,
+      clear_sky_ghi: hour >= 7 && hour <= 17 ? Math.round(740 * Math.sin(((hour - 7) / 10) * Math.PI)) : 0,
       cloud_cover: 28,
       temperature: Number((6 + 5 * Math.sin(((hour - 6) / 24) * Math.PI * 2)).toFixed(1)),
     })),

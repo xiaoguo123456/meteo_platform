@@ -625,6 +625,13 @@
   border-radius: 2px;
   border: 1px solid transparent;
 }
+.nexus-legend-item i.swatch-dashed {
+  width: 14px;
+  height: 0;
+  border-radius: 0;
+  border-top: 2px dashed rgba(217, 119, 6, 0.72);
+  background: transparent;
+}
 .nexus-legend-item i.swatch-neg {
   width: 10px;
   height: 8px;

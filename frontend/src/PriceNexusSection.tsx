@@ -27,6 +27,7 @@ type NexusHour = {
   renewable_cf: number;
   wind_speed_100m: number | null;
   ghi: number | null;
+  clear_sky_ghi?: number | null;
   cloud_cover: number | null;
   temperature: number | null;
 };
@@ -552,7 +553,9 @@ export function UnifiedNexusBoard({
 
   // 轨 3：物理双轴计算
   const ghiMaxVal = useMemo(() => {
-    const vals = hourly.map((h) => h.ghi).filter((v): v is number => v != null);
+    const vals = hourly
+      .flatMap((h) => [h.ghi, h.clear_sky_ghi])
+      .filter((v): v is number => v != null);
     return vals.length ? Math.max(...vals) : 0;
   }, [hourly]);
   const ghiCeil = useMemo(() => niceCeil(Math.max(120, ghiMaxVal * 1.1), 200), [ghiMaxVal]);
@@ -582,6 +585,11 @@ export function UnifiedNexusBoard({
   const yCloud = (v: number) => 96 - (Math.max(0, Math.min(100, v)) / 100) * 86;
 
   const ghiSpline = useMemo(() => buildMonotoneSpline(hourlyKnots(hourly, (h) => (h.ghi != null ? yGhi(h.ghi) : null))), [hourly, ghiCeil]);
+  const clearSkyGhiSpline = useMemo(
+    () => buildMonotoneSpline(hourlyKnots(hourly, (h) => (h.clear_sky_ghi != null ? yGhi(h.clear_sky_ghi) : null))),
+    [hourly, ghiCeil],
+  );
+  const hasClearSky = clearSkyGhiSpline.pts.length >= 2;
   const windSpeedSpline = useMemo(
     () => buildMonotoneSpline(hourlyKnots(hourly, (h) => (h.wind_speed_100m != null ? yWindSpeed(h.wind_speed_100m) : null))),
     [hourly, windSpeedCeil],
@@ -634,7 +642,15 @@ export function UnifiedNexusBoard({
                     </small>
                   </span>
                   <span className="nexus-readout-seg">
-                    GHI <b>{hoveredHour.ghi != null ? `${Math.round(hoveredHour.ghi)} W/m²` : '—'}</b>
+                    GHI <b>{hoveredHour.ghi != null ? Math.round(hoveredHour.ghi) : '—'}</b>
+                    {hoveredHour.ghi != null &&
+                      (hoveredHour.clear_sky_ghi != null && hoveredHour.clear_sky_ghi >= 10 ? (
+                        <small>
+                          /{Math.round(hoveredHour.clear_sky_ghi)} W/m²（{Math.min(100, Math.round((hoveredHour.ghi / hoveredHour.clear_sky_ghi) * 100))}%）
+                        </small>
+                      ) : (
+                        <small> W/m²</small>
+                      ))}
                     <span className="nexus-sep">·</span>
                     100m风 <b>{hoveredHour.wind_speed_100m != null ? `${hoveredHour.wind_speed_100m.toFixed(1)} m/s` : '—'}</b>
                     <span className="nexus-sep">·</span>
@@ -917,6 +933,12 @@ export function UnifiedNexusBoard({
                           <i className="swatch-area" style={{ background: 'rgba(245, 158, 11, 0.35)', borderColor: '#d97706' }} />
                           左轴：短波辐射 GHI (W/m²)
                         </span>
+                        {hasClearSky && (
+                          <span className="nexus-legend-item">
+                            <i className="swatch-dashed" />
+                            晴空理论
+                          </span>
+                        )}
                         <span className="nexus-legend-item">
                           <i style={{ background: '#0284c7' }} />
                           右轴：100m 风速 (m/s)
@@ -948,7 +970,7 @@ export function UnifiedNexusBoard({
                       </div>
 
                       <div className="nexus-plot-box nexus-plot-meteo" {...plotPointerEvents}>
-                        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="短波辐射与100米风速双轴曲线">
+                        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="短波辐射、晴空理论辐射与100米风速双轴曲线">
                           <defs>
                             <linearGradient id="qcGhiGrad" x1="0" y1="0" x2="0" y2="1">
                               <stop offset="0%" stopColor="#f59e0b" stopOpacity="0.28" />
@@ -961,16 +983,33 @@ export function UnifiedNexusBoard({
                           <path d="M0 10H100M0 53H100" className="price-grid" vectorEffect="non-scaling-stroke" />
                           <path d="M0 96H100" className="price-zero" vectorEffect="non-scaling-stroke" />
                           <path d={ghiSpline.areaTo(96)} fill="url(#qcGhiGrad)" />
+                          {hasClearSky && (
+                            <path
+                              d={clearSkyGhiSpline.path}
+                              stroke="rgba(217, 119, 6, 0.65)"
+                              strokeWidth={1.35}
+                              strokeDasharray="4 3"
+                              fill="none"
+                              vectorEffect="non-scaling-stroke"
+                            />
+                          )}
                           <path d={ghiSpline.path} stroke="#d97706" strokeWidth={1.7} fill="none" vectorEffect="non-scaling-stroke" />
                           <path d={windSpeedSpline.path} stroke="#0284c7" strokeWidth={1.85} fill="none" vectorEffect="non-scaling-stroke" />
                         </svg>
 
                         {guideX != null && <span className="price-guide" style={{ left: `${guideX}%` }} />}
                         {guideX != null && (() => {
+                          const yCs = hasClearSky ? clearSkyGhiSpline.evalAt(guideX) : null;
                           const yG = ghiSpline.evalAt(guideX);
                           const yW = windSpeedSpline.evalAt(guideX);
                           return (
                             <>
+                              {yCs != null && (hoveredHour?.clear_sky_ghi ?? 0) > 5 && (
+                                <span
+                                  className="nexus-dot sm"
+                                  style={{ left: `${guideX}%`, top: `${yCs}%`, background: '#fff', borderColor: '#d97706' }}
+                                />
+                              )}
                               {yG != null && <span className="nexus-dot sm" style={{ left: `${guideX}%`, top: `${yG}%`, background: '#d97706' }} />}
                               {yW != null && <span className="nexus-dot" style={{ left: `${guideX}%`, top: `${yW}%`, background: '#0284c7' }} />}
                             </>

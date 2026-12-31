@@ -222,9 +222,23 @@ class StorageArbitrageAndNexusTests(unittest.TestCase):
         exp_temp = sum(p_clear[k]['hourly']['temperature_2m'][12] * wt for k, _, _, wt in l_cls) / sum(wt for _, _, _, wt in l_cls)
         self.assertAlmostEqual(h_clear[12]['temperature'], round(exp_temp, 1), places=1)
 
-        # 4) 保持 GHI 不变仅改变总云量时，POA 光伏出力不得做重复云量折减
+        # 4) 保持 GHI 不变仅改变总云量时，POA 光伏出力与晴空理论辐射均不受云量扰动
         self.assertAlmostEqual(h_clear[12]['solar_mw'], h_cloudy[12]['solar_mw'], places=1)
         self.assertGreater(h_cloudy[12]['cloud_cover'], h_clear[12]['cloud_cover'] + 40.0)
+
+        # 5) 晴空理论辐射严格等于集中+分布式各光伏簇按装机加权平均，且夜间为 0、午间合理
+        from app.grid import physics
+        all_s_geo = [(la, lo, mw) for _, la, lo, mw in bucket['solar_cent_clusters']] + [
+            (la, lo, mw) for _, la, lo, mw in bucket['solar_dpv_clusters']
+        ]
+        exp_cs12 = sum(
+            float(physics.clear_sky_ghi_vec(times, la, lo, elevation_m=5.0)[12]) * mw
+            for la, lo, mw in all_s_geo
+        ) / sum(mw for _, _, mw in all_s_geo)
+        self.assertEqual(h_clear[0]['clear_sky_ghi'], 0.0)
+        self.assertGreater(h_clear[12]['clear_sky_ghi'], 480.0)
+        self.assertAlmostEqual(h_clear[12]['clear_sky_ghi'], round(exp_cs12, 1), places=1)
+        self.assertEqual(h_clear[12]['clear_sky_ghi'], h_cloudy[12]['clear_sky_ghi'])
 
     def test_nexus_three_tracks_and_correlation(self):
         # 构造典型晴天午间光伏大发气象（应与山东午间负电价呈明显负相关）
@@ -256,6 +270,8 @@ class StorageArbitrageAndNexusTests(unittest.TestCase):
         self.assertEqual(body['weather_status'], 'ok')
         self.assertGreater(body['grid']['weather_point_count'], 10)
         self.assertEqual(len(body['hourly']), 24)
+        self.assertEqual(body['hourly'][0]['clear_sky_ghi'], 0.0)
+        self.assertGreater(body['hourly'][12]['clear_sky_ghi'], 400.0)
         self.assertEqual(len(body['price_slots']), 96)
         self.assertIsNotNone(body['correlation_power_price'])
         self.assertLess(body['correlation_power_price'], -0.5)

@@ -288,3 +288,78 @@ def solar_cf_poa(
         system_pr=system_pr,
     )
     return float(arr[0]) if len(arr) else None
+
+
+def clear_sky_ghi_vec(
+    timestamps: Iterable[str],
+    latitude: float,
+    longitude: float,
+    *,
+    elevation_m: float = 0.0,
+) -> np.ndarray:
+    """向量化晴空理论水平总短波辐射 GHI (W/m²)：Ineichen-Perez 模型 + 海拔/季节水汽浑浊度 + 过去 1 小时 5 点积分。
+
+    与 Open-Meteo `shortwave_radiation` 的前 1 小时均值时间口径完全对齐，可直接作为云衰减对照包络。
+    """
+    ts_list = list(timestamps)
+    n = len(ts_list)
+    if n == 0:
+        return np.zeros(0, dtype=float)
+
+    doy, mid_hr = _parse_local_hour_and_doy(ts_list)
+    hr_end = mid_hr + 0.5  # 还原整点时刻，便于在 [t-1h, t] 上做 5 点中点积分
+
+    lat_rad = math.radians(float(latitude))
+    h = max(0.0, min(5500.0, float(elevation_m or 0.0)))
+    fh1 = math.exp(-h / 8000.0)
+    fh2 = math.exp(-h / 1250.0)
+    cg1 = 5.09e-5 * h + 0.868
+    cg2 = 3.92e-5 * h + 0.0387
+    # 季节水汽 + 海拔 Linke 浑浊度（冬季干冷 ~2.0，夏季湿润 ~2.9，高海拔更洁净）
+    tl_eff = np.clip(
+        2.45 - 0.45 * np.cos(2.0 * math.pi * (doy - 15.0) / 365.0) - 0.00018 * min(h, 3500.0),
+        1.6,
+        3.6,
+    )
+
+    b = 2.0 * math.pi * (doy - 1.0) / 365.0
+    decl = (
+        0.006918
+        - 0.399912 * np.cos(b)
+        + 0.070257 * np.sin(b)
+        - 0.006758 * np.cos(2.0 * b)
+        + 0.000907 * np.sin(2.0 * b)
+        - 0.002697 * np.cos(3.0 * b)
+        + 0.001480 * np.sin(3.0 * b)
+    )
+    eot_min = 229.18 * (
+        0.000075
+        + 0.001868 * np.cos(b)
+        - 0.032077 * np.sin(b)
+        - 0.014615 * np.cos(2.0 * b)
+        - 0.040849 * np.sin(2.0 * b)
+    )
+    e0 = 1361.0 * (1.0 + 0.033 * np.cos(2.0 * math.pi * doy / 365.0))
+
+    acc = np.zeros(n, dtype=float)
+    for offset in (0.1, 0.3, 0.5, 0.7, 0.9):
+        local_hr = hr_end - offset
+        solar_time_h = local_hr + (4.0 * (float(longitude) - 120.0) + eot_min) / 60.0
+        omega = np.radians(15.0 * (solar_time_h - 12.0))
+        cos_z = np.sin(lat_rad) * np.sin(decl) + np.cos(lat_rad) * np.cos(decl) * np.cos(omega)
+        pos = cos_z > 0.005
+        if np.any(pos):
+            cz = cos_z[pos]
+            zen_deg = np.degrees(np.arccos(np.clip(cz, 0.0, 1.0)))
+            am = 1.0 / (cz + 0.50572 * np.power(np.maximum(0.5, 96.07995 - zen_deg), -1.6364))
+            am_c = np.minimum(am, 38.0)
+            val = (
+                cg1
+                * e0[pos]
+                * cz
+                * np.exp(-cg2 * am_c * (fh1 + fh2 * (tl_eff[pos] - 1.0)))
+                * np.exp(0.01 * np.power(np.minimum(am_c, 10.0), 1.8))
+            )
+            acc[pos] += np.clip(val, 0.0, 1300.0)
+    return acc / 5.0
+

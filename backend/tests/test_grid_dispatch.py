@@ -44,6 +44,22 @@ class GridDispatchTestCase(unittest.TestCase):
         self.assertGreater(float(cf_nan_guard[0]), 0.1)
         self.assertEqual(float(cf_nan_guard[2]), 0.0)
 
+        # 4) 晴空理论短波辐射（Ineichen-Perez）：夜间严格为 0，夏季高于冬季，高海拔高于海平面，且新疆正午晚于江苏约 2 小时
+        ts_winter = [f"2026-12-22T{h:02d}:00" for h in range(24)]
+        ts_summer = [f"2026-06-21T{h:02d}:00" for h in range(24)]
+        cs_js_win = physics.clear_sky_ghi_vec(ts_winter, latitude=32.5, longitude=120.0, elevation_m=10.0)
+        cs_js_sum = physics.clear_sky_ghi_vec(ts_summer, latitude=32.5, longitude=120.0, elevation_m=10.0)
+        cs_qh_high = physics.clear_sky_ghi_vec(ts_winter, latitude=36.5, longitude=95.0, elevation_m=3000.0)
+        cs_qh_sea = physics.clear_sky_ghi_vec(ts_winter, latitude=36.5, longitude=95.0, elevation_m=0.0)
+        cs_xj_win = physics.clear_sky_ghi_vec(ts_winter, latitude=43.8, longitude=87.6, elevation_m=800.0)
+        self.assertEqual(float(cs_js_win[0]), 0.0)
+        self.assertEqual(float(cs_js_win[23]), 0.0)
+        self.assertGreater(float(np.max(cs_js_win)), 480.0)
+        self.assertLess(float(np.max(cs_js_win)), 680.0)
+        self.assertGreater(float(np.max(cs_js_sum)), float(np.max(cs_js_win)) + 300.0)
+        self.assertGreater(float(np.max(cs_qh_high)), float(np.max(cs_qh_sea)) + 25.0)
+        self.assertGreaterEqual(int(np.argmax(cs_xj_win)) - int(np.argmax(cs_js_win)), 2)
+
     def test_topology_real_sync_grids_and_subprovincial_routing(self) -> None:
         # 8 大真实电网区 + 38 节点 + 70 走廊完整性校验
         self.assertEqual(len(topology.GRID_REGION_ORDER), 8)

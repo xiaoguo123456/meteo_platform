@@ -34,7 +34,7 @@ from ..grid.calibration import (
     _weighted_kmeans_2d,
 )
 from ..grid.catalog import load_grid_catalog
-from ..grid.physics import solar_cf_poa_vec, wind_cf_100m_vec
+from ..grid.physics import clear_sky_ghi_vec, solar_cf_poa_vec, wind_cf_100m_vec
 from ..grid.sampling import distance_km, snap
 from ..grid.topology import (
     GRID_NODE_BY_ID,
@@ -443,6 +443,8 @@ def _evaluate_bucket_day(
     w100_den = np.zeros(n_t, dtype=float)
     ghi_num = np.zeros(n_t, dtype=float)
     ghi_den = np.zeros(n_t, dtype=float)
+    cs_ghi_num = np.zeros(n_t, dtype=float)
+    cs_ghi_den = np.zeros(n_t, dtype=float)
     cloud_num = np.zeros(n_t, dtype=float)
     cloud_den = np.zeros(n_t, dtype=float)
     temp_num = np.zeros(n_t, dtype=float)
@@ -518,6 +520,7 @@ def _evaluate_bucket_day(
         )
         solar_mw += mw * cf
         _accum(ghi_num, ghi_den, wd['ghi'], mw)
+        _accum(cs_ghi_num, cs_ghi_den, clear_sky_ghi_vec(times, la, lo, elevation_m=wd['elevation']), mw)
         _accum(cloud_num, cloud_den, wd['cloud'], mw)
 
     # 4) 县域分布式光伏多簇：屋顶平缓倾角 + 屋顶散热参数 + 分布式 PR
@@ -538,16 +541,18 @@ def _evaluate_bucket_day(
         )
         solar_mw += mw * cf
         _accum(ghi_num, ghi_den, wd['ghi'], mw)
+        _accum(cs_ghi_num, cs_ghi_den, clear_sky_ghi_vec(times, la, lo, elevation_m=wd['elevation']), mw)
         _accum(cloud_num, cloud_den, wd['cloud'], mw)
 
     # 5) 多城负荷加权 2m 气温（无光伏/无风电时也用作辐射/云量兜底）
-    for key, _la, _lo, wt in bucket['load_clusters']:
+    for key, la, lo, wt in bucket['load_clusters']:
         wd = parsed.get(key)
         if wd is None or wt <= 0:
             continue
         _accum(temp_num, temp_den, wd['t2m'], wt)
         if not bucket['solar_cent_clusters'] and not bucket['solar_dpv_clusters']:
             _accum(ghi_num, ghi_den, wd['ghi'], wt)
+            _accum(cs_ghi_num, cs_ghi_den, clear_sky_ghi_vec(times, la, lo, elevation_m=wd['elevation']), wt)
             _accum(cloud_num, cloud_den, wd['cloud'], wt)
         if not bucket['wind_onshore_clusters'] and not bucket['wind_offshore_clusters']:
             v_disp = np.where(np.isfinite(wd['w100']), wd['w100'], wd['w10'] * onshore_shear)
@@ -569,6 +574,7 @@ def _evaluate_bucket_day(
             'renewable_cf': cf_pct,
             'wind_speed_100m': round(float(w100_num[h] / w100_den[h]), 1) if w100_den[h] > 0 else None,
             'ghi': round(float(ghi_num[h] / ghi_den[h]), 1) if ghi_den[h] > 0 else None,
+            'clear_sky_ghi': round(float(cs_ghi_num[h] / cs_ghi_den[h]), 1) if cs_ghi_den[h] > 0 else None,
             'cloud_cover': round(float(cloud_num[h] / cloud_den[h]), 1) if cloud_den[h] > 0 else None,
             'temperature': round(float(temp_num[h] / temp_den[h]), 1) if temp_den[h] > 0 else None,
         })
