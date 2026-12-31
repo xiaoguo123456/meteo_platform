@@ -788,6 +788,54 @@ class GridDispatchTestCase(unittest.TestCase):
         self.assertAlmostEqual(float(np.sum(r_on["nodes"]["iso"]["unserved_mw"])), 0.0, places=4)
         self.assertIn("snsp_slack_gwh", r_on["diagnostics"])
 
+    def test_northern_winter_ice_regime_and_northeast_cascade_params(self) -> None:
+        from app.grid import hydro_nuclear
+
+        # 1) 松花江/东北冬季冰封、春季凌汛、夏季解冻；西南干热河谷/长江干流全年不封冻
+        self.assertEqual(hydro_nuclear.classify_basin_ice_regime("songhua_yalu", 1, 15, -14.0).code, "frozen")
+        self.assertEqual(hydro_nuclear.classify_basin_ice_regime("songhua_yalu", 4, 5, 2.0).code, "ice_jam")
+        self.assertEqual(hydro_nuclear.classify_basin_ice_regime("songhua_yalu", 4, 12, 9.0).code, "none")
+        self.assertEqual(hydro_nuclear.classify_basin_ice_regime("songhua_yalu", 7, 15, 23.0).code, "none")
+        self.assertEqual(hydro_nuclear.classify_basin_ice_regime("yellow_upper", 3, 12, 1.5).code, "ice_jam")
+        self.assertEqual(hydro_nuclear.classify_basin_ice_regime("jinsha_lower", 1, 15, 8.0).code, "none")
+        self.assertEqual(hydro_nuclear.classify_basin_ice_regime("yangtze_tg", 1, 15, 5.0).code, "none")
+
+        # 2) 摘要接口补齐东北主力梯级兴利库容与冬季冰封态字段
+        st_win = hydro_nuclear.summarize_hydro_nuclear_status(None, "2026-01-15")
+        st_sum = hydro_nuclear.summarize_hydro_nuclear_status(None, "2026-07-15")
+        self.assertEqual(st_win["frozen_basin_count"], 3)
+        self.assertEqual(st_sum["frozen_basin_count"], 0)
+        sh_win = next(b for b in st_win["basins"] if b["basin_id"] == "songhua_yalu")
+        self.assertGreaterEqual(sh_win["reg_storage_100m3"], 150.0)
+        self.assertEqual(sh_win["ice_regime"], "frozen")
+        self.assertEqual(sh_win["ice_regime_label"], "冰封期")
+        self.assertEqual(sh_win["ice_small_ror_pct"], 28)
+
+        # 3) 冬季冰封期：主力大库（白山/丰满）继续冰下发电，且同日同流量下封冻期总出力上限严格低于解冻期
+        ts_jan = [f"2026-01-15T{h:02d}:00" for h in range(24)]
+        jl_bounds = hydro_nuclear.compute_node_hydro_nuclear_bounds_mw(ts_jan, None)
+        self.assertGreater(float(np.mean(jl_bounds["hydro_energy_mean_mw"]["jl"])), 250.0)
+        self.assertLessEqual(
+            float(np.max(jl_bounds["hydro_floor_mw"]["jl"])),
+            float(np.min(jl_bounds["hydro_max_mw"]["jl"])),
+        )
+        ts_apr = [f"2026-04-10T{h:02d}:00" for h in range(24)]
+        q_apr = np.full(24, hydro_nuclear.HYDRO_BASIN_BY_ID["songhua_yalu"].monthly_mean[3])
+        wf_frozen = {"basins": {"songhua_yalu": {"q_fused_m3s": q_apr, "temp_7d_mean_c": -4.5, "temp_mean_c": -4.0}}}
+        wf_open = {"basins": {"songhua_yalu": {"q_fused_m3s": q_apr, "temp_7d_mean_c": 9.5, "temp_mean_c": 10.0}}}
+        jl_node = topology.GRID_NODE_BY_ID["jl"]
+        b_frozen = hydro_nuclear.compute_node_hydro_nuclear_bounds_mw(
+            ts_apr, None, watershed_fusion=wf_frozen, nodes=(jl_node,),
+        )
+        b_open = hydro_nuclear.compute_node_hydro_nuclear_bounds_mw(
+            ts_apr, None, watershed_fusion=wf_open, nodes=(jl_node,),
+        )
+        self.assertLess(
+            float(np.mean(b_frozen["hydro_max_mw"]["jl"])),
+            float(np.mean(b_open["hydro_max_mw"]["jl"])) * 0.85,
+        )
+        self.assertGreater(float(np.mean(b_frozen["hydro_energy_mean_mw"]["jl"])), 250.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -296,7 +296,7 @@ export default function EnergyPanoramaDrawer({ grid, rows, flows, assets, model,
       const aligned = alignHourly(q, grid.times).map(r => r?.value);
       const stations = assets?.hydro_stations.filter(s => s[2] === b.basin_id);
       return <>
-        <section><p>{b.region_label} · {b.status} · {grid.hydro_nuclear?.target_date}</p>
+        <section><p>{b.region_label} · {b.status}{b.ice_regime_label ? ` · ${b.ice_regime_label}` : ''} · {grid.hydro_nuclear?.target_date}</p>
           {grid.hydro_nuclear?.runoff_is_baseline && <p className="ep-warn">径流使用气候基线</p>}
           <Facts items={[
             ['来水偏差', signed(b.anomaly_pct) + '%'], ['起始流量', fmt(b.discharge_m3s, 0) + ' m³/s'],

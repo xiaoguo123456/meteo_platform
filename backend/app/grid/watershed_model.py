@@ -215,7 +215,9 @@ def _simulate_zone(
     band_elevs = _band_representative_elevations(z_min, z_max)
 
     precip = np.asarray(meteo.get("precip_mm") or np.zeros(n), dtype=float)[:n]
-    temp = np.asarray(meteo.get("temp_c") or np.full(n, 12.0), dtype=float)[:n]
+    raw_temp = meteo.get("temp_c")
+    has_temp = raw_temp is not None and len(raw_temp) >= n
+    temp = np.asarray(raw_temp[:n], dtype=float) if has_temp else np.full(n, 12.0)
     raw_snow = meteo.get("snowfall_cm")
     snow_cm = np.asarray(raw_snow, dtype=float)[:n] if raw_snow is not None else None
     raw_et0 = meteo.get("et0_mm")
@@ -399,6 +401,7 @@ def _simulate_zone(
         "snowmelt_mm": melt_out,
         "soil_wetness_pct": wet_out,
         "swe_mm": swe_out,
+        "temp_c": temp if has_temp else None,
     }
 
 
@@ -428,7 +431,7 @@ def simulate_watershed_series(
         local_clim_start[bid] = max(q_tot_m * 0.15, q_tot_m - up_sum * 0.85)
 
     # 2) 按拓扑序逐流域演算区间产流并叠加经 Nash 演进的上游来水
-    basin_results: dict[str, dict[str, np.ndarray]] = {}
+    basin_results: dict[str, dict[str, Any]] = {}
     for bid in topological_basin_order():
         bmeta = basins_meta[bid]
         p_basin = (params_override or {}).get(bid) or _BASIN_REGIME_PARAMS.get(bid, BasinHydroParams())
@@ -440,6 +443,8 @@ def simulate_watershed_series(
         melt_acc = np.zeros(n, dtype=float)
         wet_acc = np.zeros(n, dtype=float)
         swe_acc = np.zeros(n, dtype=float)
+        temp_acc = np.zeros(n, dtype=float)
+        temp_w_sum = 0.0
 
         for zid in z_ids:
             z = zones_by_id[zid]
@@ -459,6 +464,9 @@ def simulate_watershed_series(
             melt_acc += z_res["snowmelt_mm"] * area_w
             wet_acc += z_res["soil_wetness_pct"] * area_w
             swe_acc += z_res["swe_mm"] * area_w
+            if z_res.get("temp_c") is not None:
+                temp_acc += z_res["temp_c"] * area_w
+                temp_w_sum += area_w
 
         # 叠加所有上游父流域经 Kirpich 河道滞时演进后的来水
         q_upstream = np.zeros(n, dtype=float)
@@ -476,6 +484,7 @@ def simulate_watershed_series(
             "snowmelt_mm": melt_acc,
             "soil_wetness_pct": wet_acc,
             "swe_mm": swe_acc,
+            "temp_c": (temp_acc / temp_w_sum) if temp_w_sum > 1e-6 else None,
         }
 
     return {
@@ -540,6 +549,7 @@ def fuse_watershed_with_glofas(
         melt_all = sim_b["snowmelt_mm"]
         wet_all = sim_b["soil_wetness_pct"]
         swe_all = sim_b["swe_mm"]
+        temp_all = sim_b.get("temp_c")
         clim_m = _BASIN_CLIM_MONTHLY_FALLBACK.get(bid, (1000.0,) * 12)
 
         # 1) 严格因果 14 天过去窗口锚定比率 κ_b（只取起报前完整日，避免当天未来降水影响初值）
@@ -576,6 +586,7 @@ def fuse_watershed_with_glofas(
         melt_t = np.zeros(n_t, dtype=float)
         wet_t = np.zeros(n_t, dtype=float)
         swe_t = np.zeros(n_t, dtype=float)
+        temp_t = np.zeros(n_t, dtype=float) if temp_all is not None else None
         meteo_wt_t = np.zeros(n_t, dtype=float)
 
         # 预计算全序列 24h 滚动雨雪强度（mm/24h）用于动态暴雨融合权重
@@ -618,7 +629,24 @@ def fuse_watershed_with_glofas(
             melt_t[ti] = float(melt_all[s_idx]) / max(1.0, dt_hours)
             wet_t[ti] = float(wet_all[s_idx])
             swe_t[ti] = float(swe_all[s_idx])
+            if temp_t is not None:
+                temp_t[ti] = float(temp_all[s_idx])
             meteo_wt_t[ti] = alpha_m
+
+        # 流域近期气温（近 7 日历史 + 预报窗均值用于判别河道封冻热惯性）
+        temp_mean_c: float | None = None
+        temp_7d_mean_c: float | None = None
+        if temp_t is not None and len(temp_t) > 0:
+            temp_mean_c = round(float(np.mean(temp_t)), 1)
+            past_7_vals: list[float] = []
+            for d_str in past_dates[-7:]:
+                idxs_d = sim_idxs_by_date.get(d_str)
+                if idxs_d:
+                    past_7_vals.append(float(np.mean(temp_all[idxs_d])))
+            if past_7_vals:
+                temp_7d_mean_c = round(float(0.65 * np.mean(past_7_vals) + 0.35 * temp_mean_c), 1)
+            else:
+                temp_7d_mean_c = temp_mean_c
 
         # 汇总 72h 物理特征（供前端 DEM 流域地图与洪峰卡消费）
         q0 = max(1.0, float(q_fused_t[0]))
@@ -636,6 +664,9 @@ def fuse_watershed_with_glofas(
             "snowmelt_mm_h": melt_t,
             "soil_wetness_pct_series": wet_t,
             "swe_mm_series": swe_t,
+            "temp_c_series": temp_t,
+            "temp_mean_c": temp_mean_c,
+            "temp_7d_mean_c": temp_7d_mean_c,
             "meteo_weight_mean": round(float(np.mean(meteo_wt_t)), 2),
             "rain_72h_mm": round(float(np.sum(rain_t)), 1),
             "snowmelt_72h_mm": round(float(np.sum(melt_t)), 1),

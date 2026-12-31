@@ -1099,7 +1099,7 @@
   padding: 12px 14px;
   border-radius: 10px;
   border: 1px solid var(--border-default);
-  background: var(--bg-surface);
+  background: var(--bg-surface, #ffffff);
   box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
   color: var(--text-2);
   font-size: 11.5px;
@@ -1122,7 +1122,7 @@
   right: 18px;
   width: 8px;
   height: 8px;
-  background: var(--bg-surface);
+  background: var(--bg-surface, #ffffff);
   border-left: 1px solid var(--border-default);
   border-top: 1px solid var(--border-default);
   transform: rotate(45deg);
@@ -1226,6 +1226,33 @@
   color: #165dff;
 }
 
+.gd-hn-pill.ice {
+  background: #eff8ff;
+  border-color: #bae6fd;
+  color: #0369a1;
+}
+
+.gd-hn-pill.ice b {
+  color: #0c4a6e;
+}
+
+.gd-hn-pill.ice .gd-info-dot {
+  background: #d6eefc;
+  color: #0369a1;
+}
+
+.gd-hn-pill.ice.has-tip:hover,
+.gd-hn-pill.ice.has-tip:focus-visible {
+  border-color: #38bdf8;
+  background: #e0f2fe;
+}
+
+.gd-hn-pill.ice.has-tip:hover .gd-info-dot,
+.gd-hn-pill.ice.has-tip:focus-visible .gd-info-dot {
+  background: #bae6fd;
+  color: #0c4a6e;
+}
+
 .gd-basin-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1233,6 +1260,7 @@
 }
 
 .gd-basin-item {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1245,6 +1273,7 @@
 }
 
 .gd-basin-item:hover {
+  z-index: 6;
   border-color: var(--brand-border);
   background: var(--brand-soft);
 }
@@ -1275,6 +1304,110 @@
   font-size: 10.5px;
   color: var(--text-3);
   white-space: nowrap;
+}
+
+.gd-basin-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.gd-ice-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid #bae6fd;
+  background: #eff8ff;
+  color: #0369a1;
+  font: 600 10.5px/1.35 var(--font-sans);
+  white-space: nowrap;
+}
+
+.gd-ice-tag.jam {
+  border-color: #c7d2fe;
+  background: #eef2ff;
+  color: #4338ca;
+}
+
+.gd-ice-tag.compact {
+  padding: 1px 5px;
+  font-size: 10px;
+}
+
+.gd-ice-tag.has-tip {
+  position: relative;
+  cursor: help;
+  outline: none;
+}
+
+.gd-ice-tag .gd-info-dot {
+  width: 13px;
+  height: 13px;
+  font-size: 9.5px;
+  background: #d6eefc;
+  color: #0369a1;
+}
+
+.gd-ice-tag.jam .gd-info-dot {
+  background: #dde4ff;
+  color: #4338ca;
+}
+
+.gd-ice-tag.has-tip:hover .gd-hn-tip,
+.gd-ice-tag.has-tip:focus-visible .gd-hn-tip {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+}
+
+.gd-ice-tip {
+  width: 292px;
+  right: -36px;
+  left: auto;
+  font-weight: 400;
+  white-space: normal;
+}
+
+.gd-ice-tip::before {
+  right: 60px;
+  left: auto;
+}
+
+.gd-ice-card-tip {
+  width: 276px;
+  top: auto;
+  bottom: calc(100% + 9px);
+  right: -54px;
+  left: auto;
+  transform: translateY(4px);
+  font-weight: 400;
+  white-space: normal;
+}
+
+.gd-ice-card-tip::before {
+  top: auto;
+  bottom: -5px;
+  right: 66px;
+  left: auto;
+  border-left: none;
+  border-top: none;
+  border-right: 1px solid var(--border-default);
+  border-bottom: 1px solid var(--border-default);
+  transform: rotate(45deg);
+}
+
+@media (max-width: 960px) {
+  .gd-ice-tip {
+    left: 0;
+    right: auto;
+  }
+  .gd-ice-tip::before {
+    left: 18px;
+    right: auto;
+  }
 }
 
 .gd-hydro-tag {

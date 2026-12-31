@@ -222,10 +222,10 @@ MAJOR_HYDRO_STATIONS: tuple[HydroStation, ...] = (
     # ---- 13. 雅鲁藏布江（西藏） & 松花江/鸭绿江（东北） & 新疆 ----
     HydroStation("hyd_zangmu", "藏木/加查/大古水电站", "yarlung_xz", "xz", "西藏自治区", 29.19, 92.53, 1.53, "daily_ror"),
     HydroStation("hyd_pangduo", "旁多/直孔/羊湖水电站", "yarlung_xz", "xz", "西藏自治区", 30.18, 91.35, 0.55, "seasonal"),
-    HydroStation("hyd_baishan", "白山水电站", "songhua_yalu", "jl", "吉林省", 42.73, 127.22, 1.70, "annual"),
-    HydroStation("hyd_fengman", "丰满水电站(重建)", "songhua_yalu", "jl", "吉林省", 43.72, 126.69, 1.48, "annual"),
-    HydroStation("hyd_yunfeng", "云峰/渭源/水丰(中方)", "songhua_yalu", "ln", "辽宁省", 41.38, 126.52, 0.90, "annual"),
-    HydroStation("hyd_lianhua", "莲花/镜泊湖水电站", "songhua_yalu", "hl", "黑龙江省", 45.40, 129.80, 0.70, "seasonal"),
+    HydroStation("hyd_baishan", "白山水电站", "songhua_yalu", "jl", "吉林省", 42.73, 127.22, 1.70, "annual", 112.0, 35.4, 0.58, 0.0),
+    HydroStation("hyd_fengman", "丰满水电站(重建)", "songhua_yalu", "jl", "吉林省", 43.72, 126.69, 1.48, "annual", 67.0, 54.8, 1.00, 35.4),
+    HydroStation("hyd_yunfeng", "云峰/渭源/水丰(中方)", "songhua_yalu", "ln", "辽宁省", 41.38, 126.52, 0.90, "annual", 88.0, 48.0, 0.78, 0.0),
+    HydroStation("hyd_lianhua", "莲花/镜泊湖水电站", "songhua_yalu", "hl", "黑龙江省", 45.40, 129.80, 0.70, "seasonal", 56.0, 31.8, 0.65, 0.0),
     HydroStation("hyd_jilin_xj", "吉林台/阿尔塔什/大石峡(新疆)", "yellow_upper", "xj_load", "新疆维吾尔自治区", 43.86, 82.85, 2.10, "annual"),
 )
 
@@ -651,6 +651,108 @@ def compute_station_cascade_power_mw(
     return p_vol_mw, p_floor_mw, p_max_mw
 
 
+@dataclass(frozen=True)
+class BasinIceRegime:
+    """高寒/北方流域冬季河道冰情状态与水电冰期调度约束。"""
+
+    code: str  # "none" | "frozen" | "ice_jam"
+    label: str  # "" | "冰封期" | "凌汛期"
+    small_ror_mult: float = 1.0  # 中小径流式水电冰期可用系数（受引水渠/表层结冰折减）
+    cascade_peak_cap_mult: float = 1.0  # 主力梯级大库冰下防凌调峰上限系数
+
+
+_NO_ICE_REGIME = BasinIceRegime("none", "", 1.0, 1.0)
+
+# 仅高纬严寒（松花江/东北）与北方/高原典型凌汛冰封河段（黄河上游宁蒙段、雅鲁藏布江）存在河道封冻期；
+# 西南干热河谷（金沙江/澜沧江/大渡河等）仅高山带积雪、干流河面不封冻，保持常态。
+_ICE_BASIN_MULTIPLIERS: dict[str, dict[str, tuple[float, float]]] = {
+    "songhua_yalu": {
+        "frozen": (0.28, 0.88),
+        "ice_jam": (0.55, 0.78),
+    },
+    "yellow_upper": {
+        "frozen": (0.55, 0.90),
+        "ice_jam": (0.70, 0.76),
+    },
+    "yarlung_xz": {
+        "frozen": (0.48, 0.90),
+        "ice_jam": (0.68, 0.85),
+    },
+}
+
+
+def classify_basin_ice_regime(
+    basin_id: str,
+    month: int,
+    day: int = 15,
+    temp_c: float | None = None,
+) -> BasinIceRegime:
+    """结合流域水文气候冰期窗口与近 7 日平均气温（计入厚冰层热惯性）判别河道封冻/凌汛期。"""
+    specs = _ICE_BASIN_MULTIPLIERS.get(basin_id)
+    if specs is None:
+        return _NO_ICE_REGIME
+
+    md = month * 100 + day
+    has_t = temp_c is not None and math.isfinite(float(temp_c))
+    t_val = float(temp_c) if has_t else None
+
+    code = "none"
+    if basin_id == "songhua_yalu":
+        # 松花江/第二松花江：11 月中旬流凌封河，11 月下旬—次年 3 月中旬稳定冰封，3 月下旬—4 月中旬开河凌汛
+        if md >= 1121 or md <= 315:
+            code = "frozen"
+            if t_val is not None and month == 3 and t_val >= 4.0:
+                code = "ice_jam"
+        elif 1115 <= md <= 1120:
+            if t_val is not None:
+                code = "frozen" if t_val <= -5.0 else ("none" if t_val >= 3.5 else "ice_jam")
+            else:
+                code = "ice_jam"
+        elif 316 <= md <= 415:
+            if t_val is not None:
+                code = "frozen" if t_val <= -3.0 else ("none" if t_val >= 7.0 else "ice_jam")
+            else:
+                code = "ice_jam"
+    elif basin_id == "yellow_upper":
+        # 黄河上游/宁蒙河段：11 月下旬流凌、12—2 月稳定封河、3 月上中旬开河防凌控泄
+        if md >= 1201 or md <= 228:
+            code = "frozen"
+            if t_val is not None and month == 2 and day >= 20 and t_val >= 5.0:
+                code = "ice_jam"
+        elif 1120 <= md <= 1130:
+            if t_val is not None:
+                code = "frozen" if t_val <= -5.0 else ("none" if t_val >= 4.0 else "ice_jam")
+            else:
+                code = "ice_jam"
+        elif 301 <= md <= 325:
+            if t_val is not None:
+                code = "frozen" if t_val <= -4.0 else ("none" if t_val >= 6.5 else "ice_jam")
+            else:
+                code = "ice_jam"
+    elif basin_id == "yarlung_xz":
+        # 雅鲁藏布江高寒河谷：12—2 月严寒封冻/岸冰，3 月上旬消融过渡
+        if md >= 1201 or md <= 228:
+            code = "frozen"
+            if t_val is not None and month == 2 and day >= 20 and t_val >= 4.0:
+                code = "ice_jam"
+        elif 301 <= md <= 310:
+            if t_val is not None:
+                code = "frozen" if t_val <= -4.0 else ("none" if t_val >= 5.0 else "ice_jam")
+            else:
+                code = "ice_jam"
+
+    if code == "none":
+        return _NO_ICE_REGIME
+    small_ror_mult, cascade_peak_cap_mult = specs[code]
+    label = "冰封期" if code == "frozen" else "凌汛期"
+    return BasinIceRegime(
+        code=code,
+        label=label,
+        small_ror_mult=small_ror_mult,
+        cascade_peak_cap_mult=cascade_peak_cap_mult,
+    )
+
+
 def compute_node_hydro_nuclear_bounds_mw(
     timestamps: Sequence[str],
     hydrology: dict[str, Any] | None = None,
@@ -669,7 +771,7 @@ def compute_node_hydro_nuclear_bounds_mw(
     date_strs = [dt.strftime("%Y-%m-%d") for dt in dts]
     months = np.array([dt.month for dt in dts], dtype=int)
 
-    # 1) 预处理 18 流域逐小时流量 Q(t)、标准化来水度与持续干旱距平比
+    # 1) 预处理 18 流域逐小时流量 Q(t)、标准化来水度、持续干旱距平比与冬季河道冰期约束
     if hydrology and hydrology.get("dates") and hydrology.get("basins"):
         h_dates = hydrology["dates"]
         h_basins = hydrology["basins"]
@@ -686,6 +788,8 @@ def compute_node_hydro_nuclear_bounds_mw(
     basin_wd: dict[str, np.ndarray] = {}
     basin_w30: dict[str, np.ndarray] = {}
     basin_reff: dict[str, np.ndarray] = {}
+    basin_ice_ror: dict[str, np.ndarray] = {}
+    basin_ice_pk: dict[str, np.ndarray] = {}
 
     for b in HYDRO_BASINS:
         q_list = h_basins.get(b.basin_id) or []
@@ -736,9 +840,22 @@ def compute_node_hydro_nuclear_bounds_mw(
             basin_q_hourly[b.basin_id] = q_base_arr
             basin_wd[b.basin_id] = wd_arr
 
+        # 冬季河道封冻/防凌期约束（按日查表并叠加近 7 日流域平均气温热惯性）
+        temp_ref_raw = wf_b.get("temp_7d_mean_c") if wf_b else None
+        temp_ref = float(temp_ref_raw) if (temp_ref_raw is not None and math.isfinite(float(temp_ref_raw))) else None
+        ice_ror_arr = np.ones(n_t, dtype=float)
+        ice_pk_arr = np.ones(n_t, dtype=float)
+        if b.basin_id in _ICE_BASIN_MULTIPLIERS:
+            for i, dt in enumerate(dts):
+                ice_st = classify_basin_ice_regime(b.basin_id, dt.month, dt.day, temp_ref)
+                ice_ror_arr[i] = ice_st.small_ror_mult
+                ice_pk_arr[i] = ice_st.cascade_peak_cap_mult
+
         basin_q_daily_base[b.basin_id] = q_base_arr
         basin_w30[b.basin_id] = w30_arr
         basin_reff[b.basin_id] = reff_arr
+        basin_ice_ror[b.basin_id] = ice_ror_arr
+        basin_ice_pk[b.basin_id] = ice_pk_arr
 
     # 2) 按节点归集主力梯级水电站与在运核电基地
     stations_by_node: dict[str, list[HydroStation]] = {n.node_id: [] for n in nodes}
@@ -788,6 +905,8 @@ def compute_node_hydro_nuclear_bounds_mw(
                     st.regulation, _REGULATION_SPECS["seasonal"]
                 )
                 w_eff = w_d_wt * basin_wd[st.basin_id] + w_30_wt * basin_w30[st.basin_id]
+                ice_ror_b = basin_ice_ror[st.basin_id]
+                ice_pk_b = basin_ice_pk[st.basin_id]
 
                 if st.operating_head_m > 0.0 and st.flow_ratio > 0.0:
                     # Phase F: 严格物理 P = 9.81 * eta * Q_reg * H_eff 梯级水库水头-流量建模
@@ -799,6 +918,16 @@ def compute_node_hydro_nuclear_bounds_mw(
                         HYDRO_BASIN_BY_ID[st.basin_id],
                         q_basin_daily_base=basin_q_daily_base[st.basin_id],
                     )
+                    if st.regulation == "daily_ror":
+                        # 干流大型径流式电站在冰期较县级小水电抗冻，取温和折减
+                        ror_ice = 0.50 + 0.50 * ice_ror_b
+                        p_vol_raw = p_vol_raw * ror_ice
+                        p_fl_raw = p_fl_raw * ror_ice
+                        p_mx_raw = p_mx_raw * ror_ice
+                    else:
+                        # 大型年/季调节水库冰盖下深水正常发电，仅对峰值泄流波动施加防凌上限约束
+                        p_mx_raw = np.maximum(p_vol_raw, p_mx_raw * ice_pk_b)
+                        p_fl_raw = np.minimum(p_fl_raw, p_mx_raw * 0.90)
                     if return_stations:
                         station_energy_mw[st.station_id] = p_vol_raw
                     fl_acc += p_fl_raw * scale
@@ -808,6 +937,12 @@ def compute_node_hydro_nuclear_bounds_mw(
                 else:
                     cf_max = (cf_lo + (cf_hi - cf_lo) * w_eff) * drought_m
                     cf_min = cf_max * ror_sh * (0.42 + 0.58 * w_eff) * drought_m
+                    if st.regulation == "daily_ror":
+                        ror_ice = 0.50 + 0.50 * ice_ror_b
+                        cf_max = cf_max * ror_ice
+                        cf_min = cf_min * ror_ice
+                    else:
+                        cf_max = np.maximum(cf_min, cf_max * ice_pk_b)
                     p_vol_est = mw_eff * (0.45 * cf_min + 0.55 * cf_max)
                     if return_stations:
                         station_energy_mw[st.station_id] = p_vol_est / max(scale, 1e-6)
@@ -820,7 +955,8 @@ def compute_node_hydro_nuclear_bounds_mw(
                 bid = _NODE_PRIMARY_BASIN.get(nid, "yangtze_tg")
                 w_eff = 0.80 * basin_wd[bid] + 0.20 * basin_w30[bid]
                 drought_m = _drought_tail_multiplier(basin_reff[bid], "daily_ror")
-                cf_max = (0.30 + 0.54 * w_eff) * drought_m
+                ice_sm = basin_ice_ror[bid]
+                cf_max = (0.30 + 0.54 * w_eff) * drought_m * ice_sm
                 cf_min = cf_max * max(0.35, node.hydro_ror_share) * (0.45 + 0.55 * w_eff) * drought_m
                 fl_acc += (res_gw * 1000.0) * cf_min
                 mx_acc += (res_gw * 1000.0) * cf_max
@@ -896,6 +1032,9 @@ def summarize_hydro_nuclear_status(
     weighted_anom_num = 0.0
     weighted_anom_den = 0.0
     storm_alert_count = 0
+    frozen_basin_count = 0
+    t_month = int(t_date[5:7])
+    t_day = int(t_date[8:10]) if len(t_date) >= 10 else 15
 
     for b in HYDRO_BASINS:
         qs = h_basins.get(b.basin_id) or []
@@ -926,6 +1065,14 @@ def summarize_hydro_nuclear_status(
         if rain_72h >= 25.0 or storm_delta >= 20.0:
             storm_alert_count += 1
 
+        temp_ref_raw = wf_b.get("temp_7d_mean_c")
+        temp_ref = float(temp_ref_raw) if (temp_ref_raw is not None and math.isfinite(float(temp_ref_raw))) else None
+        temp_mean_raw = wf_b.get("temp_mean_c")
+        temp_mean = round(float(temp_mean_raw), 1) if (temp_mean_raw is not None and math.isfinite(float(temp_mean_raw))) else None
+        ice_st = classify_basin_ice_regime(b.basin_id, t_month, t_day, temp_ref)
+        if ice_st.code != "none":
+            frozen_basin_count += 1
+
         # 与调度时间轴逐小时对齐，避免把第 24 小时高亮在第三天。
         hourly_q_compact: list[float] = []
         if q_fused_arr is not None and len(q_fused_arr) > 0:
@@ -949,6 +1096,11 @@ def summarize_hydro_nuclear_status(
             "wetness_pct": wet_pct,
             "wetness_30d_pct": wet30_pct,
             "status": status,
+            "ice_regime": ice_st.code,
+            "ice_regime_label": ice_st.label,
+            "ice_small_ror_pct": int(round(ice_st.small_ror_mult * 100.0)),
+            "ice_peak_cap_pct": int(round(ice_st.cascade_peak_cap_mult * 100.0)),
+            "temp_mean_c": temp_mean,
             # Phase F 90m-DEM 拓扑与气象产汇流特征
             "excl_area_km2": d_meta.get("excl_area_km2", 0.0),
             "total_up_area_km2": d_meta.get("total_up_area_km2", 0.0),
@@ -1001,6 +1153,7 @@ def summarize_hydro_nuclear_status(
         "watershed_zone_count": int(dem_cat.get("zone_count", 35)),
         "watershed_l6_count": int(dem_cat.get("total_l6_subbasins", 258)),
         "storm_alert_basin_count": storm_alert_count,
+        "frozen_basin_count": frozen_basin_count,
         "target_date": t_date,
         "basin_count": len(basins_out),
         "major_hydro_station_count": len(MAJOR_HYDRO_STATIONS),

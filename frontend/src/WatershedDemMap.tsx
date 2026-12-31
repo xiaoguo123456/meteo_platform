@@ -24,6 +24,11 @@ export type HydroBasinDemItem = {
   wetness_pct: number;
   wetness_30d_pct: number;
   status: string;
+  ice_regime?: 'none' | 'frozen' | 'ice_jam' | string;
+  ice_regime_label?: string;
+  ice_small_ror_pct?: number;
+  ice_peak_cap_pct?: number;
+  temp_mean_c?: number | null;
   excl_area_km2?: number;
   total_up_area_km2?: number;
   elev_mean_m?: number;
@@ -447,6 +452,41 @@ export default function WatershedDemMap({
                     {activeBasin.status} {activeBasin.anomaly_pct >= 0 ? '+' : ''}
                     {activeBasin.anomaly_pct.toFixed(1)}%
                   </span>
+                  {activeBasin.ice_regime && activeBasin.ice_regime !== 'none' && (() => {
+                    const isJam = activeBasin.ice_regime === 'ice_jam';
+                    const iceLabel = activeBasin.ice_regime_label || (isJam ? '凌汛期' : '冰封期');
+                    const peakPct = activeBasin.ice_peak_cap_pct ?? (isJam ? 78 : 88);
+                    const rorPct = activeBasin.ice_small_ror_pct ?? (isJam ? 55 : 28);
+                    return (
+                      <span
+                        className={`gd-ice-tag has-tip${isJam ? ' jam' : ''}`}
+                        tabIndex={0}
+                        aria-describedby={`gd-basin-ice-tip-${uid}`}
+                      >
+                        {iceLabel}
+                        <i className="gd-info-dot" aria-hidden="true">?</i>
+                        <span id={`gd-basin-ice-tip-${uid}`} className="gd-hn-tip gd-ice-tip" role="tooltip">
+                          <span className="gd-hn-tip-head">
+                            <strong>{activeBasin.name} · {iceLabel}</strong>
+                            <em>{isJam ? '防凌控泄' : '冰下发电'}</em>
+                          </span>
+                          <span className="gd-hn-tip-desc">
+                            {isJam
+                              ? '处于封河/开河防凌窗口，梯级大坝控泄平抑流量波动以防下游冰凌卡塞。'
+                              : '河面冬季封冻，断面径流为冰盖下过流；大型调节水库通过深水口照常冰下发电，中小径流水电因结冰降载。'}
+                          </span>
+                          <span className="gd-hn-tip-rows">
+                            <span><b>主力大库（冰下取水）</b><em>正常发电 · 调峰 ×{peakPct}%</em></span>
+                            <span><b>中小径流水电</b><em>结冰受限 · 约 ×{rorPct}%</em></span>
+                            {activeBasin.temp_mean_c != null && Number.isFinite(activeBasin.temp_mean_c) && (
+                              <span><b>流域近期气温</b><em>{activeBasin.temp_mean_c.toFixed(1)} °C</em></span>
+                            )}
+                          </span>
+                          <span className="gd-hn-tip-foot">「{activeBasin.status}」为相对当月常年同期均值的比较。</span>
+                        </span>
+                      </span>
+                    );
+                  })()}
                 </div>
                 <p className="gd-dem-ins-sub">
                   {activeBasin.region_label} · 区间集水 {fmtAreaWan(activeBasin.excl_area_km2)}

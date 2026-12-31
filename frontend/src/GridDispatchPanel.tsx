@@ -242,6 +242,7 @@ export type HydroNuclearStatus = {
   watershed_zone_count?: number;
   watershed_l6_count?: number;
   storm_alert_basin_count?: number;
+  frozen_basin_count?: number;
   target_date: string;
   basin_count: number;
   major_hydro_station_count: number;
@@ -763,6 +764,7 @@ export default function GridDispatchPanel({
       return <div className="gd-ver-empty">暂无流域来水与核电基荷数据。</div>;
     }
     const visibleBasins = basinsExpanded ? hn.basins : hn.basins.slice(0, 9);
+    const frozenBasins = hn.basins.filter((b) => b.ice_regime && b.ice_regime !== 'none');
     const natTone = hn.national_hydro_anomaly_pct >= 12 ? 'wet' : hn.national_hydro_anomaly_pct <= -12 ? 'dry' : 'normal';
     const drillBasinNode = (basinId: string) => {
       const targetNid = BASIN_TO_NODE[basinId];
@@ -804,6 +806,37 @@ export default function GridDispatchPanel({
               {(hn.storm_alert_basin_count ?? 0) > 0 && (
                 <span className="gd-hn-pill wet">
                   72h 强降水预警 <b>{hn.storm_alert_basin_count} 流域</b>
+                </span>
+              )}
+              {frozenBasins.length > 0 && (
+                <span
+                  className="gd-hn-pill ice has-tip"
+                  tabIndex={0}
+                  aria-describedby="gd-ice-summary-tip"
+                >
+                  冰封/防凌 <b>{frozenBasins.length} 流域</b>
+                  <i className="gd-info-dot" aria-hidden="true">?</i>
+                  <span id="gd-ice-summary-tip" className="gd-hn-tip" role="tooltip">
+                    <span className="gd-hn-tip-head">
+                      <strong>北方高寒河道冰期</strong>
+                      <em>冰下发电</em>
+                    </span>
+                    <span className="gd-hn-tip-desc">
+                      河面冬季封冻时，断面径流为冰盖下过流；主力大水库通过深水口照常发电，中小径流水电因结冰降载。
+                    </span>
+                    <span className="gd-hn-tip-rows">
+                      {frozenBasins.map((fb) => (
+                        <span key={fb.basin_id}>
+                          <b>{fb.name}</b>
+                          <em>
+                            {fb.ice_regime_label || (fb.ice_regime === 'ice_jam' ? '凌汛期' : '冰封期')}
+                            {fb.temp_mean_c != null && Number.isFinite(fb.temp_mean_c) ? ` · ${fb.temp_mean_c.toFixed(0)}°C` : ''}
+                          </em>
+                        </span>
+                      ))}
+                    </span>
+                    <span className="gd-hn-tip-foot">各流域「平水 / 偏丰」为相对当月常年同期均值的比较。</span>
+                  </span>
                 </span>
               )}
               <span
@@ -868,6 +901,11 @@ export default function GridDispatchPanel({
               const tone = b.status === '偏丰' ? 'wet' : b.status === '偏枯' || b.status === '特枯' ? 'dry' : 'normal';
               const isSelected = selectedBasinId === b.basin_id;
               const rain72 = (b.rain_72h_mm ?? 0) + (b.snowmelt_72h_mm ?? 0);
+              const hasIce = Boolean(b.ice_regime && b.ice_regime !== 'none');
+              const isJam = b.ice_regime === 'ice_jam';
+              const iceLabel = b.ice_regime_label || (isJam ? '凌汛期' : '冰封期');
+              const peakPct = b.ice_peak_cap_pct ?? (isJam ? 78 : 88);
+              const rorPct = b.ice_small_ror_pct ?? (isJam ? 55 : 28);
               return (
                 <button
                   key={b.basin_id}
@@ -882,8 +920,31 @@ export default function GridDispatchPanel({
                       <strong>{b.name}</strong>
                       <small>{b.region_label}</small>
                     </div>
-                    <span className={`gd-hydro-tag ${tone}`}>
-                      {b.status} {b.anomaly_pct >= 0 ? '+' : ''}{b.anomaly_pct.toFixed(0)}%
+                    <span className="gd-basin-tags">
+                      {hasIce && (
+                        <span className={`gd-ice-tag compact has-tip${isJam ? ' jam' : ''}`}>
+                          {iceLabel}
+                          <span className="gd-hn-tip gd-ice-card-tip" role="tooltip">
+                            <span className="gd-hn-tip-head">
+                              <strong>{b.name} · {iceLabel}</strong>
+                              <em>{isJam ? '防凌控泄' : '冰下发电'}</em>
+                            </span>
+                            <span className="gd-hn-tip-desc">
+                              {isJam
+                                ? '封河/开河防凌窗口，梯级大坝控泄平抑流量波动。'
+                                : '河面冬季封冻，大型调节水库照常冰下深水发电，中小径流水电因结冰降载。'}
+                            </span>
+                            <span className="gd-hn-tip-rows">
+                              <span><b>主力大库</b><em>正常发电 · 调峰 ×{peakPct}%</em></span>
+                              <span><b>中小径流水电</b><em>约 ×{rorPct}%</em></span>
+                            </span>
+                            <span className="gd-hn-tip-foot">「{b.status}」为相对当月常年同期均值的比较。</span>
+                          </span>
+                        </span>
+                      )}
+                      <span className={`gd-hydro-tag ${tone}`}>
+                        {b.status} {b.anomaly_pct >= 0 ? '+' : ''}{b.anomaly_pct.toFixed(0)}%
+                      </span>
                     </span>
                   </div>
                   <div className="gd-basin-metrics">
