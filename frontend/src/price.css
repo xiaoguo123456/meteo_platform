@@ -482,88 +482,88 @@
   --pane-r: 8px;
 }
 
-/* 固定高度常驻状态读数栏：严格锁定 38px 高度，悬停切换仅改底色，0px 回流抖动 */
-.nexus-readout-bar {
-  box-sizing: border-box;
-  height: 38px;
-  min-height: 38px;
-  max-height: 38px;
-  padding: 0 12px;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
+/* 三轨统一跟随光标浮卡（替代常驻顶部读数栏，平时零占位） */
+.nexus-pane.is-hover-host {
+  position: relative;
+  z-index: 12;
+}
+.nexus-tip {
+  position: absolute;
+  top: 6px;
+  z-index: 15;
+  min-width: 214px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid var(--border-default);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.1);
+  pointer-events: none;
   white-space: nowrap;
-  border-radius: 8px;
-  background: var(--bg-page);
-  border: 1px solid var(--border-light);
-  font-size: 12px;
-  line-height: 1;
+  font-size: 11.5px;
+  line-height: 1.45;
   color: var(--text-2);
   font-variant-numeric: tabular-nums;
-  transition: background-color .12s ease, border-color .12s ease;
 }
-.nexus-readout-bar::-webkit-scrollbar { display: none; }
-.nexus-readout-bar.is-hovering {
-  background: #f5f8ff;
-  border-color: var(--brand-border);
+.nexus-tip.align-bottom {
+  top: auto;
+  bottom: 6px;
 }
-.nexus-readout-time {
-  flex-shrink: 0;
-  font: 600 12px/1 var(--font-mono);
-  color: var(--brand);
-  background: rgba(22, 93, 255, 0.1);
-  padding: 5px 8px;
-  border-radius: 5px;
+.nexus-tip-time {
+  font: 600 11.5px/1.2 var(--font-mono);
+  color: var(--text-1);
+  margin-bottom: 6px;
 }
-.nexus-readout-tag {
-  flex-shrink: 0;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  color: var(--brand);
-  background: var(--brand-soft);
-  padding: 5px 8px;
-  border-radius: 5px;
+.nexus-tip-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
 }
-.nexus-readout-seg {
-  flex-shrink: 0;
+.nexus-tip-group + .nexus-tip-group {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-light);
+}
+.nexus-tip-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+}
+.nexus-tip-key {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  line-height: 1;
+  gap: 6px;
+  color: var(--text-2);
 }
-.nexus-readout-seg i {
+.nexus-tip-key i {
   display: inline-block;
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
+  flex-shrink: 0;
 }
-.nexus-readout-seg b {
+.nexus-tip-val {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
   font-family: var(--font-mono);
   font-weight: 600;
   color: var(--text-1);
 }
-.nexus-readout-seg small {
-  font-size: 11px;
+.nexus-tip-val.is-danger {
+  color: #cb2634;
+}
+.nexus-tip-val small {
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 400;
   color: var(--text-3);
 }
-.nexus-sep { color: var(--text-4); margin: 0 1px; }
-.nexus-corr-badge {
-  flex-shrink: 0;
-  font: 600 11px/1 var(--font-mono);
-  padding: 5px 8px;
-  border-radius: 5px;
-  background: var(--bg-subtle);
-  color: var(--text-2);
-}
-.nexus-corr-badge.neg { background: var(--brand-soft); color: var(--brand); }
-.nexus-readout-hint {
-  flex-shrink: 0;
-  margin-left: auto;
-  font-size: 11px;
+.nexus-tip-sub {
+  padding-left: 13px;
+  font: 400 10.5px/1.3 var(--font-mono);
   color: var(--text-3);
 }
 
@@ -1169,6 +1169,12 @@
   .nexus-plot-meteo { height: 104px; }
   .nexus-xaxis-track span.minor { display: none; }
   .nexus-loading-panes { margin: 0; height: 220px; }
+  .nexus-tip {
+    left: 50% !important;
+    transform: translateX(-50%) !important;
+    min-width: 190px;
+    max-width: calc(100% - 12px);
+  }
 }
 
 /* 38节点动态消纳与净负荷联动条（现货电价页融合） */
