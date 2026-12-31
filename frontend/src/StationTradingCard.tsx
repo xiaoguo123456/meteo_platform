@@ -325,7 +325,7 @@ export default function StationTradingCard({
             )}
           </div>
 
-          <div className="st-chart-shell">
+          <div className={`st-chart-shell${priceVisible ? '' : ' no-price'}`}>
             <div className="st-y-axis left">
               <span>{powerMax.toFixed(0)}</span>
               <span>{(powerMax / 2).toFixed(0)}</span>
@@ -396,7 +396,7 @@ export default function StationTradingCard({
               </div>
             )}
           </div>
-          <div className="st-x-axis">
+          <div className={`st-x-axis${priceVisible ? '' : ' no-price'}`}>
             {[0, 4, 8, 12, 16, 20, 24].map((h) => (
               <span key={h}>{String(h).padStart(2, '0')}:00</span>
             ))}
