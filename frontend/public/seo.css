@@ -974,3 +974,220 @@ pre code {
     grid-template-columns: 1fr;
   }
 }
+
+/* ── Spot Rules & Embedded 136/114 Calculator ────────────────────────────────── */
+
+.seo-calc-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 24px 26px;
+  margin-bottom: 20px;
+  box-shadow: var(--shadow-xs);
+}
+
+.seo-calc-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+
+.seo-calc-head h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.seo-calc-tabs {
+  display: inline-flex;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 3px;
+  gap: 4px;
+}
+
+.seo-calc-tabs button {
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 6px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.seo-calc-tabs button.active {
+  background: var(--surface);
+  color: var(--brand);
+  font-weight: 600;
+  box-shadow: var(--shadow-xs);
+}
+
+.seo-calc-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.seo-calc-inputs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.seo-calc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.seo-calc-field.full {
+  grid-column: 1 / -1;
+}
+
+.seo-calc-field label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+  display: flex;
+  justify-content: space-between;
+}
+
+.seo-calc-field label span {
+  color: var(--ink-3);
+  font-weight: 400;
+}
+
+.seo-calc-field input,
+.seo-calc-field select {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.seo-calc-field select {
+  font-family: inherit;
+}
+
+.seo-calc-field input:focus,
+.seo-calc-field select:focus {
+  outline: none;
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px rgba(22, 93, 255, 0.12);
+}
+
+.seo-calc-out {
+  background: linear-gradient(180deg, rgba(22, 93, 255, 0.05) 0%, rgba(22, 93, 255, 0.015) 100%);
+  border: 1px solid var(--brand-border);
+  border-radius: var(--radius);
+  padding: 18px 20px;
+}
+
+.seo-calc-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.seo-calc-kpi span {
+  display: block;
+  font-size: 12px;
+  color: var(--ink-3);
+  margin-bottom: 4px;
+}
+
+.seo-calc-kpi strong {
+  display: block;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.seo-calc-kpi strong.brand {
+  color: var(--brand);
+}
+
+.seo-calc-rows {
+  border-top: 1px solid rgba(22, 93, 255, 0.14);
+  padding-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.seo-calc-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.seo-calc-row strong {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--ink);
+}
+
+.seo-calc-row strong.pos {
+  color: #15803d;
+}
+
+.seo-calc-row strong.neg {
+  color: var(--danger);
+}
+
+.seo-rule-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.seo-rule-badge.formal {
+  background: #ecfdf3;
+  color: #15803d;
+}
+
+.seo-rule-badge.continuous {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.seo-rule-badge.neg {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+@media (max-width: 860px) {
+  .seo-calc-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 560px) {
+  .seo-calc-card {
+    padding: 18px 16px;
+  }
+  .seo-calc-inputs,
+  .seo-calc-kpis {
+    grid-template-columns: 1fr;
+  }
+}
+

@@ -395,11 +395,13 @@ export function UnifiedNexusBoard({
   date,
   showNexus,
   model,
+  mechRefPrice,
 }: {
   province: PriceProvince;
   date: string;
   showNexus: boolean;
   model: NexusModelId;
+  mechRefPrice?: number | null;
 }) {
   const [hoverMinute, setHoverMinute] = useState<number | null>(null);
   const [hoverTrack, setHoverTrack] = useState<'price' | 'power' | 'meteo'>('price');
@@ -815,6 +817,12 @@ export function UnifiedNexusBoard({
                 负电价区间
               </span>
             )}
+            {mechRefPrice != null && mechRefPrice >= pLo && mechRefPrice <= pHi && (
+              <span className="nexus-legend-item">
+                <i className="swatch-mech" />
+                136 存量基准 {mechRefPrice.toFixed(1)}
+              </span>
+            )}
             {curtailBands.length > 0 && (
               <span className="nexus-legend-item">
                 <i className="swatch-curt" />
@@ -858,6 +866,16 @@ export function UnifiedNexusBoard({
               {priceTicks.map((t) => (
                 <path key={t} d={`M0 ${yPrice(t)}H100`} className={t === 0 ? 'price-zero' : 'price-grid'} vectorEffect="non-scaling-stroke" />
               ))}
+              {mechRefPrice != null && mechRefPrice >= pLo && mechRefPrice <= pHi && (
+                <path
+                  d={`M0 ${yPrice(mechRefPrice)}H100`}
+                  stroke="#d97706"
+                  strokeWidth="1.2"
+                  strokeDasharray="3 3"
+                  opacity="0.85"
+                  vectorEffect="non-scaling-stroke"
+                />
+              )}
               {daAreaPath && <path d={daAreaPath} fill="url(#qcPriceDaGrad)" />}
               <path d={pricePath('day_ahead')} stroke={PRICE_COLORS.day_ahead} className="price-line" vectorEffect="non-scaling-stroke" />
               <path d={pricePath('real_time')} stroke={PRICE_COLORS.real_time} className="price-line" vectorEffect="non-scaling-stroke" />

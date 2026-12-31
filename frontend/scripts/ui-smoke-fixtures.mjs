@@ -1130,6 +1130,96 @@ export function resolveMockApi(rawUrl) {
   if (p.startsWith('/api/open-api/playground/tiles/')) {
     return { status: 200, binary: ONE_BY_ONE_PNG, contentType: 'image/png' };
   }
+  if (p === '/api/price/rules') {
+    const sample = (area_code, name, slug, region, stage, stage_code, floor, ceil, neg, stock, sol, wnd, capBase, peakH, polStatus, polLabel, refs) => ({
+      area_code,
+      name,
+      slug,
+      region,
+      grid_operator: '国家电网',
+      spot: {
+        stage,
+        stage_code,
+        pricing_mode: '节点边际电价（发侧节点/用侧统一）',
+        da_cutoff: slug === 'ningxia' ? 'D-1 09:15' : 'D-1 上午（按公告）',
+        granularity: '96 点（15 分钟）',
+        bid_floor: floor,
+        bid_ceiling: ceil,
+        clear_floor: floor,
+        clear_ceiling: ceil,
+        allows_negative: neg,
+      },
+      mech_136: {
+        coal_benchmark: stock,
+        stock_price: stock,
+        stock_ratio_note: '存量按煤电基准价托底衔接',
+        inc_solar_ref: sol,
+        inc_wind_ref: wnd,
+        inc_max_ratio_pct: 80,
+        inc_term_years: 10,
+        term_note: '风光统一 10 年',
+        diff_basis: '月度同类现货市场均价',
+        status_note: '2026 批次竞价已公示',
+      },
+      storage_114: {
+        policy_mode: polStatus === 'national_default' ? 'national_114_default' : 'fixed_capacity',
+        policy_status: polStatus,
+        policy_label: polLabel,
+        capacity_base_yuan_kw_yr: capBase,
+        peak_hours: peakH,
+        effective_factor: 1.0,
+        discharge_comp_yuan_mwh: 0,
+        charge_sys_fee_yuan_mwh: 60.5,
+        td_fee_yuan_mwh: 162.1,
+        td_refund_on_discharge: true,
+        note: '按当地容量电价与充缴放退输配电价测算参考。',
+      },
+      two_rules: {
+        region_grid: region,
+        short_term_target_pct: 85,
+        ultra_short_target_pct: 90,
+        key_note: '强化功率预测准确率与现货偏差考核。',
+      },
+      policy_refs: refs,
+      live: {
+        latest_date: BASE_DATE,
+        valid_days_30d: 30,
+        da_avg_30d: 285.0,
+        rt_avg_30d: 292.0,
+        avg_spread_30d: 340.0,
+        neg_hours_30d: neg ? 12.5 : 0,
+        live_solar_mech: sol,
+        live_wind_mech: wnd,
+        storage_annual_wan_per_mw: 28.5,
+      },
+      calc_defaults: {
+        solar: { capacity_mw: 100, util_hours: 1320, mech_ratio_pct: 70, mech_price: sol, stock_price: stock, market_avg_price: 285, capture_ratio_pct: 88, mid_long_ratio_pct: 60, mid_long_price: 345, assessment_yuan_mwh: 8 },
+        wind: { capacity_mw: 100, util_hours: 2200, mech_ratio_pct: 70, mech_price: wnd, stock_price: stock, market_avg_price: 285, capture_ratio_pct: 94, mid_long_ratio_pct: 60, mid_long_price: 350, assessment_yuan_mwh: 10 },
+        storage: { power_mw: 100, duration_hours: 2, rte_pct: 85, daily_cycles: 1.5, operating_days: 330, spread_yuan_mwh: 340, capture_efficiency_pct: 78, capacity_base_yuan_kw_yr: capBase, peak_hours: peakH, effective_factor: 1.0, discharge_comp_yuan_mwh: 0, charge_sys_fee_yuan_mwh: 60.5, td_fee_yuan_mwh: 162.1, capex_yuan_wh: 0.95, cap_2h_yuan_kw_yr: capBase * Math.min(1, 2 / peakH), cap_4h_yuan_kw_yr: capBase * Math.min(1, 4 / peakH) },
+      },
+    });
+    return {
+      status: 200,
+      json: {
+        updated_at: '2026-12-31',
+        regions: ['华北', '东北', '华东', '华中', '华南', '西南', '西北'],
+        summary: {
+          total: 29,
+          formal_count: 17,
+          continuous_count: 12,
+          negative_count: 9,
+          explicit_storage_cap_count: 16,
+          enacted_storage_cap_count: 10,
+          draft_storage_cap_count: 6,
+        },
+        items: [
+          sample('370000000000', '山东', 'shandong', '华北', '正式运行', 'formal', -100, 1500, true, 394.9, 261.0, 310.0, 343.0, 6, 'draft', '拟 2027 转可靠容量 343 元', ['鲁发改价格〔2026〕149号']),
+          sample('320000000000', '江苏', 'jiangsu', '华东', '正式运行', 'formal', 0, 1500, false, 391.0, 358.8, 391.0, 165.0, 4, 'national_default', '未出省细则·暂按 114 参考', ['苏发改价格发〔2025〕1208号']),
+          sample('460000000000', '海南', 'hainan', '华南', '正式运行', 'formal', -57, 1260, true, 429.8, 399.8, 399.8, 165.0, 4, 'national_default', '拟 2027 纳入可靠容量·暂按 114 参考', ['南方电网总调〔2026〕16号']),
+        ],
+      },
+    };
+  }
   if (p === '/api/feedback/unread') {
     return { status: 200, json: { unread: 0 } };
   }

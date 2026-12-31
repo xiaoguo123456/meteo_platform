@@ -18,6 +18,7 @@ from app.config import get_settings
 from app.grid import briefing as grid_briefing
 from app.price import arbitrage as price_arb
 from app.price import fetcher as price_fetcher
+from app.price import rules as price_rules
 from app.price import store as price_store
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -59,6 +60,8 @@ class SeoSsrAndSitemapTests(unittest.TestCase):
         price_arb._curves_cache["data"] = None
         price_arb._rank_cache.clear()
         price_arb._detail_cache.clear()
+        price_rules._live_cache["stamp"] = None
+        price_rules._live_cache["data"] = None
         seo.clear_ssr_cache()
 
         self.env_patch = mock.patch.dict(
@@ -117,6 +120,8 @@ class SeoSsrAndSitemapTests(unittest.TestCase):
         price_arb._curves_cache["data"] = None
         price_arb._rank_cache.clear()
         price_arb._detail_cache.clear()
+        price_rules._live_cache["stamp"] = None
+        price_rules._live_cache["data"] = None
         seo.clear_ssr_cache()
         self.tmp.cleanup()
 
@@ -158,11 +163,54 @@ class SeoSsrAndSitemapTests(unittest.TestCase):
         self.assertIn("00:00–01:00", sx)
         self.assertIn("2026-12-29", sx)
         self.assertIn("/#price?area=140000000000", sx)
+        self.assertIn('href="/spot-rules/shanxi/"', sx)
         self.assertIn('"@type":"BreadcrumbList"', sx)
 
         # 4. 未知省份必须返回真实 404
         self.assertEqual(self.client.get("/spot-price/unknown-prov/").status_code, 404)
         self.assertEqual(self.client.get("/spot-price/unknown-prov", follow_redirects=False).status_code, 404)
+
+    def test_spot_rules_index_and_province_pages_and_404(self) -> None:
+        # 1. 无末尾斜杠 301 重定向
+        r_redir = self.client.get("/spot-rules", follow_redirects=False)
+        self.assertEqual(r_redir.status_code, 301)
+        self.assertEqual(r_redir.headers["location"], "/spot-rules/")
+
+        # 2. 全国 29 省规则总览页 + 内嵌 136/114 测算器 + 全量分省链接
+        r_idx = self.client.get("/spot-rules/")
+        self.assertEqual(r_idx.status_code, 200)
+        body = r_idx.text
+        self.assertIn('data-seo-page="seo-spot-rules"', body)
+        self.assertIn('"@type":"Dataset"', body)
+        self.assertIn('id="policy-calc"', body)
+        self.assertIn('href="/spot-rules/shandong/"', body)
+        self.assertIn('href="/spot-rules/shanxi/"', body)
+        self.assertIn('href="/spot-rules/mengxi/"', body)
+        self.assertIn("负电价", body)
+        self.assertIn("17 省区", body)
+        self.assertIn("9 省区", body)
+
+        # 3. 单省规则页：301 规范化 + JSON-LD + 内嵌测算器 + 主站深链 + 政策依据
+        r_p_redir = self.client.get("/spot-rules/shandong", follow_redirects=False)
+        self.assertEqual(r_p_redir.status_code, 301)
+        self.assertEqual(r_p_redir.headers["location"], "/spot-rules/shandong/")
+
+        r_sd = self.client.get("/spot-rules/shandong/")
+        self.assertEqual(r_sd.status_code, 200)
+        sd = r_sd.text
+        self.assertIn("山东电力现货交易规则", sd)
+        self.assertIn("政策依据", sd)
+        self.assertIn("鲁发改价格〔2026〕149号", sd)
+        self.assertIn('data-seo-page="seo-spot-rules"', sd)
+        self.assertIn('id="policy-calc"', sd)
+        self.assertIn("/#rules?area=370000000000", sd)
+        self.assertIn('href="/spot-price/shandong/"', sd)
+        self.assertIn('"@type":"BreadcrumbList"', sd)
+        self.assertIn('"@type":"FAQPage"', sd)
+
+        # 4. 未知省份必须返回真实 404
+        self.assertEqual(self.client.get("/spot-rules/unknown-prov/").status_code, 404)
+        self.assertEqual(self.client.get("/spot-rules/unknown-prov", follow_redirects=False).status_code, 404)
 
     def test_vpp_storage_ssr_page(self) -> None:
         r_redir = self.client.get("/vpp-storage", follow_redirects=False)
@@ -270,17 +318,20 @@ class SeoSsrAndSitemapTests(unittest.TestCase):
             "https://meteo.weishenai.cn/",
             "https://meteo.weishenai.cn/power-forecast/",
             "https://meteo.weishenai.cn/spot-price/",
+            "https://meteo.weishenai.cn/spot-rules/",
             "https://meteo.weishenai.cn/vpp-storage/",
             "https://meteo.weishenai.cn/trading-briefing/",
             "https://meteo.weishenai.cn/trading-briefing/2026-12-30/",
             "https://meteo.weishenai.cn/spot-price/shanxi/",
             "https://meteo.weishenai.cn/spot-price/shandong/",
             "https://meteo.weishenai.cn/spot-price/jiangsu/",
+            "https://meteo.weishenai.cn/spot-rules/shanxi/",
+            "https://meteo.weishenai.cn/spot-rules/shandong/",
             "https://meteo.weishenai.cn/llms.txt",
         ):
             self.assertIn(expected, locs)
-        # 1 首页 + 8 专题 + 29 省 + 1 晨报 + 1 llms.txt = 40
-        self.assertEqual(len(locs), 40)
+        # 1 首页 + 9 专题 + 29 省现货电价 + 29 省现货规则 + 1 晨报 + 1 llms.txt = 70
+        self.assertEqual(len(locs), 70)
 
         # IndexNow Key 校验端点
         r_key = self.client.get("/a1b2c3d4e5f60718293a4b5c6d7e8f90.txt")
@@ -293,7 +344,7 @@ class SeoSsrAndSitemapTests(unittest.TestCase):
 
         class _FakeResp:
             status_code = 200
-            text = '{"success": 40}'
+            text = '{"success": 69}'
 
         class _FakeAsyncClient:
             def __init__(self, *args, **kwargs):
@@ -323,7 +374,8 @@ class SeoSsrAndSitemapTests(unittest.TestCase):
         self.assertEqual(res2["baidu"], {"skipped": "unchanged"})
 
     def test_analytics_and_nginx_hardening(self) -> None:
-        for page_key in ("seo-spot-price", "seo-vpp-storage", "seo-trading-briefing"):
+        self.assertIn("rules", analytics_attr.VALID_PAGES)
+        for page_key in ("seo-spot-price", "seo-spot-rules", "seo-vpp-storage", "seo-trading-briefing"):
             self.assertIn(page_key, analytics_attr.VALID_PAGES)
             self.assertIn(page_key, analytics_attr.SEO_PAGE_LABELS)
 
@@ -331,7 +383,7 @@ class SeoSsrAndSitemapTests(unittest.TestCase):
             text = conf_path.read_text(encoding="utf-8")
             self.assertIn("location = /sitemap.xml", text, str(conf_path))
             self.assertIn('location ~ "^/[A-Za-z0-9-]{16,128}\\.txt$"', text, str(conf_path))
-            self.assertIn("spot-price|vpp-storage|trading-briefing", text, str(conf_path))
+            self.assertIn("spot-price|vpp-storage|trading-briefing|spot-rules", text, str(conf_path))
             self.assertIn("location ~ ^/\\.", text, str(conf_path))
             self.assertIn("location ^~ /.well-known/", text, str(conf_path))
             self.assertIn("try_files $uri $uri/ =404;", text, str(conf_path))

@@ -463,6 +463,11 @@ const ROUTES = [
     },
   },
   {
+    name: 'rules',
+    hash: '#rules',
+    waitSelector: '.rules-table tbody tr',
+  },
+  {
     name: 'api-docs',
     hash: '#api-docs',
     waitSelector: '.oa-product-grid',

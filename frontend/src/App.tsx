@@ -21,6 +21,7 @@ const StationForecast=lazy(()=>import('./StationForecast'));
 const EnergyPanoramaPage=lazy(()=>import('./EnergyPanoramaPage'));
 const PricePage=lazy(()=>import('./PricePage'));
 const VppPage=lazy(()=>import('./VppPage'));
+const SpotRulesPage=lazy(()=>import('./SpotRulesPage'));
 const OpenApiPage=lazy(()=>import('./OpenApiPage'));
 const AdminPage=lazy(()=>import('./AdminPage'));
 
@@ -315,7 +316,7 @@ function WeatherApp({observationMode,onOpenStation}:{observationMode:boolean;onO
  </main></div>;
 }
 
-type PageMode='home'|'api-docs'|'api-demo'|'api-playground'|'api-console'|'observation'|'outlook'|'station'|'grid-map'|'price'|'vpp'|'admin';
+type PageMode='home'|'api-docs'|'api-demo'|'api-playground'|'api-console'|'observation'|'outlook'|'station'|'grid-map'|'price'|'vpp'|'rules'|'admin';
 type ApiPageMode='api-docs'|'api-demo'|'api-playground'|'api-console';
 
 export default function App(){
@@ -330,6 +331,7 @@ export default function App(){
   if(h==='#grid-map')return 'grid-map';
   if(h==='#price')return 'price';
   if(h==='#vpp')return 'vpp';
+  if(h==='#rules')return 'rules';
   if(h==='#station')return 'station';
   if(h==='#observation')return 'observation';
   return 'home';
@@ -344,7 +346,7 @@ export default function App(){
  const [consoleSection,setConsoleSection]=useState<'overview'|'ai'>(getConsoleSection);
  const [lastApi,setLastApi]=useState<ApiPageMode>(()=>{const m=getMode();return m==='api-docs'||m==='api-demo'||m==='api-playground'||m==='api-console'?m:'api-playground';});
  const [lastPower,setLastPower]=useState<'outlook'|'station'>(()=>getMode()==='station'?'station':'outlook');
- const [lastTrading,setLastTrading]=useState<'grid-map'|'price'|'vpp'>(()=>{const m=getMode();return m==='price'||m==='vpp'?m:'grid-map';});
+ const [lastTrading,setLastTrading]=useState<'grid-map'|'price'|'vpp'|'rules'>(()=>{const m=getMode();return m==='price'||m==='vpp'||m==='rules'?m:'grid-map';});
  // 全站登录态：undefined 表示检测中，null 表示未登录，string 表示已登录邮箱。
  const [userEmail,setUserEmail]=useState<string|null|undefined>(undefined);
  const [isAdmin,setIsAdmin]=useState(false);
@@ -389,6 +391,7 @@ export default function App(){
    'grid-map':['电力全景图 · 全国电力供需与风光消纳推演 — 晴川观象','逐小时查看电力流向、输电瓶颈、风光消纳和现货电价预测，联动场站、气象和流域水情。'],
    price:['中国省级电力现货日前与实时出清电价 — 晴川观象','按日留存并可视化展示多省电力现货日前与实时出清电价曲线。'],
    vpp:['虚拟电厂与独立储能现货套利收益测算 — 晴川观象','基于真实电力现货电价曲线测算独立储能充放电策略、容量电价与回本周期。'],
+   rules:['全国 29 省电力现货规则速查与 136/114 号文收益测算 — 晴川观象','查询全国 29 省现货申报截止时间、出清上下限价、136 号文新能源机制电价与 114 号文独立储能容量电价，并在线联动实盘行情测算收益。'],
    admin:['运营后台 — 晴川观象','晴川观象站点访问流量、用户管理与 API 调用监控后台。'],
   };
   const [title,desc]=metaMap[mode];
@@ -425,7 +428,7 @@ export default function App(){
   setForecastFocus(forecast);
   if(next==='api-docs'||next==='api-demo'||next==='api-playground'||next==='api-console')setLastApi(next);
   if(next==='outlook'||next==='station')setLastPower(next);
-  if(next==='grid-map'||next==='price'||next==='vpp')setLastTrading(next);
+  if(next==='grid-map'||next==='price'||next==='vpp'||next==='rules')setLastTrading(next);
   if(next==='api-console'){
    setConsoleSection(hashQuery&&new URLSearchParams(hashQuery).get('section')==='ai'?'ai':'overview');
   }
@@ -440,10 +443,10 @@ export default function App(){
   navigate('station');
  };
  // 页面自身用 replaceState 写分享链接，不触发 hashchange；收到的 #home? 变化来自粘贴或前进后退，重新挂载首页以读取链接。
- useEffect(()=>{const changed=()=>{if(location.hash.startsWith('#home?'))setHomeKey(k=>k+1);const next=getMode();if(next==='api-docs'||next==='api-demo'||next==='api-playground'||next==='api-console')setLastApi(next);if(next==='api-console')setConsoleSection(getConsoleSection());if(next==='outlook'||next==='station')setLastPower(next);if(next==='grid-map'||next==='price'||next==='vpp')setLastTrading(next);setMobileNavOpen(false);setOpenMenu(null);setMode(next);};addEventListener('hashchange',changed);return()=>removeEventListener('hashchange',changed);},[]);
+ useEffect(()=>{const changed=()=>{if(location.hash.startsWith('#home?'))setHomeKey(k=>k+1);const next=getMode();if(next==='api-docs'||next==='api-demo'||next==='api-playground'||next==='api-console')setLastApi(next);if(next==='api-console')setConsoleSection(getConsoleSection());if(next==='outlook'||next==='station')setLastPower(next);if(next==='grid-map'||next==='price'||next==='vpp'||next==='rules')setLastTrading(next);setMobileNavOpen(false);setOpenMenu(null);setMode(next);};addEventListener('hashchange',changed);return()=>removeEventListener('hashchange',changed);},[]);
  const isApi=mode==='api-docs'||mode==='api-demo'||mode==='api-playground'||mode==='api-console';
  const isPower=mode==='outlook'||mode==='station';
- const isTrading=mode==='grid-map'||mode==='price'||mode==='vpp';
+ const isTrading=mode==='grid-map'||mode==='price'||mode==='vpp'||mode==='rules';
  const isGlobe=mode==='home'||mode==='observation';
  const isGridMap=mode==='grid-map';
  const apiTab:OpenApiTab=mode==='api-docs'?'docs':mode==='api-demo'?'demo':mode==='api-console'?'console':'playground';
@@ -465,6 +468,7 @@ export default function App(){
    {id:'grid-map',title:'电力全景图'},
    {id:'price',title:'现货电价'},
    {id:'vpp',title:'虚拟电厂'},
+   {id:'rules',title:'规则与测算'},
   ]},
  ];
  const activePageLabel:Record<PageMode,string>={
@@ -479,6 +483,7 @@ export default function App(){
   'grid-map':'电力全景图',
   price:'现货电价',
   vpp:'虚拟电厂',
+  rules:'规则与测算',
   admin:'运营后台',
  };
  return <>
@@ -570,7 +575,7 @@ export default function App(){
   </Suspense></ErrorBoundary>:<div className="page-body">
    <ErrorBoundary scope="page" resetKey={mode}>
     <Suspense fallback={<div className="module-loading"><span/>正在加载页面…</div>}>
-     {mode==='admin'?<AdminPage email={userEmail} isAdmin={isAdmin} onRequireLogin={()=>openAuth('login')} onBackHome={()=>navigate('home')}/>:isApi?<OpenApiPage tab={apiTab} consoleSection={consoleSection} email={userEmail} onNavigateTab={(t,q)=>navigate(`api-${t}` as PageMode,undefined,undefined,q)} onRequireLogin={()=>openAuth('login')} onAuthExpired={handleAuthExpired}/>:mode==='vpp'?<VppPage email={userEmail} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={handleAuthExpired}/>:mode==='price'?<PricePage forecastFocus={forecastFocus}/>:mode==='outlook'?<PowerOutlook onOpenStation={jumpToStation} email={userEmail} onRequireLogin={()=>openAuth('login')} onAuthExpired={handleAuthExpired}/>:<StationForecast email={userEmail} onRequireLogin={()=>openAuth('login')} onAuthExpired={handleAuthExpired}/>}
+     {mode==='admin'?<AdminPage email={userEmail} isAdmin={isAdmin} onRequireLogin={()=>openAuth('login')} onBackHome={()=>navigate('home')}/>:isApi?<OpenApiPage tab={apiTab} consoleSection={consoleSection} email={userEmail} onNavigateTab={(t,q)=>navigate(`api-${t}` as PageMode,undefined,undefined,q)} onRequireLogin={()=>openAuth('login')} onAuthExpired={handleAuthExpired}/>:mode==='vpp'?<VppPage email={userEmail} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={handleAuthExpired}/>:mode==='rules'?<SpotRulesPage onOpenPrice={code=>navigate('price',undefined,undefined,`area=${encodeURIComponent(code)}`)} onOpenVpp={()=>navigate('vpp')}/>:mode==='price'?<PricePage forecastFocus={forecastFocus} onOpenRules={code=>navigate('rules',undefined,undefined,`area=${encodeURIComponent(code)}`)}/>:mode==='outlook'?<PowerOutlook onOpenStation={jumpToStation} email={userEmail} onRequireLogin={()=>openAuth('login')} onAuthExpired={handleAuthExpired}/>:<StationForecast email={userEmail} onRequireLogin={()=>openAuth('login')} onAuthExpired={handleAuthExpired}/>}
     </Suspense>
    </ErrorBoundary>
   </div>}

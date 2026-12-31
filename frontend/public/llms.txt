@@ -5,6 +5,7 @@
 - Website: https://meteo.weishenai.cn/
 - Renewable Wind & Solar Power Forecast Portal: https://meteo.weishenai.cn/power-forecast/
 - China 29-Province Electricity Spot Price Portal: https://meteo.weishenai.cn/spot-price/
+- China 29-Province Spot Trading Rules & 136/114 Calculator: https://meteo.weishenai.cn/spot-rules/
 - VPP & Independent Energy Storage Arbitrage Portal: https://meteo.weishenai.cn/vpp-storage/
 - Daily Pre-Market Electricity Trading Briefing Archive: https://meteo.weishenai.cn/trading-briefing/
 - Interactive API Playground: https://meteo.weishenai.cn/#api-playground

@@ -504,3 +504,39 @@ async def price_forecast_endpoint(
             'CDN-Cache-Control': 'max-age=180, stale-while-revalidate=180',
         },
     )
+
+
+@router.get('/rules')
+def rules_list_endpoint(
+    response: Response,
+    region: str = Query('', max_length=16),
+    stage: str = Query('', max_length=16),
+    negative_only: bool = Query(False),
+    q: str = Query('', max_length=40),
+):
+    """返回全国 29 省电力现货规则、136/114 号文参数及近 30 日实盘快照（免登录可读）。"""
+    from . import rules
+
+    data = rules.list_rules(
+        region=region.strip() or None,
+        stage=stage.strip() or None,
+        negative_only=negative_only,
+        q=q.strip() or None,
+    )
+    response.headers['Cache-Control'] = 'public, max-age=300'
+    response.headers['CDN-Cache-Control'] = 'max-age=600, stale-while-revalidate=600'
+    return data
+
+
+@router.get('/rules/{identifier}')
+def rules_detail_endpoint(identifier: str, response: Response):
+    """按 12 位区域代码、slug 或省名返回单省现货规则与 136/114 号文默认测算参数。"""
+    from . import rules
+
+    item = rules.get_rule(identifier)
+    if item is None:
+        raise HTTPException(404, '未找到对应的省级现货规则')
+    response.headers['Cache-Control'] = 'public, max-age=300'
+    response.headers['CDN-Cache-Control'] = 'max-age=600, stale-while-revalidate=600'
+    return item
+

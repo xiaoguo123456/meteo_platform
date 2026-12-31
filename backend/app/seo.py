@@ -28,6 +28,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from .config import get_settings
 from .grid import briefing as grid_briefing
 from .price import arbitrage as price_arb
+from .price import rules as price_rules
 from .price import store as price_store
 
 log = logging.getLogger("app.seo")
@@ -161,6 +162,7 @@ def _render_shell(
     nav_links = (
         ("/power-forecast/", "功率预测", "power-forecast"),
         ("/spot-price/", "现货电价", "spot-price"),
+        ("/spot-rules/", "现货规则", "spot-rules"),
         ("/vpp-storage/", "储能套利", "vpp-storage"),
         ("/trading-briefing/", "交易晨报", "trading-briefing"),
         ("/weather-api/", "城市天气", "weather-api"),
@@ -224,6 +226,7 @@ def _render_shell(
         <a href="/">全球态势</a>
         <a href="/power-forecast/">功率预测</a>
         <a href="/spot-price/">现货电价</a>
+        <a href="/spot-rules/">现货规则</a>
         <a href="/vpp-storage/">储能套利</a>
         <a href="/trading-briefing/">交易晨报</a>
         <a href="/weather-api/">城市天气 API</a>
@@ -504,12 +507,12 @@ def _safe_storage_rank(days: int = 30) -> dict[str, Any]:
         return {"window": {}, "summary": {}, "items": []}
 
 
-def _render_province_grid(active_slug: str = "") -> str:
+def _render_province_grid(active_slug: str = "", base_path: str = "/spot-price") -> str:
     blocks: list[str] = []
     for region in REGION_ORDER:
         provs = [p for p in PROVINCE_CATALOG if p["region"] == region]
         pills = "".join(
-            f'<a class="seo-prov-pill{" active" if p["slug"] == active_slug else ""}" href="/spot-price/{p["slug"]}/">{_esc(p["name"])}</a>'
+            f'<a class="seo-prov-pill{" active" if p["slug"] == active_slug else ""}" href="{base_path}/{p["slug"]}/">{_esc(p["name"])}</a>'
             for p in provs
         )
         blocks.append(f'<div class="seo-region-row"><span class="seo-region-tag">{_esc(region)}</span><div class="seo-prov-pills">{pills}</div></div>')
@@ -913,6 +916,38 @@ def seo_spot_price_province(slug: str) -> HTMLResponse:
     neg_val = latest.get("neg_hours") or 0.0
     neg_summary = f"{neg_val:.1f} 小时" if neg_val > 0 else "0 小时"
 
+    rule_item = price_rules.get_rule(code)
+    rule_summary_card = ""
+    if rule_item:
+        rs = rule_item["spot"]
+        rm = rule_item["mech_136"]
+        rst = rule_item["storage_114"]
+        cap_suffix = "·参考" if rst.get("policy_status") == "national_default" else ""
+        cap_txt = (
+            f'{rst["discharge_comp_yuan_mwh"]:.0f} 元/MWh 放电量补偿'
+            if rst["policy_mode"] == "discharge_energy"
+            else f'{rst["capacity_base_yuan_kw_yr"]:.0f} 元/kW·年（{rst["peak_hours"]:.0f}h折算{cap_suffix}）'
+        )
+        inc_txt = (
+            "增量暂不竞价"
+            if rm["inc_solar_ref"] is None and rm["inc_wind_ref"] is None
+            else f'光 {_fmt_price(rm["inc_solar_ref"])} / 风 {_fmt_price(rm["inc_wind_ref"])} 元/MWh'
+        )
+        rule_summary_card = f"""
+    <section class="seo-live-card" aria-label="{_esc(name)}现货规则与136/114要点">
+      <div class="seo-live-head">
+        <h2 class="seo-live-title">{_esc(name)}交易规则与 136 / 114 号文速览</h2>
+        <a href="/spot-rules/{_esc(clean)}/" style="font-size:13.5px;font-weight:500;">完整规则与 3 秒测算 →</a>
+      </div>
+      <div class="seo-live-pills">
+        <span class="seo-live-pill blue">{_esc(rs["stage"])}</span>
+        <span class="seo-live-pill">申报截止：{_esc(rs["da_cutoff"])}</span>
+        <span class="seo-live-pill">出清限价：{rs["clear_floor"]:.0f} ~ {rs["clear_ceiling"]:.0f} 元/MWh</span>
+        <span class="seo-live-pill">136 存量：{rm["stock_price"]:.1f} · {inc_txt}</span>
+        <span class="seo-live-pill">114 储能：{cap_txt}</span>
+      </div>
+    </section>"""
+
     body_html = f"""    <div class="seo-breadcrumb"><a href="/">首页</a><span>/</span><a href="/spot-price/">29 省现货电价</a><span>/</span><span>{_esc(name)}</span></div>
 
     <section class="seo-hero">
@@ -921,7 +956,7 @@ def seo_spot_price_province(slug: str) -> HTMLResponse:
       <p>实时跟踪{_esc(name)}电力现货日前与实时出清电价、日内峰谷价差及负电价时段{mech_note}，联动{_esc(region)}区域新能源出力预测与独立储能套利测算。</p>
       <div class="seo-actions">
         <a class="btn-primary" href="/#price?area={_esc(code)}">打开{_esc(name)} 96 点交互曲线</a>
-        <a class="btn-secondary" href="/#price?tab=forecast">明日电价预测</a>
+        <a class="btn-secondary" href="/spot-rules/{_esc(clean)}/">{_esc(name)}规则与 136/114 测算</a>
         <a class="btn-secondary" href="/#vpp">测算储能收益</a>
       </div>
     </section>
@@ -933,6 +968,7 @@ def seo_spot_price_province(slug: str) -> HTMLResponse:
       <div class="seo-stat"><strong>{_fmt_price(latest.get("da_min"))} / {_fmt_price(latest.get("da_max"))}</strong><span>谷 {_esc(latest.get("da_min_time"))} · 峰 {_esc(latest.get("da_max_time"))} · 负价 {neg_summary}</span></div>
     </section>
 {storage_card}
+{rule_summary_card}
 {hourly_section}
 {history_section}
 
@@ -1019,6 +1055,517 @@ def seo_spot_price_province(slug: str) -> HTMLResponse:
         cta_label="分时曲线",
         body_html=body_html,
         seo_page_id="seo-spot-price",
+        json_ld_items=ld,
+    )
+    _cache_set(cache_key, page_html)
+    return HTMLResponse(page_html, headers={"Cache-Control": "public, max-age=300, must-revalidate"})
+
+
+# ── 2b. /spot-rules/ 与 /spot-rules/{slug}/ （29 省现货规则速查与 136/114 测算） ──
+
+
+def _calc_ssr_baseline_136(rule: dict[str, Any]) -> dict[str, float]:
+    d = rule["calc_defaults"]["solar"]
+    annual_mwh = d["capacity_mw"] * d["util_hours"]
+    ml_share = d["mid_long_ratio_pct"] / 100.0
+    mech_share = d["mech_ratio_pct"] / 100.0
+    spot_cap = d["market_avg_price"] * (d["capture_ratio_pct"] / 100.0)
+    mkt_yuan = annual_mwh * (ml_share * d["mid_long_price"] + (1.0 - ml_share) * spot_cap)
+    diff_yuan = annual_mwh * mech_share * (d["mech_price"] - d["market_avg_price"])
+    assess_yuan = annual_mwh * d["assessment_yuan_mwh"]
+    total_yuan = mkt_yuan + diff_yuan - assess_yuan
+    eff = total_yuan / annual_mwh if annual_mwh > 0 else 0.0
+    return {
+        "total_wan": total_yuan / 10000.0,
+        "eff_price": eff,
+        "delta_spot": eff - spot_cap,
+        "mkt_wan": mkt_yuan / 10000.0,
+        "diff_wan": diff_yuan / 10000.0,
+        "assess_wan": assess_yuan / 10000.0,
+    }
+
+
+def _render_ssr_rules_calc(items: list[dict[str, Any]], active: dict[str, Any], *, allow_select: bool) -> str:
+    """生成零依赖的 SSR 内嵌 136/114 号文 3 秒收益测算器（无 JS 时也直出完整初值）。"""
+    d_sol = active["calc_defaults"]["solar"]
+    d_sto = active["calc_defaults"]["storage"]
+    base = _calc_ssr_baseline_136(active)
+    diff_sign = "+" if base["diff_wan"] >= 0 else ""
+    delta_sign = "+" if base["delta_spot"] >= 0 else ""
+
+    payload = [
+        {
+            "code": it["area_code"],
+            "name": it["name"],
+            "slug": it["slug"],
+            "policy_mode": it["storage_114"]["policy_mode"],
+            "solar": it["calc_defaults"]["solar"],
+            "storage": it["calc_defaults"]["storage"],
+        }
+        for it in items
+    ]
+    prov_select_html = ""
+    if allow_select:
+        opts = "".join(
+            f'<option value="{_esc(it["area_code"])}"{" selected" if it["area_code"] == active["area_code"] else ""}>{_esc(it["name"])}（{_esc(it["region"])}）</option>'
+            for it in items
+        )
+        prov_select_html = f"""          <div class="seo-calc-field full">
+            <label for="sc-prov">选择省份 <span>自动带入 136 / 114 与近 30 日现货均值</span></label>
+            <select id="sc-prov">{opts}</select>
+          </div>"""
+
+    return f"""    <section class="seo-calc-card" id="policy-calc" aria-label="136与114号文3秒收益测算器">
+      <div class="seo-calc-head">
+        <h2 id="sc-title">{_esc(active["name"])} · 136 / 114 号文 3 秒收益测算</h2>
+        <div class="seo-calc-tabs" role="tablist">
+          <button type="button" class="active" data-sc-tab="136" aria-selected="true">136 号文 · 新能源</button>
+          <button type="button" data-sc-tab="114" aria-selected="false">114 号文 · 独立储能</button>
+        </div>
+      </div>
+      <div class="seo-calc-grid">
+        <div class="seo-calc-inputs" id="sc-inputs-136">
+{prov_select_html}
+          <div class="seo-calc-field"><label for="sc-r-cap">装机容量 <span>MW</span></label><input id="sc-r-cap" type="number" step="10" min="1" value="{d_sol["capacity_mw"]:.0f}" /></div>
+          <div class="seo-calc-field"><label for="sc-r-hrs">年利用小时 <span>h</span></label><input id="sc-r-hrs" type="number" step="50" min="100" value="{d_sol["util_hours"]:.0f}" /></div>
+          <div class="seo-calc-field"><label for="sc-r-mratio">机制电量占比 <span>%</span></label><input id="sc-r-mratio" type="number" step="5" min="0" max="100" value="{d_sol["mech_ratio_pct"]:.0f}" /></div>
+          <div class="seo-calc-field"><label for="sc-r-mprice">机制电价 <span>元/MWh</span></label><input id="sc-r-mprice" type="number" step="5" min="0" value="{d_sol["mech_price"]:.1f}" /></div>
+          <div class="seo-calc-field"><label for="sc-r-mkt">同类市场均价 <span>元/MWh</span></label><input id="sc-r-mkt" type="number" step="5" min="0" value="{d_sol["market_avg_price"]:.1f}" /></div>
+          <div class="seo-calc-field"><label for="sc-r-ml">中长期均价（60%） <span>元/MWh</span></label><input id="sc-r-ml" type="number" step="5" min="0" value="{d_sol["mid_long_price"]:.1f}" /></div>
+        </div>
+        <div class="seo-calc-inputs" id="sc-inputs-114" style="display:none;">
+          <div class="seo-calc-field"><label for="sc-s-pow">额定功率 <span>MW</span></label><input id="sc-s-pow" type="number" step="10" min="1" value="{d_sto["power_mw"]:.0f}" /></div>
+          <div class="seo-calc-field"><label for="sc-s-dur">放电时长 <span>小时</span></label><input id="sc-s-dur" type="number" step="0.5" min="1" max="12" value="{d_sto["duration_hours"]:.1f}" /></div>
+          <div class="seo-calc-field"><label for="sc-s-spr">现货峰谷价差 <span>元/MWh</span></label><input id="sc-s-spr" type="number" step="10" min="0" value="{d_sto["spread_yuan_mwh"]:.1f}" /></div>
+          <div class="seo-calc-field"><label for="sc-s-cyc">日均循环 <span>次/日</span></label><input id="sc-s-cyc" type="number" step="0.1" min="0.5" max="3" value="{d_sto["daily_cycles"]:.1f}" /></div>
+          <div class="seo-calc-field"><label for="sc-s-cap">容量电价基准 <span>元/kW·年</span></label><input id="sc-s-cap" type="number" step="5" min="0" value="{d_sto["capacity_base_yuan_kw_yr"]:.0f}" /></div>
+          <div class="seo-calc-field"><label for="sc-s-peak">净负荷高峰时长 <span>小时</span></label><input id="sc-s-peak" type="number" step="1" min="1" max="12" value="{d_sto["peak_hours"]:.0f}" /></div>
+        </div>
+        <div class="seo-calc-out">
+          <div class="seo-calc-kpis">
+            <div class="seo-calc-kpi"><span id="sc-k1-l">年综合净收入</span><strong class="brand" id="sc-k1-v">{base["total_wan"]:.1f} 万元</strong></div>
+            <div class="seo-calc-kpi"><span id="sc-k2-l">综合结算均价</span><strong id="sc-k2-v">{base["eff_price"]:.1f} 元/MWh</strong></div>
+            <div class="seo-calc-kpi"><span id="sc-k3-l">较纯现货捕价</span><strong id="sc-k3-v">{delta_sign}{base["delta_spot"]:.1f} 元</strong></div>
+          </div>
+          <div class="seo-calc-rows">
+            <div class="seo-calc-row"><span id="sc-r1-l">市场化电能量收入</span><strong id="sc-r1-v">{base["mkt_wan"]:.1f} 万元</strong></div>
+            <div class="seo-calc-row"><span id="sc-r2-l">136 机制差价结算</span><strong class="{"pos" if base["diff_wan"] >= 0 else "neg"}" id="sc-r2-v">{diff_sign}{base["diff_wan"]:.1f} 万元</strong></div>
+            <div class="seo-calc-row"><span id="sc-r3-l">两个细则考核扣减</span><strong class="neg" id="sc-r3-v">−{base["assess_wan"]:.1f} 万元</strong></div>
+          </div>
+        </div>
+      </div>
+    </section>
+    <script>
+    (function(){{
+      var DATA={_json_ld(payload)};
+      var map={{}};DATA.forEach(function(x){{map[x.code]=x;}});
+      var cur=map[{_json_ld(active["area_code"])}]||DATA[0];
+      var tab='136';
+      var $=function(id){{return document.getElementById(id);}};
+      var num=function(id){{var v=parseFloat($(id).value);return isFinite(v)?v:0;}};
+      function fill(p){{
+        cur=p;
+        $('sc-title').textContent=p.name+' · 136 / 114 号文 3 秒收益测算';
+        $('sc-r-cap').value=p.solar.capacity_mw;$('sc-r-hrs').value=p.solar.util_hours;
+        $('sc-r-mratio').value=p.solar.mech_ratio_pct;$('sc-r-mprice').value=p.solar.mech_price;
+        $('sc-r-mkt').value=p.solar.market_avg_price;$('sc-r-ml').value=p.solar.mid_long_price;
+        $('sc-s-pow').value=p.storage.power_mw;$('sc-s-dur').value=p.storage.duration_hours;
+        $('sc-s-spr').value=p.storage.spread_yuan_mwh;$('sc-s-cyc').value=p.storage.daily_cycles;
+        $('sc-s-cap').value=p.storage.capacity_base_yuan_kw_yr;$('sc-s-peak').value=p.storage.peak_hours;
+        render();
+      }}
+      function render(){{
+        if(tab==='136'){{
+          var cap=Math.max(0,num('sc-r-cap')),hrs=Math.max(0,num('sc-r-hrs')),mr=Math.min(100,Math.max(0,num('sc-r-mratio')))/100;
+          var mp=num('sc-r-mprice'),mkt=num('sc-r-mkt'),ml=num('sc-r-ml');
+          var mwh=cap*hrs,spotCap=mkt*(cur.solar.capture_ratio_pct/100);
+          var mktY=mwh*(0.6*ml+0.4*spotCap),diffY=mwh*mr*(mp-mkt),assY=mwh*cur.solar.assessment_yuan_mwh;
+          var tot=mktY+diffY-assY,eff=mwh>0?tot/mwh:0,dlt=eff-spotCap;
+          $('sc-k1-l').textContent='年综合净收入';$('sc-k1-v').textContent=(tot/1e4).toFixed(1)+' 万元';
+          $('sc-k2-l').textContent='综合结算均价';$('sc-k2-v').textContent=eff.toFixed(1)+' 元/MWh';
+          $('sc-k3-l').textContent='较纯现货捕价';$('sc-k3-v').textContent=(dlt>=0?'+':'')+dlt.toFixed(1)+' 元';
+          $('sc-r1-l').textContent='市场化电能量收入';$('sc-r1-v').textContent=(mktY/1e4).toFixed(1)+' 万元';
+          $('sc-r2-l').textContent='136 机制差价结算';$('sc-r2-v').textContent=(diffY>=0?'+':'')+(diffY/1e4).toFixed(1)+' 万元';
+          $('sc-r2-v').className=diffY>=0?'pos':'neg';
+          $('sc-r3-l').textContent='两个细则考核扣减';$('sc-r3-v').textContent='−'+(assY/1e4).toFixed(1)+' 万元';
+        }}else{{
+          var pw=Math.max(0,num('sc-s-pow')),dur=Math.max(0.5,num('sc-s-dur')),spr=Math.max(0,num('sc-s-spr'));
+          var cyc=Math.max(0,num('sc-s-cyc')),cb=Math.max(0,num('sc-s-cap')),pk=Math.max(1,num('sc-s-peak'));
+          var rte=cur.storage.rte_pct/100,days=cur.storage.operating_days;
+          var dis=pw*dur*cyc*days,chg=dis/rte,loss=chg-dis;
+          var valley=Math.max(20,cur.solar.market_avg_price-0.45*spr);
+          var arb=dis*(spr*cur.storage.capture_efficiency_pct/100)-loss*valley;
+          var ratio=Math.min(1,dur/pk),capRate=cb*ratio*cur.storage.effective_factor;
+          var capY=(cur.policy_mode==='discharge_energy'&&cur.storage.discharge_comp_yuan_mwh>0)?(dis*cur.storage.discharge_comp_yuan_mwh):(pw*1000*capRate);
+          var feeY=chg*cur.storage.charge_sys_fee_yuan_mwh+loss*cur.storage.td_fee_yuan_mwh;
+          var net=(arb+capY-feeY)/1e4,capex=pw*dur*100*cur.storage.capex_yuan_wh;
+          $('sc-k1-l').textContent='年净现金流';$('sc-k1-v').textContent=net.toFixed(1)+' 万元';
+          $('sc-k2-l').textContent='单 MW 年净利';$('sc-k2-v').textContent=(pw>0?net/pw:0).toFixed(1)+' 万元';
+          $('sc-k3-l').textContent='静态回本年限';$('sc-k3-v').textContent=(net>0?(capex/net).toFixed(1)+' 年':'—');
+          $('sc-r1-l').textContent='现货峰谷套利毛利';$('sc-r1-v').textContent=(arb/1e4).toFixed(1)+' 万元';
+          $('sc-r2-l').textContent=cur.policy_mode==='discharge_energy'?'放电量补偿收入':'114 容量电价底薪（折算 '+(ratio*100).toFixed(0)+'%）';
+          $('sc-r2-v').textContent='+'+(capY/1e4).toFixed(1)+' 万元';$('sc-r2-v').className='pos';
+          $('sc-r3-l').textContent='充电线损及输配损耗费';$('sc-r3-v').textContent='−'+(feeY/1e4).toFixed(1)+' 万元';
+        }}
+      }}
+      document.querySelectorAll('[data-sc-tab]').forEach(function(btn){{
+        btn.addEventListener('click',function(){{
+          tab=btn.getAttribute('data-sc-tab');
+          document.querySelectorAll('[data-sc-tab]').forEach(function(b){{
+            var on=b.getAttribute('data-sc-tab')===tab;b.className=on?'active':'';b.setAttribute('aria-selected',on?'true':'false');
+          }});
+          $('sc-inputs-136').style.display=tab==='136'?'grid':'none';
+          $('sc-inputs-114').style.display=tab==='114'?'grid':'none';
+          render();
+        }});
+      }});
+      var sel=$('sc-prov');
+      if(sel)sel.addEventListener('change',function(){{if(map[sel.value])fill(map[sel.value]);}});
+      document.querySelectorAll('#policy-calc input').forEach(function(inp){{inp.addEventListener('input',render);}});
+    }})();
+    </script>"""
+
+
+@router.get("/spot-rules")
+def seo_spot_rules_redirect() -> RedirectResponse:
+    return RedirectResponse("/spot-rules/", status_code=301)
+
+
+@router.get("/spot-rules/", response_class=HTMLResponse)
+def seo_spot_rules_index() -> HTMLResponse:
+    today_str = datetime.now(CST).date().isoformat()
+    cache_key = ("spot-rules-index", price_store.db_stamp(), today_str)
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return HTMLResponse(cached, headers={"Cache-Control": "public, max-age=300, must-revalidate"})
+
+    data = price_rules.list_rules()
+    items = data["items"]
+    summary = data["summary"]
+    default_item = next((i for i in items if i["slug"] == "shandong"), items[0])
+
+    rows_html: list[str] = []
+    for p in items:
+        sp = p["spot"]
+        m136 = p["mech_136"]
+        st = p["storage_114"]
+        lv = p["live"]
+        stage_cls = "formal" if sp["stage_code"] == "formal" else "continuous"
+        neg_tag = ' <span class="seo-rule-badge neg">负电价</span>' if sp["allows_negative"] else ""
+        inc_sol = lv["live_solar_mech"] if lv["live_solar_mech"] is not None else m136["inc_solar_ref"]
+        inc_wnd = lv["live_wind_mech"] if lv["live_wind_mech"] is not None else m136["inc_wind_ref"]
+        inc_txt = "暂不竞价" if (inc_sol is None and inc_wnd is None) else f'{_fmt_price(inc_sol)} / {_fmt_price(inc_wnd)}'
+        cap_suffix = "·参考" if st.get("policy_status") == "national_default" else ""
+        cap_txt = (
+            f'{st["discharge_comp_yuan_mwh"]:.0f} 元/MWh'
+            if st["policy_mode"] == "discharge_energy"
+            else f'{st["capacity_base_yuan_kw_yr"]:.0f} 元/kW·年（{st["peak_hours"]:.0f}h{cap_suffix}）'
+        )
+        rows_html.append(
+            f"<tr>"
+            f'<td><a href="/spot-rules/{_esc(p["slug"])}/"><strong>{_esc(p["name"])}</strong></a>{neg_tag}</td>'
+            f'<td><span class="seo-rule-badge {stage_cls}">{_esc(sp["stage"])}</span></td>'
+            f'<td>{_esc(sp["da_cutoff"])}</td>'
+            f'<td class="num{" neg" if sp["allows_negative"] else ""}">{sp["clear_floor"]:.0f} ~ {sp["clear_ceiling"]:.0f}</td>'
+            f'<td class="num">{m136["stock_price"]:.1f}</td>'
+            f'<td class="num">{inc_txt}</td>'
+            f"<td>{_esc(cap_txt)}</td>"
+            f'<td class="num">{_fmt_price(lv["da_avg_30d"])}</td>'
+            f"</tr>"
+        )
+
+    neg_names = " / ".join(p["name"] for p in items if p["spot"]["allows_negative"])
+    calc_html = _render_ssr_rules_calc(items, default_item, allow_select=True)
+    body_html = f"""    <div class="seo-breadcrumb"><a href="/">首页</a><span>/</span><span>29 省电力现货规则与 136/114 号文测算</span></div>
+
+    <section class="seo-hero">
+      <span class="seo-badge">全国 29 省交易区 · 口径 {_esc(data["updated_at"])}</span>
+      <h1>全国 29 省电力现货交易规则速查与 136 / 114 号文收益测算</h1>
+      <p>汇总全国 29 个电力现货交易区的市场运行阶段、日前申报截止时间、出清上下限价（含负电价）、发改价格〔2025〕136 号新能源机制电价与发改价格〔2026〕114 号独立储能容量电价，并联动近 30 日实盘行情提供 3 秒收益测算。</p>
+      <div class="seo-actions">
+        <a class="btn-primary" href="/#rules">打开完整规则与测算工作台</a>
+        <a class="btn-secondary" href="/spot-price/">查看 29 省今日现货电价</a>
+        <a class="btn-secondary" href="/vpp-storage/">独立储能套利排行</a>
+      </div>
+    </section>
+
+    <section class="seo-stats" aria-label="全国现货规则统计">
+      <div class="seo-stat"><strong>{summary["total"]} 省区</strong><span>覆盖国网 / 南网 / 蒙西</span></div>
+      <div class="seo-stat"><strong>{summary["formal_count"]} 省区</strong><span>现货正式运行（{summary["continuous_count"]} 省连续结算）</span></div>
+      <div class="seo-stat"><strong>{summary["negative_count"]} 省区</strong><span>允许负电价（{_esc(neg_names)}）</span></div>
+      <div class="seo-stat"><strong>{summary["explicit_storage_cap_count"]} 省区</strong><span>明确储能容量标准（{summary["enacted_storage_cap_count"]} 已印发 / {summary["draft_storage_cap_count"]} 征求）</span></div>
+    </section>
+
+{calc_html}
+
+    <section class="seo-section">
+      <div class="seo-section-head">
+        <h2>全国 29 省电力现货规则、136 机制电价与 114 容量电价总表</h2>
+        <a href="/#rules">筛选与多省对比 →</a>
+      </div>
+      <div class="seo-table-wrap">
+        <table class="seo-table">
+          <thead>
+            <tr>
+              <th>省区</th>
+              <th>现货阶段</th>
+              <th>日前截止</th>
+              <th class="num">出清限价（元/MWh）</th>
+              <th class="num">136 存量基准</th>
+              <th class="num">136 增量（光/风）</th>
+              <th>114 独立储能容量政策</th>
+              <th class="num">30日均价</th>
+            </tr>
+          </thead>
+          <tbody>{"".join(rows_html)}</tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="seo-section">
+      <div class="seo-section-head">
+        <h2>按大区直达各省交易规则与算账页</h2>
+        <a href="/spot-price/">查看 29 省实时电价 →</a>
+      </div>
+      {_render_province_grid(base_path="/spot-rules")}
+    </section>
+
+    <section class="seo-section seo-faq">
+      <h2>2026–2027 电力现货规则与 136 / 114 号文常见问题</h2>
+      <details open>
+        <summary>哪些省份已经允许电力现货市场出现负电价？</summary>
+        <p>截至 2026 年底，全国已有 {summary["negative_count"]} 个交易区明确允许现货负电价出清：浙江（-200 元/MWh）、山东（出清 -100 / 申报 -80）、江西（-100）、海南（-57）、蒙西（-50）、蒙东（-50）、四川（-50）、广东（-50）及贵州（-6）；甘肃、宁夏、新疆现行地板价为 40 元/MWh，其余省份多为 0 元/MWh。</p>
+      </details>
+      <details>
+        <summary>136 号文“机制电价差价结算”如何计算新能源实际收益？</summary>
+        <p>新能源全电量进入电力市场结算后，对纳入可持续发展价格结算机制的电量部分，按“机制电价 − 同类项目月度市场交易均价”在市场外进行多退少补差价结算。因此场站最终收益同时取决于中长期仓位、现货捕价率与两个细则偏差考核。</p>
+      </details>
+      <details>
+        <summary>114 号文独立储能容量电价和充缴放退输配电费如何测算？</summary>
+        <p>电网侧独立新型储能容量电价以当地煤电容量电价为基准，按“满功率连续放电时长 ÷ 全年最长净负荷高峰持续时长”折算（最高取 1）；充电时按单一制缴纳输配电价、线损及系统运行费，放电电量相应退减输配电费，仅充放电效率损耗部分承担净输配成本。</p>
+      </details>
+    </section>"""
+
+    origin = public_origin()
+    title = "全国 29 省电力现货规则速查表（136号文机制电价 · 114号文储能容量电价 · 限价）— 晴川观象"
+    desc = "全国 29 个电力现货交易区最新规则速查与在线收益测算器：涵盖日前申报截止时间、负电价与出清上下限、2026–2027 136 号文新能源存量/增量机制电价、114 号文独立储能容量电价折算及两个细则考核要点。"
+    keywords = "电力现货交易规则,29省现货限价,负电价省份,136号文机制电价汇总,114号文独立储能容量电价,新能源收益测算,储能容量电价计算器,晴川观象"
+    ld = [
+        {
+            "@context": "https://schema.org",
+            "@type": "Dataset",
+            "name": "全国 29 省电力现货交易规则与 136/114 号文参数库",
+            "url": f"{origin}/spot-rules/",
+            "description": desc,
+            "temporalCoverage": f"2025/{data['updated_at']}",
+            "creator": {"@type": "Organization", "name": "晴川观象", "url": f"{origin}/"},
+        },
+        {
+            "@context": "https://schema.org",
+            "@type": "FAQPage",
+            "mainEntity": [
+                {
+                    "@type": "Question",
+                    "name": "哪些省份允许电力现货市场出现负电价？",
+                    "acceptedAnswer": {
+                        "@type": "Answer",
+                        "text": f"截至 2026 年底，{neg_names} 共 {summary['negative_count']} 个交易区已允许负电价出清；甘肃、宁夏、新疆现行地板价为 40 元/MWh，其余省份多为 0 元/MWh。",
+                    },
+                },
+                {
+                    "@type": "Question",
+                    "name": "114 号文独立储能容量电价如何折算？",
+                    "acceptedAnswer": {
+                        "@type": "Answer",
+                        "text": "以当地煤电容量电价为基准，按 min(1, 满功率连续放电时长 ÷ 全年最长净负荷高峰持续时长) 折算，各省高峰折算时长多为 4 至 10 小时。",
+                    },
+                },
+            ],
+        },
+    ]
+    page_html = _render_shell(
+        title=title,
+        description=desc,
+        keywords=keywords,
+        canonical_path="/spot-rules/",
+        active_nav="spot-rules",
+        cta_href="/#rules",
+        cta_label="规则与测算",
+        body_html=body_html,
+        seo_page_id="seo-spot-rules",
+        json_ld_items=ld,
+    )
+    _cache_set(cache_key, page_html)
+    return HTMLResponse(page_html, headers={"Cache-Control": "public, max-age=300, must-revalidate"})
+
+
+@router.get("/spot-rules/{slug}")
+def seo_spot_rules_province_redirect(slug: str) -> RedirectResponse:
+    clean = slug.strip().lower()
+    if clean not in PROVINCE_BY_SLUG:
+        raise HTTPException(status_code=404, detail="未找到对应的省级现货规则")
+    return RedirectResponse(f"/spot-rules/{clean}/", status_code=301)
+
+
+@router.get("/spot-rules/{slug}/", response_class=HTMLResponse)
+def seo_spot_rules_province(slug: str) -> HTMLResponse:
+    clean = slug.strip().lower()
+    meta = PROVINCE_BY_SLUG.get(clean)
+    rule = price_rules.get_rule(clean)
+    if not meta or not rule:
+        raise HTTPException(status_code=404, detail="未找到对应的省级现货规则")
+
+    today_str = datetime.now(CST).date().isoformat()
+    cache_key = ("spot-rules-prov", clean, price_store.db_stamp(), today_str)
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return HTMLResponse(cached, headers={"Cache-Control": "public, max-age=300, must-revalidate"})
+
+    name = rule["name"]
+    region = rule["region"]
+    code = rule["area_code"]
+    sp = rule["spot"]
+    m136 = rule["mech_136"]
+    st = rule["storage_114"]
+    tr = rule["two_rules"]
+    lv = rule["live"]
+    cd_sto = rule["calc_defaults"]["storage"]
+
+    inc_sol = lv["live_solar_mech"] if lv["live_solar_mech"] is not None else m136["inc_solar_ref"]
+    inc_wnd = lv["live_wind_mech"] if lv["live_wind_mech"] is not None else m136["inc_wind_ref"]
+    inc_display = (
+        "增量暂不安排竞价（全量入市）"
+        if inc_sol is None and inc_wnd is None
+        else f'光伏 {_fmt_price(inc_sol)} / 风电 {_fmt_price(inc_wnd)} 元/MWh'
+    )
+    cap_suffix = "·国家114参考" if st.get("policy_status") == "national_default" else ""
+    cap_display = (
+        f'{st["discharge_comp_yuan_mwh"]:.0f} 元/MWh（放电量补偿）'
+        if st["policy_mode"] == "discharge_energy"
+        else f'{st["capacity_base_yuan_kw_yr"]:.0f} 元/kW·年（{st["peak_hours"]:.0f}h 折算{cap_suffix}）'
+    )
+    policy_refs_html = (
+        f'<tr><th>政策依据</th><td>{_esc(" · ".join(rule.get("policy_refs") or []))}</td></tr>'
+        if rule.get("policy_refs")
+        else ""
+    )
+
+    calc_html = _render_ssr_rules_calc([rule], rule, allow_select=False)
+    body_html = f"""    <div class="seo-breadcrumb"><a href="/">首页</a><span>/</span><a href="/spot-rules/">29 省现货规则</a><span>/</span><span>{_esc(name)}</span></div>
+
+    <section class="seo-hero">
+      <span class="seo-badge">{_esc(region)}电网 · {_esc(sp["stage"])}</span>
+      <h1>{_esc(name)}电力现货交易规则、136 号文机制电价与 114 号文储能容量电价</h1>
+      <p>{_esc(name)}当前处于{_esc(sp["stage"])}，日前申报截止 {_esc(sp["da_cutoff"])}，出清限价 {sp["clear_floor"]:.0f} ~ {sp["clear_ceiling"]:.0f} 元/MWh；燃煤基准价 {m136["coal_benchmark"]:.1f} 元/MWh，136 号文增量参考 {inc_display}；独立储能执行 {cap_display}。</p>
+      <div class="seo-actions">
+        <a class="btn-primary" href="/#rules?area={_esc(code)}">在交互工作台测算{_esc(name)}</a>
+        <a class="btn-secondary" href="/spot-price/{_esc(clean)}/">查看{_esc(name)}今日现货行情</a>
+        <a class="btn-secondary" href="/#price?area={_esc(code)}">打开 96 点分时曲线</a>
+      </div>
+    </section>
+
+    <section class="seo-stats" aria-label="{_esc(name)}核心交易规则">
+      <div class="seo-stat"><strong>{_esc(sp["da_cutoff"])}</strong><span>日前申报截止 · {_esc(sp["granularity"])}</span></div>
+      <div class="seo-stat"><strong>{sp["clear_floor"]:.0f} ~ {sp["clear_ceiling"]:.0f}</strong><span>出清上下限（元/MWh）</span></div>
+      <div class="seo-stat"><strong>{m136["stock_price"]:.1f}</strong><span>136 存量基准（元/MWh）</span></div>
+      <div class="seo-stat"><strong>{cd_sto["cap_2h_yuan_kw_yr"]:.1f} / {cd_sto["cap_4h_yuan_kw_yr"]:.1f}</strong><span>2h / 4h 折算容量电价（元/kW·年）</span></div>
+    </section>
+
+{calc_html}
+
+    <section class="seo-section">
+      <div class="seo-section-head">
+        <h2>{_esc(name)}电力市场核心规则明细</h2>
+        <a href="/spot-price/{_esc(clean)}/">查看{_esc(name)}实时出清电价 →</a>
+      </div>
+      <div class="seo-table-wrap">
+        <table class="seo-table">
+          <tbody>
+            <tr><th style="width:220px;">所属电网与市场阶段</th><td>{_esc(rule["grid_operator"])}（{_esc(region)}）· {_esc(sp["stage"])}</td></tr>
+            <tr><th>定价与出清机制</th><td>{_esc(sp["pricing_mode"])}</td></tr>
+            <tr><th>日前申报截止与颗粒度</th><td>{_esc(sp["da_cutoff"])} · {_esc(sp["granularity"])}</td></tr>
+            <tr><th>申报限价 / 出清限价</th><td>申报 {sp["bid_floor"]:.0f} ~ {sp["bid_ceiling"]:.0f} 元/MWh；出清 {sp["clear_floor"]:.0f} ~ {sp["clear_ceiling"]:.0f} 元/MWh（{"允许负电价" if sp["allows_negative"] else "不含负电价"}）</td></tr>
+            <tr><th>136 号文存量与增量机制</th><td>燃煤基准 {m136["coal_benchmark"]:.1f} 元/MWh；存量 {m136["stock_price"]:.1f} 元/MWh（{_esc(m136["stock_ratio_note"])}）；增量参考 {inc_display}；{_esc(m136["term_note"])}（{_esc(m136["status_note"])}）</td></tr>
+            <tr><th>114 号文独立储能容量政策</th><td>{_esc(st["policy_label"])}：{cap_display}。{_esc(st["note"])}</td></tr>
+            <tr><th>两个细则功率预测考核</th><td>{_esc(tr["region_grid"])}区域参考：短期 {tr["short_term_target_pct"]:.0f}% / 超短期 {tr["ultra_short_target_pct"]:.0f}%。{_esc(tr["key_note"])}</td></tr>
+            {policy_refs_html}
+            <tr><th>近 30 日站内实盘快照</th><td>日前均价 {_fmt_price(lv["da_avg_30d"])} 元/MWh · 平均峰谷价差 {_fmt_price(lv["avg_spread_30d"])} 元/MWh · 负价时长 {_fmt_price(lv["neg_hours_30d"])} 小时</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="seo-section">
+      <div class="seo-section-head">
+        <h2>切换查看其他省份现货交易规则</h2>
+        <a href="/spot-rules/">返回 29 省规则总表 →</a>
+      </div>
+      {_render_province_grid(active_slug=clean, base_path="/spot-rules")}
+    </section>
+
+    <section class="seo-section seo-faq">
+      <h2>{_esc(name)}电力现货规则常见问题</h2>
+      <details open>
+        <summary>{_esc(name)}电力现货市场允许负电价吗？出清限价是多少？</summary>
+        <p>{_esc(name)}电力现货当前处于{_esc(sp["stage"])}，申报限价 {sp["bid_floor"]:.0f} ~ {sp["bid_ceiling"]:.0f} 元/MWh，出清限价 {sp["clear_floor"]:.0f} ~ {sp["clear_ceiling"]:.0f} 元/MWh，{"已允许负电价出清" if sp["allows_negative"] else "现行规则不设负电价下限"}。</p>
+      </details>
+      <details>
+        <summary>{_esc(name)}136 号文新能源机制电价与 114 号文独立储能容量电价怎么算？</summary>
+        <p>{_esc(name)}136 号文存量项目以 {m136["stock_price"]:.1f} 元/MWh 为基准，增量参考 {inc_display}；独立储能方面，{_esc(st["note"])} 可直接在上方测算器修改装机容量与运行时长实时试算。</p>
+      </details>
+    </section>"""
+
+    origin = public_origin()
+    title = f"{name}电力现货交易规则（136号文机制电价 · 114号文储能容量电价 · 限价测算）— 晴川观象"
+    desc = (
+        f"{name}电力现货规则与收益测算：{sp['stage']}，日前截止 {sp['da_cutoff']}，出清限价 {sp['clear_floor']:.0f}~{sp['clear_ceiling']:.0f} 元/MWh，"
+        f"136 存量基准 {m136['stock_price']:.1f} 元/MWh，独立储能 {cap_display}。支持在线测算新能源与储能收益。"
+    )
+    keywords = f"{name}电力现货规则,{name}136号文机制电价,{name}114号文储能容量电价,{name}现货限价,{name}负电价,{name}两个细则,晴川观象"
+    ld = [
+        {
+            "@context": "https://schema.org",
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+                {"@type": "ListItem", "position": 1, "name": "首页", "item": f"{origin}/"},
+                {"@type": "ListItem", "position": 2, "name": "29 省现货规则", "item": f"{origin}/spot-rules/"},
+                {"@type": "ListItem", "position": 3, "name": f"{name}电力现货规则", "item": f"{origin}/spot-rules/{clean}/"},
+            ],
+        },
+        {
+            "@context": "https://schema.org",
+            "@type": "Dataset",
+            "name": f"{name}电力现货规则与 136/114 号文参数",
+            "url": f"{origin}/spot-rules/{clean}/",
+            "description": desc,
+            "spatialCoverage": {"@type": "Place", "name": name},
+            "creator": {"@type": "Organization", "name": "晴川观象", "url": f"{origin}/"},
+        },
+        {
+            "@context": "https://schema.org",
+            "@type": "FAQPage",
+            "mainEntity": [
+                {
+                    "@type": "Question",
+                    "name": f"{name}电力现货出清限价和日前申报截止时间是多少？",
+                    "acceptedAnswer": {
+                        "@type": "Answer",
+                        "text": f"{name}电力现货日前申报截止时间参考为 {sp['da_cutoff']}，出清价格上下限为 {sp['clear_floor']:.0f} ~ {sp['clear_ceiling']:.0f} 元/MWh。",
+                    },
+                }
+            ],
+        },
+    ]
+    page_html = _render_shell(
+        title=title,
+        description=desc,
+        keywords=keywords,
+        canonical_path=f"/spot-rules/{clean}/",
+        active_nav="spot-rules",
+        cta_href=f"/#rules?area={code}",
+        cta_label="交互测算",
+        body_html=body_html,
+        seo_page_id="seo-spot-rules",
         json_ld_items=ld,
     )
     _cache_set(cache_key, page_html)
@@ -1656,6 +2203,7 @@ def build_sitemap_entries(*, data_dir: Path | None = None) -> list[dict[str, str
         {"loc": f"{origin}/", "lastmod": latest_price, "changefreq": "daily", "priority": "1.0"},
         {"loc": f"{origin}/power-forecast/", "lastmod": today_str, "changefreq": "daily", "priority": "0.95"},
         {"loc": f"{origin}/spot-price/", "lastmod": latest_price, "changefreq": "daily", "priority": "0.95"},
+        {"loc": f"{origin}/spot-rules/", "lastmod": latest_price, "changefreq": "weekly", "priority": "0.94"},
         {"loc": f"{origin}/vpp-storage/", "lastmod": latest_price, "changefreq": "daily", "priority": "0.92"},
         {"loc": f"{origin}/trading-briefing/", "lastmod": latest_briefing, "changefreq": "daily", "priority": "0.92"},
         {"loc": f"{origin}/weather-api/", "lastmod": today_str, "changefreq": "daily", "priority": "0.90"},
@@ -1670,6 +2218,15 @@ def build_sitemap_entries(*, data_dir: Path | None = None) -> list[dict[str, str
                 "lastmod": prov_latest.get(p["code"]) or latest_price,
                 "changefreq": "daily",
                 "priority": "0.85",
+            }
+        )
+    for p in PROVINCE_CATALOG:
+        entries.append(
+            {
+                "loc": f"{origin}/spot-rules/{p['slug']}/",
+                "lastmod": prov_latest.get(p["code"]) or latest_price,
+                "changefreq": "weekly",
+                "priority": "0.84",
             }
         )
     for a in archives:

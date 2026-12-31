@@ -7,6 +7,7 @@ import type {ForecastFocus} from './priceForecastData';
 import PriceDartPanel from './PriceDartPanel';
 import PriceForecastPanel from './PriceForecastPanel';
 import TradingBriefingModal from './TradingBriefingModal';
+import type { ProvinceRuleItem, RulesListResponse } from './spotRulesCalc';
 
 const GridVerificationCard=lazy(()=>import('./GridVerificationCard'));
 
@@ -173,6 +174,7 @@ function ProvinceSelect({provinces,value,onChange}:{provinces:Province[];value:s
 let priceStatusCache:Status|null=null;
 let priceDatesCache:DateItem[]=[];
 const priceDayCache=new Map<string,Day>();
+let priceRulesMapCache:Map<string,ProvinceRuleItem>|null=null;
 
 type PriceViewTab = 'single' | 'forecast' | 'dart' | 'compare' | 'verification';
 
@@ -191,10 +193,17 @@ function parsePriceHashParams(): { area: string; tab: PriceViewTab | null; brief
   };
 }
 
-export default function PricePage({forecastFocus}:{forecastFocus?:ForecastFocus}){
+export default function PricePage({
+  forecastFocus,
+  onOpenRules,
+}:{
+  forecastFocus?:ForecastFocus;
+  onOpenRules?:(areaCode:string)=>void;
+}){
   const initialHash=useRef(parsePriceHashParams()).current;
   const [status,setStatus]=useState<Status|null>(()=>priceStatusCache),[dates,setDates]=useState<DateItem[]>(()=>priceDatesCache),[date,setDate]=useState('');
   const [day,setDay]=useState<Day|null>(()=>priceDayCache.get('')??null);
+  const [rulesMap,setRulesMap]=useState<Map<string,ProvinceRuleItem>|null>(()=>priceRulesMapCache);
   const [area,setArea]=useState(()=>{
     if(initialHash.area)return initialHash.area;
     const cached=priceDayCache.get('');
@@ -219,6 +228,19 @@ export default function PricePage({forecastFocus}:{forecastFocus?:ForecastFocus}
     return()=>removeEventListener('hashchange',onHash);
   },[]);
   useEffect(()=>{
+    if(priceRulesMapCache)return;
+    const abort=new AbortController();
+    fetchJson<RulesListResponse>('/api/price/rules',{signal:abort.signal,timeout:12000,retries:0})
+      .then(v=>{
+        if(abort.signal.aborted||!Array.isArray(v?.items))return;
+        const m=new Map(v.items.map(item=>[item.area_code,item]));
+        priceRulesMapCache=m;
+        setRulesMap(m);
+      })
+      .catch(()=>{});
+    return()=>abort.abort();
+  },[]);
+  useEffect(()=>{
     let lastRefresh=Date.now();
     const REFRESH_MS=30*60000;
     const maybeRefresh=()=>{
@@ -239,6 +261,7 @@ export default function PricePage({forecastFocus}:{forecastFocus?:ForecastFocus}
       .catch(e=>{if(!abort.signal.aborted)setError(e.message);}).finally(()=>{if(!abort.signal.aborted)setLoading(false);});
     return()=>abort.abort();},[date,tick]);
   const province=day?.provinces.find(p=>p.area_code===area);
+  const provinceRule=province?rulesMap?.get(province.area_code)??null:null;
   const curveCodes=useMemo(()=>new Set(day?.provinces.map(p=>p.area_code)),[day]);
   const options=dates.some(d=>d.date===day?.date)||!day?dates:[{date:day.date,has_curve:false,has_average:false},...dates];
   const latestCompletedDate=useMemo(()=>day?options.find(o=>o.date<day.date&&o.has_curve)?.date??null:null,[options,day]);
@@ -334,7 +357,16 @@ export default function PricePage({forecastFocus}:{forecastFocus?:ForecastFocus}
             </div>
             {province&&<>
               <Stats province={province}/>
-              <UnifiedNexusBoard province={province} date={day.date} showNexus={showNexus} model={nexusModel}/>
+              {provinceRule&&<div className="price-rule-strip">
+                <div className="price-rule-items">
+                  <span className="price-rule-item">申报截止 <strong>{provinceRule.spot.da_cutoff}</strong></span>
+                  <span className="price-rule-item">出清限价 <strong className={provinceRule.spot.allows_negative?'is-neg':''}>{provinceRule.spot.clear_floor.toFixed(0)}~{provinceRule.spot.clear_ceiling.toFixed(0)}</strong></span>
+                  <span className="price-rule-item">136 存量 <strong>{provinceRule.mech_136.stock_price.toFixed(1)}</strong></span>
+                  <span className="price-rule-item">114 储能 <strong>{provinceRule.storage_114.policy_mode==='discharge_energy'?`${provinceRule.storage_114.discharge_comp_yuan_mwh.toFixed(0)} 元/MWh`:`${provinceRule.storage_114.capacity_base_yuan_kw_yr.toFixed(0)} 元/kW·年${provinceRule.storage_114.policy_status==='national_default'?'（参考）':''}`}</strong></span>
+                </div>
+                {onOpenRules&&<button type="button" className="price-rule-jump" onClick={()=>onOpenRules(province.area_code)}>规则与 136/114 测算 →</button>}
+              </div>}
+              <UnifiedNexusBoard province={province} date={day.date} showNexus={showNexus} model={nexusModel} mechRefPrice={provinceRule?.mech_136.stock_price??null}/>
               {day.is_today&&<div className="price-note">
                 <span>{lacksRealtime?'当日实时价尚未出清，暂仅展示日前曲线':'当日实时价含预出清，以晚间结算为准'}</span>
                 {latestCompletedDate&&<button type="button" className="price-note-action" onClick={()=>setDate(latestCompletedDate)}>切换最近完整日（{latestCompletedDate.slice(5)}）</button>}

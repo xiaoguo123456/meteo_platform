@@ -15,12 +15,14 @@ VALID_PAGES: dict[str, str] = {
     "grid-map": "电力交易 · 电力全景图",
     "price": "电力交易 · 现货电价",
     "vpp": "电力交易 · 虚拟电厂",
+    "rules": "电力交易 · 规则与测算",
     "seo-weather-api": "SEO 落地页 · 城市天气 API",
     "seo-warnings": "SEO 落地页 · 气象预警 API",
     "seo-nwp-api": "SEO 落地页 · 数值预报与 ERA5",
     "seo-ai-skill": "SEO 落地页 · AI Skill 与 MCP",
     "seo-power-forecast": "SEO 落地页 · 新能源功率预测",
     "seo-spot-price": "SEO 落地页 · 29 省电力现货电价",
+    "seo-spot-rules": "SEO 落地页 · 29 省现货规则与测算",
     "seo-vpp-storage": "SEO 落地页 · 虚拟电厂与储能测算",
     "seo-trading-briefing": "SEO 落地页 · 每日盘前交易晨报",
 }
@@ -32,6 +34,7 @@ SEO_PAGE_LABELS: dict[str, str] = {
     "seo-ai-skill": "AI Skill 与 MCP",
     "seo-power-forecast": "新能源功率预测",
     "seo-spot-price": "29 省电力现货电价",
+    "seo-spot-rules": "29 省现货规则与测算",
     "seo-vpp-storage": "虚拟电厂与储能测算",
     "seo-trading-briefing": "每日盘前交易晨报",
 }
