@@ -281,8 +281,35 @@ class WeatherTileEngineAndApiTests(unittest.TestCase):
         # 美国东海岸 z=5, x=9, y=12 在东亚范围外
         self.assertFalse(tile_engine.intersects_east_asia(5, 9, 12))
 
+    def test_pick_default_forecast_ts_prefers_now_and_daytime_radiation(self):
+        timeline = [
+            {"ts": "20261230T2100Z", "iso": "2026-12-30T21:00Z"},  # 05:00 CST (夜间)
+            {"ts": "20261231T0000Z", "iso": "2026-12-31T00:00Z"},  # 08:00 CST
+            {"ts": "20261231T0300Z", "iso": "2026-12-31T03:00Z"},  # 11:00 CST (正午前日照)
+            {"ts": "20261231T0600Z", "iso": "2026-12-31T06:00Z"},  # 14:00 CST (午后日照)
+            {"ts": "20261231T1500Z", "iso": "2026-12-31T15:00Z"},  # 23:00 CST (夜间)
+        ]
+        # 普通图层：定位至最接近当前时刻的帧（06Z）
+        now_afternoon = datetime(2026, 12, 31, 6, 15, tzinfo=timezone.utc)
+        self.assertEqual(
+            tile_engine._pick_default_forecast_ts(timeline, "temperature", now_utc=now_afternoon),
+            "20261231T0600Z",
+        )
+        # 短波辐射遇东亚夜间（23:00 CST = 15Z）：自动跳到最近正午白昼帧（06Z）
+        now_night = datetime(2026, 12, 31, 15, 10, tzinfo=timezone.utc)
+        self.assertEqual(
+            tile_engine._pick_default_forecast_ts(timeline, "radiation", now_utc=now_night),
+            "20261231T0600Z",
+        )
+
     def test_catalog_meta_and_legend_endpoints(self):
-        cat_resp = self.client.get("/api/v1/meteo/tiles/catalog")
+        # 1. 对外 /api/v1/meteo/tiles/{catalog,meta,legend} 统一要求 Token
+        self.assertEqual(self.client.get("/api/v1/meteo/tiles/catalog").status_code, 401)
+        self.assertEqual(self.client.get("/api/v1/meteo/tiles/meta?model=auto&layer=temperature").status_code, 401)
+        self.assertEqual(self.client.get("/api/v1/meteo/tiles/legend/temperature").status_code, 401)
+
+        auth_headers = {"Authorization": f"Bearer {self.token}"}
+        cat_resp = self.client.get("/api/v1/meteo/tiles/catalog", headers=auth_headers)
         self.assertEqual(cat_resp.status_code, 200)
         cat = cat_resp.json()
         self.assertEqual(cat["region"], "east_asia")
@@ -295,16 +322,24 @@ class WeatherTileEngineAndApiTests(unittest.TestCase):
         main_cat = self.client.get("/api/open-api/catalog").json()
         self.assertEqual(main_cat["tiles"]["default_model"], "ifs01")
 
-        meta_resp = self.client.get("/api/v1/meteo/tiles/meta?model=auto&layer=temperature")
+        meta_resp = self.client.get(f"/api/v1/meteo/tiles/meta?model=auto&layer=temperature&apikey={self.token}")
         self.assertEqual(meta_resp.status_code, 200)
         meta = meta_resp.json()
         self.assertEqual(meta["model"], "ifs01")
         self.assertEqual(meta["run_key"], "20261231T0000")
         self.assertEqual(meta["frame_count"], 3)
 
-        leg_resp = self.client.get("/api/v1/meteo/tiles/legend/temperature")
+        leg_resp = self.client.get("/api/v1/meteo/tiles/legend/temperature", headers=auth_headers)
         self.assertEqual(leg_resp.status_code, 200)
         self.assertEqual(leg_resp.json()["data_mode"]["encoding"], "rg16-linear")
+
+        # 2. 官网示例中心专用 playground 元数据接口免 Token 可访问
+        pg_cat = self.client.get("/api/open-api/playground/tile-catalog")
+        self.assertEqual(pg_cat.status_code, 200)
+        self.assertEqual(pg_cat.json()["default_model"], "ifs01")
+        pg_meta = self.client.get("/api/open-api/playground/tile-meta?model=auto&layer=temperature")
+        self.assertEqual(pg_meta.status_code, 200)
+        self.assertEqual(pg_meta.json()["model"], "ifs01")
 
     def test_authenticated_visual_and_data_tiles_and_oob_204(self):
         base_url = "/api/v1/meteo/tiles/ifs01/temperature/20261231T0000/20261231T0300Z/5/26/12"
@@ -432,7 +467,9 @@ class WeatherTileEngineAndApiTests(unittest.TestCase):
         forecast_cache.write_json(g_dir / "published.json", st)
         forecast_cache.write_json(self.fc_root / "grapes" / "status.json", st)
 
-        meta = self.client.get("/api/v1/meteo/tiles/meta?model=auto&layer=temperature").json()
+        meta = self.client.get(
+            f"/api/v1/meteo/tiles/meta?model=auto&layer=temperature&apikey={self.token}"
+        ).json()
         self.assertEqual(meta["model"], "grapes")
         r_tile = self.client.get(
             f"/api/v1/meteo/tiles/grapes/temperature/20261231T0000/20261231T0000Z/5/26/12.webp?apikey={self.token}"

@@ -198,7 +198,7 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
   // 拉取东亚瓦片目录
   useEffect(() => {
     const abort = new AbortController();
-    fetchJson<TileCatalogResponse>('/api/v1/meteo/tiles/catalog', {
+    fetchJson<TileCatalogResponse>('/api/open-api/playground/tile-catalog', {
       signal: abort.signal,
       timeout: 12000,
       retries: 1,
@@ -207,7 +207,7 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
         if (!abort.signal.aborted) setCatalog(res);
       })
       .catch(() => {
-        /* 目录可选，失败时直接依赖 /meta */
+        /* 目录可选，失败时直接依赖 /tile-meta */
       });
     return () => abort.abort();
   }, []);
@@ -256,7 +256,7 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
       setHiddenTileKeys({});
       try {
         const qs = new URLSearchParams({ model: targetModel, layer: targetLayer });
-        const data = await fetchJson<TileMetaResponse>(`/api/v1/meteo/tiles/meta?${qs}`, {
+        const data = await fetchJson<TileMetaResponse>(`/api/open-api/playground/tile-meta?${qs}`, {
           signal,
           timeout: 15000,
           retries: 1,
@@ -729,6 +729,44 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
                 </div>
               </div>
             )}
+
+            {/* 空帧状态提示（如夜间短波辐射为 0 或当前帧无降水） */}
+            {!metaLoading &&
+              !metaError &&
+              meta &&
+              activeFrame &&
+              (() => {
+                const eaTiles = visibleTiles.filter((t) => t.inEastAsia);
+                if (!eaTiles.length) return null;
+                const allEmpty = eaTiles.every(
+                  (t) =>
+                    hiddenTileKeys[
+                      `/api/open-api/playground/tiles/${meta.model}/${meta.layer}/${meta.run_key}/${activeFrame.ts}/${t.z}/${t.x}/${t.y}.webp`
+                    ],
+                );
+                if (!allEmpty) return null;
+                const jumpToDaytime = () => {
+                  const idx = meta.times.findIndex((item) => /T0[36]:00/.test(item.iso));
+                  if (idx >= 0) {
+                    setPlaying(false);
+                    setFrameIndex(idx);
+                  }
+                };
+                return (
+                  <div className="oa-demo-empty-pill" role="status">
+                    <span>
+                      {meta.layer === 'radiation'
+                        ? '当前时刻为东亚夜间（短波辐射 0 W/m²）'
+                        : '当前视野该时刻无有效覆盖'}
+                    </span>
+                    {meta.layer === 'radiation' && (
+                      <button type="button" className="oa-demo-empty-btn" onClick={jumpToDaytime}>
+                        跳至白昼正午
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
 
             {/* 错误 / 同步中提示遮罩 */}
             {metaError && !metaLoading && (

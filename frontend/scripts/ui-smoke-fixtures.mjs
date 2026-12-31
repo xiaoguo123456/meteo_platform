@@ -1070,7 +1070,7 @@ export function resolveMockApi(rawUrl) {
       },
     };
   }
-  if (p === '/api/v1/meteo/tiles/catalog') {
+  if (p === '/api/open-api/playground/tile-catalog') {
     return {
       status: 200,
       json: {
@@ -1084,7 +1084,7 @@ export function resolveMockApi(rawUrl) {
       },
     };
   }
-  if (p === '/api/v1/meteo/tiles/meta') {
+  if (p === '/api/open-api/playground/tile-meta') {
     return {
       status: 200,
       json: {

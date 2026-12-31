@@ -79,8 +79,12 @@ import {
     visualSnippets.map((s) => s.id),
     ['amap', 'maplibre', 'leaflet', 'curl'],
   );
+  assert.match(visualSnippets[0].code, /^const API_KEY = "qc_live_demo";/);
   assert.match(visualSnippets[0].code, /AMap\.TileLayer/);
-  assert.match(visualSnippets[3].code, /20261231T0000\/20261231T0300Z\/5\/26\/12\.webp\?apikey=qc_live_demo/);
+  assert.match(visualSnippets[0].code, /\/meta\?model=ifs01&layer=temperature&apikey=\$\{API_KEY\}/);
+  assert.match(visualSnippets[3].code, /^API_KEY="qc_live_demo"/);
+  assert.match(visualSnippets[3].code, /20261231T0000\/20261231T0300Z\/5\/26\/12\.webp\?apikey=\$\{API_KEY\}/);
+  assert.equal(findApiDocById('tiles-meta').auth, 'token', '瓦片元数据对外接口必须声明为 Token 认证');
 
   const dataSnippets = buildTileIntegrationSnippets({
     origin: 'https://meteo.weishenai.cn',
@@ -91,7 +95,7 @@ import {
     ts: '20261231T0300Z',
     mode: 'data',
   });
-  assert.match(dataSnippets[3].code, /\.png\?mode=data&apikey=qc_live_demo/);
+  assert.match(dataSnippets[3].code, /\.png\?mode=data&apikey=\$\{API_KEY\}/);
 }
 
 // 5. 静态 CSS 类名卫生检查：新开放平台页面不允许引用未定义的 CSS 类

@@ -51,9 +51,9 @@ interface Props {
 }
 
 const PORTAL_TABS: { id: OpenApiTab; label: string; badge?: string }[] = [
+  { id: 'playground', label: '在线调试' },
   { id: 'docs', label: '开发文档' },
   { id: 'demo', label: '示例中心', badge: 'NEW' },
-  { id: 'playground', label: '在线调试' },
   { id: 'console', label: '控制台' },
 ];
 

@@ -1265,12 +1265,35 @@ def _check_playground_tile_quota(request: Request) -> None:
 
 
 @router.get("/api/v1/meteo/tiles/catalog")
-def v1_meteo_tiles_catalog(request: Request):
+def v1_meteo_tiles_catalog(
+    request: Request,
+    apikey: Optional[str] = Query(default=None),
+):
     """返回东亚气象瓦片能力清单、数据源实时状态、图层图例与标准 XYZ URL 模板。"""
+    token = _extract_api_token(request, apikey)
+    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    if not key_info:
+        return JSONResponse(
+            {"error": True, "reason": err_msg, "detail": err_msg},
+            status_code=status,
+            headers={**_TILE_CORS_HEADERS, **rate_headers, "Cache-Control": "no-store"},
+        )
+    t0 = time.monotonic()
     payload = build_tiles_catalog(_public_origin(request))
+    store.record_usage(
+        api_key_id=key_info["id"],
+        user_id=key_info["user_id"],
+        key_name=key_info["name"],
+        endpoint="/api/v1/meteo/tiles/catalog",
+        params_summary="tiles catalog",
+        status_code=200,
+        latency_ms=int((time.monotonic() - t0) * 1000),
+        cache_hit=True,
+        client_type=_detect_client_type(request),
+    )
     return JSONResponse(
         payload,
-        headers={**_TILE_CORS_HEADERS, "Cache-Control": "public, max-age=60"},
+        headers={**_TILE_CORS_HEADERS, **rate_headers, "Cache-Control": "no-store"},
     )
 
 
@@ -1279,8 +1302,103 @@ def v1_meteo_tiles_meta(
     request: Request,
     model: str = Query(default="auto", description="数据源：auto / ifs01 / grapes / ifs025 / aifs / himawari9"),
     layer: str = Query(default="temperature", description="气象图层 ID"),
+    apikey: Optional[str] = Query(default=None),
 ):
     """单次查询指定数据源与图层的最新起报批次、可用时间轴、瓦片模板与图例色带。"""
+    token = _extract_api_token(request, apikey)
+    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    if not key_info:
+        return JSONResponse(
+            {"error": True, "reason": err_msg, "detail": err_msg},
+            status_code=status,
+            headers={**_TILE_CORS_HEADERS, **rate_headers, "Cache-Control": "no-store"},
+        )
+    t0 = time.monotonic()
+    http_code = 500
+    try:
+        payload = build_tiles_meta(_public_origin(request), model=model, layer=layer)
+        http_code = 200
+        return JSONResponse(
+            payload,
+            headers={**_TILE_CORS_HEADERS, **rate_headers, "Cache-Control": "no-store"},
+        )
+    except TileApiError as err:
+        http_code = err.status_code
+        return _tile_error_response(err, rate_headers)
+    finally:
+        store.record_usage(
+            api_key_id=key_info["id"],
+            user_id=key_info["user_id"],
+            key_name=key_info["name"],
+            endpoint="/api/v1/meteo/tiles/meta",
+            params_summary=f"tile-meta {model}/{layer}",
+            status_code=http_code,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            cache_hit=True,
+            client_type=_detect_client_type(request),
+        )
+
+
+@router.get("/api/v1/meteo/tiles/legend/{layer}")
+def v1_meteo_tiles_legend(
+    request: Request,
+    layer: str,
+    apikey: Optional[str] = Query(default=None),
+):
+    """返回指定图层的色带节点、物理量程与 mode=data 数值瓦片解码公式。"""
+    token = _extract_api_token(request, apikey)
+    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    if not key_info:
+        return JSONResponse(
+            {"error": True, "reason": err_msg, "detail": err_msg},
+            status_code=status,
+            headers={**_TILE_CORS_HEADERS, **rate_headers, "Cache-Control": "no-store"},
+        )
+    t0 = time.monotonic()
+    http_code = 500
+    try:
+        payload = build_legend_payload(layer)
+        http_code = 200
+        return JSONResponse(
+            payload,
+            headers={**_TILE_CORS_HEADERS, **rate_headers, "Cache-Control": "no-store"},
+        )
+    except TileApiError as err:
+        http_code = err.status_code
+        return _tile_error_response(err, rate_headers)
+    finally:
+        store.record_usage(
+            api_key_id=key_info["id"],
+            user_id=key_info["user_id"],
+            key_name=key_info["name"],
+            endpoint="/api/v1/meteo/tiles/legend",
+            params_summary=f"tile-legend {layer}",
+            status_code=http_code,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            cache_hit=True,
+            client_type=_detect_client_type(request),
+        )
+
+
+@router.get("/api/open-api/playground/tile-catalog", include_in_schema=False)
+def playground_tiles_catalog(request: Request):
+    """开放平台示例中心专用瓦片目录接口（免登录，受防刷限流保护）。"""
+    _check_playground_tile_quota(request)
+    payload = build_tiles_catalog(_public_origin(request))
+    return JSONResponse(
+        payload,
+        headers={**_TILE_CORS_HEADERS, "Cache-Control": "public, max-age=30"},
+    )
+
+
+@router.get("/api/open-api/playground/tile-meta", include_in_schema=False)
+def playground_tiles_meta(
+    request: Request,
+    model: str = Query(default="auto"),
+    layer: str = Query(default="temperature"),
+):
+    """开放平台示例中心专用时间轴元数据接口（免登录，受防刷限流保护）。"""
+    _check_playground_tile_quota(request)
     try:
         payload = build_tiles_meta(_public_origin(request), model=model, layer=layer)
     except TileApiError as err:
@@ -1291,16 +1409,17 @@ def v1_meteo_tiles_meta(
     )
 
 
-@router.get("/api/v1/meteo/tiles/legend/{layer}")
-def v1_meteo_tiles_legend(layer: str):
-    """返回指定图层的色带节点、物理量程与 mode=data 数值瓦片解码公式。"""
+@router.get("/api/open-api/playground/tile-legend/{layer}", include_in_schema=False)
+def playground_tiles_legend(request: Request, layer: str):
+    """开放平台示例中心专用色带图例接口（免登录，受防刷限流保护）。"""
+    _check_playground_tile_quota(request)
     try:
         payload = build_legend_payload(layer)
     except TileApiError as err:
         return _tile_error_response(err)
     return JSONResponse(
         payload,
-        headers={**_TILE_CORS_HEADERS, "Cache-Control": "public, max-age=3600"},
+        headers={**_TILE_CORS_HEADERS, "Cache-Control": "public, max-age=300"},
     )
 
 

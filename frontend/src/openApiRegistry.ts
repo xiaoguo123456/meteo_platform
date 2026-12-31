@@ -80,20 +80,25 @@ export interface TileCodeContext {
 export function buildTileIntegrationSnippets(ctx: TileCodeContext): { id: string; label: string; code: string }[] {
   const ext = ctx.ext ?? (ctx.mode === 'data' ? 'png' : 'webp');
   const modeQ = ctx.mode === 'data' ? 'mode=data&' : '';
-  const authUrl = `${ctx.origin}/api/v1/meteo/tiles/${ctx.model}/${ctx.layer}/${ctx.runKey}/${ctx.ts}/{z}/{x}/{y}.${ext}?${modeQ}apikey=${ctx.token}`;
-  const metaUrl = `${ctx.origin}/api/v1/meteo/tiles/meta?model=${ctx.model}&layer=${ctx.layer}`;
+  const base = `${ctx.origin}/api/v1/meteo/tiles`;
 
   return [
     {
       id: 'amap',
       label: '高德地图 AMap',
-      code: `// 1. 先获取当前起报批次与最新可用时间轴（公开接口，无需 Token）
-const meta = await fetch("${metaUrl}").then(r => r.json());
-const ts = meta.default_ts;
+      code: `const API_KEY = "${ctx.token}";
+const BASE = "${base}";
+
+// 1. 获取最新起报批次与可用时间轴
+const meta = await fetch(
+  \`\${BASE}/meta?model=${ctx.model}&layer=${ctx.layer}&apikey=\${API_KEY}\`
+).then((r) => r.json());
 
 // 2. 叠加晴川东亚气象瓦片图层（EPSG:3857，范围外自动 204 透明）
 const weatherLayer = new AMap.TileLayer({
-  tileUrl: \`${ctx.origin}/api/v1/meteo/tiles/\${meta.model}/\${meta.layer}/\${meta.run_key}/\${ts}/[z]/[x]/[y].${ext}?${modeQ}apikey=${ctx.token}\`,
+  tileUrl:
+    \`\${BASE}/\${meta.model}/\${meta.layer}/\${meta.run_key}/\${meta.default_ts}\` +
+    \`/[z]/[x]/[y].${ext}?${modeQ}apikey=\${API_KEY}\`,
   opacity: 0.78,
   zIndex: 120,
   zooms: [meta.min_zoom, meta.max_zoom],
@@ -103,13 +108,18 @@ map.add(weatherLayer);`,
     {
       id: 'maplibre',
       label: 'MapLibre GL',
-      code: `const meta = await fetch("${metaUrl}").then(r => r.json());
-const ts = meta.default_ts;
+      code: `const API_KEY = "${ctx.token}";
+const BASE = "${base}";
+
+const meta = await fetch(
+  \`\${BASE}/meta?model=${ctx.model}&layer=${ctx.layer}&apikey=\${API_KEY}\`
+).then((r) => r.json());
 
 map.addSource("qc-weather", {
   type: "raster",
   tiles: [
-    \`${ctx.origin}/api/v1/meteo/tiles/\${meta.model}/\${meta.layer}/\${meta.run_key}/\${ts}/{z}/{x}/{y}.${ext}?${modeQ}apikey=${ctx.token}\`
+    \`\${BASE}/\${meta.model}/\${meta.layer}/\${meta.run_key}/\${meta.default_ts}\` +
+      \`/{z}/{x}/{y}.${ext}?${modeQ}apikey=\${API_KEY}\`,
   ],
   tileSize: 256,
   bounds: meta.bounds, // [65, 0, 150, 60]
@@ -128,30 +138,39 @@ map.addLayer({
     {
       id: 'leaflet',
       label: 'Leaflet',
-      code: `const meta = await fetch("${metaUrl}").then(r => r.json());
-const ts = meta.default_ts;
+      code: `const API_KEY = "${ctx.token}";
+const BASE = "${base}";
 
-L.tileLayer(
-  \`${ctx.origin}/api/v1/meteo/tiles/\${meta.model}/\${meta.layer}/\${meta.run_key}/\${ts}/{z}/{x}/{y}.${ext}?${modeQ}apikey=${ctx.token}\`,
-  {
-    tileSize: 256,
-    opacity: 0.78,
-    minZoom: meta.min_zoom,
-    maxZoom: meta.max_zoom,
-    bounds: [[meta.bounds[1], meta.bounds[0]], [meta.bounds[3], meta.bounds[2]]],
-    crossOrigin: "anonymous",
-    attribution: meta.attribution,
-  }
-).addTo(map);`,
+const meta = await fetch(
+  \`\${BASE}/meta?model=${ctx.model}&layer=${ctx.layer}&apikey=\${API_KEY}\`
+).then((r) => r.json());
+
+const tileUrl =
+  \`\${BASE}/\${meta.model}/\${meta.layer}/\${meta.run_key}/\${meta.default_ts}\` +
+  \`/{z}/{x}/{y}.${ext}?${modeQ}apikey=\${API_KEY}\`;
+
+L.tileLayer(tileUrl, {
+  tileSize: 256,
+  opacity: 0.78,
+  minZoom: meta.min_zoom,
+  maxZoom: meta.max_zoom,
+  bounds: [[meta.bounds[1], meta.bounds[0]], [meta.bounds[3], meta.bounds[2]]],
+  crossOrigin: "anonymous",
+  attribution: meta.attribution,
+}).addTo(map);`,
     },
     {
       id: 'curl',
       label: 'cURL',
-      code: `# 1. 获取时间轴与最新起报批次
-curl -s "${metaUrl}" | jq '{model, layer, run_key, default_ts, frame_count}'
+      code: `API_KEY="${ctx.token}"
+BASE="${base}"
+
+# 1. 获取时间轴与最新起报批次
+curl -s "\${BASE}/meta?model=${ctx.model}&layer=${ctx.layer}&apikey=\${API_KEY}" \\
+  | jq '{model, layer, run_key, default_ts, frame_count}'
 
 # 2. 拉取单张东亚气象瓦片（例：北京附近 z=5, x=26, y=12）
-curl -i "${authUrl.replace('{z}', '5').replace('{x}', '26').replace('{y}', '12')}" \\
+curl -i "\${BASE}/${ctx.model}/${ctx.layer}/${ctx.runKey}/${ctx.ts}/5/26/12.${ext}?${modeQ}apikey=\${API_KEY}" \\
   -o tile_5_26_12.${ext}`,
     },
   ];
@@ -245,15 +264,15 @@ print(data["location"]["display_name"], data["now"]["text"], f"{data['now']['tem
         id: 'tiles-meta',
         productId: 'tiles',
         title: '目录与时间轴元数据',
-        badge: '公开',
         kind: 'endpoint',
         method: 'GET',
         path: '/api/v1/meteo/tiles/meta',
-        auth: 'public',
+        auth: 'token',
         summary: '单次返回指定数据源与图层的最新起报批次、可用预报/观测时间轴、瓦片模板、边界与色带图例。',
         params: [
           { name: 'model', location: 'query', type: 'string', required: false, defaultVal: 'auto', description: '数据源：auto（优先 ifs01，冷启动自动回退 grapes/ifs025）、ifs01、grapes、ifs025、aifs、himawari9' },
           { name: 'layer', location: 'query', type: 'string', required: false, defaultVal: 'temperature', description: '图层 ID：temperature、wind、wind_100m、precipitation、humidity、pressure、cloud、radiation、sat_truecolor、sat_infrared' },
+          { name: 'apikey', location: 'query', type: 'string', required: false, description: 'API Token（亦可通过 Authorization: Bearer 或 X-API-Key 请求头传入）' },
         ],
         responseFields: [
           { name: 'model', type: 'string', description: '实际生效的数据源 ID（如 ifs01）' },
@@ -268,14 +287,17 @@ print(data["location"]["display_name"], data["now"]["text"], f"{data['now']['tem
           {
             id: 'curl',
             label: 'cURL',
-            code: (origin) => `# 查询全部东亚瓦片能力与各数据源实时状态
-curl -s "${origin}/api/v1/meteo/tiles/catalog"
+            code: (origin, token) => `API_KEY="${token}"
+BASE="${origin}/api/v1/meteo/tiles"
 
-# 查询 ECMWF 9km 气温图层时间轴与图例
-curl -s "${origin}/api/v1/meteo/tiles/meta?model=ifs01&layer=temperature"
+# 1. 查询全部东亚瓦片能力与各数据源实时状态
+curl -s "\${BASE}/catalog" -H "Authorization: Bearer \${API_KEY}"
 
-# 单独查询某个图层的色带与数值解码公式
-curl -s "${origin}/api/v1/meteo/tiles/legend/precipitation"`,
+# 2. 查询 ECMWF 9km 气温图层时间轴与图例
+curl -s "\${BASE}/meta?model=ifs01&layer=temperature&apikey=\${API_KEY}"
+
+# 3. 单独查询某个图层的色带与数值解码公式
+curl -s "\${BASE}/legend/precipitation?apikey=\${API_KEY}"`,
           },
         ],
         sampleResponse: `{
@@ -375,9 +397,12 @@ curl -s "${origin}/api/v1/meteo/tiles/legend/precipitation"`,
           {
             id: 'data-js',
             label: '数值瓦片解码 (JS)',
-            code: (origin, token) => `// 请求无损 16-bit 标量数值瓦片并还原任意像素精确物理值
+            code: (origin, token) => `const API_KEY = "${token}";
+const BASE = "${origin}/api/v1/meteo/tiles";
+
+// 请求无损 16-bit 标量数值瓦片并还原任意像素精确物理值
 const resp = await fetch(
-  "${origin}/api/v1/meteo/tiles/ifs01/temperature/latest/latest/5/26/12.png?mode=data&apikey=${token}"
+  \`\${BASE}/ifs01/temperature/latest/latest/5/26/12.png?mode=data&apikey=\${API_KEY}\`
 );
 const min = Number(resp.headers.get("X-Data-Min"));
 const max = Number(resp.headers.get("X-Data-Max"));
@@ -414,11 +439,14 @@ if (data[3] > 0) {
           {
             id: 'curl',
             label: 'cURL',
-            code: (origin, token) => `# 1. 获取近 6 小时葵花-9 真彩色可用帧列表
-curl -s "${origin}/api/v1/meteo/tiles/meta?model=himawari9&layer=sat_truecolor"
+            code: (origin, token) => `API_KEY="${token}"
+BASE="${origin}/api/v1/meteo/tiles"
+
+# 1. 获取近 6 小时葵花-9 真彩色可用帧列表
+curl -s "\${BASE}/meta?model=himawari9&layer=sat_truecolor&apikey=\${API_KEY}"
 
 # 2. 获取最新一帧东亚中心瓦片 (z=4, x=13, y=6)
-curl -s "${origin}/api/v1/meteo/tiles/himawari9/sat_truecolor/live/latest/4/13/6.webp?apikey=${token}" -o sat.webp`,
+curl -s "\${BASE}/himawari9/sat_truecolor/live/latest/4/13/6.webp?apikey=\${API_KEY}" -o sat.webp`,
           },
         ],
         actionLink: { label: '预览葵花-9 实时云图瓦片', targetTab: 'demo', hashQuery: 'model=himawari9&layer=sat_infrared' },

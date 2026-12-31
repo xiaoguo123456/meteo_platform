@@ -342,7 +342,7 @@ export default function App(){
  const [forecastFocus,setForecastFocus]=useState<ForecastFocus>();
  const [mode,setMode]=useState<PageMode>(getMode),[homeKey,setHomeKey]=useState(0);
  const [consoleSection,setConsoleSection]=useState<'overview'|'ai'>(getConsoleSection);
- const [lastApi,setLastApi]=useState<ApiPageMode>(()=>{const m=getMode();return m==='api-docs'||m==='api-demo'||m==='api-playground'||m==='api-console'?m:'api-docs';});
+ const [lastApi,setLastApi]=useState<ApiPageMode>(()=>{const m=getMode();return m==='api-docs'||m==='api-demo'||m==='api-playground'||m==='api-console'?m:'api-playground';});
  const [lastPower,setLastPower]=useState<'outlook'|'station'>(()=>getMode()==='station'?'station':'outlook');
  const [lastTrading,setLastTrading]=useState<'grid-map'|'price'|'vpp'>(()=>{const m=getMode();return m==='price'||m==='vpp'?m:'grid-map';});
  // 全站登录态：undefined 表示检测中，null 表示未登录，string 表示已登录邮箱。
@@ -451,9 +451,9 @@ export default function App(){
  const navItems:NavEntry[]=[
   {id:'home',title:'首页',active:mode==='home',onClick:()=>navigate('home')},
   {id:'api',title:'气象 API',active:isApi,onClick:()=>navigate(lastApi,'api'),children:[
+   {id:'api-playground',title:'在线调试'},
    {id:'api-docs',title:'开发文档'},
    {id:'api-demo',title:'示例中心'},
-   {id:'api-playground',title:'在线调试'},
    {id:'api-console',title:'控制台'},
   ]},
   {id:'observation',title:'葵花卫星',active:mode==='observation',onClick:()=>navigate('observation')},

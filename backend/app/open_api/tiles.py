@@ -18,6 +18,7 @@ import os
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
 import numpy as np
@@ -552,8 +553,8 @@ def build_tiles_catalog(origin: str) -> dict[str, Any]:
         "out_of_bounds_status": 204,
         "url_templates": {
             "authenticated": f"{origin}/api/v1/meteo/tiles/{{model}}/{{layer}}/{{run}}/{{ts}}/{{z}}/{{x}}/{{y}}.webp?apikey={{YOUR_API_KEY}}",
-            "meta": f"{origin}/api/v1/meteo/tiles/meta?model={{model}}&layer={{layer}}",
-            "legend": f"{origin}/api/v1/meteo/tiles/legend/{{layer}}",
+            "meta": f"{origin}/api/v1/meteo/tiles/meta?model={{model}}&layer={{layer}}&apikey={{YOUR_API_KEY}}",
+            "legend": f"{origin}/api/v1/meteo/tiles/legend/{{layer}}?apikey={{YOUR_API_KEY}}",
             "playground": f"{origin}/api/open-api/playground/tiles/{{model}}/{{layer}}/{{run}}/{{ts}}/{{z}}/{{x}}/{{y}}.webp",
         },
         "models": models_out,
@@ -587,6 +588,41 @@ def _resolve_ts_from_list(raw_ts: str, times: list[str]) -> tuple[str, bool]:
     raise TileApiError(404, f"请求的时刻 '{raw_ts}' 不属于当前批次，请重新请求 /tiles/meta 获取最新时间轴")
 
 
+def _parse_utc_iso(iso_str: str) -> datetime | None:
+    try:
+        return datetime.fromisoformat(iso_str.replace("Z", "+00:00")).astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def _pick_default_forecast_ts(
+    timeline: list[dict[str, str]],
+    layer_id: str,
+    now_utc: datetime | None = None,
+) -> str:
+    """为预报瓦片选择最贴近当前时刻的默认帧；短波辐射遇东亚夜间自动定位至最近白昼正午帧。"""
+    if not timeline:
+        return ""
+    now = now_utc or datetime.now(timezone.utc)
+    parsed: list[tuple[dict[str, str], datetime]] = []
+    for item in timeline:
+        dt = _parse_utc_iso(item.get("iso", ""))
+        if dt is not None:
+            parsed.append((item, dt))
+    if not parsed:
+        return timeline[0]["ts"]
+
+    nearest_item, nearest_dt = min(parsed, key=lambda pair: abs((pair[1] - now).total_seconds()))
+    if layer_id == "radiation":
+        # 3h 平均辐射：03Z (08-11 CST) / 06Z (11-14 CST) / 09Z (14-17 CST) 为东亚有效日照时段
+        if nearest_dt.hour not in (3, 6, 9):
+            daytime = [pair for pair in parsed if pair[1].hour in (3, 6)]
+            if daytime:
+                day_item, _ = min(daytime, key=lambda pair: abs((pair[1] - now).total_seconds()))
+                return day_item["ts"]
+    return nearest_item["ts"]
+
+
 def build_tiles_meta(origin: str, model: str | None, layer: str) -> dict[str, Any]:
     """单次返回指定 (model, layer) 的最新起报批次、可用时间轴、瓦片模板与图例。"""
     resolved_model = resolve_tile_model(model, layer)
@@ -613,7 +649,7 @@ def build_tiles_meta(origin: str, model: str | None, layer: str) -> dict[str, An
         run_key = str(st["key"])
         run_time = str(st.get("run_time") or "")
         timeline = [{"ts": _format_ts_token(t), "iso": t} for t in times]
-        latest_token = timeline[0]["ts"]
+        latest_token = _pick_default_forecast_ts(timeline, layer_spec["id"])
 
     return {
         "model": resolved_model,
