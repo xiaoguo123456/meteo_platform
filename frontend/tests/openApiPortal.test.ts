@@ -85,6 +85,7 @@ import {
   assert.match(visualSnippets[3].code, /^API_KEY="qc_live_demo"/);
   assert.match(visualSnippets[3].code, /20261231T0000\/20261231T0300Z\/5\/26\/12\.webp\?apikey=\$\{API_KEY\}/);
   assert.equal(findApiDocById('tiles-meta').auth, 'token', '瓦片元数据对外接口必须声明为 Token 认证');
+  assert.equal(findApiDocById('tiles-xyz').rateLimit, '3,600 张/分钟 · 200,000 张/日', '瓦片限额应更新为 3,600/分 · 200,000/日');
 
   const dataSnippets = buildTileIntegrationSnippets({
     origin: 'https://meteo.weishenai.cn',

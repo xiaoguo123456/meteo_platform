@@ -42,6 +42,12 @@ const ERROR_CODES: { code: string; tone: string; meaning: string; action: string
     action: '请确认 Authorization: Bearer / X-API-Key / ?apikey= 参数，或前往控制台查看最新 Token。',
   },
   {
+    code: '403',
+    tone: 'oa-tag-red',
+    meaning: '域名不在白名单或密钥作用域不匹配',
+    action: '前端瓦片专用 Key（qc_tile_*）仅可访问 /api/v1/meteo/tiles/*，且请求 Origin / Referer 须命中控制台配置的域名白名单。',
+  },
+  {
     code: '404',
     tone: 'oa-tag-orange',
     meaning: '目标资源或批次不存在',
@@ -51,7 +57,7 @@ const ERROR_CODES: { code: string; tone: string; meaning: string; action: string
     code: '429',
     tone: 'oa-tag-orange',
     meaning: '触发频率或日配额上限',
-    action: '常规接口默认 120 次/分，气象瓦片接口独立 600 张/分；可按响应头 X-RateLimit-* 控制退避重试。',
+    action: '常规接口默认 120 次/分，气象瓦片接口独立 3,600 张/分（200,000 张/日）；可按响应头 X-RateLimit-* 控制退避重试。',
   },
   {
     code: '502 / 503',
@@ -355,7 +361,7 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onNavi
                     <tr>
                       <td>认证方式</td>
                       <td>
-                        支持 <code>Authorization: Bearer &lt;TOKEN&gt;</code>、<code>X-API-Key</code> 或瓦片 Query <code>?apikey=&lt;TOKEN&gt;</code>
+                        支持 <code>Authorization: Bearer &lt;TOKEN&gt;</code>、<code>X-API-Key</code> 或瓦片 Query <code>?apikey=&lt;TOKEN&gt;</code>（前端站点推荐使用带域名白名单的瓦片专用 Key）
                       </td>
                     </tr>
                     <tr>
@@ -364,7 +370,7 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onNavi
                     </tr>
                     <tr>
                       <td>频率配额</td>
-                      <td>JSON 接口 120 次/分钟（200,000 次/日）；气象瓦片独立桶 600 张/分钟（500,000 张/日）</td>
+                      <td>JSON 接口 120 次/分钟（200,000 次/日）；气象瓦片独立桶 3,600 张/分钟（200,000 张/日）</td>
                     </tr>
                     <tr>
                       <td>坐标系</td>

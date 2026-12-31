@@ -560,11 +560,11 @@ def admin_users(
                 (SELECT COUNT(*) FROM plants p WHERE p.user_id = u.id) AS plants_count,
                 (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > ?) AS active_sessions,
                 (SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = u.id) AS last_login_at,
-                (SELECT k.id FROM api_keys k WHERE k.user_id = u.id ORDER BY k.id DESC LIMIT 1) AS token_id,
-                (SELECT k.status FROM api_keys k WHERE k.user_id = u.id ORDER BY k.id DESC LIMIT 1) AS token_status,
-                (SELECT k.last_used_at FROM api_keys k WHERE k.user_id = u.id ORDER BY k.id DESC LIMIT 1) AS token_last_used_at,
-                (SELECT k.rpm_limit FROM api_keys k WHERE k.user_id = u.id ORDER BY k.id DESC LIMIT 1) AS rpm_limit,
-                (SELECT k.daily_limit FROM api_keys k WHERE k.user_id = u.id ORDER BY k.id DESC LIMIT 1) AS daily_limit,
+                (SELECT k.id FROM api_keys k WHERE k.user_id = u.id ORDER BY (k.scope = 'all') DESC, k.id DESC LIMIT 1) AS token_id,
+                (SELECT k.status FROM api_keys k WHERE k.user_id = u.id ORDER BY (k.scope = 'all') DESC, k.id DESC LIMIT 1) AS token_status,
+                (SELECT k.last_used_at FROM api_keys k WHERE k.user_id = u.id ORDER BY (k.scope = 'all') DESC, k.id DESC LIMIT 1) AS token_last_used_at,
+                (SELECT k.rpm_limit FROM api_keys k WHERE k.user_id = u.id ORDER BY (k.scope = 'all') DESC, k.id DESC LIMIT 1) AS rpm_limit,
+                (SELECT k.daily_limit FROM api_keys k WHERE k.user_id = u.id ORDER BY (k.scope = 'all') DESC, k.id DESC LIMIT 1) AS daily_limit,
                 (SELECT COALESCE(SUM(d.request_count), 0) FROM api_usage_daily d WHERE d.user_id = u.id) AS api_calls_total,
                 (SELECT COALESCE(SUM(d.request_count), 0) FROM api_usage_daily d WHERE d.user_id = u.id AND d.day = ?) AS api_calls_today
             FROM users u
@@ -694,6 +694,7 @@ def admin_set_user_quota(
             "UPDATE api_keys SET rpm_limit = ?, daily_limit = ? WHERE user_id = ? AND status != 'revoked'",
             (payload.rpm_limit, payload.daily_limit, user_id),
         )
+    open_api_store.invalidate_tile_token_cache()
     eff_rpm, eff_daily = open_api_store._effective_token_limits(
         payload.rpm_limit,
         payload.daily_limit,
@@ -777,6 +778,7 @@ def admin_set_token_status(
             c.execute("UPDATE api_keys SET status = 'revoked' WHERE user_id = ?", (user_id,))
         else:
             c.execute("UPDATE api_keys SET status = 'active' WHERE id = ?", (row["id"],))
+    open_api_store.invalidate_tile_token_cache()
     return {"ok": True, "user_id": user_id, "token_id": int(row["id"]), "status": payload.status}
 
 

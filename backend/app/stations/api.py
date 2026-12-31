@@ -106,7 +106,11 @@ def _require_dataset_download_auth(request: Request, apikey: Optional[str] = Non
         else (apikey or request.headers.get("x-api-key") or "").strip()
     )
     if token:
-        key_info, err_msg, status, rate_headers = open_api_store.verify_and_consume_token(token)
+        key_info, err_msg, status, rate_headers = open_api_store.verify_and_consume_token(
+            token,
+            origin=request.headers.get("origin"),
+            referer=request.headers.get("referer"),
+        )
         if key_info:
             email = str(key_info.get("email") or "")
             return {

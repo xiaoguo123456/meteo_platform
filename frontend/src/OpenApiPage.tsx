@@ -310,7 +310,7 @@ export default function OpenApiPage({
               </button>
             </div>
             <p style={{ margin: '0 0 18px', fontSize: 13.5, lineHeight: 1.65, color: '#4E5969' }}>
-              重置后原 Token 将立即失效，已配置的地图瓦片 / CLI / MCP / 脚本需替换为新 Token。确定立即重新生成吗？
+              重置后原全能 Token 将立即失效（不影响已创建的前端瓦片专用 Key），已配置的 CLI / MCP / 服务端脚本需替换为新 Token。确定立即重新生成吗？
             </p>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
               <button type="button" className="oa-btn oa-btn-sm" onClick={() => setResetConfirmOpen(false)}>

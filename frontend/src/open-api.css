@@ -2467,6 +2467,134 @@
   color: #4e5969;
 }
 
+.oa-card-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.oa-tile-key-form {
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border-radius: 6px;
+  background: #f7f8fa;
+  border: 1px solid #e5e6eb;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.oa-tile-key-form-grid {
+  display: grid;
+  grid-template-columns: minmax(180px, 260px) minmax(0, 1fr);
+  gap: 10px;
+}
+
+.oa-tile-key-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.oa-tile-key-field-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: #4e5969;
+}
+
+.oa-tile-key-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.oa-tile-key-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.oa-tile-key-row {
+  padding: 12px 14px;
+  border-radius: 6px;
+  background: #fafbfc;
+  border: 1px solid #e5e6eb;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.oa-tile-key-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.oa-tile-key-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.oa-tile-key-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #1d2129;
+}
+
+.oa-tile-key-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.oa-tile-key-domains {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.oa-domain-chip {
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: #ffffff;
+  border: 1px solid #e5e6eb;
+  color: #4e5969;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.oa-tile-key-edit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.oa-tile-key-edit .oa-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.oa-btn-danger {
+  color: #cb2634;
+  border-color: #f5c2c7;
+  background: #fff5f5;
+}
+
+.oa-btn-danger:hover:not(:disabled) {
+  color: #a81c29;
+  border-color: #e69ba3;
+  background: #ffecee;
+}
+
 .oa-code-wrap {
   white-space: pre-wrap;
   word-break: break-word;
@@ -2535,7 +2663,8 @@
     gap: 16px;
   }
   .oa-product-grid,
-  .oa-doc-pager {
+  .oa-doc-pager,
+  .oa-tile-key-form-grid {
     grid-template-columns: 1fr;
   }
   .oa-demo-legend {

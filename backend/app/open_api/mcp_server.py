@@ -319,7 +319,11 @@ async def handle_mcp_post(request: Request) -> Response:
         return _rpc_err(req_id, -32601, f"Method not found: {method}")
 
     # 执行工具调用必须校验 API Token 并计入配额
-    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(
+        token,
+        origin=request.headers.get("origin"),
+        referer=request.headers.get("referer"),
+    )
     if not key_info:
         return _rpc_err(req_id, -32001 if status == 401 else -32002, err_msg or "Unauthorized", http_status=status, headers=rate_headers)
 

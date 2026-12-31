@@ -207,7 +207,8 @@ export const API_PRODUCT_LINES: ApiProductLine[] = [
             title: '调用额度与并发规格',
             items: [
               '常规 JSON 数据接口：个人默认 120 次/分钟、200,000 次/日',
-              '东亚气象瓦片接口：地图专用独立桶 600 张/分钟、500,000 张/日，支持平滑拖拽与时间轴连续播放',
+              '东亚气象瓦片接口：地图专用独立桶 3,600 张/分钟（60 QPS）、200,000 张/日，支持高并发地图拖拽与时间轴连续播放',
+              '前端地图站点建议在控制台创建「前端瓦片专用 Key」（qc_tile_*），仅限访问 /api/v1/meteo/tiles/* 并支持配置 Referer / Origin 域名白名单（如 *.example.com、localhost）',
               '所有响应均附带 X-RateLimit-Limit-Minute 与 X-RateLimit-Remaining-Minute 响应头',
             ],
           },
@@ -268,11 +269,12 @@ print(data["location"]["display_name"], data["now"]["text"], f"{data['now']['tem
         method: 'GET',
         path: '/api/v1/meteo/tiles/meta',
         auth: 'token',
+        rateLimit: '3,600 次/分钟（与瓦片共享桶）',
         summary: '单次返回指定数据源与图层的最新起报批次、可用预报/观测时间轴、瓦片模板、边界与色带图例。',
         params: [
           { name: 'model', location: 'query', type: 'string', required: false, defaultVal: 'auto', description: '数据源：auto（优先 ifs01，冷启动自动回退 grapes/ifs025）、ifs01、grapes、ifs025、aifs、himawari9' },
           { name: 'layer', location: 'query', type: 'string', required: false, defaultVal: 'temperature', description: '图层 ID：temperature、wind、wind_100m、precipitation、humidity、pressure、cloud、radiation、sat_truecolor、sat_infrared' },
-          { name: 'apikey', location: 'query', type: 'string', required: false, description: 'API Token（亦可通过 Authorization: Bearer 或 X-API-Key 请求头传入）' },
+          { name: 'apikey', location: 'query', type: 'string', required: false, description: '全能 API Token 或前端瓦片专用 Key（亦可通过 Authorization: Bearer 或 X-API-Key 传入）' },
         ],
         responseFields: [
           { name: 'model', type: 'string', description: '实际生效的数据源 ID（如 ifs01）' },
@@ -325,7 +327,7 @@ curl -s "\${BASE}/legend/precipitation?apikey=\${API_KEY}"`,
         method: 'GET',
         path: '/api/v1/meteo/tiles/{model}/{layer}/{run}/{ts}/{z}/{x}/{y}.{ext}',
         auth: 'token',
-        rateLimit: '600 张/分钟 · 500,000 张/日',
+        rateLimit: '3,600 张/分钟 · 200,000 张/日',
         summary: '按 EPSG:3857 Web Mercator 标准返回 256×256 东亚气象瓦片；支持彩色可视化（WebP/PNG）与数值编码（无损 PNG），东亚范围外及无降水/晴空瓦片返回 204 No Content。',
         params: [
           { name: 'model', location: 'path', type: 'string', required: true, description: 'ifs01（ECMWF 9km，默认旗舰）、grapes（CMA 13km）、ifs025（ECMWF 25km）、aifs（15 天 AI）或 auto' },
@@ -335,7 +337,7 @@ curl -s "\${BASE}/legend/precipitation?apikey=\${API_KEY}"`,
           { name: 'z / x / y', location: 'path', type: 'integer', required: true, description: '标准 XYZ 瓦片缩放与行列号，z ∈ [0, 8]' },
           { name: 'ext', location: 'path', type: 'string', required: true, description: '输出图像格式：webp（推荐，体积小）或 png' },
           { name: 'mode', location: 'query', type: 'string', required: false, defaultVal: 'visual', description: 'visual（彩色叠加图）或 data（无损数值编码 PNG）' },
-          { name: 'apikey', location: 'query', type: 'string', required: false, description: 'API Token（亦可通过 Authorization: Bearer 或 X-API-Key 传入）' },
+          { name: 'apikey', location: 'query', type: 'string', required: false, description: '全能 API Token 或前端瓦片专用 Key（浏览器直连推荐使用 qc_tile_* 并配置域名白名单）' },
         ],
         responseHeaders: [
           { name: 'X-Tile-Model / X-Tile-Layer', type: 'string', description: '实际命中的数据源与图层 ID' },
@@ -346,8 +348,9 @@ curl -s "\${BASE}/legend/precipitation?apikey=\${API_KEY}"`,
         ],
         notes: [
           {
-            title: 'mode=data 数值瓦片解码公式（前端任意点读数 / WebGL 风场粒子）',
+            title: '前端集成安全与 mode=data 数值瓦片解码公式',
             items: [
+              '浏览器侧嵌入 AMap / MapLibre / Leaflet 时，推荐在控制台创建「前端瓦片专用 Key」（qc_tile_*）并绑定域名白名单（支持 *.example.com、localhost），避免全能 Token 暴露且防止跨站盗刷',
               '标量要素（rg16-linear）：value = min + ((R * 256 + G) / 65535.0) * (max - min)，Alpha = 0 表示缺测或东亚范围外',
               '风矢量（uv8-linear）：u = -60 + (R / 255.0) * 120，v = -60 + (G / 255.0) * 120，speed = (B / 255.0) * 60（单位 m/s）',
               '新能源专项图层 wind_100m（100m 轮毂风速）与 radiation（短波辐射 GHI）由 ifs01 数据源原生提供',
@@ -428,7 +431,7 @@ if (data[3] > 0) {
         method: 'GET',
         path: '/api/v1/meteo/tiles/himawari9/{layer}/live/{ts}/{z}/{x}/{y}.webp',
         auth: 'token',
-        rateLimit: '600 张/分钟',
+        rateLimit: '3,600 张/分钟 · 200,000 张/日',
         summary: '日本气象厅葵花-9 号静止气象卫星全圆盘观测的东亚 XYZ 切片，每 10 分钟滚动保留近 6 小时（36 帧），提供真彩色与 B13 红外双通道。',
         params: [
           { name: 'layer', location: 'path', type: 'string', required: true, description: 'sat_truecolor（真彩色可见光）或 sat_infrared（10.4 μm B13 红外亮温）' },

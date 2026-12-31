@@ -57,6 +57,15 @@ def _extract_api_token(request: Request, apikey: Optional[str] = None) -> str:
     return (apikey or request.headers.get("x-api-key") or "").strip()
 
 
+def _verify_rest_token(request: Request, apikey: Optional[str] = None):
+    token = _extract_api_token(request, apikey)
+    return store.verify_and_consume_token(
+        token,
+        origin=request.headers.get("origin"),
+        referer=request.headers.get("referer"),
+    )
+
+
 def _pick_str(*vals: Optional[str]) -> Optional[str]:
     for v in vals:
         if v is not None and str(v).strip() != "":
@@ -83,11 +92,14 @@ def _detect_client_type(request: Request) -> str:
 class KeyCreatePayload(BaseModel):
     name: str = Field(min_length=1, max_length=60)
     expires_days: Optional[int] = Field(default=None, ge=1, le=365)
+    scope: str = Field(default="all", pattern="^(all|tiles_only)$")
+    allowed_referers: Optional[list[str] | str] = Field(default=None)
 
 
 class KeyUpdatePayload(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=60)
     status: Optional[str] = Field(default=None, pattern="^(active|disabled)$")
+    allowed_referers: Optional[list[str] | str] = Field(default=None)
 
 
 # ── 1. 平台元数据与控制台（需要登录） ─────────────────────────────────────────────
@@ -120,7 +132,13 @@ def list_user_keys(response: Response, user=Depends(current_user)):
 def create_user_key(payload: KeyCreatePayload, response: Response, user=Depends(current_user)):
     private(response)
     try:
-        return store.create_key(user["id"], payload.name, expires_days=payload.expires_days)
+        return store.create_key(
+            user["id"],
+            payload.name,
+            expires_days=payload.expires_days,
+            scope=payload.scope,
+            allowed_referers=payload.allowed_referers,
+        )
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err)) from None
 
@@ -128,7 +146,19 @@ def create_user_key(payload: KeyCreatePayload, response: Response, user=Depends(
 @router.patch("/api/open-api/keys/{key_id}")
 def update_user_key(key_id: int, payload: KeyUpdatePayload, response: Response, user=Depends(current_user)):
     private(response)
-    updated = store.update_key(user["id"], key_id, name=payload.name, status=payload.status)
+    extra_kwargs = {}
+    if "allowed_referers" in payload.model_fields_set:
+        extra_kwargs["allowed_referers"] = payload.allowed_referers
+    try:
+        updated = store.update_key(
+            user["id"],
+            key_id,
+            name=payload.name,
+            status=payload.status,
+            **extra_kwargs,
+        )
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from None
     if not updated:
         raise HTTPException(status_code=404, detail="密钥不存在或已吊销")
     return updated
@@ -431,8 +461,7 @@ async def v1_meteo_warnings(
     apikey: Optional[str] = Query(default=None),
 ):
     """全国实时气象灾害预警接口（中央气象台主源 + WMO CMA CAP 自动兜底，每 5 分钟同步）。"""
-    token = _extract_api_token(request, apikey)
-    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    key_info, err_msg, status, rate_headers = _verify_rest_token(request, apikey)
     if not key_info:
         return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
 
@@ -501,8 +530,7 @@ async def v1_meteo_weather(
     apikey: Optional[str] = Query(default=None),
 ):
     """商业级城市天气接口（实况 + 未来 7–14 天 + 未来 0–72 小时 + 生活指数），支持 city / adcode / 经纬度。"""
-    token = _extract_api_token(request, apikey)
-    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    key_info, err_msg, status, rate_headers = _verify_rest_token(request, apikey)
     if not key_info:
         return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
 
@@ -573,8 +601,7 @@ async def v1_meteo_forecast(
     precipitation_unit: str = Query(default="mm"),
     apikey: Optional[str] = Query(default=None),
 ):
-    token = _extract_api_token(request, apikey)
-    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    key_info, err_msg, status, rate_headers = _verify_rest_token(request, apikey)
     if not key_info:
         return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
 
@@ -651,8 +678,7 @@ async def v1_meteo_compare(
     timezone: str = Query(default="Asia/Shanghai"),
     apikey: Optional[str] = Query(default=None),
 ):
-    token = _extract_api_token(request, apikey)
-    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    key_info, err_msg, status, rate_headers = _verify_rest_token(request, apikey)
     if not key_info:
         return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
 
@@ -727,8 +753,7 @@ async def v1_meteo_archive(
     apikey: Optional[str] = Query(default=None),
 ):
     """历史气象再分析数据与葵花卫星辐射实况（/v1/archive，兼容 lat/lon/start/end 别名，支持长跨度并行分片）。"""
-    token = _extract_api_token(request, apikey)
-    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    key_info, err_msg, status, rate_headers = _verify_rest_token(request, apikey)
     if not key_info:
         return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
 
@@ -806,8 +831,7 @@ async def v1_meteo_ensemble(
     apikey: Optional[str] = Query(default=None),
 ):
     """多成员集合预报（Ensemble Forecast）。"""
-    token = _extract_api_token(request, apikey)
-    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    key_info, err_msg, status, rate_headers = _verify_rest_token(request, apikey)
     if not key_info:
         return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
 
@@ -863,8 +887,7 @@ async def v1_meteo_elevation(
     apikey: Optional[str] = Query(default=None),
 ):
     """查询指定坐标或城市的海拔高程（米，90m DEM，单次批量最多支持 100 个点）。"""
-    token = _extract_api_token(request, apikey)
-    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    key_info, err_msg, status, rate_headers = _verify_rest_token(request, apikey)
     if not key_info:
         return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
 
@@ -915,8 +938,7 @@ async def v1_meteo_spot_price(
     apikey: Optional[str] = Query(default=None),
 ):
     """中国省级电力现货日前与实时出清电价接口（元/MWh，含峰谷价差与均价汇总）。"""
-    token = _extract_api_token(request, apikey)
-    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    key_info, err_msg, status, rate_headers = _verify_rest_token(request, apikey)
     if not key_info:
         return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
 
@@ -1020,8 +1042,7 @@ async def v1_meteo_power_forecast(
     apikey: Optional[str] = Query(default=None),
 ):
     """新能源风电/光伏功率预测开放接口：支持单站 14 天多模型功率预测，或全国 17,842 场站七大区域出力与爬坡预警。"""
-    token = _extract_api_token(request, apikey)
-    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    key_info, err_msg, status, rate_headers = _verify_rest_token(request, apikey)
     if not key_info:
         return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
 
@@ -1064,8 +1085,7 @@ async def v1_grid_dispatch(
     apikey: Optional[str] = Query(default=None),
 ):
     """全国 8 大同步电网区 / 38 节点 / 70 通道 24–72h 动态消纳、弃风弃光与跨区拥堵开放接口。"""
-    token = _extract_api_token(request, apikey)
-    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    key_info, err_msg, status, rate_headers = _verify_rest_token(request, apikey)
     if not key_info:
         return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
 
@@ -1103,8 +1123,7 @@ async def v1_grid_watersheds(
     apikey: Optional[str] = Query(default=None),
 ):
     """90m-DEM 18 大水电流域水文径流、72h 降雨+融雪洪峰预警与 20 座沿海核电基地可用容量接口。"""
-    token = _extract_api_token(request, apikey)
-    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    key_info, err_msg, status, rate_headers = _verify_rest_token(request, apikey)
     if not key_info:
         return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
 
@@ -1147,8 +1166,7 @@ async def v1_energy_spot_forecast(
     apikey: Optional[str] = Query(default=None),
 ):
     """29 省定量日前现货电价预测（元/MWh · P10/P50/P90 置信带）、四模式分歧度与明日储能实战充放电计划接口。"""
-    token = _extract_api_token(request, apikey)
-    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    key_info, err_msg, status, rate_headers = _verify_rest_token(request, apikey)
     if not key_info:
         return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
 
@@ -1195,8 +1213,7 @@ async def v1_energy_trading_briefing(
     apikey: Optional[str] = Query(default=None),
 ):
     """每日 08:00 电力现货盘前交易晨报开放接口（Top 5 套利省份、深谷/高价预警、四模式分歧与通道水核电动态）。"""
-    token = _extract_api_token(request, apikey)
-    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    key_info, err_msg, status, rate_headers = _verify_rest_token(request, apikey)
     if not key_info:
         return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
 
@@ -1270,14 +1287,23 @@ def _check_playground_tile_quota(request: Request) -> None:
         raise HTTPException(status_code=429, detail=limit_err)
 
 
+def _verify_tile_request_token(request: Request, apikey: Optional[str] = None, *, consume: bool = True):
+    token = _extract_api_token(request, apikey)
+    return store.verify_and_consume_tile_token(
+        token,
+        consume=consume,
+        origin=request.headers.get("origin"),
+        referer=request.headers.get("referer"),
+    )
+
+
 @router.get("/api/v1/meteo/tiles/catalog")
 def v1_meteo_tiles_catalog(
     request: Request,
     apikey: Optional[str] = Query(default=None),
 ):
     """返回东亚气象瓦片能力清单、数据源实时状态、图层图例与标准 XYZ URL 模板。"""
-    token = _extract_api_token(request, apikey)
-    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    key_info, err_msg, status, rate_headers = _verify_tile_request_token(request, apikey, consume=True)
     if not key_info:
         return JSONResponse(
             {"error": True, "reason": err_msg, "detail": err_msg},
@@ -1311,8 +1337,7 @@ def v1_meteo_tiles_meta(
     apikey: Optional[str] = Query(default=None),
 ):
     """单次查询指定数据源与图层的最新起报批次、可用时间轴、瓦片模板与图例色带。"""
-    token = _extract_api_token(request, apikey)
-    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    key_info, err_msg, status, rate_headers = _verify_tile_request_token(request, apikey, consume=True)
     if not key_info:
         return JSONResponse(
             {"error": True, "reason": err_msg, "detail": err_msg},
@@ -1352,8 +1377,7 @@ def v1_meteo_tiles_legend(
     apikey: Optional[str] = Query(default=None),
 ):
     """返回指定图层的色带节点、物理量程与 mode=data 数值瓦片解码公式。"""
-    token = _extract_api_token(request, apikey)
-    key_info, err_msg, status, rate_headers = store.verify_and_consume_token(token)
+    key_info, err_msg, status, rate_headers = _verify_tile_request_token(request, apikey, consume=True)
     if not key_info:
         return JSONResponse(
             {"error": True, "reason": err_msg, "detail": err_msg},
@@ -1444,11 +1468,11 @@ def internal_tiles_auth(
             qs = parse_qs(orig_uri.split("?", 1)[1], keep_blank_values=False)
             if qs.get("apikey"):
                 eff_apikey = qs["apikey"][0]
-    token = _extract_api_token(request, eff_apikey)
-    key_info, err_msg, status, rate_headers = store.verify_and_consume_tile_token(token, consume=True)
+    key_info, err_msg, status, rate_headers = _verify_tile_request_token(request, eff_apikey, consume=True)
     if not key_info:
         # Nginx auth_request 仅识别 2xx/401/403（其余状态码会被转成 500）；
-        # 限流 429 时对 Nginx 子请求返回 403，由 Nginx error_page 403 还原为标准 429 JSON。
+        # 限流 429 时对 Nginx 子请求返回 403 并携带 X-Tile-Auth-Error: ratelimit，
+        # 域名白名单拒绝时返回 403 并携带 X-Tile-Auth-Error: referer，由 Nginx @tiles_auth_403 精准区分。
         out_status = 403 if (status == 429 and request.headers.get("x-nginx-auth-request") == "1") else status
         return JSONResponse(
             {"error": True, "reason": err_msg, "detail": err_msg},
@@ -1480,11 +1504,10 @@ async def v1_meteo_tile(
     apikey: Optional[str] = Query(default=None),
 ):
     """标准东亚气象 XYZ 瓦片接口（EPSG:3857，支持 WebP/PNG 及 visual/data 双模）。"""
-    token = _extract_api_token(request, apikey)
     # 经 Nginx auth_request 放行后的缓存回源带 X-QC-Tile-Prechecked=1（外网请求头由 Nginx 公共段强制清除），
-    # 后端仍做零开销内存复核（consume=False）确保绝对无法绕过鉴权且不重复扣减 600 RPM。
+    # 后端仍做零开销内存复核（consume=False）确保绝对无法绕过鉴权且不重复扣减 3,600 RPM。
     prechecked = request.headers.get("x-qc-tile-prechecked") == "1"
-    key_info, err_msg, status, rate_headers = store.verify_and_consume_tile_token(token, consume=not prechecked)
+    key_info, err_msg, status, rate_headers = _verify_tile_request_token(request, apikey, consume=not prechecked)
     if not key_info:
         return JSONResponse(
             {"error": True, "reason": err_msg, "detail": err_msg},

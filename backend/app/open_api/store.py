@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import secrets
 import threading
 import time
@@ -10,12 +11,21 @@ from collections import OrderedDict, deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..vpp import auth as vpp_auth
 from ..vpp import store as vpp_store
 
 TOKEN_PREFIX = "qc_live_"
-MAX_ACTIVE_KEYS_PER_USER = 5
+TILE_TOKEN_PREFIX = "qc_tile_"
+KEY_SCOPE_ALL = "all"
+KEY_SCOPE_TILES_ONLY = "tiles_only"
+VALID_KEY_SCOPES = {KEY_SCOPE_ALL, KEY_SCOPE_TILES_ONLY}
+MAX_ACTIVE_KEYS_PER_USER = 10
+MAX_ALLOWED_REFERERS = 20
+_UNSET: Any = object()
+_HOST_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_IPV4_RE = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$")
 DEFAULT_RPM_LIMIT = max(0, int(os.getenv("OPEN_API_SOFT_RPM_LIMIT", "120")))
 DEFAULT_DAILY_LIMIT = max(0, int(os.getenv("OPEN_API_SOFT_DAILY_LIMIT", "200000")))
 SOFT_RPM_LIMIT = DEFAULT_RPM_LIMIT
@@ -42,8 +52,8 @@ _TILE_TOKEN_CACHE_TTL_SEC = 30.0
 _TILE_TOKEN_CACHE_MAX = 1024
 _TILE_USAGE_FLUSH_COUNT = 50
 _TILE_USAGE_FLUSH_SEC = 60.0
-DEFAULT_TILE_RPM_LIMIT = max(0, int(os.getenv("OPEN_API_TILE_RPM_LIMIT", "600")))
-DEFAULT_TILE_DAILY_LIMIT = max(0, int(os.getenv("OPEN_API_TILE_DAILY_LIMIT", "500000")))
+DEFAULT_TILE_RPM_LIMIT = max(0, int(os.getenv("OPEN_API_TILE_RPM_LIMIT", "3600")))
+DEFAULT_TILE_DAILY_LIMIT = max(0, int(os.getenv("OPEN_API_TILE_DAILY_LIMIT", "200000")))
 _log_prune_lock = threading.Lock()
 _last_global_prune: dict[Path, float] = {}
 _global_write_counts: dict[Path, int] = {}
@@ -137,6 +147,185 @@ def mask_token(prefix: str, suffix: str) -> str:
     return f"{prefix}••••{suffix}"
 
 
+def _effective_tile_limits(rpm_limit: int | None, daily_limit: int | None, *, is_admin: bool) -> tuple[int, int]:
+    """计算单个 Token 实际生效的瓦片 RPM 与日限额（默认 3,600 张/分、200,000 张/日，0 表示无限制）。"""
+    if is_admin:
+        return 0, 0
+    if rpm_limit is not None and rpm_limit < 0:
+        eff_rpm = 0
+    elif rpm_limit and rpm_limit > 0:
+        eff_rpm = max(DEFAULT_TILE_RPM_LIMIT, int(rpm_limit) * 5)
+    else:
+        eff_rpm = DEFAULT_TILE_RPM_LIMIT
+
+    if daily_limit is not None and daily_limit < 0:
+        eff_daily = 0
+    elif daily_limit and daily_limit > 0:
+        eff_daily = max(DEFAULT_TILE_DAILY_LIMIT, int(daily_limit))
+    else:
+        eff_daily = DEFAULT_TILE_DAILY_LIMIT
+    return eff_rpm, eff_daily
+
+
+def normalize_key_scope(raw: str | None) -> str:
+    val = (raw or KEY_SCOPE_ALL).strip().lower()
+    if val not in VALID_KEY_SCOPES:
+        raise ValueError("密钥作用域仅支持 all 或 tiles_only")
+    return val
+
+
+def _validate_host_token(host: str, *, allow_single_label: bool) -> None:
+    if not host or len(host) > 253:
+        raise ValueError(f"无效的域名规则：{host!r}")
+    if host == "localhost":
+        return
+    if _IPV4_RE.match(host):
+        parts = host.split(".")
+        if all(0 <= int(p) <= 255 for p in parts):
+            return
+        raise ValueError(f"无效的 IPv4 地址：{host}")
+    labels = host.split(".")
+    if not allow_single_label and len(labels) < 2:
+        raise ValueError(f"域名白名单须包含主域名（如 example.com 或 *.example.com）：{host}")
+    for lbl in labels:
+        if not _HOST_LABEL_RE.match(lbl):
+            raise ValueError(f"无效的域名规则：{host}")
+
+
+def normalize_allowed_referers(raw: str | list[str] | tuple[str, ...] | None) -> list[str]:
+    """规范化 Referer/Origin 域名白名单（支持逗号/换行分隔、URL 自动提取主机、*.domain.tld 与可选端口）。"""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        tokens = [t for t in re.split(r"[\s,;，；]+", raw.strip()) if t]
+    elif isinstance(raw, (list, tuple)):
+        tokens = []
+        for item in raw:
+            if item is None:
+                continue
+            tokens.extend(t for t in re.split(r"[\s,;，；]+", str(item).strip()) if t)
+    else:
+        raise ValueError("域名白名单格式不正确")
+
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for tok in tokens:
+        s = tok.strip().lower()
+        if not s:
+            continue
+        if s in ("*", "*:*", "*/*"):
+            raise ValueError("通配符必须指定主域名（如 *.example.com）；如需不限域名请留空")
+        if "://" in s:
+            s = s.split("://", 1)[1]
+        for sep in ("/", "?", "#"):
+            if sep in s:
+                s = s.split(sep, 1)[0]
+        if "@" in s:
+            raise ValueError(f"域名白名单不允许包含用户信息：{tok}")
+        s = s.rstrip(".")
+        if not s:
+            continue
+
+        port_str = ""
+        host_part = s
+        if ":" in s:
+            if s.count(":") > 1:
+                raise ValueError(f"无效的域名或端口规则：{tok}")
+            host_part, port_raw = s.rsplit(":", 1)
+            if not port_raw.isdigit():
+                raise ValueError(f"端口号必须为数字：{tok}")
+            port_num = int(port_raw)
+            if not (1 <= port_num <= 65535):
+                raise ValueError(f"端口号须在 1–65535 之间：{tok}")
+            port_str = f":{port_num}"
+
+        host_part = host_part.rstrip(".")
+        if host_part.startswith("*."):
+            base = host_part[2:]
+            if "*" in base:
+                raise ValueError(f"通配符仅允许出现在最左侧（如 *.example.com）：{tok}")
+            if _IPV4_RE.match(base) or base == "localhost":
+                raise ValueError(f"IP 或 localhost 不支持通配符前缀：{tok}")
+            _validate_host_token(base, allow_single_label=False)
+            norm = f"*.{base}{port_str}"
+        else:
+            if "*" in host_part:
+                raise ValueError(f"通配符仅允许 *.domain.tld 形式：{tok}")
+            _validate_host_token(host_part, allow_single_label=False)
+            norm = f"{host_part}{port_str}"
+
+        if norm not in seen:
+            seen.add(norm)
+            cleaned.append(norm)
+            if len(cleaned) > MAX_ALLOWED_REFERERS:
+                raise ValueError(f"单个密钥最多配置 {MAX_ALLOWED_REFERERS} 条域名白名单规则")
+    return cleaned
+
+
+def parse_allowed_referers(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    return [item.strip().lower() for item in str(raw).split(",") if item.strip()]
+
+
+def extract_request_host_port(*, origin: str | None, referer: str | None) -> tuple[str, int] | None:
+    """从 Origin（优先）或 Referer 请求头提取小写主机名与端口。"""
+    for raw_val in (origin, referer):
+        val = (raw_val or "").strip()
+        if not val or val.lower() == "null":
+            continue
+        try:
+            parsed = urlsplit(val)
+        except ValueError:
+            continue
+        scheme = (parsed.scheme or "").lower()
+        if scheme not in ("http", "https"):
+            continue
+        host = (parsed.hostname or "").strip().lower().rstrip(".")
+        if not host:
+            continue
+        try:
+            port = parsed.port
+        except ValueError:
+            continue
+        eff_port = int(port) if port is not None else (443 if scheme == "https" else 80)
+        return host, eff_port
+    return None
+
+
+def match_referer_whitelist(
+    allowed_patterns: list[str],
+    *,
+    origin: str | None,
+    referer: str | None,
+) -> bool:
+    """校验请求 Origin / Referer 是否命中密钥域名白名单；白名单非空且缺失合法来源头时拒绝。"""
+    if not allowed_patterns:
+        return True
+    hp = extract_request_host_port(origin=origin, referer=referer)
+    if hp is None:
+        return False
+    req_host, req_port = hp
+    for pat in allowed_patterns:
+        pat_host = pat
+        pat_port: int | None = None
+        if ":" in pat:
+            pat_host, p_raw = pat.rsplit(":", 1)
+            try:
+                pat_port = int(p_raw)
+            except ValueError:
+                continue
+        if pat_port is not None and req_port != pat_port:
+            continue
+        if pat_host.startswith("*."):
+            suffix = pat_host[1:]  # 包含前导点号（如 ".example.com"），杜绝 evil-example.com 绕过
+            if req_host.endswith(suffix) and len(req_host) > len(suffix):
+                return True
+        elif req_host == pat_host:
+            return True
+    return False
+
+
 def initialize() -> None:
     vpp_store.initialize()
     target = (vpp_store.ROOT / "vpp.sqlite").resolve()
@@ -152,6 +341,9 @@ def initialize() -> None:
                 key_prefix TEXT NOT NULL,
                 key_suffix TEXT NOT NULL,
                 key_hash TEXT NOT NULL UNIQUE,
+                key_plain TEXT NOT NULL DEFAULT '',
+                scope TEXT NOT NULL DEFAULT 'all',
+                allowed_referers TEXT NOT NULL DEFAULT '',
                 status TEXT NOT NULL DEFAULT 'active',
                 rpm_limit INTEGER NOT NULL DEFAULT 0,
                 daily_limit INTEGER NOT NULL DEFAULT 0,
@@ -192,6 +384,10 @@ def initialize() -> None:
         cols = {r[1] for r in c.execute("PRAGMA table_info(api_keys)")}
         if "key_plain" not in cols:
             c.execute("ALTER TABLE api_keys ADD COLUMN key_plain TEXT NOT NULL DEFAULT ''")
+        if "scope" not in cols:
+            c.execute("ALTER TABLE api_keys ADD COLUMN scope TEXT NOT NULL DEFAULT 'all'")
+        if "allowed_referers" not in cols:
+            c.execute("ALTER TABLE api_keys ADD COLUMN allowed_referers TEXT NOT NULL DEFAULT ''")
         mig = c.execute(
             "SELECT value FROM meta WHERE key='open_api_daily_limit_migration'"
         ).fetchone()
@@ -218,14 +414,14 @@ def initialize() -> None:
 
 
 def get_or_create_user_token(user_id: int) -> dict[str, Any]:
-    """每个用户默认持有唯一一个专属 Token；首次获取时自动创建。"""
+    """每个用户默认持有唯一一个全能专属 Token（scope='all'）；首次获取时自动创建，不影响前端瓦片专用 Key。"""
     initialize()
     with vpp_store.db() as c:
         row = c.execute(
             """
             SELECT id, name, key_plain, created_at, last_used_at
             FROM api_keys
-            WHERE user_id=? AND status='active' AND key_plain!=''
+            WHERE user_id=? AND status='active' AND scope='all' AND key_plain!=''
             ORDER BY id DESC LIMIT 1
             """,
             (user_id,),
@@ -236,33 +432,62 @@ def get_or_create_user_token(user_id: int) -> dict[str, Any]:
                 "created_at": row["created_at"],
                 "last_used_at": row["last_used_at"],
             }
-        # 清理旧版无明文或失效记录，生成唯一专属 Token
-        c.execute("UPDATE api_keys SET status='revoked' WHERE user_id=? AND status!='revoked'", (user_id,))
+        # 仅替换旧版无明文或失效的全能 Token，保留前端瓦片专用 Key
+        quota_row = c.execute(
+            """
+            SELECT rpm_limit, daily_limit
+            FROM api_keys
+            WHERE user_id=? AND status!='revoked'
+            ORDER BY (scope='all') DESC, id DESC LIMIT 1
+            """,
+            (user_id,),
+        ).fetchone()
+        init_rpm = int(quota_row["rpm_limit"]) if quota_row else 0
+        init_daily = int(quota_row["daily_limit"]) if quota_row else 0
+        c.execute(
+            "UPDATE api_keys SET status='revoked' WHERE user_id=? AND scope='all' AND status!='revoked'",
+            (user_id,),
+        )
         raw_secret = secrets.token_urlsafe(24).replace("-", "").replace("_", "")[:32]
         plain = f"{TOKEN_PREFIX}{raw_secret}"
         now_iso = _utc_now().isoformat()
         c.execute(
             """
-            INSERT INTO api_keys(user_id, name, key_prefix, key_suffix, key_hash, key_plain, status, rpm_limit, daily_limit, expires_at, created_at)
-            VALUES (?, '专属 Token', ?, ?, ?, ?, 'active', 0, 0, NULL, ?)
+            INSERT INTO api_keys(user_id, name, key_prefix, key_suffix, key_hash, key_plain, scope, allowed_referers, status, rpm_limit, daily_limit, expires_at, created_at)
+            VALUES (?, '专属 Token', ?, ?, ?, ?, 'all', '', 'active', ?, ?, NULL, ?)
             """,
-            (user_id, plain[:12], plain[-4:], hash_token(plain), plain, now_iso),
+            (user_id, plain[:12], plain[-4:], hash_token(plain), plain, init_rpm, init_daily, now_iso),
         )
     return {"token": plain, "created_at": now_iso, "last_used_at": None}
 
 
 def reset_user_token(user_id: int) -> dict[str, Any]:
-    """吊销旧 Token 并重新生成一把新的专属 Token。"""
+    """吊销旧的全能专属 Token 并重新生成一把新 Token（不影响前端瓦片专用 Key）。"""
     initialize()
     with vpp_store.db() as c:
-        c.execute("UPDATE api_keys SET status='revoked' WHERE user_id=? AND status!='revoked'", (user_id,))
+        c.execute(
+            "UPDATE api_keys SET status='revoked' WHERE user_id=? AND scope='all' AND status!='revoked'",
+            (user_id,),
+        )
     invalidate_tile_token_cache()
     return get_or_create_user_token(user_id)
 
 
-def create_key(user_id: int, name: str, expires_days: int | None = None) -> dict[str, Any]:
+def create_key(
+    user_id: int,
+    name: str,
+    expires_days: int | None = None,
+    *,
+    scope: str = KEY_SCOPE_ALL,
+    allowed_referers: str | list[str] | tuple[str, ...] | None = None,
+) -> dict[str, Any]:
     initialize()
-    clean_name = (name or "").strip()[:60] or "默认 API Key"
+    clean_scope = normalize_key_scope(scope)
+    clean_referers = normalize_allowed_referers(allowed_referers)
+    default_name = "前端瓦片专用 Key" if clean_scope == KEY_SCOPE_TILES_ONLY else "默认 API Key"
+    clean_name = (name or "").strip()[:60] or default_name
+    prefix_head = TILE_TOKEN_PREFIX if clean_scope == KEY_SCOPE_TILES_ONLY else TOKEN_PREFIX
+
     with vpp_store.db() as c:
         active_cnt = c.execute(
             "SELECT COUNT(*) FROM api_keys WHERE user_id=? AND status!='revoked'",
@@ -270,16 +495,28 @@ def create_key(user_id: int, name: str, expires_days: int | None = None) -> dict
         ).fetchone()[0]
         if active_cnt >= MAX_ACTIVE_KEYS_PER_USER:
             raise ValueError(f"每个账号最多同时持有 {MAX_ACTIVE_KEYS_PER_USER} 个密钥，请先删除不用的密钥")
+        quota_row = c.execute(
+            """
+            SELECT rpm_limit, daily_limit
+            FROM api_keys
+            WHERE user_id=? AND status!='revoked'
+            ORDER BY (scope='all') DESC, id DESC LIMIT 1
+            """,
+            (user_id,),
+        ).fetchone()
+        init_rpm = int(quota_row["rpm_limit"]) if quota_row else 0
+        init_daily = int(quota_row["daily_limit"]) if quota_row else 0
         raw_secret = secrets.token_urlsafe(24).replace("-", "").replace("_", "")[:32]
-        plain = f"{TOKEN_PREFIX}{raw_secret}"
+        plain = f"{prefix_head}{raw_secret}"
         key_prefix = plain[:12]
         key_suffix = plain[-4:]
         now = _utc_now()
         expires_at = (now + timedelta(days=expires_days)).isoformat() if expires_days else None
+        stored_plain = plain if clean_scope == KEY_SCOPE_TILES_ONLY else ""
         cursor = c.execute(
             """
-            INSERT INTO api_keys(user_id, name, key_prefix, key_suffix, key_hash, status, rpm_limit, daily_limit, expires_at, created_at)
-            VALUES (?, ?, ?, ?, ?, 'active', 0, 0, ?, ?)
+            INSERT INTO api_keys(user_id, name, key_prefix, key_suffix, key_hash, key_plain, scope, allowed_referers, status, rpm_limit, daily_limit, expires_at, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)
             """,
             (
                 user_id,
@@ -287,26 +524,49 @@ def create_key(user_id: int, name: str, expires_days: int | None = None) -> dict
                 key_prefix,
                 key_suffix,
                 hash_token(plain),
+                stored_plain,
+                clean_scope,
+                ",".join(clean_referers),
+                init_rpm,
+                init_daily,
                 expires_at,
                 now.isoformat(),
             ),
         )
         key_id = cursor.lastrowid
+    invalidate_tile_token_cache()
+    eff_rpm, eff_daily = (
+        _effective_tile_limits(init_rpm, init_daily, is_admin=False)
+        if clean_scope == KEY_SCOPE_TILES_ONLY
+        else _effective_token_limits(init_rpm, init_daily, is_admin=False)
+    )
     return {
         "id": key_id,
         "name": clean_name,
         "token": plain,
         "masked_key": mask_token(key_prefix, key_suffix),
+        "scope": clean_scope,
+        "allowed_referers": clean_referers,
         "status": "active",
-        "rpm_limit": SOFT_RPM_LIMIT,
-        "daily_limit": SOFT_DAILY_LIMIT,
+        "rpm_limit": eff_rpm,
+        "daily_limit": eff_daily,
         "expires_at": expires_at,
         "created_at": now.isoformat(),
     }
 
 
-def update_key(user_id: int, key_id: int, *, name: str | None = None, status: str | None = None) -> dict[str, Any] | None:
+def update_key(
+    user_id: int,
+    key_id: int,
+    *,
+    name: str | None = None,
+    status: str | None = None,
+    allowed_referers: Any = _UNSET,
+) -> dict[str, Any] | None:
     initialize()
+    next_referers_str: str | None = None
+    if allowed_referers is not _UNSET:
+        next_referers_str = ",".join(normalize_allowed_referers(allowed_referers))
     with vpp_store.db() as c:
         row = c.execute(
             "SELECT * FROM api_keys WHERE id=? AND user_id=? AND status!='revoked'",
@@ -316,13 +576,21 @@ def update_key(user_id: int, key_id: int, *, name: str | None = None, status: st
             return None
         next_name = (name.strip()[:60] if name is not None else row["name"]) or row["name"]
         next_status = status if status in ("active", "disabled") else row["status"]
+        final_referers = row["allowed_referers"] if next_referers_str is None else next_referers_str
         c.execute(
-            "UPDATE api_keys SET name=?, status=? WHERE id=? AND user_id=?",
-            (next_name, next_status, key_id, user_id),
+            "UPDATE api_keys SET name=?, status=?, allowed_referers=? WHERE id=? AND user_id=?",
+            (next_name, next_status, final_referers, key_id, user_id),
         )
         updated = c.execute("SELECT * FROM api_keys WHERE id=?", (key_id,)).fetchone()
+        total_req = int(
+            c.execute(
+                "SELECT COALESCE(SUM(request_count), 0) FROM api_usage_daily WHERE api_key_id=?",
+                (key_id,),
+            ).fetchone()[0]
+            or 0
+        )
     invalidate_tile_token_cache()
-    return _format_key_row(updated, 0)
+    return _format_key_row(updated, total_req)
 
 
 def revoke_key(user_id: int, key_id: int) -> bool:
@@ -339,10 +607,16 @@ def revoke_key(user_id: int, key_id: int) -> bool:
 
 
 def _format_key_row(row: Any, total_requests: int) -> dict[str, Any]:
-    return {
+    row_keys = set(row.keys()) if hasattr(row, "keys") else set()
+    scope = str(row["scope"] or KEY_SCOPE_ALL) if "scope" in row_keys else KEY_SCOPE_ALL
+    referers_raw = row["allowed_referers"] if "allowed_referers" in row_keys else ""
+    plain = str(row["key_plain"] or "") if "key_plain" in row_keys else ""
+    out: dict[str, Any] = {
         "id": row["id"],
         "name": row["name"],
         "masked_key": mask_token(row["key_prefix"], row["key_suffix"]),
+        "scope": scope,
+        "allowed_referers": parse_allowed_referers(referers_raw),
         "status": row["status"],
         "rpm_limit": row["rpm_limit"],
         "daily_limit": row["daily_limit"],
@@ -351,6 +625,9 @@ def _format_key_row(row: Any, total_requests: int) -> dict[str, Any]:
         "created_at": row["created_at"],
         "total_requests": total_requests,
     }
+    if scope == KEY_SCOPE_TILES_ONLY and plain:
+        out["token"] = plain
+    return out
 
 
 def user_dashboard(user_id: int) -> dict[str, Any]:
@@ -411,9 +688,11 @@ def user_dashboard(user_id: int) -> dict[str, Any]:
     with vpp_store.db() as c:
         user_row = c.execute("SELECT email FROM users WHERE id=?", (user_id,)).fetchone()
     is_admin = bool(user_row and vpp_auth.is_admin_email(user_row["email"]))
-    raw_daily = max((k["daily_limit"] for k in keys), default=0)
-    raw_rpm = max((k["rpm_limit"] for k in keys), default=0)
+    quota_keys = [k for k in keys if k["scope"] == KEY_SCOPE_ALL] or keys
+    raw_daily = -1 if any(k["daily_limit"] < 0 for k in quota_keys) else max((k["daily_limit"] for k in quota_keys), default=0)
+    raw_rpm = -1 if any(k["rpm_limit"] < 0 for k in quota_keys) else max((k["rpm_limit"] for k in quota_keys), default=0)
     rpm_limit, daily_limit = _effective_token_limits(raw_rpm, raw_daily, is_admin=is_admin)
+    tile_rpm_limit, tile_daily_limit = _effective_tile_limits(raw_rpm, raw_daily, is_admin=is_admin)
 
     trend = [
         {"day": d, "requests": trend_map.get(d, (0, 0))[0], "errors": trend_map.get(d, (0, 0))[1]}
@@ -442,6 +721,8 @@ def user_dashboard(user_id: int) -> dict[str, Any]:
             "month_requests": int(month_row["req"] or 0),
             "daily_limit": daily_limit,
             "rpm_limit": rpm_limit,
+            "tile_rpm_limit": tile_rpm_limit,
+            "tile_daily_limit": tile_daily_limit,
             "active_keys": active_count,
             "max_keys": MAX_ACTIVE_KEYS_PER_USER,
         },
@@ -451,8 +732,13 @@ def user_dashboard(user_id: int) -> dict[str, Any]:
     }
 
 
-def verify_and_consume_token(token: str) -> tuple[dict[str, Any] | None, str | None, int, dict[str, str]]:
-    """校验 API Token 并执行个人免费软性防刷限流（默认 120 RPM / 200,000 次/日，管理员免限流）。"""
+def verify_and_consume_token(
+    token: str,
+    *,
+    origin: str | None = None,
+    referer: str | None = None,
+) -> tuple[dict[str, Any] | None, str | None, int, dict[str, str]]:
+    """校验 API Token 并执行作用域、域名白名单与个人免费软性防刷限流（默认 120 RPM / 200,000 次/日，管理员免限流）。"""
     initialize()
     clean = (token or "").strip()
     if not clean:
@@ -462,7 +748,7 @@ def verify_and_consume_token(token: str) -> tuple[dict[str, Any] | None, str | N
     with vpp_store.db() as c:
         row = c.execute(
             """
-            SELECT k.id, k.user_id, k.name, k.status, k.expires_at, k.rpm_limit, k.daily_limit, u.email
+            SELECT k.id, k.user_id, k.name, k.scope, k.allowed_referers, k.status, k.expires_at, k.rpm_limit, k.daily_limit, u.email
             FROM api_keys k
             JOIN users u ON u.id = k.user_id
             WHERE k.key_hash=?
@@ -479,6 +765,14 @@ def verify_and_consume_token(token: str) -> tuple[dict[str, Any] | None, str | N
                     return None, "API Token 已过期", 401, {}
             except ValueError:
                 pass
+
+        key_scope = str(row["scope"] or KEY_SCOPE_ALL)
+        if key_scope == KEY_SCOPE_TILES_ONLY:
+            return None, "该 Key 为前端瓦片专用 Key，仅支持 /api/v1/meteo/tiles/* 接口；调用数据接口请使用全能 API Token", 403, {}
+
+        allowed_refs = parse_allowed_referers(row["allowed_referers"])
+        if allowed_refs and not match_referer_whitelist(allowed_refs, origin=origin, referer=referer):
+            return None, "请求来源域名不在该 Key 的白名单中", 403, {}
 
         db_today_count = int(
             c.execute(
@@ -544,6 +838,7 @@ def verify_and_consume_token(token: str) -> tuple[dict[str, Any] | None, str | N
             "user_id": row["user_id"],
             "name": row["name"],
             "email": row["email"],
+            "scope": key_scope,
             "is_admin": is_admin,
             "rpm_limit": int(row["rpm_limit"] or 0),
             "daily_limit": int(row["daily_limit"] or 0),
@@ -555,7 +850,7 @@ def verify_and_consume_token(token: str) -> tuple[dict[str, Any] | None, str | N
 
 
 def identify_token_actor(token: str) -> dict[str, Any] | None:
-    """轻量只读校验 Token 归属（用于公开前端接口提额，不消耗 Open API 日配额）。"""
+    """轻量只读校验全能 Token 归属（用于公开前端接口提额，不消耗 Open API 日配额；前端瓦片专用 Key 不予提权）。"""
     clean = (token or "").strip()
     if not clean:
         return None
@@ -563,7 +858,7 @@ def identify_token_actor(token: str) -> dict[str, Any] | None:
     with vpp_store.db() as c:
         row = c.execute(
             """
-            SELECT k.user_id, k.status, k.expires_at, u.email
+            SELECT k.user_id, k.scope, k.status, k.expires_at, u.email
             FROM api_keys k
             JOIN users u ON u.id = k.user_id
             WHERE k.key_hash=?
@@ -571,6 +866,8 @@ def identify_token_actor(token: str) -> dict[str, Any] | None:
             (hash_token(clean),),
         ).fetchone()
     if not row or row["status"] != "active":
+        return None
+    if str(row["scope"] or KEY_SCOPE_ALL) != KEY_SCOPE_ALL:
         return None
     if row["expires_at"]:
         try:
@@ -1033,7 +1330,7 @@ def _lookup_tile_token_cached(clean_token: str) -> dict[str, Any] | None:
     with vpp_store.db() as c:
         row = c.execute(
             """
-            SELECT k.id, k.user_id, k.name, k.status, k.expires_at, k.rpm_limit, k.daily_limit, u.email
+            SELECT k.id, k.user_id, k.name, k.scope, k.allowed_referers, k.status, k.expires_at, k.rpm_limit, k.daily_limit, u.email
             FROM api_keys k
             JOIN users u ON u.id = k.user_id
             WHERE k.key_hash=?
@@ -1045,6 +1342,8 @@ def _lookup_tile_token_cached(clean_token: str) -> dict[str, Any] | None:
             "id": int(row["id"]),
             "user_id": int(row["user_id"]),
             "name": str(row["name"]),
+            "scope": str(row["scope"] or KEY_SCOPE_ALL),
+            "allowed_referers": parse_allowed_referers(row["allowed_referers"]),
             "status": str(row["status"]),
             "expires_at": row["expires_at"],
             "rpm_limit": int(row["rpm_limit"] or 0),
@@ -1066,8 +1365,10 @@ def verify_and_consume_tile_token(
     token: str,
     *,
     consume: bool = True,
+    origin: str | None = None,
+    referer: str | None = None,
 ) -> tuple[dict[str, Any] | None, str | None, int, dict[str, str]]:
-    """高速校验瓦片 API Token 并执行地图专用滑动限流（默认 600 RPM / 500,000 瓦片/日，管理员免限流）。"""
+    """高速校验瓦片 API Token（支持全能 Token 与前端瓦片专用 Key + 域名白名单）并执行独立限流（默认 3,600 张/分、200,000 张/日）。"""
     clean = (token or "").strip()
     if not clean:
         return None, "缺少 API Token，请在 Header 中传入 Authorization: Bearer <token> 或参数 ?apikey=<token>", 401, {}
@@ -1084,10 +1385,17 @@ def verify_and_consume_tile_token(
         except ValueError:
             pass
 
+    allowed_refs = list(row.get("allowed_referers") or [])
+    if allowed_refs and not match_referer_whitelist(allowed_refs, origin=origin, referer=referer):
+        return (
+            None,
+            "请求来源域名不在该瓦片 Key 的白名单中",
+            403,
+            {"X-Tile-Auth-Error": "referer"},
+        )
+
     is_admin = vpp_auth.is_admin_email(row["email"])
-    base_rpm, base_daily = _effective_token_limits(row["rpm_limit"], row["daily_limit"], is_admin=is_admin)
-    eff_rpm = 0 if is_admin else max(DEFAULT_TILE_RPM_LIMIT, base_rpm * 5 if base_rpm > 0 else 0)
-    eff_daily = 0 if is_admin else max(DEFAULT_TILE_DAILY_LIMIT, base_daily * 5 if base_daily > 0 else 0)
+    eff_rpm, eff_daily = _effective_tile_limits(row["rpm_limit"], row["daily_limit"], is_admin=is_admin)
     rate_headers: dict[str, str] = {}
 
     if consume and (eff_rpm > 0 or eff_daily > 0):
@@ -1102,6 +1410,7 @@ def verify_and_consume_tile_token(
                 rate_headers["X-RateLimit-Limit-Day"] = str(eff_daily)
                 rate_headers["X-RateLimit-Remaining-Day"] = "0"
                 rate_headers["Retry-After"] = "3600"
+                rate_headers["X-Tile-Auth-Error"] = "ratelimit"
                 return (
                     None,
                     f"今日瓦片请求已达免费软性限额（{eff_daily} 张/日），次日 00:00 (UTC+8) 自动重置",
@@ -1117,6 +1426,7 @@ def verify_and_consume_tile_token(
                 rate_headers["X-RateLimit-Limit-Minute"] = str(eff_rpm)
                 rate_headers["X-RateLimit-Remaining-Minute"] = "0"
                 rate_headers["Retry-After"] = str(retry_after)
+                rate_headers["X-Tile-Auth-Error"] = "ratelimit"
                 return (
                     None,
                     f"瓦片请求过于频繁（上限 {eff_rpm} 张/分钟），请约 {retry_after} 秒后重试",
@@ -1140,6 +1450,8 @@ def verify_and_consume_tile_token(
             "user_id": row["user_id"],
             "name": row["name"],
             "email": row["email"],
+            "scope": row.get("scope", KEY_SCOPE_ALL),
+            "allowed_referers": allowed_refs,
             "is_admin": is_admin,
             "rpm_limit": eff_rpm,
             "daily_limit": eff_daily,
@@ -1159,8 +1471,8 @@ def check_playground_tile_rate_limit(
     """文档与示例中心地图预览专用瓦片限流：支持平滑拖拽、切换图层与时间轴播放。"""
     if is_admin:
         return True, None
-    rpm_limit = 600 if logged_in else 360
-    daily_limit = 15000 if logged_in else 5000
+    rpm_limit = 1800 if logged_in else 900
+    daily_limit = 50000 if logged_in else 15000
     now_mono = time.monotonic()
     today = _today_cn()
     bucket_key = f"pgtile:{client_key}"

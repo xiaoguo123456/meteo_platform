@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { fetchJson } from './net';
+import { fetchJson, mutateJson } from './net';
 
 interface Props {
   email: string | null | undefined;
@@ -15,15 +15,34 @@ interface Props {
 type ConsoleSection = 'overview' | 'ai';
 type IntegrationTab = 'mcp' | 'cli' | 'rest';
 
+interface ApiKeyItem {
+  id: number;
+  name: string;
+  masked_key: string;
+  token?: string;
+  scope: 'all' | 'tiles_only' | string;
+  allowed_referers: string[];
+  status: 'active' | 'disabled' | string;
+  total_requests: number;
+  last_used_at: string | null;
+  created_at: string;
+}
+
 interface DashboardData {
   summary: {
     today_requests: number;
     today_errors: number;
     today_cache_hits: number;
     month_requests: number;
+    tile_rpm_limit?: number;
+    tile_daily_limit?: number;
+    active_keys?: number;
+    max_keys?: number;
   };
+  keys: ApiKeyItem[];
   logs: {
     id: number;
+    key_name?: string;
     endpoint: string;
     params_summary: string;
     status_code: number;
@@ -74,6 +93,17 @@ export default function OpenApiAi({
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
+
+  // 前端瓦片专用 Key（域名白名单）管理状态
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newKeyName, setNewKeyName] = useState('');
+  const [newKeyDomains, setNewKeyDomains] = useState('');
+  const [keyBusy, setKeyBusy] = useState(false);
+  const [keyError, setKeyError] = useState('');
+  const [revealedKeyIds, setRevealedKeyIds] = useState<Record<number, boolean>>({});
+  const [editingKeyId, setEditingKeyId] = useState<number | null>(null);
+  const [editDomains, setEditDomains] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
 
   useEffect(() => {
     setSection(initialSection);
@@ -204,6 +234,93 @@ print(data["location"]["display_name"], data["now"]["text"], f"{data['now']['tem
     }
   };
 
+  const tileKeys = (dashboard?.keys ?? []).filter((k) => k.scope === 'tiles_only');
+
+  const handleCreateTileKey = async () => {
+    const cleanName = newKeyName.trim();
+    if (!cleanName) {
+      setKeyError('请输入密钥名称');
+      return;
+    }
+    setKeyBusy(true);
+    setKeyError('');
+    try {
+      const created = await mutateJson<{ id: number; token?: string }>('/api/open-api/keys', {
+        method: 'POST',
+        body: {
+          name: cleanName,
+          scope: 'tiles_only',
+          allowed_referers: newKeyDomains.trim(),
+        },
+        timeout: 12000,
+      });
+      setNewKeyName('');
+      setNewKeyDomains('');
+      setCreateOpen(false);
+      if (created?.id) {
+        setRevealedKeyIds((prev) => ({ ...prev, [created.id]: true }));
+      }
+      await loadDashboard();
+    } catch (e) {
+      setKeyError(e instanceof Error ? e.message : '创建失败');
+    } finally {
+      setKeyBusy(false);
+    }
+  };
+
+  const handleSaveDomains = async (keyId: number) => {
+    setKeyBusy(true);
+    setKeyError('');
+    try {
+      await mutateJson(`/api/open-api/keys/${keyId}`, {
+        method: 'PATCH',
+        body: { allowed_referers: editDomains.trim() },
+        timeout: 12000,
+      });
+      setEditingKeyId(null);
+      await loadDashboard();
+    } catch (e) {
+      setKeyError(e instanceof Error ? e.message : '域名白名单更新失败');
+    } finally {
+      setKeyBusy(false);
+    }
+  };
+
+  const handleToggleKeyStatus = async (item: ApiKeyItem) => {
+    setKeyBusy(true);
+    setKeyError('');
+    try {
+      await mutateJson(`/api/open-api/keys/${item.id}`, {
+        method: 'PATCH',
+        body: { status: item.status === 'active' ? 'disabled' : 'active' },
+        timeout: 12000,
+      });
+      await loadDashboard();
+    } catch (e) {
+      setKeyError(e instanceof Error ? e.message : '状态切换失败');
+    } finally {
+      setKeyBusy(false);
+    }
+  };
+
+  const handleDeleteKey = async (keyId: number) => {
+    setKeyBusy(true);
+    setKeyError('');
+    try {
+      await mutateJson(`/api/open-api/keys/${keyId}`, {
+        method: 'DELETE',
+        timeout: 12000,
+      });
+      setConfirmDeleteId(null);
+      if (editingKeyId === keyId) setEditingKeyId(null);
+      await loadDashboard();
+    } catch (e) {
+      setKeyError(e instanceof Error ? e.message : '删除失败');
+    } finally {
+      setKeyBusy(false);
+    }
+  };
+
   return (
     <div className="oa-console-wrap">
       {/* 控制台子分区切换 */}
@@ -231,7 +348,8 @@ print(data["location"]["display_name"], data["now"]["text"], f"{data['now']['tem
 
         <div className="oa-console-quotas oa-num">
           <span className="oa-tag">JSON 120 次/分</span>
-          <span className="oa-tag oa-tag-blue">瓦片 600 张/分</span>
+          <span className="oa-tag oa-tag-blue">瓦片 3,600 张/分</span>
+          <span className="oa-tag">瓦片 200,000 张/日</span>
         </div>
       </div>
 
@@ -242,6 +360,7 @@ print(data["location"]["display_name"], data["now"]["text"], f"{data['now']['tem
             <div className="oa-token-row">
               <div className="oa-token-info">
                 <span className="oa-token-label">API Token</span>
+                <span className="oa-tag">全能密钥</span>
                 <code className="oa-token-pill">
                   {tokenLoading ? '加载中…' : revealToken ? userToken : maskedToken || '—'}
                 </code>
@@ -314,6 +433,216 @@ print(data["location"]["display_name"], data["now"]["text"], f"{data['now']['tem
 
       {section === 'overview' && (
         <>
+          {email && (
+            <div className="oa-card">
+              <div className="oa-card-head">
+                <div className="oa-card-head-left">
+                  <h3 className="oa-card-title">前端瓦片专用 Key</h3>
+                  <span className="oa-tag oa-tag-blue">仅限瓦片 · 域名白名单</span>
+                </div>
+                <button
+                  type="button"
+                  className="oa-btn oa-btn-primary oa-btn-sm"
+                  disabled={keyBusy}
+                  onClick={() => {
+                    setCreateOpen((v) => !v);
+                    setKeyError('');
+                  }}
+                >
+                  {createOpen ? '收起' : '新建瓦片 Key'}
+                </button>
+              </div>
+
+              {createOpen && (
+                <div className="oa-tile-key-form">
+                  <div className="oa-tile-key-form-grid">
+                    <label className="oa-tile-key-field">
+                      <span className="oa-tile-key-field-label">密钥名称</span>
+                      <input
+                        className="oa-input"
+                        value={newKeyName}
+                        maxLength={60}
+                        onChange={(e) => setNewKeyName(e.target.value)}
+                        placeholder="如：官网地图前端"
+                      />
+                    </label>
+                    <label className="oa-tile-key-field">
+                      <span className="oa-tile-key-field-label">Referer / Origin 域名白名单</span>
+                      <input
+                        className="oa-input"
+                        value={newKeyDomains}
+                        onChange={(e) => setNewKeyDomains(e.target.value)}
+                        placeholder="如 *.example.com, example.com, localhost（留空不限）"
+                      />
+                    </label>
+                  </div>
+                  <div className="oa-tile-key-form-actions">
+                    <button
+                      type="button"
+                      className="oa-btn oa-btn-sm"
+                      disabled={keyBusy}
+                      onClick={() => {
+                        setCreateOpen(false);
+                        setKeyError('');
+                      }}
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      className="oa-btn oa-btn-primary oa-btn-sm"
+                      disabled={keyBusy}
+                      onClick={() => void handleCreateTileKey()}
+                    >
+                      {keyBusy ? '创建中…' : '确认创建'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {keyError && (
+                <div className="oa-alert-err oa-mt-10" role="alert">
+                  <span>{keyError}</span>
+                </div>
+              )}
+
+              {tileKeys.length > 0 ? (
+                <div className="oa-tile-key-list">
+                  {tileKeys.map((k) => {
+                    const isRevealed = Boolean(revealedKeyIds[k.id]);
+                    const isEditing = editingKeyId === k.id;
+                    const isConfirmDel = confirmDeleteId === k.id;
+                    return (
+                      <div key={k.id} className="oa-tile-key-row">
+                        <div className="oa-tile-key-top">
+                          <div className="oa-tile-key-meta">
+                            <strong className="oa-tile-key-name">{k.name}</strong>
+                            <span className={`oa-tag ${k.status === 'active' ? 'oa-tag-green' : 'oa-tag-orange'}`}>
+                              {k.status === 'active' ? '启用' : '已停用'}
+                            </span>
+                            <code className="oa-token-pill">
+                              {isRevealed && k.token ? k.token : k.masked_key}
+                            </code>
+                          </div>
+
+                          <div className="oa-tile-key-actions">
+                            {k.token && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="oa-btn oa-btn-sm"
+                                  onClick={() =>
+                                    setRevealedKeyIds((prev) => ({ ...prev, [k.id]: !prev[k.id] }))
+                                  }
+                                >
+                                  {isRevealed ? '隐藏' : '显示'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="oa-btn oa-btn-sm"
+                                  onClick={() => k.token && void copy(`tk-${k.id}`, k.token)}
+                                >
+                                  {copied === `tk-${k.id}` ? '已复制' : '复制'}
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              className="oa-btn oa-btn-sm"
+                              disabled={keyBusy}
+                              onClick={() => {
+                                if (isEditing) {
+                                  setEditingKeyId(null);
+                                } else {
+                                  setEditingKeyId(k.id);
+                                  setEditDomains(k.allowed_referers.join(', '));
+                                  setKeyError('');
+                                }
+                              }}
+                            >
+                              {isEditing ? '取消编辑' : '编辑域名'}
+                            </button>
+                            <button
+                              type="button"
+                              className="oa-btn oa-btn-sm"
+                              disabled={keyBusy}
+                              onClick={() => void handleToggleKeyStatus(k)}
+                            >
+                              {k.status === 'active' ? '停用' : '启用'}
+                            </button>
+                            {isConfirmDel ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className="oa-btn oa-btn-danger oa-btn-sm"
+                                  disabled={keyBusy}
+                                  onClick={() => void handleDeleteKey(k.id)}
+                                >
+                                  确认删除
+                                </button>
+                                <button
+                                  type="button"
+                                  className="oa-btn oa-btn-sm"
+                                  disabled={keyBusy}
+                                  onClick={() => setConfirmDeleteId(null)}
+                                >
+                                  取消
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                className="oa-btn oa-btn-sm"
+                                disabled={keyBusy}
+                                onClick={() => setConfirmDeleteId(k.id)}
+                              >
+                                删除
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {isEditing ? (
+                          <div className="oa-tile-key-edit">
+                            <input
+                              className="oa-input"
+                              value={editDomains}
+                              onChange={(e) => setEditDomains(e.target.value)}
+                              placeholder="如 *.example.com, example.com, localhost（留空不限）"
+                              aria-label="编辑域名白名单"
+                            />
+                            <button
+                              type="button"
+                              className="oa-btn oa-btn-primary oa-btn-sm"
+                              disabled={keyBusy}
+                              onClick={() => void handleSaveDomains(k.id)}
+                            >
+                              保存
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="oa-tile-key-domains">
+                            {k.allowed_referers.length > 0 ? (
+                              k.allowed_referers.map((dom) => (
+                                <code key={dom} className="oa-domain-chip">
+                                  {dom}
+                                </code>
+                              ))
+                            ) : (
+                              <span className="oa-tag">不限域名</span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="oa-empty-inline">暂未创建前端瓦片专用 Key</div>
+              )}
+            </div>
+          )}
+
           {email && dashboard ? (
             <div className="oa-card">
               <div className="oa-card-head">
@@ -404,9 +733,9 @@ print(data["location"]["display_name"], data["now"]["text"], f"{data['now']['tem
                     </tr>
                     <tr>
                       <td>东亚气象瓦片 API</td>
-                      <td className="oa-num">600 张/分</td>
-                      <td className="oa-num">500,000 张/日</td>
-                      <td><code>?apikey=</code> / <code>Bearer</code></td>
+                      <td className="oa-num">3,600 张/分</td>
+                      <td className="oa-num">200,000 张/日</td>
+                      <td>全能 Token / 前端瓦片专用 Key（域名白名单）</td>
                     </tr>
                     <tr>
                       <td>Remote MCP Server</td>

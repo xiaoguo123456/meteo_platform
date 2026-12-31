@@ -478,10 +478,21 @@ class WeatherTileEngineAndApiTests(unittest.TestCase):
         self.assertEqual(r_tile.headers["x-tile-model"], "grapes")
 
     def test_tile_rate_limit_nginx_403_mapping_and_batched_usage_flush(self):
-        # 触发瓦片 RPM 上限：对 Nginx auth_request 返回 403（供 error_page 403 映射回 429），直连返回 429
-        with patch.object(open_api_store, "DEFAULT_TILE_RPM_LIMIT", 2), patch.object(
-            open_api_store, "DEFAULT_RPM_LIMIT", 0
-        ), patch.object(open_api_store, "SOFT_RPM_LIMIT", 0):
+        # 默认瓦片配额：3,600 张/分 · 200,000 张/日
+        self.assertEqual(open_api_store.DEFAULT_TILE_RPM_LIMIT, 3600)
+        self.assertEqual(open_api_store.DEFAULT_TILE_DAILY_LIMIT, 200_000)
+        r_def = self.client.get(
+            "/api/_internal/tiles-auth",
+            headers={"X-Nginx-Auth-Request": "1", "Authorization": f"Bearer {self.token}"},
+        )
+        self.assertEqual(r_def.status_code, 204)
+        self.assertEqual(r_def.headers["x-ratelimit-limit-minute"], "3600")
+        self.assertEqual(r_def.headers["x-ratelimit-limit-day"], "200000")
+
+        open_api_store.reset_rate_limit_state()
+
+        # 触发瓦片 RPM 上限：对 Nginx auth_request 返回 403 + X-Tile-Auth-Error=ratelimit，直连返回 429
+        with patch.object(open_api_store, "DEFAULT_TILE_RPM_LIMIT", 2):
             for _ in range(2):
                 r_ok = self.client.get(
                     "/api/_internal/tiles-auth",
@@ -493,11 +504,13 @@ class WeatherTileEngineAndApiTests(unittest.TestCase):
                 headers={"X-Nginx-Auth-Request": "1", "Authorization": f"Bearer {self.token}"},
             )
             self.assertEqual(r_nginx.status_code, 403)
+            self.assertEqual(r_nginx.headers.get("x-tile-auth-error"), "ratelimit")
             r_direct = self.client.get(
                 "/api/_internal/tiles-auth",
                 headers={"Authorization": f"Bearer {self.token}"},
             )
             self.assertEqual(r_direct.status_code, 429)
+            self.assertEqual(r_direct.headers.get("x-tile-auth-error"), "ratelimit")
 
         # 验证批量记账刷入 SQLite（api_usage_daily + api_request_logs）
         open_api_store.record_tile_usage_batched(
@@ -508,8 +521,191 @@ class WeatherTileEngineAndApiTests(unittest.TestCase):
             force_flush=True,
         )
         dash = open_api_store.user_dashboard(self.user_id)
+        self.assertEqual(dash["summary"]["tile_rpm_limit"], 3600)
+        self.assertEqual(dash["summary"]["tile_daily_limit"], 200_000)
         self.assertGreaterEqual(dash["summary"]["today_requests"], 3)
         self.assertTrue(any(log["endpoint"] == "/api/v1/meteo/tiles" for log in dash["logs"]))
+
+    def test_tiles_only_key_scope_isolation_and_primary_token_preservation(self):
+        primary = open_api_store.get_or_create_user_token(self.user_id)
+        self.assertTrue(primary["token"].startswith("qc_live_"))
+
+        tile_key = open_api_store.create_key(
+            self.user_id,
+            "官网地图前端",
+            scope="tiles_only",
+            allowed_referers="https://map.example.com/app, *.partner.cn, localhost:5173",
+        )
+        self.assertTrue(tile_key["token"].startswith("qc_tile_"))
+        self.assertEqual(tile_key["scope"], "tiles_only")
+        self.assertEqual(tile_key["allowed_referers"], ["map.example.com", "*.partner.cn", "localhost:5173"])
+        self.assertEqual(tile_key["rpm_limit"], 3600)
+        self.assertEqual(tile_key["daily_limit"], 200_000)
+
+        # 获取或重置主全能 Token 不应受前端瓦片专用 Key 干扰，也不得吊销瓦片专用 Key
+        self.assertEqual(open_api_store.get_or_create_user_token(self.user_id)["token"], primary["token"])
+        rotated = open_api_store.reset_user_token(self.user_id)
+        self.assertNotEqual(rotated["token"], primary["token"])
+        self.assertTrue(rotated["token"].startswith("qc_live_"))
+
+        tk = tile_key["token"]
+        ok_headers = {"Referer": "https://map.example.com/dashboard"}
+        # 1. 允许访问全部 /api/v1/meteo/tiles/*（catalog / meta / legend / XYZ 瓦片 / internal auth）
+        self.assertEqual(
+            self.client.get(f"/api/v1/meteo/tiles/catalog?apikey={tk}", headers=ok_headers).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.get(f"/api/v1/meteo/tiles/meta?model=auto&layer=temperature&apikey={tk}", headers=ok_headers).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.get(f"/api/v1/meteo/tiles/legend/temperature?apikey={tk}", headers=ok_headers).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.get(
+                f"/api/v1/meteo/tiles/ifs01/temperature/20261231T0000/20261231T0300Z/5/26/12.webp?apikey={tk}",
+                headers={"Origin": "https://sub.a.partner.cn"},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.get(
+                "/api/_internal/tiles-auth",
+                headers={
+                    "X-Nginx-Auth-Request": "1",
+                    "X-Original-URI": f"/api/v1/meteo/tiles/ifs01/temperature/20261231T0000/20261231T0300Z/5/26/12.webp?apikey={tk}",
+                    "Origin": "http://localhost:5173",
+                },
+            ).status_code,
+            204,
+        )
+
+        # 2. 严格禁止访问非瓦片 REST / MCP / 提权接口（一律 403）
+        r_weather = self.client.get(f"/api/v1/meteo/weather?city=北京&apikey={tk}", headers=ok_headers)
+        self.assertEqual(r_weather.status_code, 403)
+        r_warn = self.client.get(f"/api/v1/meteo/warnings?apikey={tk}", headers=ok_headers)
+        self.assertEqual(r_warn.status_code, 403)
+        r_mcp = self.client.post(
+            "/api/mcp",
+            headers={"Authorization": f"Bearer {tk}", **ok_headers},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_meteo_catalog", "arguments": {}}},
+        )
+        self.assertEqual(r_mcp.status_code, 403)
+        self.assertIsNone(open_api_store.identify_token_actor(tk))
+
+    def test_referer_whitelist_anti_spoofing_and_live_cache_invalidation(self):
+        tile_key = open_api_store.create_key(
+            self.user_id,
+            "白名单校验测试",
+            scope="tiles_only",
+            allowed_referers=["map.example.com", "*.partner.cn", "localhost:5173"],
+        )
+        tk = tile_key["token"]
+        tile_url = f"/api/v1/meteo/tiles/ifs01/temperature/20261231T0000/20261231T0300Z/5/26/12.webp?apikey={tk}"
+
+        # 1. 无 Origin/Referer、null Origin、非白名单域名、后缀仿冒域名、裸主域、错端口一律 403 + X-Tile-Auth-Error=referer
+        blocked_cases = [
+            {},
+            {"Origin": "null"},
+            {"Referer": "https://evil.com/page"},
+            {"Referer": "https://evil-partner.cn/page"},
+            {"Referer": "https://partner.cn/page"},
+            {"Origin": "http://localhost:3000"},
+        ]
+        for hdrs in blocked_cases:
+            r_tile = self.client.get(tile_url, headers=hdrs)
+            self.assertEqual(r_tile.status_code, 403, f"expected 403 for headers={hdrs}")
+            self.assertEqual(r_tile.headers.get("x-tile-auth-error"), "referer")
+            r_sub = self.client.get(
+                "/api/_internal/tiles-auth",
+                headers={"X-Nginx-Auth-Request": "1", "X-Original-URI": tile_url, **hdrs},
+            )
+            self.assertEqual(r_sub.status_code, 403, f"expected internal 403 for headers={hdrs}")
+            self.assertEqual(r_sub.headers.get("x-tile-auth-error"), "referer")
+
+        # 2. 更新白名单后立即刷新内存缓存（无需等待 30s TTL）
+        updated = open_api_store.update_key(
+            self.user_id,
+            tile_key["id"],
+            allowed_referers=["partner.cn", "localhost"],
+        )
+        self.assertIsNotNone(updated)
+        self.assertEqual(updated["allowed_referers"], ["partner.cn", "localhost"])
+        self.assertEqual(self.client.get(tile_url, headers={"Referer": "https://partner.cn/map"}).status_code, 200)
+        self.assertEqual(self.client.get(tile_url, headers={"Origin": "http://localhost:3000"}).status_code, 200)
+        self.assertEqual(self.client.get(tile_url, headers={"Referer": "https://map.example.com/"}).status_code, 403)
+
+        # 3. 清空白名单后允许无来源直连
+        open_api_store.update_key(self.user_id, tile_key["id"], allowed_referers=[])
+        self.assertEqual(self.client.get(tile_url).status_code, 200)
+
+        # 4. 非法域名规则拒绝写入
+        for bad in ("*", "*.com", "*.127.0.0.1", "user@example.com", "example.com:99999", "foo.*.example.com"):
+            with self.assertRaises(ValueError, msg=f"expected ValueError for {bad!r}"):
+                open_api_store.normalize_allowed_referers(bad)
+
+    def test_open_api_keys_http_crud_with_tiles_only_and_referers(self):
+        from app.vpp import auth as vpp_auth
+
+        sid = "test-tile-key-session-token"
+        now_dt = datetime.now(timezone.utc)
+        with vpp_store.db() as c:
+            c.execute(
+                "INSERT INTO sessions VALUES(?,?,?,?)",
+                (vpp_auth.digest(sid), self.user_id, now_dt.isoformat(), (now_dt + timedelta(days=1)).isoformat()),
+            )
+        self.client.cookies.set(vpp_auth.COOKIE, sid)
+
+        # 非法通配符返回 400
+        r_bad = self.client.post(
+            "/api/open-api/keys",
+            json={"name": "Bad Key", "scope": "tiles_only", "allowed_referers": "*"},
+        )
+        self.assertEqual(r_bad.status_code, 400)
+
+        # 创建前端瓦片专用 Key
+        r_create = self.client.post(
+            "/api/open-api/keys",
+            json={"name": "生产大屏地图", "scope": "tiles_only", "allowed_referers": "https://dash.example.com/, *.example.com"},
+        )
+        self.assertEqual(r_create.status_code, 200)
+        created = r_create.json()
+        self.assertEqual(created["scope"], "tiles_only")
+        self.assertEqual(created["allowed_referers"], ["dash.example.com", "*.example.com"])
+        self.assertTrue(created["token"].startswith("qc_tile_"))
+        key_id = created["id"]
+
+        # 查询列表返回明文 token（仅 tiles_only）与规范化白名单
+        r_list = self.client.get("/api/open-api/keys")
+        self.assertEqual(r_list.status_code, 200)
+        items = [k for k in r_list.json()["keys"] if k["id"] == key_id]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["token"], created["token"])
+        self.assertEqual(items[0]["allowed_referers"], ["dash.example.com", "*.example.com"])
+
+        # 编辑白名单与停用
+        r_patch = self.client.patch(
+            f"/api/open-api/keys/{key_id}",
+            json={"allowed_referers": "localhost", "status": "disabled"},
+        )
+        self.assertEqual(r_patch.status_code, 200)
+        self.assertEqual(r_patch.json()["allowed_referers"], ["localhost"])
+        self.assertEqual(r_patch.json()["status"], "disabled")
+        # 停用后立即返回 401
+        self.assertEqual(
+            self.client.get(
+                f"/api/v1/meteo/tiles/meta?apikey={created['token']}",
+                headers={"Origin": "http://localhost:5173"},
+            ).status_code,
+            401,
+        )
+
+        # 删除密钥
+        r_del = self.client.delete(f"/api/open-api/keys/{key_id}")
+        self.assertEqual(r_del.status_code, 200)
+        self.assertEqual(self.client.delete(f"/api/open-api/keys/{key_id}").status_code, 404)
 
 
 if __name__ == "__main__":
