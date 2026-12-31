@@ -216,6 +216,14 @@ class BatchABCOptimizationsTests(unittest.TestCase):
         self.assertEqual(resp.content, b"ok-bytes")
         self.assertEqual(fake_client.get.call_count, 3)
 
+        req = httpx.Request("GET", "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/20261231/00z/ifs/0p25/enfo/test.grib2")
+        err_503 = httpx.HTTPStatusError("503", request=req, response=httpx.Response(503, request=req))
+        msg = ensemble_china._format_sync_error(err_503, step=90)
+        self.assertIn("step 90h", msg)
+        self.assertIn("503", msg)
+        self.assertNotIn("mozilla.org", msg)
+        self.assertNotIn("amazonaws.com", msg)
+
     def test_archive_parallel_chunks_merge_and_persist_to_disk_cache(self) -> None:
         calls: list[tuple[str, str]] = []
 

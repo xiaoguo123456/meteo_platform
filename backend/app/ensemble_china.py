@@ -95,8 +95,40 @@ def _save_status(payload: dict[str, Any]) -> None:
     tmp.replace(_status_path())
 
 
+def _format_sync_error(err: Exception, *, step: int | None = None) -> str:
+    """将上游 S3 / 网络异常压缩为适合管理后台展示的简明中文提示。"""
+    prefix = f"step {step}h: " if step is not None else ""
+    if isinstance(err, httpx.HTTPStatusError):
+        code = err.response.status_code
+        if code == 503:
+            return f"{prefix}上游 ECMWF S3 瞬时限流 (HTTP 503)，5 分钟后自动续传"
+        if code == 429:
+            return f"{prefix}上游 ECMWF S3 频率受限 (HTTP 429)，5 分钟后自动续传"
+        return f"{prefix}上游 ECMWF S3 返回 HTTP {code}"
+    if isinstance(err, httpx.TimeoutException):
+        return f"{prefix}上游 ECMWF S3 请求超时，5 分钟后自动续传"
+    if isinstance(err, httpx.HTTPError):
+        return f"{prefix}上游 ECMWF S3 网络波动 ({type(err).__name__})，5 分钟后自动续传"
+    first_line = (str(err).strip().splitlines() or [type(err).__name__])[0]
+    return f"{prefix}{first_line[:160]}"
+
+
+def _sanitize_error_text(raw: Any) -> str | None:
+    if not raw:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    if "503 Service Unavailable" in text and "ecmwf-forecasts.s3" in text:
+        prefix = f"{text.split(':', 1)[0]}: " if text.startswith("step ") and ":" in text else ""
+        return f"{prefix}上游 ECMWF S3 瞬时限流 (HTTP 503)，5 分钟后自动续传"
+    first_line = text.splitlines()[0].strip()
+    return first_line[:180]
+
+
 def ensemble_status() -> dict[str, Any]:
     disk = _load_status()
+    raw_err = disk.get("last_error") if "last_error" in disk else SYNC_STATE.get("last_error")
     return {
         "source": "ECMWF Open Data (IFS 0.25° Ensemble · CC-BY-4.0)",
         "domain": {"lat_min": LAT_MIN, "lat_max": LAT_MAX, "lon_min": LON_MIN, "lon_max": LON_MAX, "resolution_deg": GRID_STEP},
@@ -106,7 +138,7 @@ def ensemble_status() -> dict[str, Any]:
         "ready_steps": disk.get("ready_steps", SYNC_STATE.get("ready_steps", 0)),
         "total_steps": len(STEPS),
         "syncing_run": disk.get("syncing_run") if "syncing_run" in disk else SYNC_STATE.get("syncing_run"),
-        "last_error": disk.get("last_error") if "last_error" in disk else SYNC_STATE.get("last_error"),
+        "last_error": _sanitize_error_text(raw_err),
         "updated_at": disk.get("updated_at") or SYNC_STATE.get("updated_at"),
     }
 
@@ -457,12 +489,15 @@ async def sync_latest_ensemble_once() -> bool:
                             }
                         )
             except Exception as err:
+                short_err = _format_sync_error(err, step=step)
                 log.warning("ECMWF 集合预报 %s step=%sh 同步失败: %s", run_id, step, err)
-                SYNC_STATE["last_error"] = f"step {step}h: {err}"
+                SYNC_STATE["last_error"] = short_err
                 continue
 
         SYNC_STATE["syncing_run"] = None
         complete = len(ready_steps) >= len(STEPS)
+        if complete:
+            SYNC_STATE["last_error"] = None
         if ready_steps and (promoted or _should_promote_run(ready_steps, has_existing_other=has_existing_other) or not has_existing_other):
             now_iso = datetime.now(timezone.utc).isoformat()
             SYNC_STATE["active_run"] = run_id
@@ -500,7 +535,7 @@ async def ensemble_sync_loop() -> None:
             raise
         except Exception as err:
             log.warning("集合预报后台同步异常: %s", err)
-            SYNC_STATE["last_error"] = str(err)
+            SYNC_STATE["last_error"] = _format_sync_error(err)
             SYNC_STATE["syncing_run"] = None
             complete = False
         # 若本轮因 AWS S3 偶发 503 尚未补齐全部时次，5 分钟后增量续传，避免干等半小时

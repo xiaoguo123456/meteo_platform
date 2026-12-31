@@ -947,13 +947,15 @@
 .admin-kv-row {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
   gap: 12px;
   font-size: 13px;
 }
 
 .admin-kv-key {
   color: var(--adm-ink-2);
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .admin-kv-val {
@@ -961,6 +963,8 @@
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   text-align: right;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* ==================== Tables & Toolbars ==================== */
