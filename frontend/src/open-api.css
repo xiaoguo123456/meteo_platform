@@ -2631,6 +2631,157 @@
   color: #1d2129;
 }
 
+.oa-token-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #f0f2f6;
+}
+
+.oa-ai-hero {
+  border-color: #c8dcff;
+  background: linear-gradient(180deg, #f8fbff 0%, #ffffff 72px);
+  box-shadow: 0 2px 12px rgba(22, 93, 255, 0.06);
+}
+
+.oa-ai-hero-head {
+  padding-bottom: 12px;
+  border-bottom: 1px solid #edf2fb;
+}
+
+.oa-rec-badge {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #e8f3ff;
+  color: #165dff;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.3;
+  vertical-align: 1px;
+}
+
+.oa-ai-cli-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.oa-agent-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.oa-agent-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: #f2f5fa;
+  border: 1px solid #e2e8f2;
+  color: #374151;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.oa-ai-prompt-box {
+  border: 1px solid #c9ddff;
+  background: #f4f8ff;
+  color: #1d2129;
+  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif);
+  font-size: 13px;
+  line-height: 1.85;
+}
+
+.oa-ai-examples {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed #e5eaf3;
+}
+
+.oa-ai-examples-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.oa-ai-examples-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #4e5969;
+}
+
+.oa-prompt-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.oa-prompt-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 7px;
+  border: 1px solid #e8ecf4;
+  background: #fafbfd;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .15s, background-color .15s;
+}
+
+.oa-prompt-card:hover {
+  border-color: #94bfff;
+  background: #f2f7ff;
+}
+
+.oa-prompt-card-text {
+  font-size: 12px;
+  line-height: 1.55;
+  color: #1d2129;
+}
+
+.oa-prompt-card-copy {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 500;
+  color: #165dff;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: #e8f3ff;
+}
+
+.oa-mcp-scroll {
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.oa-card-head-solo {
+  margin-bottom: 0;
+}
+
+.oa-console-logs-wrap {
+  max-height: 300px;
+  overflow: auto;
+}
+
+@media (max-width: 900px) {
+  .oa-prompt-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (max-width: 1180px) {
   .oa-docs3-layout {
     grid-template-columns: 232px minmax(0, 1fr);

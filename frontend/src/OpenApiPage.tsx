@@ -52,9 +52,9 @@ interface Props {
 
 const PORTAL_TABS: { id: OpenApiTab; label: string; badge?: string }[] = [
   { id: 'playground', label: '在线调试' },
+  { id: 'console', label: '控制台' },
   { id: 'docs', label: '开发文档' },
   { id: 'demo', label: '示例中心', badge: 'NEW' },
-  { id: 'console', label: '控制台' },
 ];
 
 // 内置完整静态目录，免去一次跨境 HTTP 请求，秒开气象 API 页面

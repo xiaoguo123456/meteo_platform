@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchJson, mutateJson } from './net';
 
 interface Props {
@@ -12,8 +12,7 @@ interface Props {
   onResetToken: () => Promise<void>;
 }
 
-type ConsoleSection = 'overview' | 'ai';
-type IntegrationTab = 'mcp' | 'cli' | 'rest';
+type IntegrationTab = 'cli' | 'mcp' | 'rest';
 
 interface ApiKeyItem {
   id: number;
@@ -53,10 +52,12 @@ interface DashboardData {
   }[];
 }
 
+const AGENT_CLIENTS = ['Claude Code', 'Cursor', 'Codex', 'OpenClaw'] as const;
+
 const SAMPLE_PROMPTS = [
   '生成明天中国 29 省电力现货盘前交易晨报，列出储能套利收益前 5 省份、充放电时段和四模式分歧预警。',
   '查询山东和江苏明天的定量日前电价预测（P10/P50/P90 元/MWh），并按 10MW/20MWh 储能给出明日最优充放电计划。',
-  '查看全国 38 节点未来 48 小时弃风弃光与特高压通道拥堵，以及长江三峡和雅砻江 90m-DEM 流域 72 小时来水走势。',
+  '查看全国 38 节点未来 48 小时弃风弃光与特高压通道拥堵，以及长江三峡和雅砻江流域 72 小时来水走势。',
   '对比张北风电（41.16, 114.70）未来 72 小时 ECMWF IFS、AIFS、GFS 和 GRAPES 的 100 米风速，看看哪天模型分歧最大。',
 ];
 
@@ -86,13 +87,13 @@ export default function OpenApiAi({
   onRequireLogin,
   onResetToken,
 }: Props) {
-  const [section, setSection] = useState<ConsoleSection>(initialSection);
   const [revealToken, setRevealToken] = useState(false);
   const [copied, setCopied] = useState('');
-  const [modeTab, setModeTab] = useState<IntegrationTab>('mcp');
+  const [modeTab, setModeTab] = useState<IntegrationTab>('cli');
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
+  const aiCardRef = useRef<HTMLDivElement>(null);
 
   // 前端瓦片专用 Key（域名白名单）管理状态
   const [createOpen, setCreateOpen] = useState(false);
@@ -106,7 +107,11 @@ export default function OpenApiAi({
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
 
   useEffect(() => {
-    setSection(initialSection);
+    if (initialSection === 'ai') {
+      window.setTimeout(() => {
+        aiCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 40);
+    }
   }, [initialSection]);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://meteo.weishenai.cn';
@@ -135,16 +140,6 @@ export default function OpenApiAi({
   useEffect(() => {
     void loadDashboard();
   }, [loadDashboard]);
-
-  const switchSection = (next: ConsoleSection) => {
-    setSection(next);
-    if (typeof window !== 'undefined') {
-      const target = next === 'ai' ? '#api-console?section=ai' : '#api-console';
-      if (window.location.hash !== target) {
-        window.history.replaceState(null, '', target);
-      }
-    }
-  };
 
   const mcpConfigJson = JSON.stringify(
     {
@@ -235,6 +230,7 @@ print(data["location"]["display_name"], data["now"]["text"], f"{data['now']['tem
   };
 
   const tileKeys = (dashboard?.keys ?? []).filter((k) => k.scope === 'tiles_only');
+  const tileCardCompact = tileKeys.length === 0 && !createOpen && !keyError;
 
   const handleCreateTileKey = async () => {
     const cleanName = newKeyName.trim();
@@ -323,37 +319,7 @@ print(data["location"]["display_name"], data["now"]["text"], f"{data['now']['tem
 
   return (
     <div className="oa-console-wrap">
-      {/* 控制台子分区切换 */}
-      <div className="oa-console-header">
-        <div className="oa-seg-tabs" role="tablist" aria-label="控制台分区">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={section === 'overview'}
-            className={`oa-seg-tab ${section === 'overview' ? 'active' : ''}`}
-            onClick={() => switchSection('overview')}
-          >
-            概览与密钥
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={section === 'ai'}
-            className={`oa-seg-tab ${section === 'ai' ? 'active' : ''}`}
-            onClick={() => switchSection('ai')}
-          >
-            AI 接入 (MCP · CLI · Skill)
-          </button>
-        </div>
-
-        <div className="oa-console-quotas oa-num">
-          <span className="oa-tag">JSON 120 次/分</span>
-          <span className="oa-tag oa-tag-blue">瓦片 3,600 张/分</span>
-          <span className="oa-tag">瓦片 200,000 张/日</span>
-        </div>
-      </div>
-
-      {/* 专属 Token 管理栏 */}
+      {/* 1. 专属 API Token 与配额概览 */}
       <div className="oa-card oa-token-card">
         {email ? (
           <>
@@ -400,6 +366,11 @@ print(data["location"]["display_name"], data["now"]["text"], f"{data['now']['tem
                 </button>
               </div>
             </div>
+            <div className="oa-token-foot oa-num">
+              <span className="oa-tag">JSON 120 次/分</span>
+              <span className="oa-tag oa-tag-blue">瓦片 3,600 张/分</span>
+              <span className="oa-tag">瓦片 200,000 张/日</span>
+            </div>
             {testResult && (
               <div className={testResult.ok ? 'oa-alert-ok oa-mt-10' : 'oa-alert-err oa-mt-10'}>
                 <span>{testResult.msg}</span>
@@ -423,457 +394,474 @@ print(data["location"]["display_name"], data["now"]["text"], f"{data['now']['tem
           </>
         ) : (
           <div className="oa-token-row">
-            <span className="oa-token-guest">登录后自动生成个人专属 API Token（REST · 气象瓦片 · MCP 通用）</span>
-            <button type="button" className="oa-btn oa-btn-primary oa-btn-sm" onClick={onRequireLogin}>
-              立即登录
-            </button>
+            <span className="oa-token-guest">登录后自动生成个人专属 API Token（CLI · MCP · REST 通用）</span>
+            <div className="oa-token-actions">
+              <div className="oa-console-quotas oa-num">
+                <span className="oa-tag">JSON 120 次/分</span>
+                <span className="oa-tag oa-tag-blue">瓦片 3,600 张/分</span>
+              </div>
+              <button type="button" className="oa-btn oa-btn-primary oa-btn-sm" onClick={onRequireLogin}>
+                立即登录
+              </button>
+            </div>
           </div>
         )}
       </div>
 
-      {section === 'overview' && (
-        <>
-          {email && (
-            <div className="oa-card">
-              <div className="oa-card-head">
-                <div className="oa-card-head-left">
-                  <h3 className="oa-card-title">前端瓦片专用 Key</h3>
-                  <span className="oa-tag oa-tag-blue">仅限瓦片 · 域名白名单</span>
+      {/* 2. 首屏核心卡片：AI 接入（CLI + Skill 置首默认展示） */}
+      <div className="oa-card oa-ai-hero" ref={aiCardRef}>
+        <div className="oa-card-head oa-ai-hero-head">
+          <div className="oa-card-head-left">
+            <h3 className="oa-card-title">AI 快速接入</h3>
+            <span className="oa-tag oa-tag-blue">Agent 生态</span>
+          </div>
+          <div className="oa-seg-tabs" role="tablist" aria-label="接入方式">
+            {(
+              [
+                ['cli', 'CLI + Skill', true],
+                ['mcp', 'Remote MCP', false],
+                ['rest', 'REST / 瓦片', false],
+              ] as [IntegrationTab, string, boolean][]
+            ).map(([id, label, rec]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={modeTab === id}
+                className={`oa-seg-tab ${modeTab === id ? 'active' : ''}`}
+                onClick={() => setModeTab(id)}
+              >
+                <span>{label}</span>
+                {rec && <span className="oa-rec-badge">推荐</span>}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {modeTab === 'cli' && (
+          <div>
+            <div className="oa-code-tabs">
+              <div className="oa-ai-cli-meta">
+                <div className="oa-agent-chips">
+                  {AGENT_CLIENTS.map((name) => (
+                    <span key={name} className="oa-agent-chip">
+                      {name}
+                    </span>
+                  ))}
                 </div>
-                <button
-                  type="button"
-                  className="oa-btn oa-btn-primary oa-btn-sm"
-                  disabled={keyBusy}
-                  onClick={() => {
-                    setCreateOpen((v) => !v);
-                    setKeyError('');
-                  }}
-                >
-                  {createOpen ? '收起' : '新建瓦片 Key'}
-                </button>
+                <div className="oa-doc-head-actions">
+                  <a className="oa-btn oa-btn-sm oa-link-btn" href="/api/v1/cli/SKILL.md" download="SKILL.md">
+                    SKILL.md
+                  </a>
+                  <a className="oa-btn oa-btn-sm oa-link-btn" href="/api/v1/cli/qc-meteo" download="qc-meteo">
+                    qc-meteo
+                  </a>
+                </div>
               </div>
-
-              {createOpen && (
-                <div className="oa-tile-key-form">
-                  <div className="oa-tile-key-form-grid">
-                    <label className="oa-tile-key-field">
-                      <span className="oa-tile-key-field-label">密钥名称</span>
-                      <input
-                        className="oa-input"
-                        value={newKeyName}
-                        maxLength={60}
-                        onChange={(e) => setNewKeyName(e.target.value)}
-                        placeholder="如：官网地图前端"
-                      />
-                    </label>
-                    <label className="oa-tile-key-field">
-                      <span className="oa-tile-key-field-label">Referer / Origin 域名白名单</span>
-                      <input
-                        className="oa-input"
-                        value={newKeyDomains}
-                        onChange={(e) => setNewKeyDomains(e.target.value)}
-                        placeholder="如 *.example.com, example.com, localhost（留空不限）"
-                      />
-                    </label>
-                  </div>
-                  <div className="oa-tile-key-form-actions">
-                    <button
-                      type="button"
-                      className="oa-btn oa-btn-sm"
-                      disabled={keyBusy}
-                      onClick={() => {
-                        setCreateOpen(false);
-                        setKeyError('');
-                      }}
-                    >
-                      取消
-                    </button>
-                    <button
-                      type="button"
-                      className="oa-btn oa-btn-primary oa-btn-sm"
-                      disabled={keyBusy}
-                      onClick={() => void handleCreateTileKey()}
-                    >
-                      {keyBusy ? '创建中…' : '确认创建'}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {keyError && (
-                <div className="oa-alert-err oa-mt-10" role="alert">
-                  <span>{keyError}</span>
-                </div>
-              )}
-
-              {tileKeys.length > 0 ? (
-                <div className="oa-tile-key-list">
-                  {tileKeys.map((k) => {
-                    const isRevealed = Boolean(revealedKeyIds[k.id]);
-                    const isEditing = editingKeyId === k.id;
-                    const isConfirmDel = confirmDeleteId === k.id;
-                    return (
-                      <div key={k.id} className="oa-tile-key-row">
-                        <div className="oa-tile-key-top">
-                          <div className="oa-tile-key-meta">
-                            <strong className="oa-tile-key-name">{k.name}</strong>
-                            <span className={`oa-tag ${k.status === 'active' ? 'oa-tag-green' : 'oa-tag-orange'}`}>
-                              {k.status === 'active' ? '启用' : '已停用'}
-                            </span>
-                            <code className="oa-token-pill">
-                              {isRevealed && k.token ? k.token : k.masked_key}
-                            </code>
-                          </div>
-
-                          <div className="oa-tile-key-actions">
-                            {k.token && (
-                              <>
-                                <button
-                                  type="button"
-                                  className="oa-btn oa-btn-sm"
-                                  onClick={() =>
-                                    setRevealedKeyIds((prev) => ({ ...prev, [k.id]: !prev[k.id] }))
-                                  }
-                                >
-                                  {isRevealed ? '隐藏' : '显示'}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="oa-btn oa-btn-sm"
-                                  onClick={() => k.token && void copy(`tk-${k.id}`, k.token)}
-                                >
-                                  {copied === `tk-${k.id}` ? '已复制' : '复制'}
-                                </button>
-                              </>
-                            )}
-                            <button
-                              type="button"
-                              className="oa-btn oa-btn-sm"
-                              disabled={keyBusy}
-                              onClick={() => {
-                                if (isEditing) {
-                                  setEditingKeyId(null);
-                                } else {
-                                  setEditingKeyId(k.id);
-                                  setEditDomains(k.allowed_referers.join(', '));
-                                  setKeyError('');
-                                }
-                              }}
-                            >
-                              {isEditing ? '取消编辑' : '编辑域名'}
-                            </button>
-                            <button
-                              type="button"
-                              className="oa-btn oa-btn-sm"
-                              disabled={keyBusy}
-                              onClick={() => void handleToggleKeyStatus(k)}
-                            >
-                              {k.status === 'active' ? '停用' : '启用'}
-                            </button>
-                            {isConfirmDel ? (
-                              <>
-                                <button
-                                  type="button"
-                                  className="oa-btn oa-btn-danger oa-btn-sm"
-                                  disabled={keyBusy}
-                                  onClick={() => void handleDeleteKey(k.id)}
-                                >
-                                  确认删除
-                                </button>
-                                <button
-                                  type="button"
-                                  className="oa-btn oa-btn-sm"
-                                  disabled={keyBusy}
-                                  onClick={() => setConfirmDeleteId(null)}
-                                >
-                                  取消
-                                </button>
-                              </>
-                            ) : (
-                              <button
-                                type="button"
-                                className="oa-btn oa-btn-sm"
-                                disabled={keyBusy}
-                                onClick={() => setConfirmDeleteId(k.id)}
-                              >
-                                删除
-                              </button>
-                            )}
-                          </div>
-                        </div>
-
-                        {isEditing ? (
-                          <div className="oa-tile-key-edit">
-                            <input
-                              className="oa-input"
-                              value={editDomains}
-                              onChange={(e) => setEditDomains(e.target.value)}
-                              placeholder="如 *.example.com, example.com, localhost（留空不限）"
-                              aria-label="编辑域名白名单"
-                            />
-                            <button
-                              type="button"
-                              className="oa-btn oa-btn-primary oa-btn-sm"
-                              disabled={keyBusy}
-                              onClick={() => void handleSaveDomains(k.id)}
-                            >
-                              保存
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="oa-tile-key-domains">
-                            {k.allowed_referers.length > 0 ? (
-                              k.allowed_referers.map((dom) => (
-                                <code key={dom} className="oa-domain-chip">
-                                  {dom}
-                                </code>
-                              ))
-                            ) : (
-                              <span className="oa-tag">不限域名</span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="oa-empty-inline">暂未创建前端瓦片专用 Key</div>
-              )}
+              <button
+                type="button"
+                className="oa-btn oa-btn-primary oa-btn-sm"
+                onClick={() => void copy('prompt', agentPrompt)}
+              >
+                {copied === 'prompt' ? '已复制，粘贴给 AI 即可' : '一键复制 Agent 安装指令'}
+              </button>
             </div>
-          )}
+            <pre className="oa-code-block oa-code-wrap oa-ai-prompt-box">{agentPrompt}</pre>
 
-          {email && dashboard ? (
-            <div className="oa-card">
-              <div className="oa-card-head">
-                <h3 className="oa-card-title">调用统计与最近请求</h3>
-                <button type="button" className="oa-btn oa-btn-sm" onClick={() => void loadDashboard()}>
-                  刷新
-                </button>
+            <div className="oa-ai-examples">
+              <div className="oa-ai-examples-head">
+                <span className="oa-ai-examples-title">试试这样问 AI</span>
               </div>
-              <div className="oa-mini-stats">
-                <div className="oa-mini-stat">
-                  <span>今日调用</span>
-                  <strong className="oa-num">{dashboard.summary.today_requests}</strong>
-                </div>
-                <div className="oa-mini-stat">
-                  <span>本月累计</span>
-                  <strong className="oa-num">{dashboard.summary.month_requests}</strong>
-                </div>
-                <div className="oa-mini-stat">
-                  <span>今日缓存命中</span>
-                  <strong className="oa-num">{dashboard.summary.today_cache_hits}</strong>
-                </div>
-                <div className="oa-mini-stat">
-                  <span>今日异常</span>
-                  <strong
-                    className={`oa-num ${dashboard.summary.today_errors > 0 ? 'oa-val-err' : 'oa-val-ok'}`}
-                  >
-                    {dashboard.summary.today_errors}
-                  </strong>
-                </div>
-              </div>
-
-              {dashboard.logs.length > 0 ? (
-                <div className="oa-table-wrap oa-mt-14">
-                  <table className="oa-table">
-                    <thead>
-                      <tr>
-                        <th>接口</th>
-                        <th>参数摘要</th>
-                        <th>来源</th>
-                        <th>状态</th>
-                        <th>耗时</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {dashboard.logs.slice(0, 12).map((l) => (
-                        <tr key={l.id}>
-                          <td><code>{l.endpoint}</code></td>
-                          <td>{l.params_summary}</td>
-                          <td><span className="oa-tag">{l.client_type}</span></td>
-                          <td>
-                            <span className={`oa-tag oa-num ${l.status_code < 400 ? 'oa-tag-green' : 'oa-tag-red'}`}>
-                              {l.status_code}
-                            </span>
-                          </td>
-                          <td className="oa-num">
-                            {l.latency_ms}ms{l.cache_hit ? ' · HIT' : ''}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <div className="oa-empty-inline">暂无调用记录</div>
-              )}
-            </div>
-          ) : (
-            <div className="oa-card">
-              <div className="oa-card-head">
-                <h3 className="oa-card-title">配额规格</h3>
-              </div>
-              <div className="oa-table-wrap">
-                <table className="oa-table">
-                  <thead>
-                    <tr>
-                      <th>接口类别</th>
-                      <th>分钟并发上限</th>
-                      <th>日调用上限</th>
-                      <th>认证方式</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td>常规 JSON 数据 API</td>
-                      <td className="oa-num">120 次/分</td>
-                      <td className="oa-num">200,000 次/日</td>
-                      <td><code>Authorization: Bearer</code> / <code>X-API-Key</code></td>
-                    </tr>
-                    <tr>
-                      <td>东亚气象瓦片 API</td>
-                      <td className="oa-num">3,600 张/分</td>
-                      <td className="oa-num">200,000 张/日</td>
-                      <td>全能 Token / 前端瓦片专用 Key（域名白名单）</td>
-                    </tr>
-                    <tr>
-                      <td>Remote MCP Server</td>
-                      <td className="oa-num">120 次/分</td>
-                      <td className="oa-num">200,000 次/日</td>
-                      <td><code>Authorization: Bearer</code></td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-        </>
-      )}
-
-      {section === 'ai' && (
-        <>
-          <div className="oa-card">
-            <div className="oa-card-head">
-              <h3 className="oa-card-title">快速接入</h3>
-              <div className="oa-seg-tabs" role="tablist" aria-label="接入方式">
-                {(
-                  [
-                    ['mcp', 'Remote MCP'],
-                    ['cli', 'CLI + SKILL.md'],
-                    ['rest', 'REST / 瓦片'],
-                  ] as [IntegrationTab, string][]
-                ).map(([id, label]) => (
+              <div className="oa-prompt-grid">
+                {SAMPLE_PROMPTS.map((p, idx) => (
                   <button
-                    key={id}
+                    key={idx}
                     type="button"
-                    role="tab"
-                    aria-selected={modeTab === id}
-                    className={`oa-seg-tab ${modeTab === id ? 'active' : ''}`}
-                    onClick={() => setModeTab(id)}
+                    className="oa-prompt-card"
+                    onClick={() => void copy(`p${idx}`, p)}
                   >
-                    {label}
+                    <span className="oa-prompt-card-text">{p}</span>
+                    <span className="oa-prompt-card-copy">
+                      {copied === `p${idx}` ? '已复制' : '复制'}
+                    </span>
                   </button>
                 ))}
               </div>
             </div>
-
-            {modeTab === 'mcp' && (
-              <div>
-                <div className="oa-code-tabs">
-                  <span className="oa-tag oa-tag-blue">POST {origin}/api/mcp</span>
-                  <button
-                    type="button"
-                    className="oa-btn oa-btn-primary oa-btn-sm"
-                    onClick={() => void copy('mcp', mcpConfigJson)}
-                  >
-                    {copied === 'mcp' ? '已复制' : '复制 MCP JSON'}
-                  </button>
-                </div>
-                <pre className="oa-code-block">{mcpConfigJson}</pre>
-                <div className="oa-mcp-tool-grid oa-mt-14">
-                  {MCP_TOOLS_SUMMARY.map(([name, desc]) => (
-                    <div key={name} className="oa-mcp-tool-item">
-                      <code>{name}</code>
-                      <span>{desc}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {modeTab === 'cli' && (
-              <div>
-                <div className="oa-code-tabs">
-                  <div className="oa-doc-head-actions">
-                    <a className="oa-btn oa-btn-sm oa-link-btn" href="/api/v1/cli/SKILL.md" download="SKILL.md">
-                      SKILL.md
-                    </a>
-                    <a className="oa-btn oa-btn-sm oa-link-btn" href="/api/v1/cli/qc-meteo" download="qc-meteo">
-                      qc-meteo
-                    </a>
-                  </div>
-                  <button
-                    type="button"
-                    className="oa-btn oa-btn-primary oa-btn-sm"
-                    onClick={() => void copy('prompt', agentPrompt)}
-                  >
-                    {copied === 'prompt' ? '已复制' : '复制 Agent 安装指令'}
-                  </button>
-                </div>
-                <pre className="oa-code-block oa-code-wrap">{agentPrompt}</pre>
-              </div>
-            )}
-
-            {modeTab === 'rest' && (
-              <div className="oa-rest-stack">
-                <div className="oa-code-tabs">
-                  <strong className="oa-sub-label">cURL</strong>
-                  <button
-                    type="button"
-                    className="oa-btn oa-btn-primary oa-btn-sm"
-                    onClick={() => void copy('rest-curl', restQuickCurl)}
-                  >
-                    {copied === 'rest-curl' ? '已复制' : '复制 cURL'}
-                  </button>
-                </div>
-                <pre className="oa-code-block">{restQuickCurl}</pre>
-
-                <div className="oa-code-tabs oa-mt-10">
-                  <strong className="oa-sub-label">Python</strong>
-                  <button
-                    type="button"
-                    className="oa-btn oa-btn-sm"
-                    onClick={() => void copy('rest-py', restQuickPy)}
-                  >
-                    {copied === 'rest-py' ? '已复制' : '复制 Python'}
-                  </button>
-                </div>
-                <pre className="oa-code-block">{restQuickPy}</pre>
-              </div>
-            )}
           </div>
+        )}
 
-          <div className="oa-card">
-            <div className="oa-card-head">
-              <h3 className="oa-card-title">Agent 示例指令</h3>
+        {modeTab === 'mcp' && (
+          <div>
+            <div className="oa-code-tabs">
+              <div className="oa-card-head-left">
+                <span className="oa-tag oa-tag-blue">POST {origin}/api/mcp</span>
+                <span className="oa-tag">{MCP_TOOLS_SUMMARY.length} 个工具</span>
+              </div>
+              <button
+                type="button"
+                className="oa-btn oa-btn-primary oa-btn-sm"
+                onClick={() => void copy('mcp', mcpConfigJson)}
+              >
+                {copied === 'mcp' ? '已复制' : '复制 MCP JSON'}
+              </button>
             </div>
-            <div className="oa-prompt-list">
-              {SAMPLE_PROMPTS.map((p, idx) => (
-                <div key={idx} className="oa-prompt-row">
-                  <span>{p}</span>
-                  <button
-                    type="button"
-                    className="oa-btn oa-btn-sm"
-                    onClick={() => void copy(`p${idx}`, p)}
-                  >
-                    {copied === `p${idx}` ? '已复制' : '复制'}
-                  </button>
+            <pre className="oa-code-block">{mcpConfigJson}</pre>
+            <div className="oa-mcp-tool-grid oa-mcp-scroll oa-mt-14">
+              {MCP_TOOLS_SUMMARY.map(([name, desc]) => (
+                <div key={name} className="oa-mcp-tool-item">
+                  <code>{name}</code>
+                  <span>{desc}</span>
                 </div>
               ))}
             </div>
           </div>
-        </>
+        )}
+
+        {modeTab === 'rest' && (
+          <div className="oa-rest-stack">
+            <div className="oa-code-tabs">
+              <strong className="oa-sub-label">cURL</strong>
+              <button
+                type="button"
+                className="oa-btn oa-btn-primary oa-btn-sm"
+                onClick={() => void copy('rest-curl', restQuickCurl)}
+              >
+                {copied === 'rest-curl' ? '已复制' : '复制 cURL'}
+              </button>
+            </div>
+            <pre className="oa-code-block">{restQuickCurl}</pre>
+
+            <div className="oa-code-tabs oa-mt-10">
+              <strong className="oa-sub-label">Python</strong>
+              <button
+                type="button"
+                className="oa-btn oa-btn-sm"
+                onClick={() => void copy('rest-py', restQuickPy)}
+              >
+                {copied === 'rest-py' ? '已复制' : '复制 Python'}
+              </button>
+            </div>
+            <pre className="oa-code-block">{restQuickPy}</pre>
+          </div>
+        )}
+      </div>
+
+      {/* 3. 前端瓦片专用 Key（空状态保持单行紧凑） */}
+      {email && (
+        <div className="oa-card">
+          <div className={`oa-card-head${tileCardCompact ? ' oa-card-head-solo' : ''}`}>
+            <div className="oa-card-head-left">
+              <h3 className="oa-card-title">前端瓦片专用 Key</h3>
+              <span className="oa-tag oa-tag-blue">仅限瓦片 · 域名白名单</span>
+              {tileKeys.length === 0 && <span className="oa-tag">0 个</span>}
+            </div>
+            <button
+              type="button"
+              className="oa-btn oa-btn-sm"
+              disabled={keyBusy}
+              onClick={() => {
+                setCreateOpen((v) => !v);
+                setKeyError('');
+              }}
+            >
+              {createOpen ? '收起' : '新建瓦片 Key'}
+            </button>
+          </div>
+
+          {createOpen && (
+            <div className="oa-tile-key-form">
+              <div className="oa-tile-key-form-grid">
+                <label className="oa-tile-key-field">
+                  <span className="oa-tile-key-field-label">密钥名称</span>
+                  <input
+                    className="oa-input"
+                    value={newKeyName}
+                    maxLength={60}
+                    onChange={(e) => setNewKeyName(e.target.value)}
+                    placeholder="如：官网地图前端"
+                  />
+                </label>
+                <label className="oa-tile-key-field">
+                  <span className="oa-tile-key-field-label">Referer / Origin 域名白名单</span>
+                  <input
+                    className="oa-input"
+                    value={newKeyDomains}
+                    onChange={(e) => setNewKeyDomains(e.target.value)}
+                    placeholder="如 *.example.com, example.com, localhost（留空不限）"
+                  />
+                </label>
+              </div>
+              <div className="oa-tile-key-form-actions">
+                <button
+                  type="button"
+                  className="oa-btn oa-btn-sm"
+                  disabled={keyBusy}
+                  onClick={() => {
+                    setCreateOpen(false);
+                    setKeyError('');
+                  }}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="oa-btn oa-btn-primary oa-btn-sm"
+                  disabled={keyBusy}
+                  onClick={() => void handleCreateTileKey()}
+                >
+                  {keyBusy ? '创建中…' : '确认创建'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {keyError && (
+            <div className="oa-alert-err oa-mt-10" role="alert">
+              <span>{keyError}</span>
+            </div>
+          )}
+
+          {tileKeys.length > 0 && (
+            <div className="oa-tile-key-list">
+              {tileKeys.map((k) => {
+                const isRevealed = Boolean(revealedKeyIds[k.id]);
+                const isEditing = editingKeyId === k.id;
+                const isConfirmDel = confirmDeleteId === k.id;
+                return (
+                  <div key={k.id} className="oa-tile-key-row">
+                    <div className="oa-tile-key-top">
+                      <div className="oa-tile-key-meta">
+                        <strong className="oa-tile-key-name">{k.name}</strong>
+                        <span className={`oa-tag ${k.status === 'active' ? 'oa-tag-green' : 'oa-tag-orange'}`}>
+                          {k.status === 'active' ? '启用' : '已停用'}
+                        </span>
+                        <code className="oa-token-pill">
+                          {isRevealed && k.token ? k.token : k.masked_key}
+                        </code>
+                      </div>
+
+                      <div className="oa-tile-key-actions">
+                        {k.token && (
+                          <>
+                            <button
+                              type="button"
+                              className="oa-btn oa-btn-sm"
+                              onClick={() =>
+                                setRevealedKeyIds((prev) => ({ ...prev, [k.id]: !prev[k.id] }))
+                              }
+                            >
+                              {isRevealed ? '隐藏' : '显示'}
+                            </button>
+                            <button
+                              type="button"
+                              className="oa-btn oa-btn-sm"
+                              onClick={() => k.token && void copy(`tk-${k.id}`, k.token)}
+                            >
+                              {copied === `tk-${k.id}` ? '已复制' : '复制'}
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          className="oa-btn oa-btn-sm"
+                          disabled={keyBusy}
+                          onClick={() => {
+                            if (isEditing) {
+                              setEditingKeyId(null);
+                            } else {
+                              setEditingKeyId(k.id);
+                              setEditDomains(k.allowed_referers.join(', '));
+                              setKeyError('');
+                            }
+                          }}
+                        >
+                          {isEditing ? '取消编辑' : '编辑域名'}
+                        </button>
+                        <button
+                          type="button"
+                          className="oa-btn oa-btn-sm"
+                          disabled={keyBusy}
+                          onClick={() => void handleToggleKeyStatus(k)}
+                        >
+                          {k.status === 'active' ? '停用' : '启用'}
+                        </button>
+                        {isConfirmDel ? (
+                          <>
+                            <button
+                              type="button"
+                              className="oa-btn oa-btn-danger oa-btn-sm"
+                              disabled={keyBusy}
+                              onClick={() => void handleDeleteKey(k.id)}
+                            >
+                              确认删除
+                            </button>
+                            <button
+                              type="button"
+                              className="oa-btn oa-btn-sm"
+                              disabled={keyBusy}
+                              onClick={() => setConfirmDeleteId(null)}
+                            >
+                              取消
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            className="oa-btn oa-btn-sm"
+                            disabled={keyBusy}
+                            onClick={() => setConfirmDeleteId(k.id)}
+                          >
+                            删除
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {isEditing ? (
+                      <div className="oa-tile-key-edit">
+                        <input
+                          className="oa-input"
+                          value={editDomains}
+                          onChange={(e) => setEditDomains(e.target.value)}
+                          placeholder="如 *.example.com, example.com, localhost（留空不限）"
+                          aria-label="编辑域名白名单"
+                        />
+                        <button
+                          type="button"
+                          className="oa-btn oa-btn-primary oa-btn-sm"
+                          disabled={keyBusy}
+                          onClick={() => void handleSaveDomains(k.id)}
+                        >
+                          保存
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="oa-tile-key-domains">
+                        {k.allowed_referers.length > 0 ? (
+                          k.allowed_referers.map((dom) => (
+                            <code key={dom} className="oa-domain-chip">
+                              {dom}
+                            </code>
+                          ))
+                        ) : (
+                          <span className="oa-tag">不限域名</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 4. 调用统计与最近请求 / 配额规格 */}
+      {email && dashboard ? (
+        <div className="oa-card">
+          <div className="oa-card-head">
+            <h3 className="oa-card-title">调用统计与最近请求</h3>
+            <button type="button" className="oa-btn oa-btn-sm" onClick={() => void loadDashboard()}>
+              刷新
+            </button>
+          </div>
+          <div className="oa-mini-stats">
+            <div className="oa-mini-stat">
+              <span>今日调用</span>
+              <strong className="oa-num">{dashboard.summary.today_requests}</strong>
+            </div>
+            <div className="oa-mini-stat">
+              <span>本月累计</span>
+              <strong className="oa-num">{dashboard.summary.month_requests}</strong>
+            </div>
+            <div className="oa-mini-stat">
+              <span>今日缓存命中</span>
+              <strong className="oa-num">{dashboard.summary.today_cache_hits}</strong>
+            </div>
+            <div className="oa-mini-stat">
+              <span>今日异常</span>
+              <strong
+                className={`oa-num ${dashboard.summary.today_errors > 0 ? 'oa-val-err' : 'oa-val-ok'}`}
+              >
+                {dashboard.summary.today_errors}
+              </strong>
+            </div>
+          </div>
+
+          {dashboard.logs.length > 0 ? (
+            <div className="oa-table-wrap oa-console-logs-wrap oa-mt-14">
+              <table className="oa-table">
+                <thead>
+                  <tr>
+                    <th>接口</th>
+                    <th>参数摘要</th>
+                    <th>来源</th>
+                    <th>状态</th>
+                    <th>耗时</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {dashboard.logs.slice(0, 12).map((l) => (
+                    <tr key={l.id}>
+                      <td><code>{l.endpoint}</code></td>
+                      <td>{l.params_summary}</td>
+                      <td><span className="oa-tag">{l.client_type}</span></td>
+                      <td>
+                        <span className={`oa-tag oa-num ${l.status_code < 400 ? 'oa-tag-green' : 'oa-tag-red'}`}>
+                          {l.status_code}
+                        </span>
+                      </td>
+                      <td className="oa-num">
+                        {l.latency_ms}ms{l.cache_hit ? ' · HIT' : ''}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="oa-empty-inline">暂无调用记录</div>
+          )}
+        </div>
+      ) : (
+        <div className="oa-card">
+          <div className="oa-card-head">
+            <h3 className="oa-card-title">配额规格</h3>
+          </div>
+          <div className="oa-table-wrap">
+            <table className="oa-table">
+              <thead>
+                <tr>
+                  <th>接口类别</th>
+                  <th>分钟并发上限</th>
+                  <th>日调用上限</th>
+                  <th>认证方式</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>常规 JSON 数据 API</td>
+                  <td className="oa-num">120 次/分</td>
+                  <td className="oa-num">200,000 次/日</td>
+                  <td><code>Authorization: Bearer</code> / <code>X-API-Key</code></td>
+                </tr>
+                <tr>
+                  <td>东亚气象瓦片 API</td>
+                  <td className="oa-num">3,600 张/分</td>
+                  <td className="oa-num">200,000 张/日</td>
+                  <td>全能 Token / 前端瓦片专用 Key（域名白名单）</td>
+                </tr>
+                <tr>
+                  <td>CLI / Remote MCP</td>
+                  <td className="oa-num">120 次/分</td>
+                  <td className="oa-num">200,000 次/日</td>
+                  <td><code>Authorization: Bearer</code></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -826,6 +826,27 @@ curl -sG "${origin}/api/v1/grid/watersheds" --data-urlencode "basin=长江三峡
     highlights: ['Streamable HTTP MCP', '13 只读工具', 'qc-meteo CLI'],
     docs: [
       {
+        id: 'ai-cli',
+        productId: 'ai-tools',
+        title: 'CLI 与 SKILL.md',
+        kind: 'guide',
+        summary: '提供跨平台命令行工具 qc-meteo（支持 PyPI pip install qc-meteo 或一键脚本安装）及标准 Agent SKILL.md 说明文件。',
+        examples: [
+          {
+            id: 'shell',
+            label: 'Shell 安装',
+            code: (origin, token) => `# 方式一：一键脚本安装
+curl -fsSL "${origin}/api/v1/cli/install.sh" | sh
+qc-meteo auth login --token "${token}"
+qc-meteo weather --city 北京 --days 3 --hours 0 --format text
+
+# 方式二：PyPI 安装
+pip install qc-meteo`,
+          },
+        ],
+        actionLink: { label: '前往控制台复制 Agent 指令', targetTab: 'console', hashQuery: 'section=ai' },
+      },
+      {
         id: 'ai-mcp',
         productId: 'ai-tools',
         title: 'Remote MCP Server',
@@ -855,27 +876,6 @@ curl -sG "${origin}/api/v1/grid/watersheds" --data-urlencode "basin=长江三峡
           },
         ],
         actionLink: { label: '前往控制台一键复制配置', targetTab: 'console', hashQuery: 'section=ai' },
-      },
-      {
-        id: 'ai-cli',
-        productId: 'ai-tools',
-        title: 'CLI 与 SKILL.md',
-        kind: 'guide',
-        summary: '提供跨平台命令行工具 qc-meteo（支持 PyPI pip install qc-meteo 或一键脚本安装）及标准 Agent SKILL.md 说明文件。',
-        examples: [
-          {
-            id: 'shell',
-            label: 'Shell 安装',
-            code: (origin, token) => `# 方式一：一键脚本安装
-curl -fsSL "${origin}/api/v1/cli/install.sh" | sh
-qc-meteo auth login --token "${token}"
-qc-meteo weather --city 北京 --days 3 --hours 0 --format text
-
-# 方式二：PyPI 安装
-pip install qc-meteo`,
-          },
-        ],
-        actionLink: { label: '前往控制台复制 Agent 指令', targetTab: 'console', hashQuery: 'section=ai' },
       },
     ],
   },
