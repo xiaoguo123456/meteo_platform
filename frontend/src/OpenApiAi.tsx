@@ -6,11 +6,13 @@ interface Props {
   userToken: string | null;
   tokenLoading: boolean;
   tokenError?: string;
+  initialSection?: 'overview' | 'ai';
   onRetryToken?: () => void;
   onRequireLogin: () => void;
   onResetToken: () => Promise<void>;
 }
 
+type ConsoleSection = 'overview' | 'ai';
 type IntegrationTab = 'mcp' | 'cli' | 'rest';
 
 interface DashboardData {
@@ -40,28 +42,42 @@ const SAMPLE_PROMPTS = [
 ];
 
 const MCP_TOOLS_SUMMARY: [string, string][] = [
-  ['get_spot_price_forecast', '29 省定量日前电价预测（P10/P50/P90 元/MWh）与明日储能实战计划'],
-  ['get_trading_briefing', '每日 08:00 盘前电力现货交易晨报（Top5 套利/深谷/分歧/水核电）'],
-  ['get_grid_dispatch', '全国 8 电网区 / 38 节点 / 72 通道四模式融合消纳与弃电拥堵预报'],
-  ['get_watershed_hydrology', '90m-DEM 18 大水电流域 72h 径流/融雪/洪峰与 20 座核电可用基荷'],
-  ['get_spot_price', '29 省历史与当日日前/实时电力现货出清电价与峰谷价差'],
-  ['get_power_forecast', '单站 14 天风光功率预测 & 全国 17,842 场站爬坡态势'],
+  ['get_spot_price_forecast', '29 省定量日前电价预测（P10/P50/P90 元/MWh）与明日储能计划'],
+  ['get_trading_briefing', '每日 08:00 盘前电力现货交易晨报'],
+  ['get_grid_dispatch', '全国 8 电网区 / 38 节点 / 72 通道消纳与弃电拥堵预报'],
+  ['get_watershed_hydrology', '18 大水电流域 72h 径流与 20 座核电可用基荷'],
+  ['get_spot_price', '29 省日前/实时电力现货出清电价与峰谷价差'],
+  ['get_power_forecast', '单站 14 天风光功率预测与全国区域爬坡态势'],
   ['search_station', '检索全国 17,842 个风电/光伏新能源场站目录'],
-  ['search_china_cities', '3,577 城模糊搜索（含民族自治县、拼音与 adcode）'],
-  ['get_city_weather', '商业级城市天气 + 生活指数 + 自动附带预警'],
+  ['search_china_cities', '3,577 城模糊搜索（中文、拼音与 adcode）'],
+  ['get_city_weather', '城市实况天气、预报、生活指数与当地预警'],
   ['get_weather_warnings', '全国省/市/县三级实时气象灾害预警'],
-  ['get_weather_forecast', '全球任意坐标/城市 4 大 NWP 模型预报摘要'],
-  ['compare_nwp_models', 'ECMWF IFS / AIFS / GFS / GRAPES 四模型分歧对比'],
-  ['list_meteo_catalog', '查看全部支持的模型、要素与场景预设'],
+  ['get_weather_forecast', '全球任意坐标/城市 4 大 NWP 模型预报'],
+  ['compare_nwp_models', 'ECMWF IFS / AIFS / GFS / GRAPES 四模型对比'],
+  ['list_meteo_catalog', '查看全部支持的模型与气象要素字典'],
 ];
 
-export default function OpenApiAi({ email, userToken, tokenLoading, tokenError, onRetryToken, onRequireLogin, onResetToken }: Props) {
+export default function OpenApiAi({
+  email,
+  userToken,
+  tokenLoading,
+  tokenError,
+  initialSection = 'overview',
+  onRetryToken,
+  onRequireLogin,
+  onResetToken,
+}: Props) {
+  const [section, setSection] = useState<ConsoleSection>(initialSection);
   const [revealToken, setRevealToken] = useState(false);
   const [copied, setCopied] = useState('');
   const [modeTab, setModeTab] = useState<IntegrationTab>('mcp');
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
+
+  useEffect(() => {
+    setSection(initialSection);
+  }, [initialSection]);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://meteo.weishenai.cn';
   const tokenStr = userToken || 'qc_live_YOUR_TOKEN';
@@ -75,7 +91,11 @@ export default function OpenApiAi({ email, userToken, tokenLoading, tokenError, 
       return;
     }
     try {
-      const data = await fetchJson<DashboardData>('/api/open-api/keys', { cache: 'no-store', timeout: 12000, retries: 1 });
+      const data = await fetchJson<DashboardData>('/api/open-api/keys', {
+        cache: 'no-store',
+        timeout: 12000,
+        retries: 1,
+      });
       setDashboard(data);
     } catch {
       /* ignore */
@@ -85,6 +105,16 @@ export default function OpenApiAi({ email, userToken, tokenLoading, tokenError, 
   useEffect(() => {
     void loadDashboard();
   }, [loadDashboard]);
+
+  const switchSection = (next: ConsoleSection) => {
+    setSection(next);
+    if (typeof window !== 'undefined') {
+      const target = next === 'ai' ? '#api-console?section=ai' : '#api-console';
+      if (window.location.hash !== target) {
+        window.history.replaceState(null, '', target);
+      }
+    }
+  };
 
   const mcpConfigJson = JSON.stringify(
     {
@@ -107,15 +137,13 @@ export default function OpenApiAi({ email, userToken, tokenLoading, tokenError, 
 3. 安装 Skill 说明文档：mkdir -p ~/.agents/skills/qingchuan-meteo && curl -fsSL "${origin}/api/v1/cli/SKILL.md" -o ~/.agents/skills/qingchuan-meteo/SKILL.md
 4. 运行 qc-meteo weather --city 北京 --days 3 --hours 0 --format text 验证是否连通，完成后告诉我已就绪。`;
 
-  const restQuickCurl = `# 1. 城市天气（含实况 + 预警 + 7 天预报，兼容中文自动编码）
+  const restQuickCurl = `# 1. 城市天气
 curl -sG "${origin}/api/v1/meteo/weather" \\
   --data-urlencode "city=北京" -d "days=7" -d "hours=24" \\
   -H "Authorization: Bearer ${tokenStr}"
 
-# 2. 省级电力现货电价（29 省日前/实时出清）
-curl -sG "${origin}/api/v1/meteo/spot-price" \\
-  --data-urlencode "province=江苏" \\
-  -H "Authorization: Bearer ${tokenStr}"`;
+# 2. 东亚气象瓦片 (ECMWF 9km 气温)
+curl -s "${origin}/api/v1/meteo/tiles/ifs01/temperature/latest/latest/5/26/12.webp?apikey=${tokenStr}" -o tile.webp`;
 
   const restQuickPy = `import requests
 
@@ -165,65 +193,109 @@ print(data["location"]["display_name"], data["now"]["text"], f"{data['now']['tem
         const cacheTag = resp.headers.get('X-Cache') || 'OK';
         setTestResult({
           ok: true,
-          msg: `200 OK · ${elapsed}ms (${cacheTag}) · ${loc} 当前 ${now.text ?? '—'} ${now.temp ?? '—'}°C，${now.wind_dir ?? ''} ${now.wind_scale ?? ''}，Token 已验证可用！`,
+          msg: `200 OK · ${elapsed}ms (${cacheTag}) · ${loc} ${now.text ?? '—'} ${now.temp ?? '—'}°C`,
         });
         void loadDashboard();
       }
     } catch (e) {
-      setTestResult({ ok: false, msg: e instanceof Error ? e.message : '网络请求失败，请稍后重试' });
+      setTestResult({ ok: false, msg: e instanceof Error ? e.message : '网络请求失败' });
     } finally {
       setTesting(false);
     }
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 960, margin: '0 auto', width: '100%' }}>
-      {/* 专属 Token 状态条 + 一键验证 */}
-      <div className="oa-card" style={{ padding: '14px 18px' }}>
+    <div className="oa-console-wrap">
+      {/* 控制台子分区切换 */}
+      <div className="oa-console-header">
+        <div className="oa-seg-tabs" role="tablist" aria-label="控制台分区">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={section === 'overview'}
+            className={`oa-seg-tab ${section === 'overview' ? 'active' : ''}`}
+            onClick={() => switchSection('overview')}
+          >
+            概览与密钥
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={section === 'ai'}
+            className={`oa-seg-tab ${section === 'ai' ? 'active' : ''}`}
+            onClick={() => switchSection('ai')}
+          >
+            AI 接入 (MCP · CLI · Skill)
+          </button>
+        </div>
+
+        <div className="oa-console-quotas oa-num">
+          <span className="oa-tag">JSON 120 次/分</span>
+          <span className="oa-tag oa-tag-blue">瓦片 600 张/分</span>
+        </div>
+      </div>
+
+      {/* 专属 Token 管理栏 */}
+      <div className="oa-card oa-token-card">
         {email ? (
           <>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                <span style={{ fontSize: 13.5, fontWeight: 600, color: '#1D2129' }}>我的专属 Token</span>
-                <code
-                  style={{
-                    padding: '4px 10px',
-                    borderRadius: 6,
-                    background: '#F2F7FF',
-                    border: '1px solid #C8DFFF',
-                    color: '#165DFF',
-                    fontSize: 12.5,
-                  }}
-                >
-                  {tokenLoading ? '正在加载…' : revealToken ? userToken : maskedToken || '—'}
+            <div className="oa-token-row">
+              <div className="oa-token-info">
+                <span className="oa-token-label">API Token</span>
+                <code className="oa-token-pill">
+                  {tokenLoading ? '加载中…' : revealToken ? userToken : maskedToken || '—'}
                 </code>
-                <span className="oa-tag oa-tag-green">已自动填入下方所有配置</span>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <button className="oa-btn oa-btn-primary oa-btn-sm" disabled={!userToken || testing} onClick={() => void runLiveTokenTest()}>
-                  {testing ? '测试中…' : '一键测试调通'}
+              <div className="oa-token-actions">
+                <button
+                  type="button"
+                  className="oa-btn oa-btn-primary oa-btn-sm"
+                  disabled={!userToken || testing}
+                  onClick={() => void runLiveTokenTest()}
+                >
+                  {testing ? '测试中…' : '测试连通性'}
                 </button>
-                <button className="oa-btn oa-btn-sm" disabled={!userToken} onClick={() => setRevealToken((v) => !v)}>
-                  {revealToken ? '隐藏' : '显示明文'}
+                <button
+                  type="button"
+                  className="oa-btn oa-btn-sm"
+                  disabled={!userToken}
+                  onClick={() => setRevealToken((v) => !v)}
+                >
+                  {revealToken ? '隐藏' : '显示'}
                 </button>
-                <button className="oa-btn oa-btn-sm" disabled={!userToken} onClick={() => userToken && void copy('token', userToken)}>
-                  {copied === 'token' ? '已复制' : '复制 Token'}
+                <button
+                  type="button"
+                  className="oa-btn oa-btn-sm"
+                  disabled={!userToken}
+                  onClick={() => userToken && void copy('token', userToken)}
+                >
+                  {copied === 'token' ? '已复制' : '复制'}
                 </button>
-                <button className="oa-btn oa-btn-sm" disabled={tokenLoading} onClick={() => void onResetToken()}>
+                <button
+                  type="button"
+                  className="oa-btn oa-btn-sm"
+                  disabled={tokenLoading}
+                  onClick={() => void onResetToken()}
+                >
                   重置
                 </button>
               </div>
             </div>
             {testResult && (
-              <div className={testResult.ok ? 'oa-alert-ok' : 'oa-alert-err'} style={{ marginTop: 10 }}>
+              <div className={testResult.ok ? 'oa-alert-ok oa-mt-10' : 'oa-alert-err oa-mt-10'}>
                 <span>{testResult.msg}</span>
               </div>
             )}
             {tokenError && (
-              <div className="oa-alert-err" style={{ marginTop: 10 }}>
+              <div className="oa-alert-err oa-mt-10">
                 <span>{tokenError}</span>
                 {onRetryToken && (
-                  <button type="button" className="oa-btn oa-btn-sm" disabled={tokenLoading} onClick={onRetryToken}>
+                  <button
+                    type="button"
+                    className="oa-btn oa-btn-sm"
+                    disabled={tokenLoading}
+                    onClick={onRetryToken}
+                  >
                     重试
                   </button>
                 )}
@@ -231,221 +303,249 @@ print(data["location"]["display_name"], data["now"]["text"], f"{data['now']['tem
             )}
           </>
         ) : (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-            <span style={{ fontSize: 13.5, color: '#4E5969' }}>
-              3 秒邮箱注册，自动生成免费专属 Token 并填入下方 Remote MCP / CLI / REST 配置（免审核）。
-            </span>
-            <button className="oa-btn oa-btn-primary oa-btn-sm" onClick={onRequireLogin}>
-              立即登录 / 注册领 Token
+          <div className="oa-token-row">
+            <span className="oa-token-guest">登录后自动生成个人专属 API Token（REST · 气象瓦片 · MCP 通用）</span>
+            <button type="button" className="oa-btn oa-btn-primary oa-btn-sm" onClick={onRequireLogin}>
+              立即登录
             </button>
           </div>
         )}
       </div>
 
-      {/* 三合一接入方式卡片：Remote MCP / CLI+Skill / REST */}
-      <div className="oa-card">
-        <div className="oa-card-head" style={{ marginBottom: 14 }}>
-          <div>
-            <h3 className="oa-card-title">选择接入方式（同一把 Token 全打通）</h3>
-            <p className="oa-card-sub">支持 Cursor / Claude / Trae / Cherry Studio / Dify / Coze / OpenClaw 与任意 HTTP 客户端。</p>
-          </div>
-          <div className="oa-seg-tabs" role="tablist" aria-label="接入方式">
-            {(
-              [
-                ['mcp', 'Remote MCP（免安装）'],
-                ['cli', 'CLI + SKILL.md'],
-                ['rest', 'REST API'],
-              ] as [IntegrationTab, string][]
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={modeTab === id}
-                className={`oa-seg-tab ${modeTab === id ? 'active' : ''}`}
-                onClick={() => setModeTab(id)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
+      {section === 'overview' && (
+        <>
+          {email && dashboard ? (
+            <div className="oa-card">
+              <div className="oa-card-head">
+                <h3 className="oa-card-title">调用统计与最近请求</h3>
+                <button type="button" className="oa-btn oa-btn-sm" onClick={() => void loadDashboard()}>
+                  刷新
+                </button>
+              </div>
+              <div className="oa-mini-stats">
+                <div className="oa-mini-stat">
+                  <span>今日调用</span>
+                  <strong className="oa-num">{dashboard.summary.today_requests}</strong>
+                </div>
+                <div className="oa-mini-stat">
+                  <span>本月累计</span>
+                  <strong className="oa-num">{dashboard.summary.month_requests}</strong>
+                </div>
+                <div className="oa-mini-stat">
+                  <span>今日缓存命中</span>
+                  <strong className="oa-num">{dashboard.summary.today_cache_hits}</strong>
+                </div>
+                <div className="oa-mini-stat">
+                  <span>今日异常</span>
+                  <strong
+                    className={`oa-num ${dashboard.summary.today_errors > 0 ? 'oa-val-err' : 'oa-val-ok'}`}
+                  >
+                    {dashboard.summary.today_errors}
+                  </strong>
+                </div>
+              </div>
 
-        {modeTab === 'mcp' && (
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 10, flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 13, color: '#4E5969' }}>
-                协议：Streamable HTTP / JSON-RPC 2.0 · 端点：<code>{origin}/api/mcp</code>（已内置 13 个只读工具）
-              </span>
-              <button className="oa-btn oa-btn-primary oa-btn-sm" onClick={() => void copy('mcp', mcpConfigJson)}>
-                {copied === 'mcp' ? '已复制 MCP 配置' : '复制 MCP JSON'}
-              </button>
+              {dashboard.logs.length > 0 ? (
+                <div className="oa-table-wrap oa-mt-14">
+                  <table className="oa-table">
+                    <thead>
+                      <tr>
+                        <th>接口</th>
+                        <th>参数摘要</th>
+                        <th>来源</th>
+                        <th>状态</th>
+                        <th>耗时</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {dashboard.logs.slice(0, 12).map((l) => (
+                        <tr key={l.id}>
+                          <td><code>{l.endpoint}</code></td>
+                          <td>{l.params_summary}</td>
+                          <td><span className="oa-tag">{l.client_type}</span></td>
+                          <td>
+                            <span className={`oa-tag oa-num ${l.status_code < 400 ? 'oa-tag-green' : 'oa-tag-red'}`}>
+                              {l.status_code}
+                            </span>
+                          </td>
+                          <td className="oa-num">
+                            {l.latency_ms}ms{l.cache_hit ? ' · HIT' : ''}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="oa-empty-inline">暂无调用记录</div>
+              )}
             </div>
-            <pre className="oa-code-block" style={{ lineHeight: 1.7, fontSize: 12.5 }}>{mcpConfigJson}</pre>
-            <div className="oa-mcp-tool-grid" style={{ marginTop: 14 }}>
-              {MCP_TOOLS_SUMMARY.map(([name, desc]) => (
-                <div key={name} className="oa-mcp-tool-item">
-                  <code>{name}</code>
-                  <span>{desc}</span>
+          ) : (
+            <div className="oa-card">
+              <div className="oa-card-head">
+                <h3 className="oa-card-title">配额规格</h3>
+              </div>
+              <div className="oa-table-wrap">
+                <table className="oa-table">
+                  <thead>
+                    <tr>
+                      <th>接口类别</th>
+                      <th>分钟并发上限</th>
+                      <th>日调用上限</th>
+                      <th>认证方式</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>常规 JSON 数据 API</td>
+                      <td className="oa-num">120 次/分</td>
+                      <td className="oa-num">200,000 次/日</td>
+                      <td><code>Authorization: Bearer</code> / <code>X-API-Key</code></td>
+                    </tr>
+                    <tr>
+                      <td>东亚气象瓦片 API</td>
+                      <td className="oa-num">600 张/分</td>
+                      <td className="oa-num">500,000 张/日</td>
+                      <td><code>?apikey=</code> / <code>Bearer</code></td>
+                    </tr>
+                    <tr>
+                      <td>Remote MCP Server</td>
+                      <td className="oa-num">120 次/分</td>
+                      <td className="oa-num">200,000 次/日</td>
+                      <td><code>Authorization: Bearer</code></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {section === 'ai' && (
+        <>
+          <div className="oa-card">
+            <div className="oa-card-head">
+              <h3 className="oa-card-title">快速接入</h3>
+              <div className="oa-seg-tabs" role="tablist" aria-label="接入方式">
+                {(
+                  [
+                    ['mcp', 'Remote MCP'],
+                    ['cli', 'CLI + SKILL.md'],
+                    ['rest', 'REST / 瓦片'],
+                  ] as [IntegrationTab, string][]
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={modeTab === id}
+                    className={`oa-seg-tab ${modeTab === id ? 'active' : ''}`}
+                    onClick={() => setModeTab(id)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {modeTab === 'mcp' && (
+              <div>
+                <div className="oa-code-tabs">
+                  <span className="oa-tag oa-tag-blue">POST {origin}/api/mcp</span>
+                  <button
+                    type="button"
+                    className="oa-btn oa-btn-primary oa-btn-sm"
+                    onClick={() => void copy('mcp', mcpConfigJson)}
+                  >
+                    {copied === 'mcp' ? '已复制' : '复制 MCP JSON'}
+                  </button>
+                </div>
+                <pre className="oa-code-block">{mcpConfigJson}</pre>
+                <div className="oa-mcp-tool-grid oa-mt-14">
+                  {MCP_TOOLS_SUMMARY.map(([name, desc]) => (
+                    <div key={name} className="oa-mcp-tool-item">
+                      <code>{name}</code>
+                      <span>{desc}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {modeTab === 'cli' && (
+              <div>
+                <div className="oa-code-tabs">
+                  <div className="oa-doc-head-actions">
+                    <a className="oa-btn oa-btn-sm oa-link-btn" href="/api/v1/cli/SKILL.md" download="SKILL.md">
+                      SKILL.md
+                    </a>
+                    <a className="oa-btn oa-btn-sm oa-link-btn" href="/api/v1/cli/qc-meteo" download="qc-meteo">
+                      qc-meteo
+                    </a>
+                  </div>
+                  <button
+                    type="button"
+                    className="oa-btn oa-btn-primary oa-btn-sm"
+                    onClick={() => void copy('prompt', agentPrompt)}
+                  >
+                    {copied === 'prompt' ? '已复制' : '复制 Agent 安装指令'}
+                  </button>
+                </div>
+                <pre className="oa-code-block oa-code-wrap">{agentPrompt}</pre>
+              </div>
+            )}
+
+            {modeTab === 'rest' && (
+              <div className="oa-rest-stack">
+                <div className="oa-code-tabs">
+                  <strong className="oa-sub-label">cURL</strong>
+                  <button
+                    type="button"
+                    className="oa-btn oa-btn-primary oa-btn-sm"
+                    onClick={() => void copy('rest-curl', restQuickCurl)}
+                  >
+                    {copied === 'rest-curl' ? '已复制' : '复制 cURL'}
+                  </button>
+                </div>
+                <pre className="oa-code-block">{restQuickCurl}</pre>
+
+                <div className="oa-code-tabs oa-mt-10">
+                  <strong className="oa-sub-label">Python</strong>
+                  <button
+                    type="button"
+                    className="oa-btn oa-btn-sm"
+                    onClick={() => void copy('rest-py', restQuickPy)}
+                  >
+                    {copied === 'rest-py' ? '已复制' : '复制 Python'}
+                  </button>
+                </div>
+                <pre className="oa-code-block">{restQuickPy}</pre>
+              </div>
+            )}
+          </div>
+
+          <div className="oa-card">
+            <div className="oa-card-head">
+              <h3 className="oa-card-title">Agent 示例指令</h3>
+            </div>
+            <div className="oa-prompt-list">
+              {SAMPLE_PROMPTS.map((p, idx) => (
+                <div key={idx} className="oa-prompt-row">
+                  <span>{p}</span>
+                  <button
+                    type="button"
+                    className="oa-btn oa-btn-sm"
+                    onClick={() => void copy(`p${idx}`, p)}
+                  >
+                    {copied === `p${idx}` ? '已复制' : '复制'}
+                  </button>
                 </div>
               ))}
             </div>
           </div>
-        )}
-
-        {modeTab === 'cli' && (
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 10, flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 13, color: '#4E5969' }}>
-                复制下面一段话直接发给 Claude Code、Antigravity、OpenClaw 或 Codex，自动完成安装与授权：
-              </span>
-              <button className="oa-btn oa-btn-primary oa-btn-sm" onClick={() => void copy('prompt', agentPrompt)}>
-                {copied === 'prompt' ? '已复制，去粘贴给 AI' : '复制发给 AI'}
-              </button>
-            </div>
-            <pre className="oa-code-block" style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', lineHeight: 1.85, fontSize: 13 }}>
-              {agentPrompt}
-            </pre>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 14, flexWrap: 'wrap' }}>
-              <a className="oa-btn oa-btn-sm" href="/api/v1/cli/SKILL.md" download="SKILL.md" style={{ textDecoration: 'none' }}>
-                查看 / 下载 SKILL.md
-              </a>
-              <a className="oa-btn oa-btn-sm" href="/api/v1/cli/qc-meteo" download="qc-meteo" style={{ textDecoration: 'none' }}>
-                下载 qc-meteo
-              </a>
-              <span style={{ fontSize: 12, color: '#86909C' }}>也支持 PyPI 安装：<code>pip install qc-meteo</code></span>
-            </div>
-          </div>
-        )}
-
-        {modeTab === 'rest' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 13, fontWeight: 600, color: '#1D2129' }}>cURL（兼容中文编码）</span>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <a className="oa-btn oa-btn-sm" href="/api/docs" target="_blank" rel="noreferrer" style={{ textDecoration: 'none' }}>
-                  Swagger 交互文档
-                </a>
-                <a className="oa-btn oa-btn-sm" href="/api/openapi.json" target="_blank" rel="noreferrer" style={{ textDecoration: 'none' }}>
-                  OpenAPI JSON
-                </a>
-                <button className="oa-btn oa-btn-primary oa-btn-sm" onClick={() => void copy('rest-curl', restQuickCurl)}>
-                  {copied === 'rest-curl' ? '已复制' : '复制 cURL'}
-                </button>
-              </div>
-            </div>
-            <pre className="oa-code-block">{restQuickCurl}</pre>
-
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ fontSize: 13, fontWeight: 600, color: '#1D2129' }}>Python（requests）</span>
-              <button className="oa-btn oa-btn-sm" onClick={() => void copy('rest-py', restQuickPy)}>
-                {copied === 'rest-py' ? '已复制' : '复制 Python'}
-              </button>
-            </div>
-            <pre className="oa-code-block">{restQuickPy}</pre>
-          </div>
-        )}
-      </div>
-
-      {/* 个人调用概览与最近请求日志（已登录时展示） */}
-      {email && dashboard && (
-        <div className="oa-card">
-          <div className="oa-card-head" style={{ marginBottom: 12 }}>
-            <h3 className="oa-card-title">我的 API 调用概览</h3>
-            <button className="oa-btn oa-btn-sm" onClick={() => void loadDashboard()}>
-              刷新记录
-            </button>
-          </div>
-          <div className="oa-mini-stats">
-            <div className="oa-mini-stat">
-              <span>今日调用</span>
-              <strong className="oa-num">{dashboard.summary.today_requests}</strong>
-            </div>
-            <div className="oa-mini-stat">
-              <span>本月累计</span>
-              <strong className="oa-num">{dashboard.summary.month_requests}</strong>
-            </div>
-            <div className="oa-mini-stat">
-              <span>今日缓存命中</span>
-              <strong className="oa-num">{dashboard.summary.today_cache_hits}</strong>
-            </div>
-            <div className="oa-mini-stat">
-              <span>今日异常</span>
-              <strong className="oa-num" style={{ color: dashboard.summary.today_errors > 0 ? '#CB2634' : '#00B42A' }}>
-                {dashboard.summary.today_errors}
-              </strong>
-            </div>
-          </div>
-
-          {dashboard.logs.length > 0 ? (
-            <div className="oa-table-wrap" style={{ marginTop: 12 }}>
-              <table className="oa-table">
-                <thead>
-                  <tr>
-                    <th>接口</th>
-                    <th>参数摘要</th>
-                    <th>方式</th>
-                    <th>状态</th>
-                    <th>耗时</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {dashboard.logs.slice(0, 8).map((l) => (
-                    <tr key={l.id}>
-                      <td><code>{l.endpoint}</code></td>
-                      <td style={{ color: '#4E5969', fontSize: 12.5 }}>{l.params_summary}</td>
-                      <td><span className="oa-tag">{l.client_type}</span></td>
-                      <td>
-                        <span className={`oa-tag oa-num ${l.status_code < 400 ? 'oa-tag-green' : 'oa-tag-red'}`}>
-                          {l.status_code}
-                        </span>
-                      </td>
-                      <td className="oa-num" style={{ fontSize: 12.5, color: '#4E5969' }}>
-                        {l.latency_ms}ms {l.cache_hit ? '· HIT' : ''}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <p style={{ fontSize: 13, color: '#86909C', margin: '12px 0 0' }}>
-              尚无调用记录，点击上方「一键测试调通」即可立刻验证你的专属 Token。
-            </p>
-          )}
-        </div>
+        </>
       )}
-
-      {/* 装好后可以直接问的示例 */}
-      <div className="oa-card">
-        <div className="oa-card-head" style={{ marginBottom: 12 }}>
-          <h3 className="oa-card-title">接入后可以直接这样问 AI</h3>
-        </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {SAMPLE_PROMPTS.map((p, idx) => (
-            <div
-              key={idx}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 12,
-                padding: '10px 14px',
-                borderRadius: 6,
-                background: '#F7F8FA',
-                border: '1px solid #F2F3F5',
-                fontSize: 13,
-                color: '#1D2129',
-              }}
-            >
-              <span>“{p}”</span>
-              <button className="oa-btn oa-btn-sm" onClick={() => void copy(`p${idx}`, p)}>
-                {copied === `p${idx}` ? '已复制' : '复制'}
-              </button>
-            </div>
-          ))}
-        </div>
-      </div>
     </div>
   );
 }

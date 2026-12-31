@@ -1070,6 +1070,66 @@ export function resolveMockApi(rawUrl) {
       },
     };
   }
+  if (p === '/api/v1/meteo/tiles/catalog') {
+    return {
+      status: 200,
+      json: {
+        default_model: 'ifs01',
+        models: [
+          { id: 'ifs01', name: 'ECMWF IFS 9km（东亚高清）', resolution: '0.1° (~9 km)', kind: 'forecast', is_default: true, max_zoom: 8, layers: ['temperature', 'wind', 'wind_100m', 'precipitation', 'humidity', 'pressure', 'cloud', 'radiation'], state: 'ready', run_time: `${BASE_DATE}T00:00:00Z`, run_key: '20261230T0000', frame_count: 16 },
+          { id: 'grapes', name: 'CMA GRAPES 13km', resolution: '0.125° (~13 km)', kind: 'forecast', is_default: false, max_zoom: 8, layers: ['temperature', 'wind', 'precipitation', 'humidity', 'pressure', 'cloud'], state: 'ready', run_time: `${BASE_DATE}T00:00:00Z`, run_key: '20261230T0000', frame_count: 16 },
+          { id: 'himawari9', name: '葵花-9 号卫星实况', resolution: '10 分钟实况', kind: 'observation', is_default: false, max_zoom: 6, layers: ['sat_truecolor', 'sat_infrared'], state: 'ready', run_time: `${BASE_DATE}T03:00:00Z`, run_key: 'live', frame_count: 12 },
+        ],
+        layers: [],
+      },
+    };
+  }
+  if (p === '/api/v1/meteo/tiles/meta') {
+    return {
+      status: 200,
+      json: {
+        model: 'ifs01',
+        model_name: 'ECMWF IFS 9km（东亚高清）',
+        resolution: '0.1° (~9 km)',
+        layer: 'temperature',
+        layer_label: '2m 气温',
+        run_key: '20261230T0000',
+        run_time: `${BASE_DATE}T00:00:00Z`,
+        default_ts: '20261230T0000Z',
+        frame_count: 3,
+        times: [
+          { ts: '20261230T0000Z', iso: `${BASE_DATE}T00:00:00Z` },
+          { ts: '20261230T0300Z', iso: `${BASE_DATE}T03:00:00Z` },
+          { ts: '20261230T0600Z', iso: `${BASE_DATE}T06:00:00Z` },
+        ],
+        bounds: [65, 0, 150, 60],
+        min_zoom: 0,
+        max_zoom: 8,
+        attribution: '晴川观象 · ECMWF Open Data (CC-BY-4.0)',
+        tile_url_template: 'https://meteo.weishenai.cn/api/v1/meteo/tiles/ifs01/temperature/20261230T0000/{ts}/{z}/{x}/{y}.webp',
+        playground_tile_url_template: '/api/open-api/playground/tiles/ifs01/temperature/20261230T0000/{ts}/{z}/{x}/{y}.webp',
+        legend: {
+          layer: 'temperature',
+          label: '2m 气温',
+          group: '常规气象',
+          unit: '°C',
+          level: '2m',
+          kind: 'scalar',
+          min: -40,
+          max: 40,
+          supported_models: ['ifs01', 'grapes', 'ifs025', 'aifs'],
+          stops: [
+            { value: -40, rgba: [75, 54, 160, 220], hex: '#4b36a0' },
+            { value: 0, rgba: [172, 222, 218, 210], hex: '#acdeda' },
+            { value: 40, rgba: [191, 49, 54, 225], hex: '#bf3136' },
+          ],
+        },
+      },
+    };
+  }
+  if (p.startsWith('/api/open-api/playground/tiles/')) {
+    return { status: 200, binary: ONE_BY_ONE_PNG, contentType: 'image/png' };
+  }
   if (p === '/api/feedback/unread') {
     return { status: 200, json: { unread: 0 } };
   }

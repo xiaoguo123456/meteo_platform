@@ -315,15 +315,17 @@ function WeatherApp({observationMode,onOpenStation}:{observationMode:boolean;onO
  </main></div>;
 }
 
-type PageMode='home'|'api-playground'|'api-docs'|'api-ai'|'observation'|'outlook'|'station'|'grid-map'|'price'|'vpp'|'admin';
+type PageMode='home'|'api-docs'|'api-demo'|'api-playground'|'api-console'|'observation'|'outlook'|'station'|'grid-map'|'price'|'vpp'|'admin';
+type ApiPageMode='api-docs'|'api-demo'|'api-playground'|'api-console';
 
 export default function App(){
  const getMode=():PageMode=>{
   const h=location.hash.split('?')[0];
   if(h==='#admin')return 'admin';
-  if(h==='#api-playground'||h==='#api')return 'api-playground';
   if(h==='#api-docs')return 'api-docs';
-  if(h==='#api-ai'||h==='#api-keys')return 'api-ai';
+  if(h==='#api-demo')return 'api-demo';
+  if(h==='#api-playground'||h==='#api')return 'api-playground';
+  if(h==='#api-console'||h==='#api-ai'||h==='#api-keys')return 'api-console';
   if(h==='#outlook')return 'outlook';
   if(h==='#grid-map')return 'grid-map';
   if(h==='#price')return 'price';
@@ -332,9 +334,15 @@ export default function App(){
   if(h==='#observation')return 'observation';
   return 'home';
  };
+ const getConsoleSection=():'overview'|'ai'=>{
+  const [h,q='']=location.hash.split('?');
+  if(h==='#api-ai')return 'ai';
+  return new URLSearchParams(q).get('section')==='ai'?'ai':'overview';
+ };
  const [forecastFocus,setForecastFocus]=useState<ForecastFocus>();
  const [mode,setMode]=useState<PageMode>(getMode),[homeKey,setHomeKey]=useState(0);
- const [lastApi,setLastApi]=useState<'api-playground'|'api-docs'|'api-ai'>(()=>{const m=getMode();return m==='api-docs'||m==='api-ai'?m:'api-playground';});
+ const [consoleSection,setConsoleSection]=useState<'overview'|'ai'>(getConsoleSection);
+ const [lastApi,setLastApi]=useState<ApiPageMode>(()=>{const m=getMode();return m==='api-docs'||m==='api-demo'||m==='api-playground'||m==='api-console'?m:'api-docs';});
  const [lastPower,setLastPower]=useState<'outlook'|'station'>(()=>getMode()==='station'?'station':'outlook');
  const [lastTrading,setLastTrading]=useState<'grid-map'|'price'|'vpp'>(()=>{const m=getMode();return m==='price'||m==='vpp'?m:'grid-map';});
  // 全站登录态：undefined 表示检测中，null 表示未登录，string 表示已登录邮箱。
@@ -371,9 +379,10 @@ export default function App(){
  useEffect(()=>{
   const metaMap:Record<PageMode,[string,string]>={
    home:['晴川观象 — 新能源功率预测 · 29 省电力现货电价与交易 · 免费天气与数值预报 API','晴川观象融合新能源风光功率预测（17,842 场站 + 25,145 条数据集）、29 省电力现货日前/实时出清电价查询、每日盘前交易晨报、虚拟电厂与独立储能套利测算，以及免费中国 3,577 城天气与 ECMWF/GFS/GRAPES/ERA5 开放 API。'],
+   'api-docs':['开放平台开发文档 — 气象瓦片 · 城市天气 · 数值预报 · 电力现货 — 晴川观象','晴川观象开放平台完整开发文档，覆盖东亚 ECMWF 9km 气象瓦片、3,577 城天气预警、四模式数值预报、电力现货电价与 Remote MCP。'],
+   'api-demo':['气象瓦片示例中心 — 东亚 ECMWF 9km 实时叠加地图与 SDK 代码 — 晴川观象','交互式预览东亚 ECMWF IFS 9km、CMA GRAPES 13km 与葵花-9 卫星实时气象瓦片，一键复制高德地图、MapLibre 与 Leaflet 接入代码。'],
    'api-playground':['气象 API 在线调试 — 城市天气 · 全国预警 · 多模型数值预报 · ERA5 · 晴川观象','免登录在线调试中国 3,577 城天气、全国实时气象预警、ECMWF IFS/AIFS/GFS/GRAPES 数值预报曲线、51 成员集合预报与 ERA5 历史实况。'],
-   'api-ai':['AI 接入（qc-meteo CLI · SKILL.md · Remote MCP）— 晴川观象','一句话给 Claude Code、Cursor、OpenClaw、Antigravity、Dify 接入免费中国天气、实时预警与 ECMWF 数值预报。'],
-   'api-docs':['开放平台开发文档 — 晴川观象免费气象 API','晴川观象气象开放平台 REST API、CLI 与 Remote MCP 完整接入文档与参数参考。'],
+   'api-console':['开发者控制台（Token · 配额统计 · Remote MCP · CLI）— 晴川观象','管理晴川观象专属 API Token、查看调用统计与日志，并一键获取 Remote MCP、qc-meteo CLI 与 SKILL.md 接入配置。'],
    observation:['葵花-9 号地球同步卫星实况云图 — 晴川观象','实时查看东亚与中国区域葵花-9 卫星真彩色与红外增强云图。'],
    outlook:['全国新能源功率态势与多模型爬坡预警 — 晴川观象','聚合全国风电光伏场站多模型出力预测、区域贡献排名与爬坡预警。'],
    station:['单站多模型风光功率预测 — 晴川观象','支持全国风电光伏场站 ECMWF/GFS/GRAPES 未来 7 天与近 14 天功率预测对比。'],
@@ -412,15 +421,18 @@ export default function App(){
   setIsAdmin(false);
   window.dispatchEvent(new Event('qc:logout'));
  };
- const navigate=(next:PageMode,fromGroup?:string,forecast?:ForecastFocus)=>{
+ const navigate=(next:PageMode,fromGroup?:string,forecast?:ForecastFocus,hashQuery?:string)=>{
   setForecastFocus(forecast);
-  if(next==='api-playground'||next==='api-docs'||next==='api-ai')setLastApi(next);
+  if(next==='api-docs'||next==='api-demo'||next==='api-playground'||next==='api-console')setLastApi(next);
   if(next==='outlook'||next==='station')setLastPower(next);
   if(next==='grid-map'||next==='price'||next==='vpp')setLastTrading(next);
+  if(next==='api-console'){
+   setConsoleSection(hashQuery&&new URLSearchParams(hashQuery).get('section')==='ai'?'ai':'overview');
+  }
   setOpenMenu(null);
   setMobileNavOpen(false);
   if(fromGroup)setSuppressedMenu(fromGroup);
-  location.hash=next==='home'?'':next;
+  location.hash=next==='home'?'':(hashQuery?`${next}?${hashQuery}`:next);
   setMode(next);
  };
  const jumpToStation=(stationId:string)=>{
@@ -428,20 +440,21 @@ export default function App(){
   navigate('station');
  };
  // 页面自身用 replaceState 写分享链接，不触发 hashchange；收到的 #home? 变化来自粘贴或前进后退，重新挂载首页以读取链接。
- useEffect(()=>{const changed=()=>{if(location.hash.startsWith('#home?'))setHomeKey(k=>k+1);const next=getMode();if(next==='api-playground'||next==='api-docs'||next==='api-ai')setLastApi(next);if(next==='outlook'||next==='station')setLastPower(next);if(next==='grid-map'||next==='price'||next==='vpp')setLastTrading(next);setMobileNavOpen(false);setOpenMenu(null);setMode(next);};addEventListener('hashchange',changed);return()=>removeEventListener('hashchange',changed);},[]);
- const isApi=mode==='api-playground'||mode==='api-docs'||mode==='api-ai';
+ useEffect(()=>{const changed=()=>{if(location.hash.startsWith('#home?'))setHomeKey(k=>k+1);const next=getMode();if(next==='api-docs'||next==='api-demo'||next==='api-playground'||next==='api-console')setLastApi(next);if(next==='api-console')setConsoleSection(getConsoleSection());if(next==='outlook'||next==='station')setLastPower(next);if(next==='grid-map'||next==='price'||next==='vpp')setLastTrading(next);setMobileNavOpen(false);setOpenMenu(null);setMode(next);};addEventListener('hashchange',changed);return()=>removeEventListener('hashchange',changed);},[]);
+ const isApi=mode==='api-docs'||mode==='api-demo'||mode==='api-playground'||mode==='api-console';
  const isPower=mode==='outlook'||mode==='station';
  const isTrading=mode==='grid-map'||mode==='price'||mode==='vpp';
  const isGlobe=mode==='home'||mode==='observation';
  const isGridMap=mode==='grid-map';
- const apiTab:OpenApiTab=mode==='api-docs'?'docs':mode==='api-ai'?'ai':'playground';
+ const apiTab:OpenApiTab=mode==='api-docs'?'docs':mode==='api-demo'?'demo':mode==='api-console'?'console':'playground';
  type NavEntry={id:string;title:string;active:boolean;onClick:()=>void;children?:{id:PageMode;title:string}[]};
  const navItems:NavEntry[]=[
   {id:'home',title:'首页',active:mode==='home',onClick:()=>navigate('home')},
   {id:'api',title:'气象 API',active:isApi,onClick:()=>navigate(lastApi,'api'),children:[
-   {id:'api-playground',title:'在线调试'},
-   {id:'api-ai',title:'AI 接入'},
    {id:'api-docs',title:'开发文档'},
+   {id:'api-demo',title:'示例中心'},
+   {id:'api-playground',title:'在线调试'},
+   {id:'api-console',title:'控制台'},
   ]},
   {id:'observation',title:'葵花卫星',active:mode==='observation',onClick:()=>navigate('observation')},
   {id:'power',title:'功率预测',active:isPower,onClick:()=>navigate(lastPower,'power'),children:[
@@ -456,9 +469,10 @@ export default function App(){
  ];
  const activePageLabel:Record<PageMode,string>={
   home:'全球态势',
-  'api-playground':'在线调试',
-  'api-ai':'AI 接入',
   'api-docs':'开发文档',
+  'api-demo':'示例中心',
+  'api-playground':'在线调试',
+  'api-console':'控制台',
   observation:'葵花卫星',
   outlook:'新能源态势',
   station:'站点预测',
@@ -556,7 +570,7 @@ export default function App(){
   </Suspense></ErrorBoundary>:<div className="page-body">
    <ErrorBoundary scope="page" resetKey={mode}>
     <Suspense fallback={<div className="module-loading"><span/>正在加载页面…</div>}>
-     {mode==='admin'?<AdminPage email={userEmail} isAdmin={isAdmin} onRequireLogin={()=>openAuth('login')} onBackHome={()=>navigate('home')}/>:isApi?<OpenApiPage tab={apiTab} email={userEmail} onNavigateTab={t=>navigate(`api-${t}` as PageMode)} onRequireLogin={()=>openAuth('login')} onAuthExpired={handleAuthExpired}/>:mode==='vpp'?<VppPage email={userEmail} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={handleAuthExpired}/>:mode==='price'?<PricePage forecastFocus={forecastFocus}/>:mode==='outlook'?<PowerOutlook onOpenStation={jumpToStation} email={userEmail} onRequireLogin={()=>openAuth('login')} onAuthExpired={handleAuthExpired}/>:<StationForecast email={userEmail} onRequireLogin={()=>openAuth('login')} onAuthExpired={handleAuthExpired}/>}
+     {mode==='admin'?<AdminPage email={userEmail} isAdmin={isAdmin} onRequireLogin={()=>openAuth('login')} onBackHome={()=>navigate('home')}/>:isApi?<OpenApiPage tab={apiTab} consoleSection={consoleSection} email={userEmail} onNavigateTab={(t,q)=>navigate(`api-${t}` as PageMode,undefined,undefined,q)} onRequireLogin={()=>openAuth('login')} onAuthExpired={handleAuthExpired}/>:mode==='vpp'?<VppPage email={userEmail} onRequireLogin={()=>openAuth('login')} onRequireRegister={()=>openAuth('register')} onAuthExpired={handleAuthExpired}/>:mode==='price'?<PricePage forecastFocus={forecastFocus}/>:mode==='outlook'?<PowerOutlook onOpenStation={jumpToStation} email={userEmail} onRequireLogin={()=>openAuth('login')} onAuthExpired={handleAuthExpired}/>:<StationForecast email={userEmail} onRequireLogin={()=>openAuth('login')} onAuthExpired={handleAuthExpired}/>}
     </Suspense>
    </ErrorBoundary>
   </div>}

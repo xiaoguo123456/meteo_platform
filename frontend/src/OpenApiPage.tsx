@@ -3,6 +3,7 @@ import './open-api.css';
 import { RequestError, fetchJson, mutateJson } from './net';
 import OpenApiPlayground from './OpenApiPlayground';
 import OpenApiDocs from './OpenApiDocs';
+import OpenApiTileDemo from './OpenApiTileDemo';
 import OpenApiAi from './OpenApiAi';
 
 export interface OpenApiCatalog {
@@ -38,15 +39,23 @@ export interface OpenApiCatalog {
   }[];
 }
 
-export type OpenApiTab = 'playground' | 'docs' | 'ai';
+export type OpenApiTab = 'docs' | 'demo' | 'playground' | 'console';
 
 interface Props {
   tab: OpenApiTab;
+  consoleSection?: 'overview' | 'ai';
   email: string | null | undefined;
-  onNavigateTab: (tab: OpenApiTab) => void;
+  onNavigateTab: (tab: OpenApiTab, hashQuery?: string) => void;
   onRequireLogin: () => void;
   onAuthExpired: () => void;
 }
+
+const PORTAL_TABS: { id: OpenApiTab; label: string; badge?: string }[] = [
+  { id: 'docs', label: '开发文档' },
+  { id: 'demo', label: '示例中心', badge: 'NEW' },
+  { id: 'playground', label: '在线调试' },
+  { id: 'console', label: '控制台' },
+];
 
 // 内置完整静态目录，免去一次跨境 HTTP 请求，秒开气象 API 页面
 const STATIC_CATALOG: OpenApiCatalog = {
@@ -119,6 +128,7 @@ const STATIC_CATALOG: OpenApiCatalog = {
 
 export default function OpenApiPage({
   tab,
+  consoleSection = 'overview',
   email,
   onNavigateTab,
   onRequireLogin,
@@ -142,7 +152,12 @@ export default function OpenApiPage({
     const abort = new AbortController();
     setTokenLoading(true);
     setTokenError('');
-    fetchJson<{ token?: string }>('/api/open-api/token', { signal: abort.signal, cache: 'no-store', timeout: 15000, retries: 2 })
+    fetchJson<{ token?: string }>('/api/open-api/token', {
+      signal: abort.signal,
+      cache: 'no-store',
+      timeout: 15000,
+      retries: 2,
+    })
       .then((body) => {
         if (!abort.signal.aborted && body?.token) setUserToken(body.token);
       })
@@ -180,7 +195,10 @@ export default function OpenApiPage({
     setTokenLoading(true);
     setTokenError('');
     try {
-      const body = await mutateJson<{ token?: string }>('/api/open-api/token/reset', { method: 'POST', timeout: 15000 });
+      const body = await mutateJson<{ token?: string }>('/api/open-api/token/reset', {
+        method: 'POST',
+        timeout: 15000,
+      });
       if (body?.token) setUserToken(body.token);
     } catch (e) {
       if (e instanceof RequestError && e.status === 401) {
@@ -196,35 +214,78 @@ export default function OpenApiPage({
   return (
     <div className="openapi-shell">
       <div className="openapi-container">
+        {/* 四角色开发者门户导航条（开发文档 / 示例中心 / 在线调试 / 控制台） */}
+        <div className="oa-portal-bar" role="navigation" aria-label="开放平台频道">
+          <div className="oa-portal-tabs">
+            {PORTAL_TABS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`oa-portal-tab ${tab === item.id ? 'active' : ''}`}
+                aria-current={tab === item.id ? 'page' : undefined}
+                onClick={() => onNavigateTab(item.id)}
+              >
+                <span>{item.label}</span>
+                {item.badge && <span className="oa-docs3-badge-new">{item.badge}</span>}
+              </button>
+            ))}
+          </div>
+
+          <div className="oa-portal-right">
+            {email ? (
+              <button
+                type="button"
+                className="oa-btn oa-btn-sm"
+                onClick={() => onNavigateTab('console')}
+              >
+                {userToken ? 'Token 已就绪' : tokenLoading ? 'Token 加载中…' : '管理 Token'}
+              </button>
+            ) : (
+              <button type="button" className="oa-btn oa-btn-primary oa-btn-sm" onClick={onRequireLogin}>
+                登录领 Token
+              </button>
+            )}
+          </div>
+        </div>
+
+        {tab === 'docs' && (
+          <OpenApiDocs
+            catalog={STATIC_CATALOG}
+            userToken={userToken}
+            onRequireLogin={onRequireLogin}
+            onNavigateTab={onNavigateTab}
+          />
+        )}
+        {tab === 'demo' && (
+          <OpenApiTileDemo
+            userToken={userToken}
+            onRequireLogin={onRequireLogin}
+            onNavigateTab={onNavigateTab}
+          />
+        )}
         {tab === 'playground' && (
           <OpenApiPlayground
             catalog={STATIC_CATALOG}
             email={email}
             userToken={userToken}
             onRequireLogin={onRequireLogin}
-            onGoAi={() => onNavigateTab('ai')}
+            onGoAi={() => onNavigateTab('console', 'section=ai')}
           />
         )}
-        {tab === 'docs' && (
-          <OpenApiDocs
-            catalog={STATIC_CATALOG}
-            userToken={userToken}
-            onRequireLogin={onRequireLogin}
-            onGoAi={() => onNavigateTab('ai')}
-          />
-        )}
-        {tab === 'ai' && (
+        {tab === 'console' && (
           <OpenApiAi
             email={email}
             userToken={userToken}
             tokenLoading={tokenLoading}
             tokenError={tokenError}
+            initialSection={consoleSection}
             onRetryToken={() => setTokenRetry((v) => v + 1)}
             onRequireLogin={onRequireLogin}
             onResetToken={handleResetToken}
           />
         )}
       </div>
+
       {resetConfirmOpen && (
         <div
           className="oa-modal-mask"
@@ -235,7 +296,9 @@ export default function OpenApiPage({
         >
           <div className="oa-modal" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-              <strong id="oa-reset-token-title" style={{ fontSize: 16, color: '#1D2129' }}>重新生成专属 API Token</strong>
+              <strong id="oa-reset-token-title" style={{ fontSize: 16, color: '#1D2129' }}>
+                重新生成专属 API Token
+              </strong>
               <button
                 type="button"
                 className="oa-btn oa-btn-sm"
@@ -247,7 +310,7 @@ export default function OpenApiPage({
               </button>
             </div>
             <p style={{ margin: '0 0 18px', fontSize: 13.5, lineHeight: 1.65, color: '#4E5969' }}>
-              重置后原 Token 将立即失效，已配置的 CLI / MCP / 脚本需替换为新 Token。确定立即重新生成吗？
+              重置后原 Token 将立即失效，已配置的地图瓦片 / CLI / MCP / 脚本需替换为新 Token。确定立即重新生成吗？
             </p>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
               <button type="button" className="oa-btn oa-btn-sm" onClick={() => setResetConfirmOpen(false)}>

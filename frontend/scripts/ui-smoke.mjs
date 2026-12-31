@@ -462,6 +462,26 @@ const ROUTES = [
       await waitForSelector(cdp, '.vpp-chart svg');
     },
   },
+  {
+    name: 'api-docs',
+    hash: '#api-docs',
+    waitSelector: '.oa-product-grid',
+  },
+  {
+    name: 'api-docs-tiles',
+    hash: '#api-docs?doc=tiles-xyz',
+    waitSelector: '.oa-endpoint-bar',
+  },
+  {
+    name: 'api-demo',
+    hash: '#api-demo',
+    waitSelector: '.oa-demo-viewport canvas',
+  },
+  {
+    name: 'api-console',
+    hash: '#api-console',
+    waitSelector: '.oa-console-wrap',
+  },
 ];
 
 const VIEWPORTS = [
