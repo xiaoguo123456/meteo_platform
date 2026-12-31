@@ -272,8 +272,8 @@ print(data["location"]["display_name"], data["now"]["text"], f"{data['now']['tem
         rateLimit: '3,600 次/分钟（与瓦片共享桶）',
         summary: '单次返回指定数据源与图层的最新起报批次、可用预报/观测时间轴、瓦片模板、边界与色带图例。',
         params: [
-          { name: 'model', location: 'query', type: 'string', required: false, defaultVal: 'auto', description: '数据源：auto（优先 ifs01，冷启动自动回退 grapes/ifs025）、ifs01、grapes、ifs025、aifs、himawari9' },
-          { name: 'layer', location: 'query', type: 'string', required: false, defaultVal: 'temperature', description: '图层 ID：temperature、wind、wind_100m、precipitation、humidity、pressure、cloud、radiation、sat_truecolor、sat_infrared' },
+          { name: 'model', location: 'query', type: 'string', required: false, defaultVal: 'auto', description: '数据源：auto（优先 ifs01，冷启动自动回退 grapes/ifs025）、ifs01、grapes、ifs025、aifs、nowcast、himawari9' },
+          { name: 'layer', location: 'query', type: 'string', required: false, defaultVal: 'temperature', description: '图层 ID：precip_nowcast、temperature、wind、wind_100m、precipitation、humidity、pressure、cloud、radiation、sat_truecolor、sat_infrared' },
           { name: 'apikey', location: 'query', type: 'string', required: false, description: '全能 API Token 或前端瓦片专用 Key（亦可通过 Authorization: Bearer 或 X-API-Key 传入）' },
         ],
         responseFields: [
@@ -330,8 +330,8 @@ curl -s "\${BASE}/legend/precipitation?apikey=\${API_KEY}"`,
         rateLimit: '3,600 张/分钟 · 200,000 张/日',
         summary: '按 EPSG:3857 Web Mercator 标准返回 256×256 东亚气象瓦片；支持彩色可视化（WebP/PNG）与数值编码（无损 PNG），东亚范围外及无降水/晴空瓦片返回 204 No Content。',
         params: [
-          { name: 'model', location: 'path', type: 'string', required: true, description: 'ifs01（ECMWF 9km，默认旗舰）、grapes（CMA 13km）、ifs025（ECMWF 25km）、aifs（15 天 AI）或 auto' },
-          { name: 'layer', location: 'path', type: 'string', required: true, description: 'temperature / wind / wind_100m / precipitation / humidity / pressure / cloud / radiation' },
+          { name: 'model', location: 'path', type: 'string', required: true, description: 'ifs01（ECMWF 9km，默认旗舰）、grapes（CMA 13km）、ifs025（ECMWF 25km）、aifs（15 天 AI）、nowcast（短临降水融合 4km / 56h）或 auto' },
+          { name: 'layer', location: 'path', type: 'string', required: true, description: 'precip_nowcast / temperature / wind / wind_100m / precipitation / humidity / pressure / cloud / radiation' },
           { name: 'run', location: 'path', type: 'string', required: true, description: '起报批次（如 20261231T0000），支持 latest 别名' },
           { name: 'ts', location: 'path', type: 'string', required: true, description: '预报时刻 Token（如 20261231T0300Z），支持 latest 别名' },
           { name: 'z / x / y', location: 'path', type: 'integer', required: true, description: '标准 XYZ 瓦片缩放与行列号，z ∈ [0, 8]' },
@@ -423,6 +423,39 @@ if (data[3] > 0) {
         actionLink: { label: '打开瓦片示例中心', targetTab: 'demo' },
       },
       {
+        id: 'tiles-nowcast',
+        productId: 'tiles',
+        title: '短临降水融合瓦片',
+        badge: '4km·56h',
+        kind: 'endpoint',
+        method: 'GET',
+        path: '/api/v1/meteo/tiles/nowcast/precip_nowcast/{run}/{ts}/{z}/{x}/{y}.webp',
+        auth: 'token',
+        rateLimit: '3,600 张/分钟 · 200,000 张/日',
+        summary: '东亚 56 小时无缝动态降水瓦片（过去 2h 实况 + 未来 2h 每 5 分钟光流外推 + 2–54h 高分数值融合演变），支持彩色视觉 WebP 与 16-bit 数值 PNG。',
+        params: [
+          { name: 'run', location: 'path', type: 'string', required: true, description: '批次键（如 20261231T1010）或 latest' },
+          { name: 'ts', location: 'path', type: 'string', required: true, description: '时刻 Token（支持 latest 自动定位当前实况帧，或从 /tiles/meta 获取 92 帧时间轴）' },
+          { name: 'z / x / y', location: 'path', type: 'integer', required: true, description: '缩放层级 z ∈ [0, 8]' },
+          { name: 'mode', location: 'query', type: 'string', required: false, defaultVal: 'visual', description: 'visual（彩色雨云，无雨透明返回 204）或 data（16-bit 降水率 mm/h 无损 PNG）' },
+        ],
+        examples: [
+          {
+            id: 'curl',
+            label: 'cURL',
+            code: (origin, token) => `API_KEY="${token}"
+BASE="${origin}/api/v1/meteo/tiles"
+
+# 1. 获取 56 小时短临降水时间轴与当前基准帧
+curl -s "\${BASE}/meta?model=nowcast&layer=precip_nowcast&apikey=\${API_KEY}"
+
+# 2. 获取当前实况降水瓦片 (z=5, x=26, y=13)
+curl -s "\${BASE}/nowcast/precip_nowcast/latest/latest/5/26/13.webp?apikey=\${API_KEY}" -o rain.webp`,
+          },
+        ],
+        actionLink: { label: '预览 56 小时短临降水瓦片', targetTab: 'demo', hashQuery: 'model=nowcast&layer=precip_nowcast' },
+      },
+      {
         id: 'tiles-satellite',
         productId: 'tiles',
         title: '葵花-9 卫星实况瓦片',
@@ -460,9 +493,63 @@ curl -s "\${BASE}/himawari9/sat_truecolor/live/latest/4/13/6.webp?apikey=\${API_
     id: 'weather',
     name: '城市天气与预警',
     shortName: '天气',
-    summary: '覆盖全国 3,577 省市区县的商业级城市实况、7–14 天预报、生活指数与实时灾害预警。',
-    highlights: ['3,577 城 GeoAPI', '自动附带预警', '生活指数'],
+    summary: '覆盖全国 3,577 省市区县的商业级城市实况、分钟级短临降水、7–14 天预报与实时灾害预警。',
+    highlights: ['3,577 城 GeoAPI', '分钟级短临降水', '自动附带预警'],
     docs: [
+      {
+        id: 'weather-nowcast',
+        productId: 'weather',
+        title: '分钟级短临降水预报',
+        badge: '分钟级',
+        kind: 'endpoint',
+        method: 'GET',
+        path: '/api/v1/meteo/nowcast',
+        auth: 'token',
+        summary: '查询东亚（含中国）任意城市或经纬度未来 120 分钟逐分钟降水率（mm/h）、5 分钟原生外推序列、中文降雨起止摘要及 48 小时逐时融合趋势。',
+        params: [
+          { name: 'city', location: 'query', type: 'string', required: false, description: '城市/区县名，如 上海、杭州、阜阳（与 adcode 或 lat/lon 任选其一）' },
+          { name: 'adcode', location: 'query', type: 'string', required: false, description: '6 位国标行政区划码，如 310000' },
+          { name: 'latitude / longitude', location: 'query', type: 'number', required: false, description: '东亚坐标（纬度 0–60，经度 65–150），支持简写 lat / lon' },
+        ],
+        responseFields: [
+          { name: 'summary', type: 'string', description: '中文降雨起止提示（如“预计约 20 分钟后开始小雨，峰值 2.4 mm/h”）' },
+          { name: 'current', type: 'object', description: '当前降水率 rain_rate_mm_h、中文等级 level 与 is_raining' },
+          { name: 'stats_2h', type: 'object', description: '未来 2 小时峰值、峰值时刻、起雨/停雨分钟数与累计降水量' },
+          { name: 'minutely[]', type: 'array', description: '未来 120 分钟逐分钟降水率序列（0–119 min）' },
+          { name: 'step_5m[]', type: 'array', description: '未来 2 小时每 5 分钟原生光流外推序列（25 帧）' },
+          { name: 'hourly_48h[]', type: 'array', description: '未来 2–48 小时无缝融合逐时降水率趋势' },
+        ],
+        examples: [
+          {
+            id: 'curl',
+            label: 'cURL',
+            code: (origin, token) => `curl -s "${origin}/api/v1/meteo/nowcast?city=上海" \\
+  -H "Authorization: Bearer ${token}"`,
+          },
+          {
+            id: 'python',
+            label: 'Python',
+            code: (origin, token) => `import requests
+
+r = requests.get(
+    "${origin}/api/v1/meteo/nowcast",
+    params={"latitude": 31.23, "longitude": 121.47},
+    headers={"Authorization": "Bearer ${token}"},
+    timeout=15,
+).json()
+print(r["summary"], "当前:", r["current"]["rain_rate_mm_h"], "mm/h")`,
+          },
+        ],
+        sampleResponse: `{
+  "obs_time": "2026-12-31T10:10Z",
+  "resolution_km": 4,
+  "summary": "预计约 20 分钟后开始小雨（峰值 2.4 mm/h）",
+  "current": { "rain_rate_mm_h": 0.0, "level": "无雨", "is_raining": false },
+  "stats_2h": { "peak_mm_h": 2.4, "peak_in_minutes": 45, "rain_start_in_minutes": 20, "accumulated_mm": 1.65 },
+  "minutely": [{ "minute": 0, "time": "2026-12-31T10:10Z", "rain_rate_mm_h": 0.0 }]
+}`,
+        actionLink: { label: '在在线调试中体验', targetTab: 'playground', hashQuery: 'tab=nowcast' },
+      },
       {
         id: 'weather-cities',
         productId: 'weather',

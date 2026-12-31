@@ -71,6 +71,21 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "get_precipitation_nowcast",
+        "title": "Get Minute-Level Precipitation Nowcast",
+        "description": "获取东亚（含中国）任意城市或经纬度的分钟级短临降水预报（未来 120 分钟逐分钟雨强、5 分钟步长序列、简洁中文降雨起止摘要，以及无缝衔接的 48 小时逐时降水趋势）。数据源为 NOAA RRQPE 4km 实况 + 光流外推 + ECMWF IFS 9km 融合。",
+        "annotations": _read_only_annotations("Get Minute-Level Precipitation Nowcast", open_world=False),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "city": {"type": "string", "description": "城市或区县名，如 北京、上海、广州、杭州、阜阳"},
+                "adcode": {"type": "string", "description": "可选，6 位国标行政区划码"},
+                "latitude": {"type": "number", "description": "可选，纬度 (0 ~ 60)"},
+                "longitude": {"type": "number", "description": "可选，经度 (65 ~ 150)"},
+            },
+        },
+    },
+    {
         "name": "get_weather_warnings",
         "title": "Get China Weather Warnings",
         "description": "查询中国全国或指定省/市/县当前实时生效的气象灾害预警（每 5 分钟同步中央气象台，含暴雨/台风/寒潮/大风等红橙黄蓝预警正文与防御指南）。",
@@ -362,6 +377,34 @@ async def handle_mcp_post(request: Request) -> Response:
                 days=max(1, min(14, int(args.get("days") or 7))),
                 hours=hours_val,
             )
+        elif tool_name == "get_precipitation_nowcast":
+            from ..precip_nowcast import query_point_nowcast
+
+            lat_s, lon_s, matched_city = resolve_location(
+                city=_opt_str(args.get("city")),
+                adcode=_opt_str(args.get("adcode")),
+                latitude=_opt_str(args.get("latitude") if args.get("latitude") is not None else args.get("lat")),
+                longitude=_opt_str(args.get("longitude") if args.get("longitude") is not None else args.get("lon")),
+            )
+            try:
+                raw_nc = query_point_nowcast(float(lon_s), float(lat_s))
+            except RuntimeError as err:
+                raise OpenApiError(503, str(err)) from None
+            # MCP 响应做紧凑压缩，避免 120 条逐分钟对象浪费 LLM Token，保留核心 5 分钟曲线与 48h 有雨时段
+            rain_windows = [h for h in raw_nc.get("hourly_48h") or [] if (h.get("rain_rate_mm_h") or 0) >= 0.1][:24]
+            result_data = {
+                "location": matched_city or {"latitude": raw_nc["latitude"], "longitude": raw_nc["longitude"]},
+                "source": raw_nc["source"],
+                "obs_time": raw_nc["obs_time"],
+                "updated_at": raw_nc["updated_at"],
+                "summary": raw_nc["summary"],
+                "current": raw_nc["current"],
+                "stats_2h": raw_nc["stats_2h"],
+                "step_5m": raw_nc["step_5m"],
+                "hourly_48h_rain_windows": rain_windows,
+            }
+            summary = f"mcp:nowcast({(matched_city or {}).get('display_name') or f'{lat_s},{lon_s}'})"
+            cache_hit = True
         elif tool_name == "get_weather_warnings":
             detail_val = args.get("detail")
             result_data = await query_warnings(

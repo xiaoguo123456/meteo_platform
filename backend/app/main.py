@@ -689,6 +689,20 @@ async def point_series(model_id: str, longitude: float, latitude: float, field: 
     except (ValueError, SpatialDataError, OSError, KeyError) as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
 
+
+@app.get('/api/nowcast/point')
+async def nowcast_point(longitude: float, latitude: float):
+    """东亚单点未来 2 小时分钟级短临降水及 48 小时趋势（从本地空间分块索引毫秒级读取）。"""
+    from .precip_nowcast import query_point_nowcast
+
+    try:
+        payload = await asyncio.to_thread(query_point_nowcast, longitude, latitude)
+        return JSONResponse(payload, headers={'Cache-Control': 'public, max-age=60'})
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+    except (RuntimeError, OSError) as error:
+        raise HTTPException(status_code=503, detail=str(error)) from None
+
 @app.get('/api/provinces')
 def provinces():
     from fastapi.responses import JSONResponse

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchJson } from './net';
+import NowcastBarChart, { type NowcastPointPayload } from './NowcastBarChart';
 import type { OpenApiTab } from './OpenApiPage';
 import { buildTileIntegrationSnippets } from './openApiRegistry';
 import {
@@ -23,7 +24,7 @@ interface TileCatalogModel {
   id: string;
   name: string;
   resolution: string;
-  kind: 'forecast' | 'observation';
+  kind: 'forecast' | 'observation' | 'nowcast';
   is_default: boolean;
   max_zoom: number;
   layers: string[];
@@ -68,7 +69,7 @@ interface TileMetaResponse {
   run_time: string;
   default_ts: string;
   frame_count: number;
-  times: { ts: string; iso: string }[];
+  times: { ts: string; iso: string; phase?: 'obs' | 'nowcast' | 'blend' | 'nwp' }[];
   bounds: [number, number, number, number];
   min_zoom: number;
   max_zoom: number;
@@ -104,6 +105,7 @@ const MAX_TILE_CACHE_ENTRIES = 180;
 const TILE_FETCH_CONCURRENCY = 6;
 
 const DEMO_LAYERS: DemoLayerItem[] = [
+  { id: 'precip_nowcast', label: '短临降水', unit: 'mm/h', group: '基础气象图层', defaultModel: 'nowcast', supportedModels: ['nowcast'] },
   { id: 'temperature', label: '2m 气温', unit: '°C', group: '基础气象图层', defaultModel: 'auto', supportedModels: ['ifs01', 'grapes', 'ifs025', 'aifs'] },
   { id: 'wind', label: '10m 风速', unit: 'm/s', group: '基础气象图层', defaultModel: 'auto', supportedModels: ['ifs01', 'grapes', 'ifs025', 'aifs'] },
   { id: 'precipitation', label: '时段降水', unit: 'mm', group: '基础气象图层', defaultModel: 'auto', supportedModels: ['ifs01', 'grapes', 'ifs025', 'aifs'] },
@@ -119,11 +121,19 @@ const DEMO_LAYERS: DemoLayerItem[] = [
 const DEMO_GROUPS: DemoLayerItem['group'][] = ['基础气象图层', '新能源专项', '卫星实况'];
 
 const MODEL_SHORT_LABELS: Record<string, string> = {
+  nowcast: '短临融合 4km',
   ifs01: 'ECMWF 9km',
   grapes: 'GRAPES 13km',
   ifs025: 'ECMWF 25km',
   aifs: 'AIFS 15天',
   himawari9: '葵花-9',
+};
+
+const PHASE_LABELS: Record<string, string> = {
+  obs: '实况',
+  nowcast: '5m外推',
+  blend: '融合',
+  nwp: '数值',
 };
 
 const REFERENCE_CITIES: { name: string; lon: number; lat: number }[] = [
@@ -216,6 +226,48 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
   } | null>(null);
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 860, h: 460 });
   const [dragging, setDragging] = useState(false);
+
+  const [nowcastPin, setNowcastPin] = useState<{ lon: number; lat: number } | null>(null);
+  const [nowcastPointData, setNowcastPointData] = useState<NowcastPointPayload | null>(null);
+  const [nowcastPointLoading, setNowcastPointLoading] = useState(false);
+  const [nowcastPointError, setNowcastPointError] = useState('');
+
+  useEffect(() => {
+    if (layer !== 'precip_nowcast') {
+      setNowcastPin(null);
+      setNowcastPointData(null);
+      setNowcastPointError('');
+    }
+  }, [layer]);
+
+  useEffect(() => {
+    if (layer !== 'precip_nowcast' || !nowcastPin) return;
+    const abort = new AbortController();
+    setNowcastPointLoading(true);
+    setNowcastPointError('');
+    const qs = new URLSearchParams({
+      latitude: nowcastPin.lat.toFixed(4),
+      longitude: nowcastPin.lon.toFixed(4),
+    });
+    fetchJson<NowcastPointPayload>(`/api/open-api/playground/nowcast?${qs}`, {
+      signal: abort.signal,
+      timeout: 12000,
+      retries: 1,
+    })
+      .then((res) => {
+        if (!abort.signal.aborted) setNowcastPointData(res);
+      })
+      .catch((e) => {
+        if (!abort.signal.aborted) {
+          setNowcastPointData(null);
+          setNowcastPointError(e instanceof Error ? e.message : '短临降水查询失败');
+        }
+      })
+      .finally(() => {
+        if (!abort.signal.aborted) setNowcastPointLoading(false);
+      });
+    return () => abort.abort();
+  }, [layer, nowcastPin]);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://meteo.weishenai.cn';
   const tokenStr = userToken || 'qc_live_YOUR_TOKEN';
@@ -635,7 +687,7 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
   // 地图拖拽交互
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
-    if ((e.target as HTMLElement).closest('button')) return;
+    if ((e.target as HTMLElement).closest('button, .oa-demo-nowcast-card, .oa-demo-zoom-ctrl')) return;
     const [wx, wy] = lonLatToWorldPx(center.lon, center.lat, zoom);
     dragRef.current = {
       pointerId: e.pointerId,
@@ -675,9 +727,33 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (dragRef.current?.pointerId === e.pointerId) {
+    const drag = dragRef.current;
+    if (drag?.pointerId === e.pointerId) {
+      const moved = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY);
       dragRef.current = null;
       setDragging(false);
+      if (
+        e.type === 'pointerup' &&
+        moved < 5 &&
+        layer === 'precip_nowcast' &&
+        !(e.target as HTMLElement | null)?.closest('button, .oa-demo-nowcast-card, .oa-demo-zoom-ctrl')
+      ) {
+        const rect = viewportRef.current?.getBoundingClientRect();
+        if (rect) {
+          const [cx, cy] = lonLatToWorldPx(center.lon, center.lat, zoom);
+          const worldX = cx - viewportSize.w / 2 + (e.clientX - rect.left);
+          const worldY = cy - viewportSize.h / 2 + (e.clientY - rect.top);
+          const [lon, lat] = worldPxToLonLat(worldX, worldY, zoom);
+          if (
+            lon >= EAST_ASIA_BOUNDS.west &&
+            lon <= EAST_ASIA_BOUNDS.east &&
+            lat >= EAST_ASIA_BOUNDS.south &&
+            lat <= EAST_ASIA_BOUNDS.north
+          ) {
+            setNowcastPin({ lon, lat });
+          }
+        }
+      }
     }
   };
 
@@ -706,6 +782,13 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
       return { ...c, x, y };
     }).filter((c) => c.x >= 20 && c.x <= viewportSize.w - 20 && c.y >= 20 && c.y <= viewportSize.h - 20);
   }, [center.lon, center.lat, zoom, viewportSize.w, viewportSize.h]);
+
+  const nowcastPinPos = useMemo(() => {
+    if (!nowcastPin) return null;
+    const [x, y] = lonLatToViewportPx(nowcastPin.lon, nowcastPin.lat, center.lon, center.lat, zoom, viewportSize.w, viewportSize.h);
+    if (x < 0 || x > viewportSize.w || y < 0 || y > viewportSize.h) return null;
+    return { x, y };
+  }, [nowcastPin, center.lon, center.lat, zoom, viewportSize.w, viewportSize.h]);
 
   const legendGradient = useMemo(() => {
     const stops = meta?.legend?.stops ?? [];
@@ -889,6 +972,44 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
               ))}
             </div>
 
+            {nowcastPinPos && (
+              <div
+                className="oa-demo-nowcast-pin"
+                style={{ left: nowcastPinPos.x, top: nowcastPinPos.y }}
+                aria-hidden="true"
+              />
+            )}
+
+            {layer === 'precip_nowcast' && nowcastPin && (
+              <div
+                className="oa-demo-nowcast-card"
+                role="region"
+                aria-label="单点 2 小时分钟级降水"
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                <div className="oa-demo-nowcast-head">
+                  <span className="oa-num">
+                    {nowcastPin.lat.toFixed(2)}°N, {nowcastPin.lon.toFixed(2)}°E
+                  </span>
+                  <button
+                    type="button"
+                    className="oa-demo-nowcast-close"
+                    aria-label="关闭单点短临卡片"
+                    onClick={() => setNowcastPin(null)}
+                  >
+                    ×
+                  </button>
+                </div>
+                {nowcastPointLoading && !nowcastPointData && (
+                  <div className="oa-demo-nowcast-status">正在查询分钟级降水…</div>
+                )}
+                {nowcastPointError && !nowcastPointLoading && (
+                  <div className="oa-demo-nowcast-status">{nowcastPointError}</div>
+                )}
+                {nowcastPointData && <NowcastBarChart data={nowcastPointData} compact />}
+              </div>
+            )}
+
             {/* 左上角图层信息胶囊 */}
             <div className="oa-demo-hud-tl">
               <strong>{meta?.model_name || MODEL_SHORT_LABELS[effectiveModel] || effectiveModel}</strong>
@@ -974,7 +1095,9 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
                 <span>
                   {meta.layer === 'radiation'
                     ? '当前时刻为东亚夜间（短波辐射 0 W/m²）'
-                    : '当前视野该时刻无有效覆盖'}
+                    : meta.layer === 'precip_nowcast'
+                      ? '当前时刻东亚视野暂无降水回波'
+                      : '当前视野该时刻无有效覆盖'}
                 </span>
                 {meta.layer === 'radiation' && (
                   <button type="button" className="oa-demo-empty-btn" onClick={jumpToDaytime}>
@@ -1038,12 +1161,21 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
             />
             <div className="oa-demo-time-meta oa-num">
               <strong>{displayedFrame ? formatTileTimeCn(displayedFrame.iso) : '—'}</strong>
+              {displayedFrame?.phase && (
+                <span className={`oa-demo-phase-tag phase-${displayedFrame.phase}`}>
+                  {PHASE_LABELS[displayedFrame.phase] || displayedFrame.phase}
+                </span>
+              )}
               <span className="oa-tag">
                 {meta ? `${sliderIndex + 1} / ${meta.frame_count}` : '0 / 0'}
               </span>
               {meta?.run_time && (
                 <span className="oa-demo-run-label">
-                  {meta.model === 'himawari9' ? '实况' : `起报 ${formatTileTimeCn(meta.run_time)}`}
+                  {meta.model === 'himawari9'
+                    ? '实况'
+                    : meta.model === 'nowcast'
+                      ? `实况基准 ${formatTileTimeCn(meta.run_time)}`
+                      : `起报 ${formatTileTimeCn(meta.run_time)}`}
                 </span>
               )}
             </div>

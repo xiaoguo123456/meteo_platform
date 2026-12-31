@@ -24,7 +24,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from .. import ecmwf_ifs01_ea, forecast_cache, satellite_service
+from .. import ecmwf_ifs01_ea, forecast_cache, precip_nowcast, satellite_service
 from ..spatial_provider import MODEL_GRIDS, SpatialDataError, model_fields
 
 # 东亚统一覆盖范围（西、南、东、北，WGS-84 / EPSG:4326）
@@ -137,6 +137,21 @@ TILE_MODELS: dict[str, dict[str, Any]] = {
         "layers": ["temperature", "wind", "precipitation", "humidity", "pressure", "cloud"],
         "description": "ECMWF 人工智能气象大模型，覆盖长达 15 天中长期趋势，适合与物理模式交叉比对。",
     },
+    "nowcast": {
+        "id": "nowcast",
+        "name": "短临降水融合（4km / 56h）",
+        "provider": "NOAA RRQPE + 晴川光流 + ECMWF IFS 9km",
+        "license": "NOAA Open Data / CC-BY-4.0",
+        "resolution": "0.04° (~4 km，2h 后平滑融合 9 km)",
+        "step_hours": 0,
+        "horizon_days": 2,
+        "update_cycle": "每 10 分钟（过去 2h + 未来 54h）",
+        "kind": "nowcast",
+        "default": False,
+        "max_zoom": MAX_ZOOM,
+        "layers": ["precip_nowcast"],
+        "description": "NOAA 静止卫星全球降水实况叠加金字塔光流 5 分钟外推，并与东亚 9 km 数值预报无缝融合至 56 小时。",
+    },
     "himawari9": {
         "id": "himawari9",
         "name": "葵花-9 号卫星实况",
@@ -169,6 +184,10 @@ TILE_MODEL_ALIASES: dict[str, str] = {
     "aifs": "aifs",
     "ecmwf_aifs025": "aifs",
     "ecmwf_aifs025_single": "aifs",
+    "nowcast": "nowcast",
+    "precip_nowcast": "nowcast",
+    "rain_nowcast": "nowcast",
+    "rrqpe": "nowcast",
     "himawari9": "himawari9",
     "himawari": "himawari9",
     "satellite": "himawari9",
@@ -273,6 +292,29 @@ TILE_LAYERS: dict[str, dict[str, Any]] = {
             [10.0, 65, 112, 186, 222],
             [25.0, 123, 66, 166, 235],
             [50.0, 182, 47, 93, 245],
+        ],
+    },
+    "precip_nowcast": {
+        "id": "precip_nowcast",
+        "label": "短临降水",
+        "group": "降水与云量",
+        "unit": "mm/h",
+        "level": "地面 · 4km 瞬时降水率",
+        "kind": "scalar",
+        "min": 0.0,
+        "max": 50.0,
+        "data_min": 0.0,
+        "data_max": 200.0,
+        "transparent_below": 0.1,
+        "stops": [
+            [0.0, 160, 216, 255, 0],
+            [0.1, 134, 212, 252, 115],
+            [0.5, 64, 196, 152, 175],
+            [2.0, 110, 208, 76, 205],
+            [5.0, 245, 212, 62, 220],
+            [12.0, 245, 138, 42, 232],
+            [25.0, 228, 56, 56, 240],
+            [50.0, 168, 48, 186, 248],
         ],
     },
     "humidity": {
@@ -402,6 +444,8 @@ _LAYER_LUTS: dict[str, np.ndarray | None] = {lid: _build_lut(spec) for lid, spec
 def _model_runtime_status(model_id: str) -> dict[str, Any]:
     if model_id == "ifs01":
         return ecmwf_ifs01_ea.read_status()
+    if model_id == "nowcast":
+        return precip_nowcast.read_status()
     if model_id in _FORECAST_CACHE_MODEL_MAP:
         return forecast_cache.read_status(_FORECAST_CACHE_MODEL_MAP[model_id])
     if model_id == "himawari9":
@@ -428,6 +472,11 @@ def resolve_tile_model(raw_model: str | None, layer: str | None = None) -> str:
         if raw_model and raw_model.strip().lower() not in ("", "auto", "default", "himawari9", "himawari", "satellite"):
             raise TileApiError(400, f"卫星实况图层 {layer} 仅支持数据源 himawari9")
         return "himawari9"
+
+    if (layer or "").strip().lower() == "precip_nowcast":
+        if raw_model and raw_model.strip().lower() not in ("", "auto", "default", "nowcast", "precip_nowcast", "rain_nowcast", "rrqpe"):
+            raise TileApiError(400, "短临降水图层 precip_nowcast 仅支持数据源 nowcast")
+        return "nowcast"
 
     clean = (raw_model or "auto").strip().lower()
     if clean in ("", "auto", "default"):
@@ -639,6 +688,18 @@ def build_tiles_meta(origin: str, model: str | None, layer: str) -> dict[str, An
         latest_token = times[-1]
         timeline = [{"ts": t, "iso": f"{t[0:4]}-{t[4:6]}-{t[6:8]}T{t[8:10]}:{t[10:12]}:{t[12:14]}Z"} for t in times]
         run_time = timeline[-1]["iso"]
+    elif resolved_model == "nowcast":
+        st = _model_runtime_status("nowcast")
+        times = list(st.get("times") or [])
+        if not times or not st.get("key"):
+            raise TileApiError(503, "短临降水数据正在后台同步中，请稍候重试", retry_after=30)
+        run_key = str(st["key"])
+        run_time = str(st.get("run_time") or "")
+        phases = st.get("phases") or {}
+        timeline = [{"ts": _format_ts_token(t), "iso": t, "phase": phases.get(t, "nowcast")} for t in times]
+        obs_iso = str(st.get("obs_time") or "")
+        obs_tok = _format_ts_token(obs_iso) if obs_iso else ""
+        latest_token = obs_tok if any(item["ts"] == obs_tok for item in timeline) else _pick_default_forecast_ts(timeline, layer_spec["id"])
     else:
         st = _model_runtime_status(resolved_model)
         field_times = (st.get("field_times") or {}).get(layer_spec["id"])
@@ -765,6 +826,8 @@ def _load_east_asia_field_cached(
                 if model_id == "ifs01":
                     arrays, _ = ecmwf_ifs01_ea.load_field_arrays(run_key, valid_time, layer_id)
                     grid_meta = dict(ecmwf_ifs01_ea.GRID_META)
+                elif model_id == "nowcast":
+                    arrays, grid_meta = precip_nowcast.load_frame_for_tiles(run_key, valid_time)
                 else:
                     fc_model = _FORECAST_CACHE_MODEL_MAP[model_id]
                     if layer_id not in model_fields(fc_model):
@@ -842,6 +905,10 @@ def _bilinear_sample_2d(
         + v10 * wy * (1.0 - wx)
         + v11 * wy * wx
     ).astype(np.float32, copy=False)
+
+    value_scale = float(grid.get("value_scale", 1.0))
+    if value_scale != 1.0:
+        out = out * value_scale
 
     mask = valid_y[:, None] & valid_x[None, :]
     if not mask.all():
@@ -1038,10 +1105,15 @@ def render_tile(
 
     # 解析起报批次与时刻（支持 run=latest / ts=latest 快捷别名）
     clean_run = (run or "latest").strip()
-    run_pinned = clean_run.lower() != "latest"
+    run_pinned = clean_run.lower() not in ("latest", "live")
     if resolved_model == "ifs01":
         try:
             st = ecmwf_ifs01_ea.read_run_status(None if not run_pinned else clean_run)
+        except ValueError as exc:
+            raise TileApiError(404, str(exc)) from None
+    elif resolved_model == "nowcast":
+        try:
+            st = precip_nowcast.read_run_status(None if not run_pinned else clean_run)
         except ValueError as exc:
             raise TileApiError(404, str(exc)) from None
     else:
@@ -1058,7 +1130,12 @@ def render_tile(
         hint = "，可暂切 model=grapes 或 ifs025" if resolved_model == "ifs01" else ""
         raise TileApiError(503, f"数据源 {resolved_model} 尚未同步完成{hint}", retry_after=60)
 
-    valid_time, ts_pinned = _resolve_ts_from_list(ts, times)
+    if resolved_model == "nowcast" and (ts or "latest").strip().lower() == "latest":
+        obs_iso = str(st.get("obs_time") or "")
+        valid_time = obs_iso if obs_iso in times else times[0]
+        ts_pinned = False
+    else:
+        valid_time, ts_pinned = _resolve_ts_from_list(ts, times)
     pinned = run_pinned and ts_pinned and (model.strip().lower() not in ("", "auto", "default"))
 
     arrays, grid_meta = _load_east_asia_field_cached(resolved_model, layer_spec["id"], run_key, valid_time)

@@ -159,8 +159,9 @@ class WeatherAndMcpRegressionTests(unittest.TestCase):
         )
         self.assertEqual(resp.status_code, 200)
         tools = resp.json()["result"]["tools"]
-        self.assertEqual(len(tools), 13)
+        self.assertEqual(len(tools), 14)
         tool_names = {t["name"] for t in tools}
+        self.assertIn("get_precipitation_nowcast", tool_names)
         self.assertIn("get_spot_price", tool_names)
         self.assertIn("get_power_forecast", tool_names)
         self.assertIn("get_grid_dispatch", tool_names)

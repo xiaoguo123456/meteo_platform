@@ -356,6 +356,78 @@ async def playground_weather(
     )
 
 
+def _query_nowcast_for_location(
+    *,
+    city: Optional[str],
+    adcode: Optional[str],
+    latitude: Optional[str],
+    longitude: Optional[str],
+) -> tuple[dict, str]:
+    from ..precip_nowcast import query_point_nowcast
+
+    lat_s, lon_s, matched = resolve_location(
+        city=city,
+        adcode=adcode,
+        latitude=latitude,
+        longitude=longitude,
+    )
+    data = query_point_nowcast(float(lon_s), float(lat_s))
+    if matched:
+        data["location"] = {
+            "name": matched.get("name"),
+            "display_name": matched.get("display_name"),
+            "adcode": matched.get("adcode"),
+            "latitude": float(lat_s),
+            "longitude": float(lon_s),
+        }
+        loc_label = matched.get("display_name") or matched.get("name") or f"{lat_s},{lon_s}"
+    else:
+        data["location"] = {
+            "name": f"{float(lat_s):.3f}°N, {float(lon_s):.3f}°E",
+            "display_name": f"{float(lat_s):.3f}°N, {float(lon_s):.3f}°E",
+            "adcode": None,
+            "latitude": float(lat_s),
+            "longitude": float(lon_s),
+        }
+        loc_label = f"({lat_s},{lon_s})"
+    return data, loc_label
+
+
+@router.get("/api/open-api/playground/nowcast")
+async def playground_nowcast(
+    request: Request,
+    city: Optional[str] = Query(default=None, max_length=60),
+    adcode: Optional[str] = Query(default=None, max_length=16),
+    latitude: Optional[str] = Query(default=None),
+    longitude: Optional[str] = Query(default=None),
+    lat: Optional[str] = Query(default=None),
+    lon: Optional[str] = Query(default=None),
+):
+    """免登录体验：东亚（含中国）分钟级短临降水预报（未来 2 小时逐分钟 + 48 小时趋势）。"""
+    _check_playground_quota(request)
+    t0 = time.monotonic()
+    eff_lat, eff_lon = _pick_coord(latitude, longitude, lat, lon)
+    try:
+        data, _ = await asyncio.to_thread(
+            _query_nowcast_for_location,
+            city=city,
+            adcode=adcode,
+            latitude=eff_lat,
+            longitude=eff_lon,
+        )
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from None
+    except (RuntimeError, OSError) as err:
+        raise HTTPException(status_code=503, detail=str(err)) from None
+    return JSONResponse(
+        data,
+        headers={
+            "Cache-Control": "public, max-age=60",
+            "X-Latency-Ms": str(int((time.monotonic() - t0) * 1000)),
+        },
+    )
+
+
 @router.get("/api/open-api/playground/warnings")
 async def playground_warnings(
     request: Request,
@@ -569,6 +641,59 @@ async def v1_meteo_weather(
             status_code=http_code,
             latency_ms=int((time.monotonic() - t0) * 1000),
             cache_hit=cache_hit,
+            client_type=_detect_client_type(request),
+        )
+
+
+@router.get("/api/v1/meteo/nowcast")
+async def v1_meteo_nowcast(
+    request: Request,
+    city: Optional[str] = Query(default=None, max_length=60, description="城市/区县名，支持模糊匹配，如 北京、上海、广州、阜阳"),
+    adcode: Optional[str] = Query(default=None, max_length=16, description="6 位国标行政区划码"),
+    latitude: Optional[str] = Query(default=None, description="纬度 (0 ~ 60)"),
+    longitude: Optional[str] = Query(default=None, description="经度 (65 ~ 150)"),
+    lat: Optional[str] = Query(default=None, description="latitude 别名"),
+    lon: Optional[str] = Query(default=None, description="longitude 别名"),
+    apikey: Optional[str] = Query(default=None),
+):
+    """东亚（含中国）分钟级短临降水预报：未来 120 分钟逐分钟雨强 + 5 分钟步长 + 48 小时融合趋势。"""
+    key_info, err_msg, status, rate_headers = _verify_rest_token(request, apikey)
+    if not key_info:
+        return JSONResponse({"error": True, "reason": err_msg, "detail": err_msg}, status_code=status, headers=rate_headers)
+
+    t0 = time.monotonic()
+    eff_lat, eff_lon = _pick_coord(latitude, longitude, lat, lon)
+    loc_label = city or adcode or f"({eff_lat},{eff_lon})"
+    http_code = 500
+    try:
+        data, loc_label = await asyncio.to_thread(
+            _query_nowcast_for_location,
+            city=city,
+            adcode=adcode,
+            latitude=eff_lat,
+            longitude=eff_lon,
+        )
+        http_code = 200
+        return JSONResponse(
+            data,
+            headers={**rate_headers, "Cache-Control": "public, max-age=60"},
+        )
+    except ValueError as err:
+        http_code = 400
+        return JSONResponse({"error": True, "reason": str(err), "detail": str(err)}, status_code=400, headers=rate_headers)
+    except (RuntimeError, OSError) as err:
+        http_code = 503
+        return JSONResponse({"error": True, "reason": str(err), "detail": str(err)}, status_code=503, headers=rate_headers)
+    finally:
+        store.record_usage(
+            api_key_id=key_info["id"],
+            user_id=key_info["user_id"],
+            key_name=key_info["name"],
+            endpoint="/api/v1/meteo/nowcast",
+            params_summary=f"{loc_label} · 120m+48h",
+            status_code=http_code,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            cache_hit=http_code == 200,
             client_type=_detect_client_type(request),
         )
 

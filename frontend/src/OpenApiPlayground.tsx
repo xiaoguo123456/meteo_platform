@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import NowcastBarChart, { type NowcastPointPayload } from './NowcastBarChart';
 import OpenApiChart, { seriesColor, type ChartSeries } from './OpenApiChart';
 import type { OpenApiCatalog } from './OpenApiPage';
 import { fetchJson } from './net';
@@ -209,7 +210,7 @@ interface PowerForecastResponse {
   >;
 }
 
-type QueryMode = 'weather' | 'warnings' | 'forecast' | 'archive' | 'ensemble' | 'spot-price' | 'power-forecast';
+type QueryMode = 'weather' | 'nowcast' | 'warnings' | 'forecast' | 'archive' | 'ensemble' | 'spot-price' | 'power-forecast';
 
 const SPOT_QUICK_PROVINCES = ['江苏', '山东', '山西', '广东', '甘肃', '浙江', '蒙东', '四川', ''];
 const POWER_REGIONS = ['', '西北', '华北', '东北', '华东', '华中', '华南', '西南'];
@@ -263,12 +264,13 @@ function isMobileViewport(): boolean {
 }
 
 function resolveInitialMode(): QueryMode {
-  const valid: QueryMode[] = ['weather', 'warnings', 'forecast', 'archive', 'ensemble', 'spot-price', 'power-forecast'];
+  const valid: QueryMode[] = ['weather', 'nowcast', 'warnings', 'forecast', 'archive', 'ensemble', 'spot-price', 'power-forecast'];
   const hashQs = location.hash.includes('?') ? new URLSearchParams(location.hash.split('?')[1]) : null;
   const searchQs = new URLSearchParams(location.search);
   const raw = (hashQs?.get('tab') || searchQs.get('tab') || '').trim().toLowerCase();
   if (raw === 'spot' || raw === 'price') return 'spot-price';
   if (raw === 'power' || raw === 'outlook') return 'power-forecast';
+  if (raw === 'precip' || raw === 'rain') return 'nowcast';
   if (valid.includes(raw as QueryMode)) return raw as QueryMode;
   return isMobileViewport() ? 'weather' : 'forecast';
 }
@@ -306,6 +308,7 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
   const [error, setError] = useState('');
   const [result, setResult] = useState<ForecastResponse | null>(null);
   const [weatherResult, setWeatherResult] = useState<CityWeatherResponse | null>(null);
+  const [nowcastResult, setNowcastResult] = useState<NowcastPointPayload | null>(null);
   const [warningsResult, setWarningsResult] = useState<WarningsResponse | null>(null);
   const [spotResult, setSpotResult] = useState<SpotPriceResponse | null>(null);
   const [powerResult, setPowerResult] = useState<PowerForecastResponse | null>(null);
@@ -462,6 +465,16 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
       return `/api/open-api/playground/warnings?${qs.toString()}`;
     }
 
+    if (mode === 'nowcast') {
+      if (cityOverride?.adcode) {
+        qs.set('adcode', cityOverride.adcode);
+      } else {
+        qs.set('latitude', nextLat.trim() || '31.98');
+        qs.set('longitude', nextLon.trim() || '121.09');
+      }
+      return `/api/open-api/playground/nowcast?${qs.toString()}`;
+    }
+
     qs.set('timezone', 'Asia/Shanghai');
 
     if (mode === 'weather') {
@@ -517,6 +530,8 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
       if (abort.signal.aborted) return;
       if (activeMode === 'weather') {
         setWeatherResult(body);
+      } else if (activeMode === 'nowcast') {
+        setNowcastResult(body);
       } else if (activeMode === 'warnings') {
         setWarningsResult(body);
       } else if (activeMode === 'spot-price') {
@@ -532,6 +547,7 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
       if (abort.signal.aborted) return;
       setError(e instanceof Error ? e.message : '网络请求失败');
       if (activeMode === 'weather') setWeatherResult(null);
+      else if (activeMode === 'nowcast') setNowcastResult(null);
       else if (activeMode === 'warnings') setWarningsResult(null);
       else if (activeMode === 'spot-price') setSpotResult(null);
       else if (activeMode === 'power-forecast') setPowerResult(null);
@@ -765,6 +781,13 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
       mcpArgs = selectedCity?.name
         ? { city: selectedCity.name, days: 7, hours: 24 }
         : { latitude: Number(lat) || 31.98, longitude: Number(lon) || 121.09, days: 7, hours: 24 };
+    } else if (queryMode === 'nowcast') {
+      mcpTool = 'get_precipitation_nowcast';
+      mcpArgs = selectedCity?.adcode
+        ? { adcode: selectedCity.adcode }
+        : selectedCity?.name
+          ? { city: selectedCity.name }
+          : { latitude: Number(lat) || 31.98, longitude: Number(lon) || 121.09 };
     } else if (queryMode === 'warnings') {
       mcpTool = 'get_weather_warnings';
       mcpArgs = warnScopeAll
@@ -801,13 +824,15 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
     const activePayload =
       queryMode === 'weather'
         ? weatherResult
-        : queryMode === 'warnings'
-          ? warningsResult
-          : queryMode === 'spot-price'
-            ? spotResult
-            : queryMode === 'power-forecast'
-              ? powerResult
-              : result;
+        : queryMode === 'nowcast'
+          ? nowcastResult
+          : queryMode === 'warnings'
+            ? warningsResult
+            : queryMode === 'spot-price'
+              ? spotResult
+              : queryMode === 'power-forecast'
+                ? powerResult
+                : result;
     const jsonPreview = activePayload ? JSON.stringify(activePayload, null, 2).slice(0, 4000) : '// 点击查询后显示返回 JSON 预览';
     return { fullUrl, curlSnippet, pySnippet, mcpSnippet, jsonPreview, activePayload };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -831,6 +856,7 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
     powerModel,
     userToken,
     weatherResult,
+    nowcastResult,
     warningsResult,
     spotResult,
     powerResult,
@@ -855,6 +881,7 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
 
   const canExportCsv =
     (queryMode === 'weather' && Boolean(weatherResult?.hourly?.length || weatherResult?.daily?.length)) ||
+    (queryMode === 'nowcast' && Boolean(nowcastResult?.minutely?.length)) ||
     (queryMode === 'spot-price' && Boolean(activeSpotProvince?.slots?.length)) ||
     (queryMode === 'power-forecast' &&
       Boolean(
@@ -876,6 +903,11 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
           ...rows.map((r) => headers.map((h) => JSON.stringify((r as Record<string, unknown>)[h] ?? '')).join(',')),
         ].join('\n');
       }
+    } else if (queryMode === 'nowcast' && nowcastResult?.minutely?.length) {
+      csvText = [
+        'minute,time,rain_rate_mm_h',
+        ...nowcastResult.minutely.map((m) => `${m.minute},${m.time},${m.rain_rate_mm_h}`),
+      ].join('\n');
     } else if (queryMode === 'spot-price' && activeSpotProvince?.slots?.length) {
       suffix = `${activeSpotProvince.name}_${spotResult?.date || 'latest'}`;
       csvText = [
@@ -1381,7 +1413,7 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
           </div>
         )}
 
-        {queryMode !== 'weather' && queryMode !== 'warnings' && queryMode !== 'spot-price' && queryMode !== 'power-forecast' && (
+        {queryMode !== 'weather' && queryMode !== 'nowcast' && queryMode !== 'warnings' && queryMode !== 'spot-price' && queryMode !== 'power-forecast' && (
           <div className="oa-pg-section">
             <div className="oa-label">逐时气象要素（已选 {selectedVars.length} 项）</div>
             {catalog.variable_groups.map((grp) => {
@@ -1413,13 +1445,15 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
             ? '正在查询…'
             : queryMode === 'weather'
               ? '查询城市天气'
-              : queryMode === 'warnings'
-                ? '刷新气象预警'
-                : queryMode === 'spot-price'
-                  ? '查询现货电价'
-                  : queryMode === 'power-forecast'
-                    ? '查询功率预测'
-                    : '查询并生成曲线'}
+              : queryMode === 'nowcast'
+                ? '查询短临降水'
+                : queryMode === 'warnings'
+                  ? '刷新气象预警'
+                  : queryMode === 'spot-price'
+                    ? '查询现货电价'
+                    : queryMode === 'power-forecast'
+                      ? '查询功率预测'
+                      : '查询并生成曲线'}
         </button>
       </aside>
 
@@ -1431,6 +1465,7 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
               [
                 ['forecast', '数值预报'],
                 ['weather', '城市天气'],
+                ['nowcast', '短临降水'],
                 ['warnings', '气象预警'],
                 ['archive', '历史数据'],
                 ['ensemble', '集合预报'],
@@ -1922,6 +1957,90 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
               !loading && (
                 <div className="oa-card" style={{ textAlign: 'center', color: '#86909C', padding: 48 }}>
                   搜索城市或输入经纬度后点击「查询城市天气」
+                </div>
+              )
+            )}
+          </div>
+        ) : queryMode === 'nowcast' ? (
+          <div className="oa-chart-stack" style={{ opacity: loading ? 0.58 : 1, transition: 'opacity 0.18s ease' }}>
+            {nowcastResult ? (
+              <>
+                <div className="oa-kpi-grid">
+                  <div className="oa-kpi-card">
+                    <span className="oa-kpi-label">当前雨强</span>
+                    <span className="oa-kpi-val oa-num">
+                      {nowcastResult.current.rain_rate_mm_h.toFixed(1)}{' '}
+                      <small style={{ fontSize: 12, color: '#86909C' }}>mm/h</small>
+                    </span>
+                    <span className="oa-kpi-sub">{nowcastResult.current.level}</span>
+                  </div>
+                  <div className="oa-kpi-card">
+                    <span className="oa-kpi-label">未来 2h 峰值</span>
+                    <span className="oa-kpi-val oa-num">
+                      {nowcastResult.stats_2h.peak_mm_h.toFixed(1)}{' '}
+                      <small style={{ fontSize: 12, color: '#86909C' }}>mm/h</small>
+                    </span>
+                    <span className="oa-kpi-sub oa-num">
+                      {nowcastResult.stats_2h.peak_in_minutes != null ? `约 ${nowcastResult.stats_2h.peak_in_minutes} 分钟后` : '未来 2 小时无明显降水'}
+                    </span>
+                  </div>
+                  <div className="oa-kpi-card">
+                    <span className="oa-kpi-label">未来 2h 累计</span>
+                    <span className="oa-kpi-val oa-num">
+                      {nowcastResult.stats_2h.accumulated_mm.toFixed(1)}{' '}
+                      <small style={{ fontSize: 12, color: '#86909C' }}>mm</small>
+                    </span>
+                    <span className="oa-kpi-sub oa-num">网格 {nowcastResult.resolution_km} km</span>
+                  </div>
+                  <div className="oa-kpi-card">
+                    <span className="oa-kpi-label">目标位置</span>
+                    <span className="oa-kpi-val" style={{ fontSize: 16 }}>
+                      {nowcastResult.location?.display_name || `${nowcastResult.latitude.toFixed(2)}°N, ${nowcastResult.longitude.toFixed(2)}°E`}
+                    </span>
+                    <span className="oa-kpi-sub oa-num">
+                      {nowcastResult.obs_time
+                        ? `基准 ${new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(nowcastResult.obs_time))}`
+                        : '东亚短临网格'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="oa-card">
+                  <NowcastBarChart data={nowcastResult} />
+                </div>
+
+                {nowcastResult.hourly_48h && nowcastResult.hourly_48h.length > 1 && (
+                  <OpenApiChart
+                    title="未来 48 小时逐时降水融合趋势"
+                    unit="mm/h"
+                    times={nowcastResult.hourly_48h.map((h) =>
+                      new Intl.DateTimeFormat('sv-SE', {
+                        timeZone: 'Asia/Shanghai',
+                        year: 'numeric',
+                        month: '2-digit',
+                        day: '2-digit',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        hour12: false,
+                      }).format(new Date(h.time)),
+                    )}
+                    barMode
+                    minZero
+                    series={[
+                      {
+                        id: 'nowcast_48h',
+                        label: '融合雨强',
+                        color: '#165DFF',
+                        values: nowcastResult.hourly_48h.map((h) => h.rain_rate_mm_h),
+                      },
+                    ]}
+                  />
+                )}
+              </>
+            ) : (
+              !loading && (
+                <div className="oa-card" style={{ textAlign: 'center', color: '#86909C', padding: 48 }}>
+                  搜索城市或输入东亚经纬度后点击「查询短临降水」
                 </div>
               )
             )}

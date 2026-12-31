@@ -237,8 +237,9 @@ def catalog_payload() -> dict[str, Any]:
             "region": "east_asia",
             "bounds": [65.0, 0.0, 150.0, 60.0],
             "default_model": "ifs01",
-            "models": ["ifs01", "grapes", "ifs025", "aifs", "himawari9"],
+            "models": ["ifs01", "grapes", "ifs025", "aifs", "nowcast", "himawari9"],
             "layers": [
+                "precip_nowcast",
                 "temperature",
                 "wind",
                 "wind_100m",
