@@ -131,7 +131,11 @@ def dates(response: Response):
         response.headers['Cache-Control'] = 'public, max-age=15'
         return _dates_cache['value']
     with store.db() as c:
-        curve = {r[0] for r in c.execute('SELECT DISTINCT trade_date FROM clear_price_curve')}
+        curve = {
+            r[0] for r in c.execute(
+                'SELECT DISTINCT trade_date FROM clear_price_curve WHERE day_ahead IS NOT NULL OR real_time IS NOT NULL'
+            )
+        }
         average = {r[0] for r in c.execute('SELECT DISTINCT info_date FROM province_average WHERE average_price IS NOT NULL')}
     result = {'items': [{'date': d, 'has_curve': d in curve, 'has_average': d in average} for d in sorted(curve | average, reverse=True)]}
     _dates_cache['stamp'] = stamp
@@ -193,7 +197,12 @@ def day(response: Response, date: str = Query('', pattern=r'^$|' + DATE), reques
         return cached
     with store.db() as c:
         if not date:
-            date = c.execute('SELECT max(trade_date) FROM clear_price_curve').fetchone()[0] or today_str
+            date = (
+                c.execute(
+                    'SELECT max(trade_date) FROM clear_price_curve WHERE day_ahead IS NOT NULL OR real_time IS NOT NULL'
+                ).fetchone()[0]
+                or today_str
+            )
         # 历史交易日按单日内容版本命中缓存，避免日内江苏实时更新打穿历史日响应
         if date < today_str:
             c_meta = c.execute(
@@ -224,6 +233,8 @@ def day(response: Response, date: str = Query('', pattern=r'^$|' + DATE), reques
     provinces = []
     for code in sorted(curves, key=lambda c: (c not in names, c)):
         slots = curves[code]
+        if not any(s['day_ahead'] is not None or s['real_time'] is not None for s in slots):
+            continue
         basis = 'start' if any(s['raw_time'] == '00:00' for s in slots) else 'end'
         starts = [0] + [s['slot_end'] for s in slots[:-1]]
         provinces.append({'area_code': code, 'name': names.get(code, code), 'basis': basis, 'points': len(slots),

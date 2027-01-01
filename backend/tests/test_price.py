@@ -161,5 +161,110 @@ class PriceTests(unittest.TestCase):
             after = fetcher.next_run(at(23, 50), rng)
             self.assertTrue(datetime(2026, 10, 28, 0, 20, tzinfo=store.CST) <= after, after)
 
+    def test_realtime_and_late_publishing_provinces_are_retried_during_day(self):
+        store.write_token('good')
+        # 历史数据：四川/山西近期有实时价，山东近期有有效曲线，蒙西长期无曲线
+        store.save_curve(
+            '510000000000',
+            '2026-10-26',
+            [{'slot_end': 15, 'raw_time': '00:15', 'day_ahead': None, 'real_time': 315.5}],
+            store.now(),
+        )
+        store.save_curve(
+            '140000000000',
+            '2026-10-26',
+            [{'slot_end': 15, 'raw_time': '00:15', 'day_ahead': 280.0, 'real_time': 295.0}],
+            store.now(),
+        )
+        store.save_curve(
+            '370000000000',
+            '2026-10-26',
+            [{'slot_end': 15, 'raw_time': '00:15', 'day_ahead': 260.0, 'real_time': None}],
+            store.now(),
+        )
+
+        # 凌晨首次全量拉取：四川返回全 null 占位点，山东与蒙西返回 []，其余返回纯日前价
+        def midnight_client():
+            seen = []
+
+            def handle(request):
+                body = json.loads(request.content)
+                seen.append(body.get('areaCode') or (body['type'], body['infoDate']))
+                if request.url.path.endswith('/detail'):
+                    code = body['areaCode']
+                    if code == '510000000000':
+                        data = [{'time96': '00:15', 'avgDayAheadPrice': None, 'avgRealTimePrice': None}]
+                    elif code in ('370000000000', '150000000000'):
+                        data = []
+                    else:
+                        data = [{'time96': '00:15', 'avgDayAheadPrice': '250.0', 'avgRealTimePrice': None}]
+                    return httpx.Response(200, json={'code': 200, 'message': 'OK', 'data': data})
+                return httpx.Response(200, json={'code': 200, 'message': 'OK', 'data': []})
+
+            make = lambda: httpx.AsyncClient(base_url=fetcher.BASE, transport=httpx.MockTransport(handle))
+            make.seen = seen
+            return make
+
+        with patch.object(fetcher, 'client', midnight_client()):
+            first = asyncio.run(fetcher.fetch_once())
+        self.assertTrue(first['full'])
+        # 四川全 null 占位行不写入 clear_price_curve
+        day_codes = {p['area_code'] for p in api.day(Response(), '2026-10-27')['provinces']}
+        self.assertNotIn('510000000000', day_codes)
+
+        # 白天普通轮次：四川（全空/有历史实时价）、山西（有历史实时价）、山东（凌晨空但近14天有曲线）必须继续拉取；蒙西跳过
+        daytime_mock = upstream(detail=[{'time96': '00:15', 'avgDayAheadPrice': '260.0', 'avgRealTimePrice': None}])
+        with patch.object(fetcher, 'client', daytime_mock):
+            second = asyncio.run(fetcher.fetch_once())
+        self.assertFalse(second['full'])
+        requested_codes = {x for x in daytime_mock.seen if isinstance(x, str)}
+        self.assertEqual(requested_codes, {'510000000000', '140000000000', '370000000000'})
+        self.assertNotIn('150000000000', requested_codes)
+
+        # 山东拉到有效日前价后（且近14天无实时价），下一普通轮次不再重复请求；四川与山西继续刷新
+        third_mock = upstream(detail=[{'time96': '00:15', 'avgDayAheadPrice': None, 'avgRealTimePrice': 330.0}])
+        with patch.object(fetcher, 'client', third_mock):
+            third = asyncio.run(fetcher.fetch_once())
+        self.assertFalse(third['full'])
+        third_codes = {x for x in third_mock.seen if isinstance(x, str)}
+        self.assertEqual(third_codes, {'510000000000', '140000000000'})
+
+    def test_legacy_all_null_curve_is_not_settled_and_hidden_from_api(self):
+        # 模拟历史遗留的全 null 占位行
+        store.save_curve(
+            '510000000000',
+            '2026-10-26',
+            [{'slot_end': 15, 'raw_time': '00:15', 'day_ahead': None, 'real_time': 320.0}],
+            store.now(),
+        )
+        store.save_curve(
+            '510000000000',
+            '2026-10-27',
+            [{'slot_end': 15, 'raw_time': '00:15', 'day_ahead': None, 'real_time': None}],
+            store.now(),
+        )
+        self.assertNotIn('510000000000', fetcher.settled_today('2026-10-27'))
+        self.assertEqual(api.day(Response(), '2026-10-27')['provinces'], [])
+
+        from app.open_api.energy import query_spot_price
+
+        payload, _ = query_spot_price(province='四川')
+        self.assertEqual(payload['date'], '2026-10-26')
+        self.assertEqual(payload['provinces'][0]['summary']['real_time_avg'], 320.0)
+
+    def test_late_window_full_run_bypasses_recent_cooldown(self):
+        at = lambda h, m: datetime(2026, 10, 27, h, m, tzinfo=store.CST)
+        # 23:24 刚跑过普通轮次，23:35 进入晚间窗口时绝不能被 30 分钟冷却拦截
+        store.set_state('last_run_at', at(23, 24).isoformat(timespec='seconds'))
+        self.assertEqual(fetcher.should_run_now(at(23, 35)), (True, True))
+        # 白天窗口仍受 30 分钟冷却保护
+        store.set_state('last_run_at', at(10, 10).isoformat(timespec='seconds'))
+        self.assertEqual(fetcher.should_run_now(at(10, 25)), (False, None))
+        self.assertEqual(fetcher.should_run_now(at(10, 41)), (True, None))
+        # 当天已完成晚间完整拉取后，窗口内重启不再重复执行
+        store.set_state('late_full_date', '2026-10-27')
+        self.assertEqual(fetcher.should_run_now(at(23, 45)), (False, False))
+
+
 if __name__ == '__main__':
     unittest.main()

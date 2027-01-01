@@ -28,19 +28,24 @@ const mean=(slots:Slot[],key:'day_ahead'|'real_time')=>{let sum=0,weight=0;for(c
 const DEFAULT_AREA='320000000000';
 
 function Stats({province}:{province:Province}){
-  const known=province.slots.filter(s=>s.day_ahead!=null);
-  const max=known.reduce<Slot|null>((a,s)=>!a||s.day_ahead!>a.day_ahead!?s:a,null);
-  const min=known.reduce<Slot|null>((a,s)=>!a||s.day_ahead!<a.day_ahead!?s:a,null);
-  const spread=max&&min?max.day_ahead!-min.day_ahead!:null;
-  const negative=known.filter(s=>s.day_ahead!<0).reduce((a,s)=>a+s.end-s.start,0)/60;
-  const rtCount=province.slots.filter(s=>s.real_time!=null).length;
+  const daKnown=province.slots.filter(s=>s.day_ahead!=null);
+  const rtKnown=province.slots.filter(s=>s.real_time!=null);
+  const useRealtime=daKnown.length===0&&rtKnown.length>0;
+  const metricKey=useRealtime?'real_time':'day_ahead';
+  const metricLabel=useRealtime?'实时':'日前';
+  const known=useRealtime?rtKnown:daKnown;
+  const max=known.reduce<Slot|null>((a,s)=>!a||s[metricKey]!>a[metricKey]!?s:a,null);
+  const min=known.reduce<Slot|null>((a,s)=>!a||s[metricKey]!<a[metricKey]!?s:a,null);
+  const spread=max&&min?max[metricKey]!-min[metricKey]!:null;
+  const negative=known.filter(s=>s[metricKey]!<0).reduce((a,s)=>a+s.end-s.start,0)/60;
+  const rtCount=rtKnown.length;
   return <dl className="price-stats">
     <div><dt>日前均价</dt><dd>{price(mean(province.slots,'day_ahead'))}</dd></div>
     <div><dt>实时均价</dt><dd>{price(mean(province.slots,'real_time'))}{rtCount>0&&rtCount<province.points&&<small>{rtCount}/{province.points} 点</small>}</dd></div>
-    <div><dt>日前最高</dt><dd>{price(max?.day_ahead)}<small>{max?.label}</small></dd></div>
-    <div><dt>日前最低</dt><dd className={min&&min.day_ahead!<0?'negative':''}>{price(min?.day_ahead)}<small>{min?.label}</small></dd></div>
-    <div><dt>日前峰谷价差</dt><dd className="spread">{price(spread)}<small>元/MWh</small></dd></div>
-    <div><dt>日前负价时长</dt><dd>{negative%1?negative.toFixed(2):negative}<small>小时</small></dd></div>
+    <div><dt>{metricLabel}最高</dt><dd>{price(max?.[metricKey])}<small>{max?.label}</small></dd></div>
+    <div><dt>{metricLabel}最低</dt><dd className={min&&min[metricKey]!<0?'negative':''}>{price(min?.[metricKey])}<small>{min?.label}</small></dd></div>
+    <div><dt>{metricLabel}峰谷价差</dt><dd className="spread">{price(spread)}<small>元/MWh</small></dd></div>
+    <div><dt>{metricLabel}负价时长</dt><dd>{negative%1?negative.toFixed(2):negative}<small>小时</small></dd></div>
   </dl>;
 }
 
