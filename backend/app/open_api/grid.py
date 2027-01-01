@@ -44,10 +44,15 @@ from .tiles import (
 )
 
 GRID_SUPPORTED_MODELS: tuple[str, ...] = tuple(
-    mid for mid, info in TILE_MODELS.items() if info.get("kind") != "satellite"
+    mid for mid, info in TILE_MODELS.items() if info.get("kind") in ("forecast", "nowcast")
 )
 GRID_FORMATS: tuple[str, ...] = ("png", "bin", "tif", "json")
 GRID_DTYPES: tuple[str, ...] = ("float32", "float16")
+
+
+def _ascii_unit(unit: str) -> str:
+    """将物理单位规范为纯 ASCII，确保 HTTP 响应头与 GeoTIFF ASCII 标签严格兼容 UTF-8/HTTP2。"""
+    return str(unit).replace("°", "deg").replace("²", "2").encode("ascii", "replace").decode("ascii")
 
 MAX_BINARY_GRID_CELLS = 900_000
 MAX_JSON_GRID_CELLS = 20_000
@@ -380,7 +385,7 @@ def _encode_grid_data_png(
             "X-Data-Encoding": "uv8-linear",
             "X-Data-Min": str(dmin),
             "X-Data-Max": str(dmax),
-            "X-Data-Unit": str(spec["unit"]),
+            "X-Data-Unit": _ascii_unit(spec["unit"]),
         }
     else:
         scalar = arrays[layer_id]
@@ -396,7 +401,7 @@ def _encode_grid_data_png(
             "X-Data-Encoding": "rg16-linear",
             "X-Data-Min": str(dmin),
             "X-Data-Max": str(dmax),
-            "X-Data-Unit": str(spec["unit"]),
+            "X-Data-Unit": _ascii_unit(spec["unit"]),
         }
 
     buf = io.BytesIO()
@@ -422,7 +427,7 @@ def _encode_grid_binary(
     headers: dict[str, str] = {
         "X-Grid-DType": dtype,
         "X-Data-Encoding": f"raw-{dtype}-le",
-        "X-Data-Unit": str(TILE_LAYERS[layer_id]["unit"]),
+        "X-Data-Unit": _ascii_unit(TILE_LAYERS[layer_id]["unit"]),
         "Vary": "Accept-Encoding",
     }
     if accept_gzip:
@@ -720,7 +725,7 @@ def export_grid(
         "X-Grid-Step": f"{out_meta['dx']},{out_meta['dy']}",
         "X-Grid-Stride": str(out_meta["stride"]),
         "X-Grid-Variables": variables,
-        "X-Data-Unit": str(layer_spec["unit"]),
+        "X-Data-Unit": _ascii_unit(layer_spec["unit"]),
     }
 
     ts_token = _format_ts_token(valid_time)
@@ -732,7 +737,7 @@ def export_grid(
         content_type = "application/octet-stream"
     elif clean_fmt == "tif":
         bands = [arrays["u"], arrays["v"]] if is_wind else [arrays[layer_id]]
-        ascii_unit = str(layer_spec["unit"]).replace("°", "deg").replace("²", "2")
+        ascii_unit = _ascii_unit(layer_spec["unit"])
         desc = (
             f"Qingchuan Meteo {resolved_model}/{layer_id} ({variables}, unit={ascii_unit}) "
             f"run={effective_run} valid={valid_time}"
