@@ -4,9 +4,10 @@ import type { DispatchNode } from './GridDispatchPanel';
 import type { ProvinceForecastItem } from './priceForecastData';
 import { project, type MapFrame } from './EnergyPanoramaCanvas';
 import {
-  fmt, hasPriceHistory, priceAt, signed, storagePlan,
+  fmt, hasPriceHistory, priceAt, storagePlan,
   type FlowRow, type MapView, type PriceMode, type ProvinceRow, type SelectedEntity,
 } from './energyPanoramaUtils';
+import { formatNetExchangeGw } from './netExchangeFormat';
 
 /** 投影画幅和 SVG 可视区域与地形晕渲使用同一坐标系。 */
 export const MAP_FRAME = { width: 1120, height: 620, padX: 16, padY: 28, x: 0, y: 0, k: 1 };
@@ -199,7 +200,9 @@ export function layoutLabels(anchors: Anchor[], rows: Map<string, ProvinceRow>, 
     let score = 0;
     if (view === 'exchange' && r) {
       score = Math.abs(r.net);
-      if (scale >= 1.6 || (leaders.has(code) && score >= .05) || chosen) sub = signed(r.net);
+      if (scale >= 1.6 || (leaders.has(code) && score >= .05) || chosen) {
+        sub = formatNetExchangeGw(r.net, 1, { compact: true, showUnit: false, tight: true, zeroLabel: '0.0' });
+      }
     } else if (view === 'renewable' && r && r.util != null) {
       score = 100 - r.util;
       if (scale >= 1.6 || wide || score > .2 || chosen) sub = fmt(r.util, 1) + '%';

@@ -4,6 +4,7 @@ import ChinaGridMap, { type GridMapDatum } from './ChinaGridMap';
 import { gridDispatchClientCache } from './gridDispatchCache';
 import type { GridDispatchPayload, SpotDispatchHour } from './GridDispatchPanel';
 import { fetchJson } from './net';
+import { formatNetExchangeGwh, formatSignedNumber, normalizeZero } from './netExchangeFormat';
 
 export type PriceSlot = { start: number; end: number; label: string; day_ahead: number | null; real_time: number | null };
 export type PriceProvince = {
@@ -1244,10 +1245,12 @@ export function UnifiedNexusBoard({
               </div>
               <div className="nexus-dispatch-metric">
                 <span>省间净送受</span>
-                <strong>
-                  {dispatchSignal.net_export_gwh >= 0 ? '净送出 +' : '净受电 '}
-                  {dispatchSignal.net_export_gwh.toFixed(1)} GWh
-                </strong>
+                <strong>{formatNetExchangeGwh(dispatchSignal.net_export_gwh)}</strong>
+                {normalizeZero(dispatchSignal.net_export_gwh, 1) !== 0 && (
+                  <small>
+                    日均 {(Math.abs(dispatchSignal.net_export_gwh) / (dispatchSignal.forecast_hourly?.length || 24)).toFixed(1)} GW
+                  </small>
+                )}
               </div>
             </div>
             {dispatchSignal.bottleneck_note && (
@@ -1270,7 +1273,7 @@ export function UnifiedNexusBoard({
               <span className="nexus-insights-tag">当日气象 × 电价归因</span>
               {data.correlation_power_price != null && (
                 <span className="nexus-insights-sub">
-                  出力×电价 <b>r = {data.correlation_power_price >= 0 ? '+' : ''}{data.correlation_power_price.toFixed(2)}</b>
+                  出力×电价 <b>r = {formatSignedNumber(data.correlation_power_price, 2)}</b>
                 </span>
               )}
             </div>
@@ -1482,11 +1485,19 @@ export function RiskRadarCard({
                 </div>
                 <div className="radar-kpi">
                   <span>省间通道</span>
-                  <strong>
+                  <strong
+                    title={
+                      item.dispatch_net_export_gwh != null
+                        ? `省间${formatNetExchangeGwh(item.dispatch_net_export_gwh)}`
+                        : undefined
+                    }
+                  >
                     {item.dispatch_net_export_gwh != null
-                      ? item.dispatch_net_export_gwh >= 0
-                        ? `送+${item.dispatch_net_export_gwh.toFixed(0)}G`
-                        : `受${item.dispatch_net_export_gwh.toFixed(0)}G`
+                      ? formatNetExchangeGwh(item.dispatch_net_export_gwh, {
+                          digits: 0,
+                          compact: true,
+                          shortUnit: true,
+                        })
                       : '—'}
                   </strong>
                 </div>

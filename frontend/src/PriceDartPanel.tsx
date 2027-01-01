@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import CustomSelect from './CustomSelect';
 import { fetchJson } from './net';
+import { formatSignedNumber } from './netExchangeFormat';
 
 type DartHour = {
   hour: number;
@@ -77,8 +78,7 @@ const WINDOWS = [
   { days: 0, label: '全部' },
 ] as const;
 
-const signed = (v: number | null | undefined, d = 1) =>
-  v == null ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(d)}`;
+const signed = (v: number | null | undefined, d = 1) => formatSignedNumber(v, d);
 
 const dartTone = (v: number) => (v > 0.5 ? 'dart-pos' : v < -0.5 ? 'dart-neg' : 'dart-flat');
 

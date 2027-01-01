@@ -189,11 +189,12 @@ function ProfitAdvantage({summary,strategy,modelName,plant,onSwitchPureSpot,swit
   const hasPolicy=p.aux_price>0||p.charge_fee>0||p.transmission_fee>0||p.discharge_subsidy>0;
   const idleTotal=p.aux_price*p.power_mw*24*summary.days;
   const optAboveIdle=summary.optimal-idleTotal;
+  const fmtDeltaText=(prefix:string,v:number|null|undefined)=>v==null?'—':Math.abs(v)<0.5?`与${prefix.replace(/^比/,'')}持平`:`${prefix}${v>0?'多赚':'少赚'} ${money(Math.abs(v))} 元`;
   const rows=[
     {label:'1. 传统固定“午充晚放”',sub:'不预测，死板每天 11:00 充 / 17:00 放',value:summary.classic_profit,kind:'base',note:`亏损 ${summary.classic_loss_days} 天`},
     ...(summary.naive_profit!=null?[{label:'2. 基线预测模型（照抄昨天）',sub:'只用昨天价格 + 线性规划优化',value:summary.naive_profit,kind:'naive',note:`亏损 ${summary.naive_loss_days} 天`}]:[]),
     {label:`3. 当前模型（${modelName} · ${STRATEGY_NAMES[strategy]}）`,sub:'AI 气象电价预测 + 运筹优化策略',value:summary.spot_profit,kind:'ours',
-      note:summary.vs_naive_gain!=null?`比基线模型多赚 ${signedMoney(summary.vs_naive_gain)} 元`:`比传统方式多赚 ${signedMoney(summary.algo_gain)} 元`},
+      note:summary.vs_naive_gain!=null?fmtDeltaText('比基线模型',summary.vs_naive_gain):fmtDeltaText('比传统方式',summary.algo_gain)},
     {label:'4. 事后全知理论上限',sub:'上帝视角提前知道精确电价的天花板',value:summary.optimal,kind:'oracle',note:`捕获率 ${percent(summary.capture)}`},
   ];
   const maxVal=Math.max(1,...rows.map(r=>Math.abs(r.value)));
@@ -201,8 +202,12 @@ function ProfitAdvantage({summary,strategy,modelName,plant,onSwitchPureSpot,swit
     <div className="vpp-ladder-head">
       <h3>{hasPolicy?`同口径市场净收益对比（同 ${summary.days} 天，含辅助服务与过网费）`:`纯现货套利效果对比（同 ${summary.days} 天，已扣电池损耗）`}</h3>
       <div className="vpp-ladder-badges">
-        {summary.vs_naive_gain!=null&&<span className={summary.vs_naive_gain>=0?'good':'bad'}>比基线模型多赚 <b>{signedMoney(summary.vs_naive_gain)} 元</b></span>}
-        {summary.algo_gain!=null&&<span className={summary.algo_gain>=0?'good':'bad'}>比传统午充晚放多赚 <b>{signedMoney(summary.algo_gain)} 元</b></span>}
+        {summary.vs_naive_gain!=null&&<span className={summary.vs_naive_gain>=0?'good':'bad'}>
+          {Math.abs(summary.vs_naive_gain)<0.5?'与基线模型持平':<>比基线模型{summary.vs_naive_gain>0?'多赚':'少赚'} <b>{money(Math.abs(summary.vs_naive_gain))} 元</b></>}
+        </span>}
+        {summary.algo_gain!=null&&<span className={summary.algo_gain>=0?'good':'bad'}>
+          {Math.abs(summary.algo_gain)<0.5?'与传统午充晚放持平':<>比传统午充晚放{summary.algo_gain>0?'多赚':'少赚'} <b>{money(Math.abs(summary.algo_gain))} 元</b></>}
+        </span>}
       </div>
     </div>
     <div className="vpp-bars">{rows.map(r=>{
@@ -583,7 +588,9 @@ function ForecastPanel({data,tick,onChanged,apiBase='/api/vpp',onSelectModel}:{d
         return <tr key={m.id} className={m.id===data.active_model?'selected':''}>
           <td>{m.name}</td>
           <td className={daBest?'best':''}>{daMae==null?'—':daMae.toFixed(1)}{daBest&&'（最小）'}</td>
-          <td className={imp!=null&&imp>0?'best':''}>{m.id==='naive'?'基线':imp==null?'—':`误差降 ${imp.toFixed(0)}%`}</td>
+          <td className={imp!=null?(imp>0?'best':imp<0?'negative':''):''}>
+            {m.id==='naive'?'基线':imp==null?'—':Math.abs(imp)<0.5?'持平':imp>0?`误差降 ${imp.toFixed(0)}%`:`误差升 ${Math.abs(imp).toFixed(0)}%`}
+          </td>
           <td className={rtBest?'best':''}>{rtMae==null?'—':rtMae.toFixed(1)}{rtBest&&'（最小）'}</td>
           <td>{m.id===data.active_model?'采用中':<button onClick={()=>{if(onSelectModel)onSelectModel(m.id);else{setPending(m.id);setError('');}}}>{onSelectModel?'切换试算':'改用'}</button>}</td>
         </tr>;
@@ -740,11 +747,11 @@ function VppApp({email,onLogout,tabBar}:{email:string;onLogout:()=>void;tabBar?:
 
           <dl className="price-stats vpp-stats vpp-hero-stats">
             <div>
-              <dt>比基线模型多赚</dt>
+              <dt>较基线模型</dt>
               <dd className={(cur.summary.vs_naive_gain??0)<0?'negative':'best'}>{cur.summary.days?signedMoney(cur.summary.vs_naive_gain):(startDate||endDate?'无结算日':'计算中')}<small>{cur.summary.days?`元 / ${cur.summary.days} 天（vs 照抄昨天）`:''}</small></dd>
             </div>
             <div>
-              <dt>比传统午充晚放多赚</dt>
+              <dt>较传统午充晚放</dt>
               <dd className={(cur.summary.algo_gain??0)<0?'negative':'best'}>{cur.summary.days?signedMoney(cur.summary.algo_gain):(startDate||endDate?'无结算日':'计算中')}<small>{cur.summary.days?`元 / ${cur.summary.days} 天`:''}</small></dd>
             </div>
             <div>
@@ -770,7 +777,7 @@ function VppApp({email,onLogout,tabBar}:{email:string;onLogout:()=>void;tabBar?:
         <section className="price-card">
           <div className="price-section-head"><h2>电厂与三种策略横向对比</h2><span>统一口径统计都已结算的 {Math.max(...data.plants.flatMap(p=>STRATEGIES.map(st=>p.strategies[st].compare.days)))} 天，单位元</span></div>
           <div className="price-table-wrap"><table className="price-table vpp-table">
-            <thead><tr><th>名称</th><th>策略</th><th>规模</th><th>现货收益</th><th title="当前策略纯现货利润 − 基线模型（照抄昨天 + LP优化）同期利润">比基线模型多赚</th><th title="当前策略纯现货利润 − 传统固定时段（11:00充/17:00放）同期利润">比传统午充晚放</th><th title="现货收益 + 补贴及爬坡/调频闲置补偿 − 线损系统运行费 − 损耗输配差额 + 容量电价等固定收入 − 损耗 − 运维">综合净收益</th><th>达理论上限</th><th>亏损天</th><th>估算回本</th></tr></thead>
+            <thead><tr><th>名称</th><th>策略</th><th>规模</th><th>现货收益</th><th title="当前策略纯现货利润 − 基线模型（照抄昨天 + LP优化）同期利润">较基线模型</th><th title="当前策略纯现货利润 − 传统固定时段（11:00充/17:00放）同期利润">较传统午充晚放</th><th title="现货收益 + 补贴及爬坡/调频闲置补偿 − 线损系统运行费 − 损耗输配差额 + 容量电价等固定收入 − 损耗 − 运维">综合净收益</th><th>达理论上限</th><th>亏损天</th><th>估算回本</th></tr></thead>
             <tbody>{data.plants.flatMap(p=>{
               const bestNet=Math.max(...STRATEGIES.map(s=>p.strategies[s].compare.days?p.strategies[s].compare.net:-Infinity));
               return STRATEGIES.map(st=>{const v=p.strategies[st].compare,on=p.id===plant?.id&&st===strategy,top=v.days>0&&v.net===bestNet&&bestNet>-Infinity;return <tr key={`${p.id}-${st}`} className={on?'selected':''}>
@@ -972,11 +979,11 @@ function VppDemoApp({onRequireLogin,onRequireRegister,tabBar}:{onRequireLogin:()
 
         <dl className="price-stats vpp-stats vpp-hero-stats">
           <div>
-            <dt>比基线模型多赚</dt>
+            <dt>较基线模型</dt>
             <dd className={(cur.summary.vs_naive_gain??0)<0?'negative':'best'}>{cur.summary.days?signedMoney(cur.summary.vs_naive_gain):(startDate||endDate?'无结算日':'暂无样本')}<small>{cur.summary.days?`元 / ${cur.summary.days} 天（vs 照抄昨天）`:''}</small></dd>
           </div>
           <div>
-            <dt>比传统午充晚放多赚</dt>
+            <dt>较传统午充晚放</dt>
             <dd className={(cur.summary.algo_gain??0)<0?'negative':'best'}>{cur.summary.days?signedMoney(cur.summary.algo_gain):(startDate||endDate?'无结算日':'暂无样本')}<small>{cur.summary.days?`元 / ${cur.summary.days} 天`:''}</small></dd>
           </div>
           <div>
@@ -1001,7 +1008,7 @@ function VppDemoApp({onRequireLogin,onRequireRegister,tabBar}:{onRequireLogin:()
       {plant&&items.length>0&&<section className="price-card">
         <div className="price-section-head"><h2>双策略横向对比 · {plant.params.name}</h2><span>统一口径对比，登录后可额外启用「阶梯报价」与多电厂对比</span></div>
         <div className="price-table-wrap"><table className="price-table vpp-table">
-          <thead><tr><th>策略</th><th>现货收益</th><th>比基线模型多赚</th><th>比传统午充晚放</th><th>综合净收益</th><th>达理论上限</th><th>亏损天</th><th>估算回本</th></tr></thead>
+          <thead><tr><th>策略</th><th>现货收益</th><th>较基线模型</th><th>较传统午充晚放</th><th>综合净收益</th><th>达理论上限</th><th>亏损天</th><th>估算回本</th></tr></thead>
           <tbody>{DEMO_STRATEGIES.map(st=>{
             const v=plant.strategies[st].compare,on=st===strategy;
             const bestNet=Math.max(...DEMO_STRATEGIES.map(s=>plant.strategies[s].compare.days?plant.strategies[s].compare.net:-Infinity));

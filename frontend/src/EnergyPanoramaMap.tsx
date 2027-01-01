@@ -18,6 +18,7 @@ import { buildAtlas, AtlasBase, AtlasLabels, Islands, PowerLines, Terrain } from
 import { BUSY_LOADING_PCT, HIGH_LOADING_PCT, IMPACTS, LOAD_COLORS } from './gridFlow';
 import { hasImpacts, impactText, loadByProvince } from './panoramaInsights';
 import { overviewLabels, type MapObstacle } from './panoramaLabels';
+import { formatNetExchangeGw } from './netExchangeFormat';
 
 export type MapLayers = { routes: boolean; terrain: boolean; labels: boolean; nodes: boolean; night: boolean };
 export const defaultLayers: MapLayers = { routes: true, terrain: true, labels: false, nodes: false, night: false };
@@ -348,7 +349,7 @@ export default function EnergyPanoramaMap({
           const e = { kind: 'node' as const, node };
           const highlight = focusKey === entityKey(e);
           return <g key={node.node_id} className="ep-feature" data-node={node.node_id}
-            {...events(e, node.name, '负荷 ' + fmt(node.hourly.load_gw[index]) + ' GW', '净送出 ' + signed(node.hourly.net_export_gw[index]) + ' GW')}>
+            {...events(e, node.name, '负荷 ' + fmt(node.hourly.load_gw[index]) + ' GW', formatNetExchangeGw(node.hourly.net_export_gw[index], 1))}>
             <circle cx={px} cy={py} r={highlight ? 6 : 3.4} stroke="white" strokeWidth="1.2" fill={highlight ? 'var(--brand)' : '#354d6b'}/>
           </g>;
         })}

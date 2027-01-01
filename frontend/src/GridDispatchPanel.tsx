@@ -5,6 +5,13 @@ import WatershedDemMap, { type HydroBasinDemItem } from './WatershedDemMap';
 import TradingBriefingModal from './TradingBriefingModal';
 import { corridorAt, HIGH_LOADING_PCT } from './gridFlow';
 import { gridDispatchClientCache } from './gridDispatchCache';
+import {
+  exchangeDirection,
+  exchangeDirectionLabel,
+  formatNetExchangeGwh,
+  formatSignedNumber,
+  normalizeZero,
+} from './netExchangeFormat';
 import './grid-dispatch.css';
 
 export type DispatchSeriesPoint = {
@@ -398,8 +405,6 @@ const fmtShortDayHour = (iso: string | undefined) => {
 };
 
 const fmtGw = (v: number | undefined, d = 2) => (v == null || Number.isNaN(v) ? '—' : v.toFixed(d));
-const fmtSignedGw = (v: number | undefined, d = 2) =>
-  v == null || Number.isNaN(v) ? '—' : `${v > 0.005 ? '+' : ''}${v.toFixed(d)}`;
 const fmtGwh = (v: number | undefined) =>
   v == null || Number.isNaN(v) ? '—' : Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(2)} TWh` : `${v.toFixed(1)} GWh`;
 
@@ -798,10 +803,7 @@ export default function GridDispatchPanel({
             <div className="gd-hn-pills">
               <span className={`gd-hn-pill ${natTone}`}>
                 全国来水较常年
-                <b>
-                  {hn.national_hydro_anomaly_pct >= 0 ? '+' : ''}
-                  {hn.national_hydro_anomaly_pct.toFixed(1)}%
-                </b>
+                <b>{formatSignedNumber(hn.national_hydro_anomaly_pct, 1)}%</b>
               </span>
               {(hn.storm_alert_basin_count ?? 0) > 0 && (
                 <span className="gd-hn-pill wet">
@@ -943,7 +945,7 @@ export default function GridDispatchPanel({
                         </span>
                       )}
                       <span className={`gd-hydro-tag ${tone}`}>
-                        {b.status} {b.anomaly_pct >= 0 ? '+' : ''}{b.anomaly_pct.toFixed(0)}%
+                        {b.status} {formatSignedNumber(b.anomaly_pct, 0)}%
                       </span>
                     </span>
                   </div>
@@ -1133,24 +1135,31 @@ export default function GridDispatchPanel({
         </div>
 
         <div className="gd-kpi">
-          <span className="gd-kpi-label">{activeTarget.kind === 'national' ? '新能源电量占比' : '净外送 / 受入'}</span>
           {activeTarget.kind === 'national' ? (
             <>
+              <span className="gd-kpi-label">新能源电量占比</span>
               <strong className="gd-kpi-val pos">
                 {sum.re_share_pct.toFixed(1)} <small>%</small>
               </strong>
               <em className="gd-kpi-sub">全网跨区平衡</em>
             </>
-          ) : (
-            <>
-              <strong className={`gd-kpi-val ${(currentPt?.net_export_gw ?? 0) >= 0 ? 'pos' : 'neg'}`}>
-                {fmtSignedGw(currentPt?.net_export_gw)} <small>GW</small>
-              </strong>
-              <em className="gd-kpi-sub">
-                {sum.net_export_gwh >= 0 ? '净送出' : '净受入'} {fmtGwh(Math.abs(sum.net_export_gwh))}
-              </em>
-            </>
-          )}
+          ) : (() => {
+            const netGw = currentPt?.net_export_gw;
+            const netDir = exchangeDirection(netGw, 2);
+            return (
+              <>
+                <span className="gd-kpi-label">
+                  {currentPt ? exchangeDirectionLabel(netGw, { digits: 2 }) : '省间净送受'}
+                </span>
+                <strong className={`gd-kpi-val ${netDir === 'import' ? 'neg' : 'pos'}`}>
+                  {netGw == null ? '—' : fmtGw(Math.abs(normalizeZero(netGw, 2)))} <small>GW</small>
+                </strong>
+                <em className="gd-kpi-sub">
+                  {data.hours}h {formatNetExchangeGwh(sum.net_export_gwh, { digits: 1, autoTwh: true })}
+                </em>
+              </>
+            );
+          })()}
         </div>
 
         <div className="gd-kpi">
@@ -1406,12 +1415,13 @@ export default function GridDispatchPanel({
                   <th>风光装机</th>
                   <th>消纳利用率</th>
                   <th>{data.hours}h 弃电</th>
-                  <th>净外送</th>
+                  <th>{data.hours}h 净送受</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredNodes.map((n) => {
                   const active = selectedNodeId === n.node_id;
+                  const netDir = exchangeDirection(n.net_export_gwh, 1);
                   return (
                     <tr
                       key={n.node_id}
@@ -1437,9 +1447,8 @@ export default function GridDispatchPanel({
                       <td className={`mono ${n.re_curtail_gwh >= 20 ? 'c-danger' : ''}`}>
                         {n.re_curtail_gwh.toFixed(1)} GWh
                       </td>
-                      <td className={`mono ${n.net_export_gwh >= 0 ? 'pos' : 'neg'}`}>
-                        {n.net_export_gwh >= 0 ? '+' : ''}
-                        {n.net_export_gwh.toFixed(1)}
+                      <td className={`mono ${netDir === 'import' ? 'neg' : 'pos'}`}>
+                        {formatNetExchangeGwh(n.net_export_gwh, { digits: 1, compact: true, autoTwh: true })}
                       </td>
                     </tr>
                   );
@@ -1489,7 +1498,10 @@ export default function GridDispatchPanel({
                   <div className="gd-intra-head">
                     <strong>{pair.label}</strong>
                     <span className={(pair.corridor_peak_loading_pct ?? 0) >= 90 ? 'hot' : ''}>
-                      峰载 {pair.corridor_peak_loading_pct == null ? '—' : `${pair.corridor_peak_loading_pct.toFixed(0)}%`} · 净送 {fmtGwh(pair.corridor_net_gwh)}
+                      峰载 {pair.corridor_peak_loading_pct == null ? '—' : `${pair.corridor_peak_loading_pct.toFixed(0)}%`} ·{' '}
+                      {normalizeZero(pair.corridor_net_gwh, 1) < 0
+                        ? `反送 ${fmtGwh(Math.abs(pair.corridor_net_gwh))}`
+                        : `净送 ${fmtGwh(Math.abs(normalizeZero(pair.corridor_net_gwh, 1)))}`}
                     </span>
                   </div>
                   <div className="gd-intra-pair">
@@ -1539,6 +1551,13 @@ export default function GridDispatchPanel({
                   {filteredCorridors.slice(0, 35).map((c) => {
                     const loadTier = c.at.high ? 'hot' : c.nowLoadPct >= 70 ? 'warm' : 'cool';
                     const dirLabel = `${c.at.from} ${c.nowGw ? '→' : '—'} ${c.at.to}`;
+                    const netAligned = c.nowGw < 0 ? -c.net_gwh : c.net_gwh;
+                    const netClean = normalizeZero(netAligned, 0);
+                    const netAbs = Math.abs(normalizeZero(c.net_gwh, 0));
+                    const netTitle =
+                      netAbs === 0
+                        ? `${data.hours}h 送受平衡`
+                        : `${c.net_gwh >= 0 ? `${c.from_name} → ${c.to_name}` : `${c.to_name} → ${c.from_name}`} ${data.hours}h 净送 ${netAbs.toFixed(0)} GWh`;
                     return (
                       <tr
                         key={c.corridor_id}
@@ -1564,8 +1583,10 @@ export default function GridDispatchPanel({
                             <b className={`mono load-text-${loadTier}`}>{c.at.loading == null ? '—' : `${c.nowLoadPct.toFixed(1)}%`}</b>
                           </div>
                         </td>
-                        <td className="mono">
-                          <span>{c.net_gwh >= 0 ? '+' : ''}{c.net_gwh.toFixed(0)} GWh</span>
+                        <td className="mono" title={netTitle}>
+                          <span>
+                            {netClean === 0 ? '0 GWh' : netClean > 0 ? `${netAbs.toFixed(0)} GWh` : `反向 ${netAbs.toFixed(0)} GWh`}
+                          </span>
                           {c.congested_hours > 0 && <small className="c-danger"> · 高载{c.congested_hours}h</small>}
                         </td>
                       </tr>

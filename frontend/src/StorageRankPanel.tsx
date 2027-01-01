@@ -814,7 +814,7 @@ export default function StorageRankPanel() {
                           <th>日前峰谷差</th>
                           <th className="bar-col">年化净收益（万/MW·年）</th>
                           <th>窗口净收益</th>
-                          <th title="对比固定午充晚放（无算法）的超额增收">比午充晚放多赚</th>
+                          <th title="对比固定午充晚放（无算法）的净收益差额">较午充晚放</th>
                           <th title="实时先知上限相对日前最优的额外空间">实时波动潜力</th>
                           <th>日均循环</th>
                           <th>负价充电</th>
@@ -923,7 +923,12 @@ export default function StorageRankPanel() {
                         <span>2. 日前出清最优套利（可执行）</span>
                         <strong className="best">{money(detail.summary.total_profit)} 元</strong>
                         <small>
-                          较午充晚放多赚 {signedMoney(detail.summary.vs_tou_gain)} 元 · 年化 {wanPerMw(detail.summary.annual_profit_per_mw)} 万/MW
+                          {detail.summary.vs_tou_gain == null
+                            ? '较午充晚放 —'
+                            : Math.abs(detail.summary.vs_tou_gain) < 0.5
+                            ? '与午充晚放持平'
+                            : `较午充晚放${detail.summary.vs_tou_gain > 0 ? '多赚' : '少赚'} ${money(Math.abs(detail.summary.vs_tou_gain))} 元`}{' '}
+                          · 年化 {wanPerMw(detail.summary.annual_profit_per_mw)} 万/MW
                         </small>
                       </div>
                       <div>

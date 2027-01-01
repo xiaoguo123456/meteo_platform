@@ -5,6 +5,7 @@ import {
   loadProvinceShapes,
   type ChinaShapeCollection,
 } from './chinaMapGeo';
+import { formatSignedNumber } from './netExchangeFormat';
 
 export type HydroBasinDemItem = {
   basin_id: string;
@@ -449,8 +450,7 @@ export default function WatershedDemMap({
                 <div className="gd-dem-ins-title-row">
                   <h4>{activeBasin.name}</h4>
                   <span className={`gd-hydro-tag ${activeTone}`}>
-                    {activeBasin.status} {activeBasin.anomaly_pct >= 0 ? '+' : ''}
-                    {activeBasin.anomaly_pct.toFixed(1)}%
+                    {activeBasin.status} {formatSignedNumber(activeBasin.anomaly_pct, 1)}%
                   </span>
                   {activeBasin.ice_regime && activeBasin.ice_regime !== 'none' && (() => {
                     const isJam = activeBasin.ice_regime === 'ice_jam';

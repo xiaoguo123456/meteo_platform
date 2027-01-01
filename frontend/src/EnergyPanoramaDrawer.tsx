@@ -11,6 +11,7 @@ import { timelineRange } from './panoramaInsights';
 import { usePanoramaData } from './usePanoramaData';
 import { Icon, MiniCurve, Options, StateMessage } from './PanoramaUI';
 import { FlowList, Item } from './PanoramaOverview';
+import { exchangeDirection, exchangeDirectionLabel, formatNetExchangeGw } from './netExchangeFormat';
 
 type Props = {
   grid: GridDispatchPayload;
@@ -115,14 +116,20 @@ export default function EnergyPanoramaDrawer({ grid, rows, flows, assets, model,
       const received = linked.reduce((v, f) => v + (ids.has(f.receiver) ? f.received : 0), 0);
       const now = data[index];
       const [start, end] = timelineRange(grid.times, view === 'price' ? formatCstClock(time).dayKey : undefined);
-      const options = { net: '净送出', load: '负荷', output: '风光', curtail: '弃电' };
+      const options = { net: '净送受', load: '负荷', output: '风光', curtail: '弃电' };
+      const netDir = exchangeDirection(now.net, 2);
       const market = row && <Market stress={stress} markets={row.markets} selected={entity.kind === 'province' ? entity.area : undefined}
         time={time} times={grid.times} onTime={onTime} onOpenPrice={onOpenPrice} onOpenVpp={onOpenVpp}/>;
       return <>
         {view === 'price' && market}
         <section>
           <div className="ep-pair">
-            <div><span>{now.net < 0 ? '净受入' : '净送出'}</span><strong className={now.net < 0 ? 'ep-blue' : 'ep-mint'}>{fmt(Math.abs(now.net), 2)} <small>GW</small></strong></div>
+            <div>
+              <span>{exchangeDirectionLabel(now.net, { digits: 2 })}</span>
+              <strong className={netDir === 'import' ? 'ep-blue' : netDir === 'export' ? 'ep-mint' : undefined}>
+                {fmt(Math.abs(now.net), 2)} <small>GW</small>
+              </strong>
+            </div>
             <div><span>风光消纳率</span><strong>{fmt(now.util)} <small>%</small></strong></div>
           </div>
           <Facts items={[
@@ -136,7 +143,10 @@ export default function EnergyPanoramaDrawer({ grid, rows, flows, assets, model,
         </section>
         <section>
           <Options choices={options} value={metric} onChange={setMetric} label="地区趋势"/>
-          <div className="ep-row ep-range"><span>{end - start + 1} 小时 · {options[metric]}</span><b>{fmt(now[metric], 2)} GW</b></div>
+          <div className="ep-row ep-range">
+            <span>{end - start + 1} 小时 · {options[metric]}</span>
+            <b>{metric === 'net' ? formatNetExchangeGw(now.net, 2) : fmt(now[metric], 2) + ' GW'}</b>
+          </div>
           <MiniCurve values={data.slice(start, end + 1).map(r => r[metric])} index={index - start}
             onTime={i => onTime(start + i)} color={metric === 'curtail' ? 'var(--ep-amber)' : undefined}/>
         </section>
@@ -149,7 +159,7 @@ export default function EnergyPanoramaDrawer({ grid, rows, flows, assets, model,
             <span>{node.name}</span>
             <b>{view === 'renewable'
               ? (util == null ? '—' : fmt(util) + '%') + (curt > 0.005 ? ' · 弃 ' + fmt(curt, 2) + ' GW' : '')
-              : signed(node.hourly.net_export_gw[index], 2) + ' GW'}</b>
+              : formatNetExchangeGw(node.hourly.net_export_gw[index], 2)}</b>
           </Item>;
         })}</div></section>}
         <section><div className="ep-row"><h3>{row ? '省间通道' : '关联通道'}</h3>
