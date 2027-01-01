@@ -45,7 +45,7 @@ const ERROR_CODES: { code: string; tone: string; meaning: string; action: string
     code: '403',
     tone: 'oa-tag-red',
     meaning: '域名不在白名单或密钥作用域不匹配',
-    action: '前端瓦片专用 Key（qc_tile_*）仅可访问 /api/v1/meteo/tiles/*，且请求 Origin / Referer 须命中控制台配置的域名白名单。',
+    action: '前端瓦片专用 Key（qc_tile_*）仅可访问 /api/v1/meteo/tiles/* 与 /api/v1/meteo/grid/*，且请求 Origin / Referer 须命中控制台配置的域名白名单。',
   },
   {
     code: '404',
@@ -57,7 +57,7 @@ const ERROR_CODES: { code: string; tone: string; meaning: string; action: string
     code: '429',
     tone: 'oa-tag-orange',
     meaning: '触发频率或日配额上限',
-    action: '常规接口默认 120 次/分，气象瓦片接口独立 3,600 张/分（200,000 张/日）；可按响应头 X-RateLimit-* 控制退避重试。',
+    action: '常规接口 120 次/分，气象瓦片 3,600 张/分，原始格点整幅 120 次/分（bbox 裁剪 30 次/分）；可按 X-RateLimit-* 退避重试。',
   },
   {
     code: '502 / 503',

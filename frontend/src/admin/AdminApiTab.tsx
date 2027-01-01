@@ -46,6 +46,9 @@ const ENDPOINT_LABELS: Record<string, string> = {
   '/api/v1/meteo/tiles/meta': '瓦片时间轴元数据',
   '/api/v1/meteo/tiles/legend': '瓦片色带图例',
   '/api/v1/meteo/tiles': '东亚气象瓦片',
+  '/api/v1/meteo/grid/catalog': '原始格点目录',
+  '/api/v1/meteo/grid/meta': '原始格点元数据',
+  '/api/v1/meteo/grid': '东亚原始气象格点',
 };
 
 const TILE_MODEL_LABELS: Record<string, string> = {

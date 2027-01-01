@@ -9,6 +9,7 @@
 | [new-energy.md](new-energy.md) | 站点预测与新能源态势 |
 | [电力全景图](grid-panorama.md) | 汇报顺序、数据质量、调度约束、电价与储能回放、精度边界和复现方法 |
 | [vpp.md](vpp.md) | 虚拟电厂：江苏电价预测、充放电优化与逐日记账 |
+| [weather-grid-api.md](weather-grid-api.md) | 东亚原始气象格点 API（EPSG:4326）：PNG/Binary/GeoTIFF/JSON 协议与自定义投影接入 |
 
 ## 数据源
 

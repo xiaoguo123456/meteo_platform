@@ -24,6 +24,7 @@ from .energy import (
     query_watershed_hydrology,
     search_energy_stations,
 )
+from .grid import build_grid_catalog, build_grid_meta, export_grid
 from .mcp_server import SERVER_INFO, TOOLS, handle_mcp_post
 from .service import OpenApiError, compare_models, fetch_archive, fetch_elevation, fetch_ensemble, fetch_open_meteo_forecast
 from .tiles import TileApiError, build_legend_payload, build_tiles_catalog, build_tiles_meta, render_tile
@@ -1375,6 +1376,9 @@ _TILE_CORS_HEADERS: dict[str, str] = {
     "Access-Control-Allow-Headers": "Authorization, X-API-Key",
     "Access-Control-Expose-Headers": (
         "X-Tile-Model, X-Tile-Layer, X-Tile-Run, X-Tile-Valid, X-Tile-Mode, "
+        "X-Grid-Model, X-Grid-Layer, X-Grid-Run, X-Grid-Valid, X-Grid-CRS, X-Grid-Order, "
+        "X-Grid-Width, X-Grid-Height, X-Grid-BBox, X-Grid-Step, X-Grid-Stride, "
+        "X-Grid-Variables, X-Grid-DType, "
         "X-Data-Encoding, X-Data-Min, X-Data-Max, X-Data-Unit, X-Cache-Status"
     ),
     "X-Content-Type-Options": "nosniff",
@@ -1745,6 +1749,233 @@ async def playground_meteo_tile(
         media_type=result.content_type,
         headers={
             **_TILE_CORS_HEADERS,
+            **result.headers,
+            "Cache-Control": cache_ctrl,
+        },
+    )
+
+
+# ── 3c. 东亚原始气象格点 API（EPSG:4326：PNG 数值图 / Binary / GeoTIFF / JSON） ──
+
+_GRID_URI_TARGET_RE = re.compile(r"^/api/v1/meteo/grid/([^/?#]+)/([^/?#]+)/")
+
+
+def _extract_grid_target_from_uri(orig_uri: str) -> str:
+    m = _GRID_URI_TARGET_RE.match((orig_uri or "").strip())
+    if not m:
+        return "east_asia/grid"
+    model = m.group(1).strip().lower()[:32]
+    layer = m.group(2).strip().lower()[:32]
+    return f"{model}/{layer}" if model and layer else "east_asia/grid"
+
+
+def _verify_grid_request_token(
+    request: Request,
+    apikey: Optional[str] = None,
+    *,
+    has_bbox: bool = False,
+    consume: bool = True,
+):
+    token = _extract_api_token(request, apikey)
+    return store.verify_and_consume_grid_token(
+        token,
+        has_bbox=has_bbox,
+        consume=consume,
+        origin=request.headers.get("origin"),
+        referer=request.headers.get("referer"),
+    )
+
+
+@router.get("/api/v1/meteo/grid/catalog")
+def v1_meteo_grid_catalog(
+    request: Request,
+    apikey: Optional[str] = Query(default=None),
+):
+    """返回东亚原始气象格点 API 能力清单、各模型原生网格规格与导出格式模板。"""
+    key_info, err_msg, status, rate_headers = _verify_grid_request_token(request, apikey, has_bbox=False, consume=True)
+    if not key_info:
+        return JSONResponse(
+            {"error": True, "reason": err_msg, "detail": err_msg},
+            status_code=status,
+            headers={**_TILE_CORS_HEADERS, **rate_headers, "Cache-Control": "no-store"},
+        )
+    t0 = time.monotonic()
+    payload = build_grid_catalog(_public_origin(request))
+    store.record_usage(
+        api_key_id=key_info["id"],
+        user_id=key_info["user_id"],
+        key_name=key_info["name"],
+        endpoint="/api/v1/meteo/grid/catalog",
+        params_summary="grid catalog",
+        status_code=200,
+        latency_ms=int((time.monotonic() - t0) * 1000),
+        cache_hit=True,
+        client_type=_detect_client_type(request),
+    )
+    return JSONResponse(
+        payload,
+        headers={**_TILE_CORS_HEADERS, **rate_headers, "Cache-Control": "no-store"},
+    )
+
+
+@router.get("/api/v1/meteo/grid/meta")
+def v1_meteo_grid_meta(
+    request: Request,
+    model: str = Query(default="auto", description="数据源：auto / ifs01 / grapes / ifs025 / aifs / nowcast"),
+    layer: str = Query(default="temperature", description="气象要素 ID"),
+    apikey: Optional[str] = Query(default=None),
+):
+    """查询指定数据源与气象要素的最新起报批次、可用时间轴、EPSG:4326 网格规格与导出模板。"""
+    key_info, err_msg, status, rate_headers = _verify_grid_request_token(request, apikey, has_bbox=False, consume=True)
+    if not key_info:
+        return JSONResponse(
+            {"error": True, "reason": err_msg, "detail": err_msg},
+            status_code=status,
+            headers={**_TILE_CORS_HEADERS, **rate_headers, "Cache-Control": "no-store"},
+        )
+    t0 = time.monotonic()
+    http_code = 500
+    try:
+        payload = build_grid_meta(_public_origin(request), model=model, layer=layer)
+        http_code = 200
+        return JSONResponse(
+            payload,
+            headers={**_TILE_CORS_HEADERS, **rate_headers, "Cache-Control": "no-store"},
+        )
+    except TileApiError as err:
+        http_code = err.status_code
+        return _tile_error_response(err, rate_headers)
+    finally:
+        store.record_usage(
+            api_key_id=key_info["id"],
+            user_id=key_info["user_id"],
+            key_name=key_info["name"],
+            endpoint="/api/v1/meteo/grid/meta",
+            params_summary=f"grid-meta {model}/{layer}",
+            status_code=http_code,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            cache_hit=True,
+            client_type=_detect_client_type(request),
+        )
+
+
+@router.get("/api/_internal/grid-auth", include_in_schema=False)
+def internal_grid_auth(
+    request: Request,
+    apikey: Optional[str] = Query(default=None),
+):
+    """仅供本机 Nginx auth_request 子请求调用的高速原始格点鉴权与限流入口。"""
+    orig_uri = request.headers.get("x-original-uri") or ""
+    eff_apikey = apikey
+    has_bbox = False
+    if "?" in orig_uri:
+        from urllib.parse import parse_qs
+
+        qs = parse_qs(orig_uri.split("?", 1)[1], keep_blank_values=False)
+        if not eff_apikey and qs.get("apikey"):
+            eff_apikey = qs["apikey"][0]
+        has_bbox = bool(qs.get("bbox"))
+    key_info, err_msg, status, rate_headers = _verify_grid_request_token(
+        request,
+        eff_apikey,
+        has_bbox=has_bbox,
+        consume=True,
+    )
+    if not key_info:
+        out_status = 403 if (status == 429 and request.headers.get("x-nginx-auth-request") == "1") else status
+        return JSONResponse(
+            {"error": True, "reason": err_msg, "detail": err_msg},
+            status_code=out_status,
+            headers={**_TILE_CORS_HEADERS, **rate_headers, "Cache-Control": "no-store"},
+        )
+    grid_target = _extract_grid_target_from_uri(orig_uri)
+    store.record_usage(
+        api_key_id=key_info["id"],
+        user_id=key_info["user_id"],
+        key_name=key_info["name"],
+        endpoint="/api/v1/meteo/grid",
+        params_summary=f"{grid_target}{' (bbox)' if has_bbox else ''}",
+        status_code=200,
+        latency_ms=0,
+        cache_hit=not has_bbox,
+        client_type=_detect_client_type(request),
+    )
+    return Response(status_code=204, headers={**rate_headers, "Cache-Control": "no-store"})
+
+
+@router.get("/api/v1/meteo/grid/{model}/{layer}/{run}/{ts}.{ext}")
+async def v1_meteo_grid(
+    request: Request,
+    model: str,
+    layer: str,
+    run: str,
+    ts: str,
+    ext: str,
+    bbox: Optional[str] = Query(default=None, description="可选区域裁剪：west,south,east,north（EPSG:4326）"),
+    stride: Optional[int] = Query(default=None, ge=1, le=8, description="可选抽稀步长 1..8（1=原分辨率）"),
+    dtype: str = Query(default="float32", pattern="^(float32|float16)$", description="仅 .bin 有效：float32 或 float16"),
+    apikey: Optional[str] = Query(default=None),
+):
+    """东亚 EPSG:4326 原始气象格点导出接口（支持无损数据 PNG、gzip 二进制、标准 GeoTIFF 与小区域 JSON）。"""
+    has_bbox = bool((bbox or "").strip())
+    prechecked = request.headers.get("x-qc-tile-prechecked") == "1"
+    key_info, err_msg, status, rate_headers = _verify_grid_request_token(
+        request,
+        apikey,
+        has_bbox=has_bbox,
+        consume=not prechecked,
+    )
+    if not key_info:
+        return JSONResponse(
+            {"error": True, "reason": err_msg, "detail": err_msg},
+            status_code=status,
+            headers={**_TILE_CORS_HEADERS, **rate_headers, "Cache-Control": "no-store"},
+        )
+
+    t0 = time.monotonic()
+    http_code = 500
+    accept_gzip = "gzip" in (request.headers.get("accept-encoding") or "").lower()
+    try:
+        result = await asyncio.to_thread(
+            export_grid,
+            model=model,
+            layer=layer,
+            run=run,
+            ts=ts,
+            fmt=ext,
+            bbox=bbox,
+            stride=stride,
+            dtype=dtype,
+            accept_gzip=accept_gzip,
+        )
+        http_code = 200
+    except TileApiError as err:
+        http_code = err.status_code
+        return _tile_error_response(err, rate_headers)
+    finally:
+        if not prechecked:
+            summary = f"{model.strip().lower()[:32]}/{layer.strip().lower()[:32]}.{ext.strip().lower()[:8]}"
+            if has_bbox:
+                summary += " (bbox)"
+            store.record_usage(
+                api_key_id=key_info["id"],
+                user_id=key_info["user_id"],
+                key_name=key_info["name"],
+                endpoint="/api/v1/meteo/grid",
+                params_summary=summary,
+                status_code=http_code,
+                latency_ms=int((time.monotonic() - t0) * 1000),
+                cache_hit=False,
+                client_type=_detect_client_type(request),
+            )
+
+    cache_ctrl = "private, max-age=21600, immutable" if result.pinned else "private, max-age=60"
+    return Response(
+        content=result.body,
+        media_type=result.content_type,
+        headers={
+            **_TILE_CORS_HEADERS,
+            **rate_headers,
             **result.headers,
             "Cache-Control": cache_ctrl,
         },

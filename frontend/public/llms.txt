@@ -28,12 +28,14 @@
    - `GET /api/v1/meteo/warnings` — Syncs 1,100+ active county/city/province warnings every 5 minutes from NMC (`nmc.cn`) with automatic WMO SWIC CMA CAP RSS fallback.
    - Supports filtering by `city`, `adcode`, `latitude`/`longitude` (or `lat`/`lon`), `province`, `level` (`red|orange|yellow|blue`), and `type` (寒潮、大风、暴雨、台风、大雾、道路结冰等), including full warning description and defense guide.
 
-3. **Global Numerical Weather Prediction (NWP), Ensemble & Historical Archive API** (https://meteo.weishenai.cn/nwp-api/)
+3. **Global Numerical Weather Prediction (NWP), Ensemble, Weather Tiles & Raw Grid API** (https://meteo.weishenai.cn/nwp-api/)
    - `GET /api/v1/meteo/forecast` — Up to 14-day hourly forecasts across 4 NWP models: ECMWF IFS (`0.25°`), ECMWF AIFS AI model (`0.25°`), NOAA GFS (`0.25°`), and CMA GRAPES (`0.125°`), including 100m wind speed/direction and GHI/DNI/DHI solar radiation.
    - `GET /api/v1/meteo/compare` — Side-by-side multi-model comparison with spread and divergence stats.
    - `GET /api/v1/meteo/ensemble` — China-domain 51-member ECMWF IFS ensemble forecast with P10/P50/P90/Mean/Min/Max quantiles.
    - `GET /api/v1/meteo/archive` — ERA5 hourly historical weather reanalysis (1940 to present, parallel chunked fetching + persistent disk cache).
    - `GET /api/v1/meteo/elevation` — High-resolution 90m DEM terrain elevation lookup (batch up to 100 coordinates per call).
+   - `GET /api/v1/meteo/tiles/{model}/{layer}/{run}/{ts}/{z}/{x}/{y}.{webp|png}` — East Asia (`65°E–150°E, 0°N–60°N`) Web Mercator XYZ weather tiles (ECMWF 0.1° 9km, GRAPES 13km, IFS 25km, AIFS, 56h precip nowcast, Himawari-9 satellite) in `visual` and `data` modes (`/api/v1/meteo/tiles/meta`).
+   - `GET /api/v1/meteo/grid/{model}/{layer}/{run}/{ts}.{png|bin|tif|json}` — Unprojected EPSG:4326 raw meteorological grids (north-to-south) for Cesium 3D globes, Albers/Lambert custom map projections, QGIS/GDAL, and scientific analysis, supporting lossless data PNG, gzip float32/float16 binary, standard DEFLATE GeoTIFF, bounded JSON, and optional `bbox`/`stride` slicing (`/api/v1/meteo/grid/meta`).
 
 4. **China Electricity Spot Price & Renewable Power Forecast API** (https://meteo.weishenai.cn/spot-price/ , https://meteo.weishenai.cn/power-forecast/)
    - `GET /api/v1/meteo/spot-price` — Daily retained day-ahead and real-time electricity spot clearing prices (CNY/MWh) across 29 Chinese provincial/regional grids with peak-valley spread summaries (`/api/v1/meteo/spot-price/dates` for available dates). Individual provincial live pages available at `/spot-price/{slug}/` (e.g. `shanxi`, `shandong`, `jiangsu`, `guangdong`, `gansu`).
