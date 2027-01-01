@@ -56,7 +56,12 @@ def list_spot_price_dates(limit: int = 90) -> dict[str, Any]:
     """返回已留存的电力现货出清电价日期列表与覆盖省份目录。"""
     price_store.initialize()
     with price_store.db() as c:
-        curve_dates = {r[0] for r in c.execute("SELECT DISTINCT trade_date FROM clear_price_curve")}
+        curve_dates = {
+            r[0]
+            for r in c.execute(
+                "SELECT DISTINCT trade_date FROM clear_price_curve WHERE day_ahead IS NOT NULL OR real_time IS NOT NULL"
+            )
+        }
         avg_dates = {r[0] for r in c.execute("SELECT DISTINCT info_date FROM province_average WHERE average_price IS NOT NULL")}
     all_dates = sorted(curve_dates | avg_dates, reverse=True)
     items = [
@@ -129,17 +134,19 @@ def query_spot_price(
 
     with price_store.db() as c:
         if not clean_date:
-            # 优先取已有真实分时出清曲线的最新交易日（避免次日仅有机制电价/空均价行时默认查出空曲线）
+            # 优先取已有真实分时出清曲线的最新交易日（避免次日仅有机制电价/空均价行或全空占位行时默认查出空曲线）
             matched_codes = [a["code"] for a in price_areas() if clean_prov and _match_province_filter(clean_prov, a["code"], a["name"])]
             latest_curve = None
             if matched_codes:
                 placeholders = ",".join("?" for _ in matched_codes)
                 latest_curve = c.execute(
-                    f"SELECT max(trade_date) FROM clear_price_curve WHERE area_code IN ({placeholders})",
+                    f"SELECT max(trade_date) FROM clear_price_curve WHERE area_code IN ({placeholders}) AND (day_ahead IS NOT NULL OR real_time IS NOT NULL)",
                     matched_codes,
                 ).fetchone()[0]
             if not latest_curve:
-                latest_curve = c.execute("SELECT max(trade_date) FROM clear_price_curve").fetchone()[0]
+                latest_curve = c.execute(
+                    "SELECT max(trade_date) FROM clear_price_curve WHERE day_ahead IS NOT NULL OR real_time IS NOT NULL"
+                ).fetchone()[0]
             if not latest_curve:
                 latest_curve = c.execute(
                     "SELECT max(info_date) FROM province_average WHERE average_price IS NOT NULL"
@@ -158,6 +165,11 @@ def query_spot_price(
     curves_by_code: dict[str, list[Any]] = {}
     for r in curve_rows:
         curves_by_code.setdefault(r["area_code"], []).append(r)
+    curves_by_code = {
+        code: rows
+        for code, rows in curves_by_code.items()
+        if any(s["day_ahead"] is not None or s["real_time"] is not None for s in rows)
+    }
 
     avg_by_code: dict[str, dict[str, Any]] = {}
     for r in avg_rows:

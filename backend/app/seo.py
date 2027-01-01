@@ -355,7 +355,7 @@ def _query_spot_overview_data() -> dict[str, Any]:
 
         # 每省最新日期（供 Sitemap 与无当日数据时回退展示）
         prov_latest_rows = c.execute(
-            "SELECT area_code, MAX(trade_date) AS d FROM clear_price_curve GROUP BY area_code"
+            "SELECT area_code, MAX(trade_date) AS d FROM clear_price_curve WHERE day_ahead IS NOT NULL OR real_time IS NOT NULL GROUP BY area_code"
         ).fetchall()
         prov_latest = {r["area_code"]: r["d"] for r in prov_latest_rows}
 
@@ -427,7 +427,7 @@ def _query_province_detail_data(meta: dict[str, str]) -> dict[str, Any]:
         curve_dates = [
             r[0]
             for r in c.execute(
-                "SELECT DISTINCT trade_date FROM clear_price_curve WHERE area_code=? ORDER BY trade_date DESC LIMIT 14",
+                "SELECT DISTINCT trade_date FROM clear_price_curve WHERE area_code=? AND (day_ahead IS NOT NULL OR real_time IS NOT NULL) ORDER BY trade_date DESC LIMIT 14",
                 (code,),
             ).fetchall()
         ]

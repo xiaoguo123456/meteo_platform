@@ -133,13 +133,46 @@ def areas():
     return AREAS + [{'code': code, 'name': name} for code, name in extra if code not in known]
 
 
+# 历史回看窗口：用于识别有实时价的省份及平时有曲线但凌晨尚未发布的省份。
+HISTORY_WINDOW_DAYS = 14
+
+
+def has_curve_prices(slots):
+    """判断曲线中是否至少存在一个非空价格点（过滤四川凌晨返回的全 null 占位骨架）。"""
+    return any(s.get('day_ahead') is not None or s.get('real_time') is not None for s in slots or ())
+
+
 def settled_today(trade_date):
-    """当天已入库且没有实时价的省份：日前价一天只发布一次，非完整轮次不再重复请求。"""
+    """当天已入库有效日前价且近期无实时价的省份，以及长期无明细曲线的区域（如蒙西），非完整轮次不再重复请求。"""
     with store.db() as c:
-        rows = c.execute('''SELECT area_code FROM clear_price_curve WHERE trade_date=?
-          GROUP BY area_code HAVING count(real_time)=0''', (trade_date,)).fetchall()
+        # 1. 当天已有有效日前价且当天尚无实时价的省份（全 null 占位行不计入已出清）
+        day_ahead_only = {
+            r[0] for r in c.execute(
+                '''SELECT area_code FROM clear_price_curve WHERE trade_date=?
+                   GROUP BY area_code HAVING count(day_ahead)>0 AND count(real_time)=0''',
+                (trade_date,),
+            ).fetchall()
+        }
+        # 2. 近 N 天出现过实时价的省份：凌晨可能尚未出清，白天普通轮次需要继续刷新
+        realtime_provinces = {
+            r[0] for r in c.execute(
+                '''SELECT DISTINCT area_code FROM clear_price_curve
+                   WHERE trade_date>=date(?, ?) AND trade_date<=? AND real_time IS NOT NULL''',
+                (trade_date, f'-{HISTORY_WINDOW_DAYS} day', trade_date),
+            ).fetchall()
+        }
+        # 3. 近 N 天产出过有效曲线的省份：凌晨返回空数组属于延迟发布而非长期无曲线，白天继续重试
+        active_provinces = {
+            r[0] for r in c.execute(
+                '''SELECT DISTINCT area_code FROM clear_price_curve
+                   WHERE trade_date>=date(?, ?) AND trade_date<? AND (day_ahead IS NOT NULL OR real_time IS NOT NULL)''',
+                (trade_date, f'-{HISTORY_WINDOW_DAYS} day', trade_date),
+            ).fetchall()
+        }
+    settled = day_ahead_only - realtime_provinces
     empty = store.get_state('empty_curves', {}) or {}
-    return {r[0] for r in rows} | set(empty.get(trade_date, []))
+    chronic_empty = set(empty.get(trade_date, [])) - active_provinces - realtime_provinces
+    return settled | chronic_empty
 
 
 async def pause():
@@ -152,7 +185,7 @@ async def fetch_once(full=None):
 
 
 async def _fetch_once(full=None):
-    """完整轮次请求全部省份和全部均价；其余轮次只刷新有实时价的省份和会变化的均价。
+    """完整轮次请求全部省份和全部均价；其余轮次只刷新尚未出清/有实时价的省份和会变化的均价。
     不指定时，当天第一次成功拉取算完整轮次，token 断档恢复后也会自动补齐。"""
     store.initialize()
     token = (store.read_token() or {}).get('token')
@@ -174,10 +207,10 @@ async def _fetch_once(full=None):
             for area in random.sample(targets, len(targets)):
                 try:
                     slots = parse_curve(await call(http, '/queryData/clearPrice/detail', {'dateType': 0, 'areaCode': area['code']}, token))
-                    if slots:
+                    if has_curve_prices(slots):
                         store.save_curve(area['code'], trade_date, slots, store.now())
                         curves += 1
-                    else:
+                    elif not slots:
                         empty.append(area['code'])
                 except UpstreamError as error:
                     errors.append(f"{area['name']}曲线：{error}")
@@ -242,7 +275,7 @@ async def fetch_area(code):
         except UpstreamError as error:
             log.warning('单区域电价拉取失败：%s', error)
             return False
-        if not slots:
+        if not has_curve_prices(slots):
             return False
         store.save_curve(code, store.today(), slots, store.now())
         mark_token('valid')
@@ -272,18 +305,39 @@ def in_late_window(at=None):
     return (lh, lm) <= (current.hour, current.minute) <= (eh, em)
 
 
+def should_run_now(at=None):
+    """判断当前是否应执行拉取，返回 (should_run, force_full)。
+    晚间兜底窗口（23:25–23:55）若当日尚未完成晚间完整拉取，不受 30 分钟重启冷却拦截，
+    防止 23:00–23:24 刚跑过普通轮次或部署重启导致当天晚间全量补拉被跳过。
+    """
+    current = at or datetime.now(store.CST)
+    trade_date = current.date().isoformat()
+    if in_late_window(current):
+        if store.get_state('late_full_date') != trade_date:
+            return True, True
+        return False, False
+    last = store.get_state('last_run_at')
+    if last and current - datetime.fromisoformat(last) < timedelta(minutes=30):
+        return False, None
+    return True, None
+
+
 async def price_loop():
     store.initialize()
     await asyncio.sleep(20)
     while True:
-        last = store.get_state('last_run_at')
-        recent = last and datetime.now(store.CST) - datetime.fromisoformat(last) < timedelta(minutes=30)
-        if not recent:
+        now_cst = datetime.now(store.CST)
+        run, force_full = should_run_now(now_cst)
+        if run:
+            late = in_late_window(now_cst)
+            result = None
             try:
-                await fetch_once(True if in_late_window() else None)
+                result = await fetch_once(force_full)
             except Exception:
                 log.exception('电价拉取异常')
             store.set_state('last_run_at', datetime.now(store.CST).isoformat(timespec='seconds'))
+            if late and isinstance(result, dict) and result.get('ok'):
+                store.set_state('late_full_date', now_cst.date().isoformat())
         target = next_run()
         store.set_state('next_run_at', target.isoformat(timespec='seconds'))
         await asyncio.sleep(max(1, (target - datetime.now(store.CST)).total_seconds()))
