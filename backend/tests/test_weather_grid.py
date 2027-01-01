@@ -236,7 +236,19 @@ class WeatherGridApiTests(unittest.TestCase):
         pil_img = Image.open(io.BytesIO(r.content))
         self.assertEqual(pil_img.size, (121, 81))
 
-        # 2. 双波段风场 GeoTIFF（u/v + ExtraSamples=0 + NaN 保留）
+        # 2. 双波段风场 GeoTIFF（HTTP wind_100m + 底层 NaN 保留）
+        rwt = self.client.get(
+            "/api/v1/meteo/grid/ifs01/wind_100m/20261231T0000/20261231T0000Z.tif",
+            params={"bbox": "100,28,104,32", "apikey": self.token},
+        )
+        self.assertEqual(rwt.status_code, 200)
+        self.assertEqual(rwt.headers["x-grid-variables"], "u,v")
+        wt_tags, wt_arr = _parse_geotiff_bytes(rwt.content)
+        self.assertIn(338, wt_tags)
+        self.assertEqual(wt_arr.shape[2], 2)
+        self.assertAlmostEqual(float(wt_arr[0, 0, 0]), 14.0, places=4)
+        self.assertAlmostEqual(float(wt_arr[0, 0, 1]), -6.5, places=4)
+
         u = np.array([[10.5, np.nan], [-3.25, 4.0]], dtype=np.float32)
         v = np.array([[-2.0, 1.5], [0.0, np.nan]], dtype=np.float32)
         tif_bytes = grid_engine.encode_geotiff_float32(
@@ -276,6 +288,17 @@ class WeatherGridApiTests(unittest.TestCase):
         self.assertEqual(len(data["values"]), 121 * 81)
         self.assertIsNotNone(data["stats"]["min"])
 
+        # 矢量风场 JSON (wind_100m) 返回 u/v 数组与风速统计
+        wjson = self.client.get(
+            "/api/v1/meteo/grid/ifs01/wind_100m/20261231T0000/20261231T0000Z.json",
+            params={"bbox": "100,28,101,29", "apikey": self.token},
+        )
+        self.assertEqual(wjson.status_code, 200)
+        wdata = wjson.json()
+        self.assertEqual(wdata["variables"], ["u", "v"])
+        self.assertAlmostEqual(wdata["u"][0], 14.0, places=2)
+        self.assertAlmostEqual(wdata["v"][0], -6.5, places=2)
+
         # 东亚范围外 bbox 返回 400
         oob = self.client.get(
             "/api/v1/meteo/grid/ifs01/temperature/20261231T0000/20261231T0000Z.json",
@@ -285,9 +308,10 @@ class WeatherGridApiTests(unittest.TestCase):
 
     def test_nowcast_auto_stride_for_full_east_asia_and_full_res_for_bbox(self) -> None:
         h, w = 1502, 2127
-        fake_arr = np.zeros((h, w), dtype=np.float32)
-        fake_arr[600:700, 900:1000] = 6.5
-        fake_meta = {"width": w, "height": h, "lon0": 65.0, "lat0": 0.0, "dx": 0.04, "dy": 0.04}
+        # 模拟真实 precip_nowcast.load_frame_for_tiles 的 uint16 + value_scale=0.1 (65 -> 6.5 mm/h)
+        fake_arr = np.zeros((h, w), dtype=np.uint16)
+        fake_arr[600:750, 850:1050] = 65
+        fake_meta = {"width": w, "height": h, "lon0": 65.0, "lat0": 0.0, "dx": 0.04, "dy": 0.04, "value_scale": 0.1}
         fake_status = {
             "state": "ready",
             "key": "20261231T1000",
@@ -308,7 +332,7 @@ class WeatherGridApiTests(unittest.TestCase):
             self.assertEqual(full_r.status_code, 200)
             self.assertEqual(full_r.headers["x-grid-stride"], "2")
 
-            # 传小区域 bbox 自动保持原 0.04° (stride=1)
+            # 传小区域 bbox 自动保持原 0.04° (stride=1)，并正确应用 value_scale=0.1 还原为 6.5 mm/h
             crop_r = self.client.get(
                 "/api/v1/meteo/grid/nowcast/precip_nowcast/20261231T1000/20261231T1000Z.bin",
                 params={"bbox": "100,24,106,30", "apikey": self.token},
@@ -316,6 +340,9 @@ class WeatherGridApiTests(unittest.TestCase):
             self.assertEqual(crop_r.status_code, 200)
             self.assertEqual(crop_r.headers["x-grid-stride"], "1")
             self.assertEqual(crop_r.headers["x-grid-step"], "0.04,0.04")
+            cw, ch = int(crop_r.headers["x-grid-width"]), int(crop_r.headers["x-grid-height"])
+            carr = np.frombuffer(crop_r.content, dtype="<f4").reshape(ch, cw)
+            self.assertAlmostEqual(float(carr.max()), 6.5, delta=0.01)
 
     def test_tiles_only_key_referer_whitelist_and_internal_grid_auth(self) -> None:
         tile_key = open_api_store.create_key(

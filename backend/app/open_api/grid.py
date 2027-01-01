@@ -235,7 +235,7 @@ def build_grid_meta(origin: str, model: str | None, layer: str) -> dict[str, Any
         latest_token = _pick_default_forecast_ts(timeline, layer_spec["id"])
 
     native_spec = _MODEL_NATIVE_GRID_SPECS.get(resolved_model, {})
-    is_wind = layer_spec["kind"] == "wind"
+    is_vector = layer_spec["kind"] == "vector"
     legend = build_legend_payload(layer_spec["id"])
 
     return {
@@ -246,7 +246,7 @@ def build_grid_meta(origin: str, model: str | None, layer: str) -> dict[str, Any
         "layer_label": layer_spec["label"],
         "kind": layer_spec["kind"],
         "unit": layer_spec["unit"],
-        "variables": ["u", "v"] if is_wind else [layer_spec["id"]],
+        "variables": ["u", "v"] if is_vector else [layer_spec["id"]],
         "run_key": run_key,
         "run_time": run_time,
         "default_ts": latest_token,
@@ -338,10 +338,13 @@ def _slice_grid_north_to_south(
             f"（当前 {out_w}×{out_h} = {total_cells:,}），请传入 bbox 裁剪目标区域或增大 stride",
         )
 
-    out_arrays = {
-        k: np.ascontiguousarray(v[r0 : r1 + 1 : eff_stride, c0 : c1 + 1 : eff_stride][::-1, :], dtype=np.float32)
-        for k, v in arrays.items()
-    }
+    value_scale = float(grid_meta.get("value_scale", 1.0))
+    out_arrays: dict[str, np.ndarray] = {}
+    for k, v in arrays.items():
+        sliced = np.ascontiguousarray(v[r0 : r1 + 1 : eff_stride, c0 : c1 + 1 : eff_stride][::-1, :], dtype=np.float32)
+        if value_scale != 1.0:
+            sliced = sliced * value_scale
+        out_arrays[k] = sliced
     first_c, last_c = c_indices[0], c_indices[-1]
     first_r, last_r = r_indices[0], r_indices[-1]
     out_dx = round(dx * eff_stride, 6)
@@ -360,6 +363,14 @@ def _slice_grid_north_to_south(
     return out_arrays, out_meta
 
 
+def _vector_uv(layer_id: str, arrays: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    """提取风场矢量分量 (u, v)，兼容 wind (u/v) 与 wind_100m (u100/v100)。"""
+    u_key, v_key = ("u100", "v100") if layer_id == "wind_100m" else ("u", "v")
+    if u_key in arrays and v_key in arrays:
+        return arrays[u_key], arrays[v_key]
+    return arrays["u"], arrays["v"]
+
+
 def _encode_grid_data_png(
     layer_id: str,
     arrays: dict[str, np.ndarray],
@@ -370,9 +381,8 @@ def _encode_grid_data_png(
     dmax = float(spec["data_max"])
     span = max(1e-6, dmax - dmin)
 
-    if spec["kind"] == "wind":
-        u = arrays["u"]
-        v = arrays["v"]
+    if spec["kind"] == "vector":
+        u, v = _vector_uv(layer_id, arrays)
         h, w = u.shape
         valid = np.isfinite(u) & np.isfinite(v)
         speed = np.hypot(np.where(valid, u, 0.0), np.where(valid, v, 0.0))
@@ -418,8 +428,9 @@ def _encode_grid_binary(
 ) -> tuple[bytes, dict[str, str]]:
     """编码行优先（北向南）Little-Endian 浮点二进制流。"""
     np_dtype = np.dtype("<f2") if dtype == "float16" else np.dtype("<f4")
-    if TILE_LAYERS[layer_id]["kind"] == "wind":
-        stacked = np.stack([arrays["u"], arrays["v"]], axis=0)
+    if TILE_LAYERS[layer_id]["kind"] == "vector":
+        u, v = _vector_uv(layer_id, arrays)
+        stacked = np.stack([u, v], axis=0)
         raw = np.ascontiguousarray(stacked, dtype=np_dtype).tobytes()
     else:
         raw = np.ascontiguousarray(arrays[layer_id], dtype=np_dtype).tobytes()
@@ -596,7 +607,7 @@ def _encode_grid_json(
     import json
 
     spec = TILE_LAYERS[layer_id]
-    is_wind = spec["kind"] == "wind"
+    is_vector = spec["kind"] == "vector"
 
     def _round_list(arr: np.ndarray) -> list[float | None]:
         flat = arr.ravel()
@@ -612,12 +623,11 @@ def _encode_grid_json(
         "crs": "EPSG:4326",
         "order": "north-to-south",
         "grid": grid_meta,
-        "variables": ["u", "v"] if is_wind else [layer_id],
+        "variables": ["u", "v"] if is_vector else [layer_id],
     }
 
-    if is_wind:
-        u = arrays["u"]
-        v = arrays["v"]
+    if is_vector:
+        u, v = _vector_uv(layer_id, arrays)
         valid = np.isfinite(u) & np.isfinite(v)
         speed = np.hypot(np.where(valid, u, 0.0), np.where(valid, v, 0.0))
         valid_spd = speed[valid]
@@ -710,8 +720,8 @@ def export_grid(
         fmt=clean_fmt,
     )
 
-    is_wind = layer_spec["kind"] == "wind"
-    variables = "u,v" if is_wind else layer_id
+    is_vector = layer_spec["kind"] == "vector"
+    variables = "u,v" if is_vector else layer_id
     common_headers: dict[str, str] = {
         "X-Grid-Model": resolved_model,
         "X-Grid-Layer": layer_id,
@@ -736,7 +746,7 @@ def export_grid(
         body, extra = _encode_grid_binary(layer_id, arrays, dtype=clean_dtype, accept_gzip=accept_gzip)
         content_type = "application/octet-stream"
     elif clean_fmt == "tif":
-        bands = [arrays["u"], arrays["v"]] if is_wind else [arrays[layer_id]]
+        bands = list(_vector_uv(layer_id, arrays)) if is_vector else [arrays[layer_id]]
         ascii_unit = _ascii_unit(layer_spec["unit"])
         desc = (
             f"Qingchuan Meteo {resolved_model}/{layer_id} ({variables}, unit={ascii_unit}) "
@@ -767,10 +777,11 @@ def export_grid(
         content_type = "application/json; charset=utf-8"
         extra = {"X-Data-Encoding": "json-grid"}
 
+    model_pinned = (model or "").strip().lower() not in ("", "auto", "default")
     return GridExportResult(
         body=body,
         content_type=content_type,
         headers={**common_headers, **extra},
-        pinned=run_pinned and ts_pinned,
+        pinned=run_pinned and ts_pinned and model_pinned,
         meta=out_meta,
     )
