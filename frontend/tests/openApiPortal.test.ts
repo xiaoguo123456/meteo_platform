@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import {
   ALL_API_DOCS,
   API_PRODUCT_LINES,
+  buildGridIntegrationSnippets,
   buildTileIntegrationSnippets,
   filterProductLines,
   findApiDocById,
@@ -97,6 +98,29 @@ import {
     mode: 'data',
   });
   assert.match(dataSnippets[3].code, /\.png\?mode=data&apikey=\$\{API_KEY\}/);
+
+  assert.equal(findApiDocById('grid-meta').id, 'grid-meta');
+  assert.equal(findApiDocById('grid-raw').id, 'grid-raw');
+  assert.equal(findApiDocById('grid-raw').auth, 'token');
+  const gridMatches = filterProductLines('GeoTIFF');
+  assert.ok(gridMatches.some((line) => line.id === 'tiles'), '搜索 GeoTIFF 应命中瓦片与格点产品线');
+
+  const gridSnippets = buildGridIntegrationSnippets({
+    origin: 'https://meteo.weishenai.cn',
+    token: 'qc_live_demo',
+    model: 'ifs01',
+    layer: 'wind_100m',
+    runKey: '20261231T0000',
+    ts: '20261231T0300Z',
+  });
+  assert.deepEqual(
+    gridSnippets.map((s) => s.id),
+    ['cesium', 'webgl', 'cartopy', 'gdal', 'curl'],
+  );
+  assert.match(gridSnippets[0].code, /Cesium\.SingleTileImageryProvider/);
+  assert.match(gridSnippets[2].code, /LambertConformal/);
+  assert.match(gridSnippets[3].code, /gdalwarp/);
+  assert.match(gridSnippets[4].code, /\/api\/v1\/meteo\/grid/);
 }
 
 // 5. 静态 CSS 类名卫生检查：新开放平台页面不允许引用未定义的 CSS 类

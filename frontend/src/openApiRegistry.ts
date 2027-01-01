@@ -176,31 +176,168 @@ curl -i "\${BASE}/${ctx.model}/${ctx.layer}/${ctx.runKey}/${ctx.ts}/5/26/12.${ex
   ];
 }
 
+/** 生成多投影 / 原始格点（EPSG:4326）接入代码：Cesium 3D、WebGL、Python Cartopy、GDAL GeoTIFF 与 cURL */
+export function buildGridIntegrationSnippets(ctx: TileCodeContext): { id: string; label: string; code: string }[] {
+  const base = `${ctx.origin}/api/v1/meteo/grid`;
+  const isWind = ctx.layer === 'wind' || ctx.layer === 'wind_100m';
+  const decodeBlock = isWind
+    ? `  // 风矢量 (uv8-linear)：R=u, G=v, B=speed, A=0 表示缺测
+  const u = min + (r / 255) * (max - min);
+  const v = min + (g / 255) * (max - min);
+  const speed = Math.hypot(u, v);`
+    : `  // 标量要素 (rg16-linear)：16-bit 高精度线性反解，A=0 表示缺测
+  const value = min + ((r * 256 + g) / 65535) * (max - min);`;
+  const pythonRead = isWind
+    ? `arr = np.frombuffer(r.content, dtype="<f4").reshape(2, h, w)  # (u, v) 北向南
+u, v = arr[0], arr[1]
+field = np.hypot(u, v)`
+    : `field = np.frombuffer(r.content, dtype="<f4").reshape(h, w)  # (height, width) 北向南`;
+
+  return [
+    {
+      id: 'cesium',
+      label: 'Cesium 3D 球面',
+      code: `const API_KEY = "${ctx.token}";
+const BASE = "${base}";
+
+// 1. 拉取东亚 EPSG:4326 原始格点元数据（无 Web Mercator 变形）
+const meta = await fetch(
+  \`\${BASE}/meta?model=${ctx.model}&layer=${ctx.layer}&apikey=\${API_KEY}\`
+).then((r) => r.json());
+
+// 2. 拉取整幅 EPSG:4326 无损数据 PNG（可自由贴合 3D 球面或传入自定义 Shader 配色）
+const gridUrl =
+  \`\${BASE}/\${meta.model}/\${meta.layer}/\${meta.run_key}/\${meta.default_ts}.png?apikey=\${API_KEY}\`;
+const resp = await fetch(gridUrl);
+const [west, south, east, north] = resp.headers.get("X-Grid-BBox").split(",").map(Number);
+
+// 可将 resp.blob() 解码并渲染为自定义色带 Canvas 后直接贴到 Cesium 3D 地球
+const provider = new Cesium.SingleTileImageryProvider({
+  url: URL.createObjectURL(await resp.blob()),
+  rectangle: Cesium.Rectangle.fromDegrees(west, south, east, north),
+});
+viewer.imageryLayers.addImageryProvider(provider);`,
+    },
+    {
+      id: 'webgl',
+      label: 'WebGL / 自定义色带',
+      code: `const API_KEY = "${ctx.token}";
+const BASE = "${base}";
+
+// 单次请求整幅东亚 EPSG:4326 原始数据纹理（北向南、西向东，可直接上传 WebGL2 纹理）
+const resp = await fetch(
+  \`\${BASE}/${ctx.model}/${ctx.layer}/${ctx.runKey}/${ctx.ts}.png?apikey=\${API_KEY}\`
+);
+const width = Number(resp.headers.get("X-Grid-Width"));
+const height = Number(resp.headers.get("X-Grid-Height"));
+const [west, south, east, north] = resp.headers.get("X-Grid-BBox").split(",").map(Number);
+const min = Number(resp.headers.get("X-Data-Min"));
+const max = Number(resp.headers.get("X-Data-Max"));
+
+const bmp = await createImageBitmap(await resp.blob());
+const canvas = new OffscreenCanvas(width, height);
+const ctx2d = canvas.getContext("2d");
+ctx2d.drawImage(bmp, 0, 0);
+const pixels = ctx2d.getImageData(0, 0, width, height).data;
+
+// 任意经纬度 (lon, lat) 按等经纬度直接映射行列，零墨卡托反算开销
+function sample(lon, lat) {
+  const col = Math.round(((lon - west) / (east - west)) * (width - 1));
+  const row = Math.round(((north - lat) / (north - south)) * (height - 1));
+  const i = (row * width + col) * 4;
+  const [r, g, b, a] = [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]];
+  if (a === 0) return null;
+${decodeBlock}
+  return ${isWind ? '{ u, v, speed }' : 'value'};
+}`,
+    },
+    {
+      id: 'cartopy',
+      label: 'Python Cartopy 兰伯特',
+      code: `import numpy as np
+import requests
+import matplotlib.pyplot as plt
+import cartopy.crs as ccrs
+
+API_KEY = "${ctx.token}"
+url = "${base}/${ctx.model}/${ctx.layer}/${ctx.runKey}/${ctx.ts}.bin"
+r = requests.get(url, params={"dtype": "float32"}, headers={"Authorization": f"Bearer {API_KEY}"}, timeout=20)
+r.raise_for_status()
+
+w, h = int(r.headers["X-Grid-Width"]), int(r.headers["X-Grid-Height"])
+west, south, east, north = map(float, r.headers["X-Grid-BBox"].split(","))
+${pythonRead}
+lons = np.linspace(west, east, w)
+lats = np.linspace(north, south, h)  # 行序严格北向南
+
+# 任意投影绘制（例：中国标准兰伯特正形圆锥投影 LambertConformal）
+proj = ccrs.LambertConformal(central_longitude=105, standard_parallels=(25, 47))
+fig, ax = plt.subplots(figsize=(9, 7), subplot_kw={"projection": proj})
+ax.set_extent([73, 136, 17, 54], crs=ccrs.PlateCarree())
+ax.pcolormesh(lons, lats, field, transform=ccrs.PlateCarree(), shading="auto", cmap="turbo")
+ax.coastlines()
+plt.savefig("china_lambert.png", dpi=150, bbox_inches="tight")`,
+    },
+    {
+      id: 'gdal',
+      label: 'GDAL / QGIS GeoTIFF',
+      code: `API_KEY="${ctx.token}"
+BASE="${base}"
+
+# 1. 直接下载标准 EPSG:4326 Float32 DEFLATE GeoTIFF（QGIS / ArcGIS 拖入即识别投影与物理值）
+curl -sL "\${BASE}/${ctx.model}/${ctx.layer}/${ctx.runKey}/${ctx.ts}.tif?apikey=\${API_KEY}" \\
+  -o ${ctx.model}_${ctx.layer}.tif
+
+# 2. 用 GDAL 一行重投影至中国 Albers 等积或 CGCS2000 投影
+gdalwarp -t_srs "+proj=aea +lat_1=25 +lat_2=47 +lon_0=105 +datum=WGS84" \\
+  -r bilinear -co COMPRESS=DEFLATE \\
+  ${ctx.model}_${ctx.layer}.tif ${ctx.model}_${ctx.layer}_albers.tif`,
+    },
+    {
+      id: 'curl',
+      label: 'cURL',
+      code: `API_KEY="${ctx.token}"
+BASE="${base}"
+
+# 1. 查询可用起报批次、EPSG:4326 网格维度与导出模板
+curl -s "\${BASE}/meta?model=${ctx.model}&layer=${ctx.layer}&apikey=\${API_KEY}" \\
+  | jq '{model, layer, run_key, default_ts, crs, native_grid}'
+
+# 2. 下载整幅东亚无损数据 PNG（WebGL/Cesium 推荐）或 gzip 浮点二进制
+curl -i "\${BASE}/${ctx.model}/${ctx.layer}/${ctx.runKey}/${ctx.ts}.png?apikey=\${API_KEY}" -o grid.png
+curl --compressed -i "\${BASE}/${ctx.model}/${ctx.layer}/${ctx.runKey}/${ctx.ts}.bin?dtype=float16&apikey=\${API_KEY}" -o grid.bin
+
+# 3. 按 bbox 裁剪四川区域导出 JSON（west,south,east,north）
+curl -s "\${BASE}/${ctx.model}/${ctx.layer}/${ctx.runKey}/${ctx.ts}.json?bbox=97,26,109,34&apikey=\${API_KEY}" | jq '{grid, stats}'`,
+    },
+  ];
+}
+
 export const API_PRODUCT_LINES: ApiProductLine[] = [
   {
     id: 'guide',
     name: '平台指南',
     shortName: '指南',
     summary: '产品能力总览、Token 认证方式、限流规格与错误码速查。',
-    highlights: ['统一 Token', 'UTF-8 JSON + WebP/PNG', 'OpenAPI 3.1'],
+    highlights: ['统一 Token', 'UTF-8 JSON + WebP/PNG/GeoTIFF', 'OpenAPI 3.1'],
     docs: [
       {
         id: 'overview',
         productId: 'guide',
         title: '产品总览',
         kind: 'overview',
-        summary: '晴川观象开放平台提供气象瓦片、城市实况预警、多模型数值预报、电力现货电价与新能源功率预测，一套 Token 全量通用。',
+        summary: '晴川观象开放平台提供东亚气象瓦片与 EPSG:4326 原始格点、城市实况预警、多模型数值预报、电力现货电价与新能源功率预测，一套 Token 全量通用。',
       },
       {
         id: 'auth-and-limits',
         productId: 'guide',
         title: '身份认证与配额',
         kind: 'guide',
-        summary: '登录后自动生成个人专属 Token，REST API、气象瓦片、CLI 与 Remote MCP 共用同一凭据。',
+        summary: '登录后自动生成个人专属 Token，REST API、气象瓦片、原始格点、CLI 与 Remote MCP 共用同一凭据。',
         params: [
           { name: 'Authorization', location: 'header', type: 'string', required: false, description: '推荐方式：Bearer <YOUR_TOKEN>' },
           { name: 'X-API-Key', location: 'header', type: 'string', required: false, description: '自定义 Header 传参，等效于 Bearer' },
-          { name: 'apikey', location: 'query', type: 'string', required: false, description: 'Query 传参，适合地图 TileLayer 模板与浏览器直连' },
+          { name: 'apikey', location: 'query', type: 'string', required: false, description: 'Query 传参，适合地图 TileLayer / Cesium / WebGL 浏览器直连' },
         ],
         notes: [
           {
@@ -208,7 +345,8 @@ export const API_PRODUCT_LINES: ApiProductLine[] = [
             items: [
               '常规 JSON 数据接口：个人默认 120 次/分钟、200,000 次/日',
               '东亚气象瓦片接口：地图专用独立桶 3,600 张/分钟（60 QPS）、200,000 张/日，支持高并发地图拖拽与时间轴连续播放',
-              '前端地图站点建议在控制台创建「前端瓦片专用 Key」（qc_tile_*），仅限访问 /api/v1/meteo/tiles/* 并支持配置 Referer / Origin 域名白名单（如 *.example.com、localhost）',
+              '东亚原始格点接口（/api/v1/meteo/grid/*）：整幅标准格点 120 次/分钟（5,000 次/日），自定义 bbox 动态裁剪 30 次/分钟（1,000 次/日）',
+              '前端地图站点建议在控制台创建「前端瓦片专用 Key」（qc_tile_*），仅限访问 /api/v1/meteo/tiles/* 与 /api/v1/meteo/grid/*，支持配置 Referer / Origin 域名白名单（如 *.example.com、localhost）',
               '所有响应均附带 X-RateLimit-Limit-Minute 与 X-RateLimit-Remaining-Minute 响应头',
             ],
           },
@@ -223,7 +361,10 @@ curl -sG "${origin}/api/v1/meteo/weather" \\
   -H "Authorization: Bearer ${token}"
 
 # 地图瓦片推荐：通过 URL Query 参数认证
-curl -s "${origin}/api/v1/meteo/tiles/ifs01/temperature/latest/latest/5/26/12.webp?apikey=${token}" -o tile.webp`,
+curl -s "${origin}/api/v1/meteo/tiles/ifs01/temperature/latest/latest/5/26/12.webp?apikey=${token}" -o tile.webp
+
+# 原始格点导出（EPSG:4326 GeoTIFF，支持任意投影重采样）
+curl -s "${origin}/api/v1/meteo/grid/ifs01/temperature/latest/latest.tif?apikey=${token}" -o temp_ea.tif`,
           },
           {
             id: 'python',
@@ -255,11 +396,11 @@ print(data["location"]["display_name"], data["now"]["text"], f"{data['now']['tem
   },
   {
     id: 'tiles',
-    name: '气象瓦片 API',
-    shortName: '瓦片',
+    name: '瓦片与格点 API',
+    shortName: '瓦片/格点',
     badge: 'NEW',
-    summary: '东亚高分辨率（ECMWF 9 km）多源气象叠加图层与葵花-9 卫星实况 XYZ 瓦片，支持彩色视觉与数值编码双模。',
-    highlights: ['ECMWF 0.1° (9km)', '东亚 65°E–150°E', 'WebP + 数值 PNG'],
+    summary: '东亚高分辨率（ECMWF 9 km）气象图层双轨供给：提供开箱即用的 EPSG:3857 XYZ 瓦片，以及支持任意投影与自定义渲染的 EPSG:4326 原始物理格点（PNG / Binary / GeoTIFF / JSON）。',
+    highlights: ['ECMWF 0.1° (9km)', 'XYZ 瓦片', 'EPSG:4326 原始格点'],
     docs: [
       {
         id: 'tiles-meta',
@@ -486,6 +627,171 @@ curl -s "\${BASE}/himawari9/sat_truecolor/live/latest/4/13/6.webp?apikey=\${API_
           },
         ],
         actionLink: { label: '预览葵花-9 实时云图瓦片', targetTab: 'demo', hashQuery: 'model=himawari9&layer=sat_infrared' },
+      },
+      {
+        id: 'grid-meta',
+        productId: 'tiles',
+        title: '原始格点目录与元数据',
+        badge: 'EPSG:4326',
+        kind: 'endpoint',
+        method: 'GET',
+        path: '/api/v1/meteo/grid/meta',
+        auth: 'token',
+        rateLimit: '120 次/分钟 · 5,000 次/日',
+        summary: '查询东亚未重投影（EPSG:4326）原始气象格点的最新起报批次、可用时间轴、原生网格维度、变量清单与导出模板；另提供 /api/v1/meteo/grid/catalog 返回全模型清单。',
+        params: [
+          { name: 'model', location: 'query', type: 'string', required: false, defaultVal: 'auto', description: '数据源：auto / ifs01 / grapes / ifs025 / aifs / nowcast（不支持卫星光学影像）' },
+          { name: 'layer', location: 'query', type: 'string', required: false, defaultVal: 'temperature', description: '气象要素 ID：temperature、wind、wind_100m、precipitation、humidity、pressure、cloud、radiation、precip_nowcast' },
+          { name: 'apikey', location: 'query', type: 'string', required: false, description: '全能 API Token 或前端瓦片专用 Key（qc_tile_*，支持域名白名单）' },
+        ],
+        responseFields: [
+          { name: 'crs / order', type: 'string', description: '固定返回 EPSG:4326 与 north-to-south（第 0 行位于北边界 north，第 0 列位于西边界 west）' },
+          { name: 'variables[]', type: 'string[]', description: '导出的物理量顺序：标量为 [layer]，风场为 ["u", "v"]' },
+          { name: 'native_grid', type: 'object', description: '东亚原生网格尺寸（width/height）、经纬度范围与步长（dx/dy）' },
+          { name: 'run_key / default_ts / times[]', type: 'object', description: '固定批次键、默认推荐帧与完整时间轴，填入路径可命中强缓存' },
+          { name: 'grid_url_template', type: 'string', description: '原始格点导出模板地址（{format} 可取 png / bin / tif / json）' },
+          { name: 'data_encoding', type: 'object', description: '.png 数值图的线性编码类型与 min/max/unit 反解参数' },
+        ],
+        examples: [
+          {
+            id: 'curl',
+            label: 'cURL',
+            code: (origin, token) => `API_KEY="${token}"
+BASE="${origin}/api/v1/meteo/grid"
+
+# 1. 获取全部支持原始格点导出的模型能力清单
+curl -s "\${BASE}/catalog?apikey=\${API_KEY}" | jq '{crs, order, formats, models: [.models[] | {id, resolution, native_grid}]}'
+
+# 2. 获取 ECMWF 9km 100m 风场的起报批次、时间轴与导出模板
+curl -s "\${BASE}/meta?model=ifs01&layer=wind_100m&apikey=\${API_KEY}"`,
+          },
+        ],
+        sampleResponse: `{
+  "model": "ifs01",
+  "model_name": "ECMWF IFS 9km（东亚高清）",
+  "resolution": "0.1° (~9 km)",
+  "layer": "temperature",
+  "unit": "°C",
+  "variables": ["temperature"],
+  "run_key": "20261231T0000",
+  "default_ts": "20261231T0300Z",
+  "crs": "EPSG:4326",
+  "order": "north-to-south",
+  "native_grid": { "west": 65.0, "south": 0.0, "east": 150.0, "north": 60.0, "dx": 0.1, "dy": 0.1, "width": 851, "height": 601 },
+  "formats": ["png", "bin", "tif", "json"],
+  "grid_url_template": "https://meteo.weishenai.cn/api/v1/meteo/grid/ifs01/temperature/20261231T0000/{ts}.{format}"
+}`,
+        actionLink: { label: '在示例中心获取格点代码', targetTab: 'demo' },
+      },
+      {
+        id: 'grid-raw',
+        productId: 'tiles',
+        title: '原始气象格点导出',
+        badge: '任意投影',
+        kind: 'endpoint',
+        method: 'GET',
+        path: '/api/v1/meteo/grid/{model}/{layer}/{run}/{ts}.{format}',
+        auth: 'token',
+        rateLimit: '整幅 120 次/分钟（5,000/日）· bbox 裁剪 30 次/分钟（1,000/日）',
+        summary: '直出未重投影的东亚标准 EPSG:4326 规则网格物理场（北向南、西向东），支持无损数据 PNG、gzip 浮点二进制、标准 GeoTIFF 与小区域 JSON，彻底摆脱固定 Web Mercator 投影限制，适合 Cesium 3D 球面、Albers/Lambert 中国投影、QGIS/GDAL 与自定义 WebGL 渲染。',
+        params: [
+          { name: 'model', location: 'path', type: 'string', required: true, description: 'ifs01（ECMWF 9km）、grapes（CMA 13km）、ifs025、aifs、nowcast（4km 短临降水）或 auto' },
+          { name: 'layer', location: 'path', type: 'string', required: true, description: 'temperature / wind / wind_100m / precipitation / humidity / pressure / cloud / radiation / precip_nowcast' },
+          { name: 'run', location: 'path', type: 'string', required: true, description: '起报批次键（如 20261231T0000，命中 6 小时共享缓存）或 latest' },
+          { name: 'ts', location: 'path', type: 'string', required: true, description: '预报时刻 Token（如 20261231T0300Z）或 latest' },
+          { name: 'format', location: 'path', type: 'string', required: true, description: 'png（EPSG:4326 无损数据图）、bin（float32/float16 二进制）、tif（标准 GeoTIFF）、json（<= 20,000 点）' },
+          { name: 'bbox', location: 'query', type: 'string', required: false, description: '可选区域裁剪 west,south,east,north（EPSG:4326，如四川 97,26,109,34），自动与东亚范围求交' },
+          { name: 'stride', location: 'query', type: 'integer', required: false, defaultVal: '自动', description: '抽稀步长 1..8（常规模型默认 1；nowcast 整幅默认 2 即 ~0.08°，传 bbox 裁剪自动恢复原 0.04°）' },
+          { name: 'dtype', location: 'query', type: 'string', required: false, defaultVal: 'float32', description: '仅 format=bin 有效：float32（精度完整）或 float16（体积减半）' },
+          { name: 'apikey', location: 'query', type: 'string', required: false, description: '支持全能 Token（qc_live_*）或前端瓦片专用 Key（qc_tile_* + 域名白名单）' },
+        ],
+        responseHeaders: [
+          { name: 'X-Grid-CRS / X-Grid-Order', type: 'string', description: '固定 EPSG:4326 与 north-to-south（row 0 = north，col 0 = west）' },
+          { name: 'X-Grid-Width / X-Grid-Height', type: 'integer', description: '导出网格的实际列数与行数' },
+          { name: 'X-Grid-BBox', type: 'string', description: '实际网格中心起止范围 west,south,east,north（度）' },
+          { name: 'X-Grid-Step / X-Grid-Stride', type: 'string', description: '实际经纬步长 dx,dy（度）与生效抽稀步长' },
+          { name: 'X-Grid-Variables / X-Grid-DType', type: 'string', description: '变量顺序（标量或 u,v）与 .bin 精度（float32 / float16）' },
+          { name: 'X-Data-Encoding / X-Data-Min / X-Data-Max / X-Data-Unit', type: 'string', description: '.png 数值解码协议（rg16-linear / uv8-linear）与物理单位，已全部通过 CORS 暴露给浏览器' },
+        ],
+        notes: [
+          {
+            title: '四种导出格式选型与安全护栏',
+            items: [
+              '.png（推荐前端/Cesium/WebGL）：单帧东亚 IFS 0.1° 仅 ~150–450 KB，浏览器原生零依赖解码入 GPU 纹理；解码公式与瓦片 mode=data 完全一致',
+              '.bin（推荐 Python/量化/WebGL 浮点纹理）：无私有文件头，行优先小端 float32/float16（风场按 (2, height, width) 依次排布 u、v 平面），请求带 Accept-Encoding: gzip 自动压缩传输',
+              '.tif（推荐 QGIS/ArcGIS/GDAL）：标准 EPSG:4326 Float32 DEFLATE GeoTIFF（风场为 2-band u/v），像元中心严格对齐格点经纬度，可直接 gdalwarp 重投影',
+              '.json（推荐小区域脚本/ECharts）：单次限 <= 20,000 格点（需传 bbox 或增大 stride）；二进制/图像格式单次限 <= 900,000 格点；固定批次且不带 bbox 命中 6 小时跨用户共享缓存',
+            ],
+          },
+        ],
+        examples: [
+          {
+            id: 'cesium',
+            label: 'Cesium 3D 球面',
+            code: (origin, token) =>
+              buildGridIntegrationSnippets({
+                origin,
+                token,
+                model: 'ifs01',
+                layer: 'temperature',
+                runKey: 'latest',
+                ts: 'latest',
+              })[0].code,
+          },
+          {
+            id: 'webgl',
+            label: 'WebGL / 自定义色带',
+            code: (origin, token) =>
+              buildGridIntegrationSnippets({
+                origin,
+                token,
+                model: 'ifs01',
+                layer: 'temperature',
+                runKey: 'latest',
+                ts: 'latest',
+              })[1].code,
+          },
+          {
+            id: 'cartopy',
+            label: 'Python Cartopy 兰伯特',
+            code: (origin, token) =>
+              buildGridIntegrationSnippets({
+                origin,
+                token,
+                model: 'ifs01',
+                layer: 'temperature',
+                runKey: 'latest',
+                ts: 'latest',
+              })[2].code,
+          },
+          {
+            id: 'gdal',
+            label: 'GDAL / QGIS GeoTIFF',
+            code: (origin, token) =>
+              buildGridIntegrationSnippets({
+                origin,
+                token,
+                model: 'ifs01',
+                layer: 'temperature',
+                runKey: 'latest',
+                ts: 'latest',
+              })[3].code,
+          },
+          {
+            id: 'curl',
+            label: 'cURL',
+            code: (origin, token) =>
+              buildGridIntegrationSnippets({
+                origin,
+                token,
+                model: 'ifs01',
+                layer: 'temperature',
+                runKey: 'latest',
+                ts: 'latest',
+              })[4].code,
+          },
+        ],
+        actionLink: { label: '前往示例中心体验并复制代码', targetTab: 'demo' },
       },
     ],
   },

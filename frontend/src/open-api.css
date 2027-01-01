@@ -2042,6 +2042,9 @@
 .oa-demo-gallery-foot {
   border-top: 1px solid #f2f3f5;
   padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .oa-demo-stage {

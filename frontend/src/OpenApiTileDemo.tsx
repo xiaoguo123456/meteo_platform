@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchJson } from './net';
 import NowcastBarChart, { type NowcastPointPayload } from './NowcastBarChart';
 import type { OpenApiTab } from './OpenApiPage';
-import { buildTileIntegrationSnippets } from './openApiRegistry';
+import { buildGridIntegrationSnippets, buildTileIntegrationSnippets } from './openApiRegistry';
 import {
   DEFAULT_CENTER,
   EAST_ASIA_BOUNDS,
@@ -241,7 +241,7 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
   const [tileWarning, setTileWarning] = useState('');
   const [tilesFetching, setTilesFetching] = useState(false);
 
-  const [codeMode, setCodeMode] = useState<'visual' | 'data'>('visual');
+  const [codeMode, setCodeMode] = useState<'visual' | 'data' | 'grid'>('visual');
   const [codeTab, setCodeTab] = useState<string>('amap');
   const [copied, setCopied] = useState<string>('');
 
@@ -962,20 +962,25 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
     return `linear-gradient(90deg, ${parts.join(', ')})`;
   }, [meta]);
 
-  const codeSnippets = useMemo(
-    () =>
-      buildTileIntegrationSnippets({
-        origin,
-        token: tokenStr,
-        model: effectiveModel,
-        layer,
-        runKey: meta?.run_key || 'latest',
-        ts: activeFrame?.ts || 'latest',
-        mode: currentLayerSpec.group === '卫星实况' ? 'visual' : codeMode,
-        ext: codeMode === 'data' && currentLayerSpec.group !== '卫星实况' ? 'png' : 'webp',
-      }),
-    [origin, tokenStr, effectiveModel, layer, meta?.run_key, activeFrame?.ts, codeMode, currentLayerSpec.group],
-  );
+  const codeSnippets = useMemo(() => {
+    const isSat = currentLayerSpec.group === '卫星实况';
+    const ctx = {
+      origin,
+      token: tokenStr,
+      model: effectiveModel,
+      layer,
+      runKey: meta?.run_key || 'latest',
+      ts: activeFrame?.ts || 'latest',
+    };
+    if (!isSat && codeMode === 'grid') {
+      return buildGridIntegrationSnippets(ctx);
+    }
+    return buildTileIntegrationSnippets({
+      ...ctx,
+      mode: isSat ? 'visual' : codeMode === 'data' ? 'data' : 'visual',
+      ext: codeMode === 'data' && !isSat ? 'png' : 'webp',
+    });
+  }, [origin, tokenStr, effectiveModel, layer, meta?.run_key, activeFrame?.ts, codeMode, currentLayerSpec.group]);
 
   const activeSnippet = codeSnippets.find((s) => s.id === codeTab) ?? codeSnippets[0];
 
@@ -1029,6 +1034,13 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
             onClick={() => onNavigateTab('docs', 'doc=tiles-xyz')}
           >
             查看瓦片接口文档
+          </button>
+          <button
+            type="button"
+            className="oa-btn oa-btn-sm oa-btn-full"
+            onClick={() => onNavigateTab('docs', 'doc=grid-raw')}
+          >
+            查看原始格点文档
           </button>
         </div>
       </aside>
@@ -1375,6 +1387,13 @@ export default function OpenApiTileDemo({ userToken, onRequireLogin, onNavigateT
                     onClick={() => setCodeMode('data')}
                   >
                     数值编码 PNG
+                  </button>
+                  <button
+                    type="button"
+                    className={`oa-seg-tab ${codeMode === 'grid' ? 'active' : ''}`}
+                    onClick={() => setCodeMode('grid')}
+                  >
+                    原始格点 4326
                   </button>
                 </div>
               )}

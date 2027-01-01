@@ -730,6 +730,11 @@ def build_tiles_meta(origin: str, model: str | None, layer: str) -> dict[str, An
         "attribution": f"晴川观象 · {model_info['provider']} ({model_info['license']})",
         "tile_url_template": f"{origin}/api/v1/meteo/tiles/{resolved_model}/{layer_spec['id']}/{run_key}/{{ts}}/{{z}}/{{x}}/{{y}}.webp",
         "playground_tile_url_template": f"{origin}/api/open-api/playground/tiles/{resolved_model}/{layer_spec['id']}/{run_key}/{{ts}}/{{z}}/{{x}}/{{y}}.webp",
+        "grid_url_template": (
+            f"{origin}/api/v1/meteo/grid/{resolved_model}/{layer_spec['id']}/{run_key}/{{ts}}.{{format}}"
+            if resolved_model != "himawari9"
+            else None
+        ),
         "legend": build_legend_payload(layer_spec["id"]),
     }
 
