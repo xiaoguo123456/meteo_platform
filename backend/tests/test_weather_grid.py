@@ -15,7 +15,7 @@ import numpy as np
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app import ecmwf_ifs01_ea, precip_nowcast
+from app import ecmwf_ifs01_ea, forecast_cache, precip_nowcast
 from app.main import app
 from app.open_api import grid as grid_engine
 from app.open_api import store as open_api_store
@@ -65,16 +65,17 @@ class WeatherGridApiTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.vpp_dir = self.root / "vpp"
         self.ifs01_dir = self.root / "ifs01"
+        self.fc_dir = self.root / "forecasts"
         _make_ifs01_run(self.ifs01_dir)
 
         self.patches = [
             patch.object(vpp_store, "ROOT", self.vpp_dir),
-            patch.object(ecmwf_ifs01_ea, "root_dir", lambda: self.ifs01_dir),
+            patch.object(forecast_cache, "ROOT", self.fc_dir),
+            patch.object(ecmwf_ifs01_ea, "root_dir", return_value=self.ifs01_dir),
         ]
         for p in self.patches:
             p.start()
 
-        vpp_store._initialized.clear()
         open_api_store._initialized.clear()
         open_api_store.reset_rate_limit_state()
         with tile_engine._FIELD_CACHE_LOCK:
@@ -83,8 +84,13 @@ class WeatherGridApiTests(unittest.TestCase):
 
         vpp_store.initialize()
         open_api_store.initialize()
-        self.user = vpp_store.create_user("grid_dev@example.com", "strongpass123")
-        self.token = open_api_store.get_or_create_primary_key(self.user["id"])["token"]
+        with vpp_store.db() as c:
+            cur = c.execute(
+                "INSERT INTO users(email, password_hash, model, created_at) VALUES (?, ?, ?, ?)",
+                ("grid_dev@example.com", "hash", vpp_store.DEFAULT_MODEL, "2026-12-31T00:00:00+00:00"),
+            )
+            self.user_id = int(cur.lastrowid)
+        self.token = open_api_store.create_key(self.user_id, "grid-test")["token"]
         self.client = TestClient(app)
 
     def tearDown(self) -> None:
@@ -312,11 +318,11 @@ class WeatherGridApiTests(unittest.TestCase):
             self.assertEqual(crop_r.headers["x-grid-step"], "0.04,0.04")
 
     def test_tiles_only_key_referer_whitelist_and_internal_grid_auth(self) -> None:
-        tile_key = open_api_store.create_user_api_key(
-            self.user["id"],
-            name="Cesium 前端专用",
+        tile_key = open_api_store.create_key(
+            self.user_id,
+            "Cesium 前端专用",
             scope="tiles_only",
-            allowed_referers=["https://globe.example.com"],
+            allowed_referers="https://globe.example.com",
         )["token"]
 
         # 域名不匹配返回 403
