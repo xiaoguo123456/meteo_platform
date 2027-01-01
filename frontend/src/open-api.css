@@ -324,6 +324,7 @@
 }
 
 .oa-method-badge {
+  flex-shrink: 0;
   padding: 3px 8px;
   border-radius: 4px;
   background: #EEF3FA;
@@ -331,6 +332,11 @@
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.03em;
+}
+
+.oa-method-post {
+  background: #E8FFEA;
+  color: #009A29;
 }
 
 .oa-url-text {
@@ -1811,14 +1817,19 @@
 
 .oa-endpoint-bar {
   display: flex;
+  flex-direction: column;
+  background: #ffffff;
+  border: 1px solid #e5e6eb;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.oa-endpoint-main {
+  display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 10px;
-  flex-wrap: wrap;
   padding: 10px 12px;
   background: #f7f8fa;
-  border: 1px solid #e5e6eb;
-  border-radius: 6px;
 }
 
 .oa-endpoint-path {
@@ -1826,17 +1837,78 @@
   min-width: 0;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.55;
   color: #1d2129;
-  overflow-x: auto;
-  white-space: nowrap;
-  padding: 2px 0;
+  white-space: normal;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.oa-endpoint-param {
+  color: #165dff;
+  font-weight: 600;
+}
+
+.oa-endpoint-copy {
+  flex-shrink: 0;
+}
+
+.oa-endpoint-copy.copied {
+  color: #009a29;
+  border-color: #aff0b5;
+  background: #f2fff3;
 }
 
 .oa-endpoint-meta {
   display: flex;
   align-items: center;
-  gap: 8px;
   flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 8px 12px;
+  background: #ffffff;
+  border-top: 1px solid #ebedf0;
+  font-size: 12px;
+  color: #4e5969;
+}
+
+.oa-endpoint-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.oa-endpoint-meta-limit {
+  align-items: flex-start;
+}
+
+.oa-endpoint-meta-label {
+  color: #86909c;
+  font-weight: 500;
+  flex-shrink: 0;
+  line-height: 22px;
+}
+
+.oa-endpoint-limit {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 6px;
+  min-width: 0;
+}
+
+.oa-endpoint-limit-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 4px;
+  background: #f7f8fa;
+  border: 1px solid #ebedf0;
+  color: #4e5969;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: normal;
 }
 
 .oa-doc-note-block {
@@ -2910,5 +2982,11 @@
   }
   .oa-demo-hud-bl {
     display: none;
+  }
+  .oa-endpoint-main {
+    align-items: flex-start;
+  }
+  .oa-endpoint-main .oa-method-badge {
+    margin-top: 2px;
   }
 }

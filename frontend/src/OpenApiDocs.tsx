@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import type { OpenApiCatalog, OpenApiTab } from './OpenApiPage';
 import {
   ALL_API_DOCS,
@@ -20,6 +20,32 @@ function readDocIdFromHash(): string {
   const raw = window.location.hash.split('?')[1] || '';
   const id = new URLSearchParams(raw).get('doc');
   return findApiDocById(id).id;
+}
+
+function renderEndpointPath(path: string) {
+  const segments = path.split('/');
+  return segments.map((seg, segIdx) => {
+    const tokens = seg.split(/(\{[^}]+\})/g);
+    return (
+      <Fragment key={`${segIdx}-${seg}`}>
+        {segIdx > 0 && (
+          <>
+            /
+            {segIdx > 1 && <wbr />}
+          </>
+        )}
+        {tokens.map((tok, tokIdx) =>
+          tok.startsWith('{') && tok.endsWith('}') ? (
+            <span key={tokIdx} className="oa-endpoint-param">
+              {tok}
+            </span>
+          ) : (
+            <Fragment key={tokIdx}>{tok}</Fragment>
+          ),
+        )}
+      </Fragment>
+    );
+  });
 }
 
 const ERROR_CODES: { code: string; tone: string; meaning: string; action: string }[] = [
@@ -526,20 +552,42 @@ export default function OpenApiDocs({ catalog, userToken, onRequireLogin, onNavi
 
               {activeDoc.path && (
                 <div className="oa-endpoint-bar">
-                  <span className="oa-method-badge">{activeDoc.method || 'GET'}</span>
-                  <code className="oa-endpoint-path">{activeDoc.path}</code>
-                  <div className="oa-endpoint-meta">
-                    <span className={`oa-tag ${activeDoc.auth === 'public' ? 'oa-tag-green' : 'oa-tag-blue'}`}>
-                      {activeDoc.auth === 'public' ? '公开接口' : 'Token 认证'}
+                  <div className="oa-endpoint-main">
+                    <span
+                      className={`oa-method-badge ${
+                        (activeDoc.method || 'GET').toUpperCase() === 'POST' ? 'oa-method-post' : ''
+                      }`}
+                    >
+                      {activeDoc.method || 'GET'}
                     </span>
-                    {activeDoc.rateLimit && <span className="oa-tag oa-num">{activeDoc.rateLimit}</span>}
+                    <code className="oa-endpoint-path">{renderEndpointPath(activeDoc.path)}</code>
                     <button
                       type="button"
-                      className="oa-btn oa-btn-sm"
+                      className={`oa-btn oa-btn-sm oa-endpoint-copy ${copied === 'ep-path' ? 'copied' : ''}`}
                       onClick={() => void copy('ep-path', `${origin}${activeDoc.path}`)}
                     >
                       {copied === 'ep-path' ? '已复制' : '复制地址'}
                     </button>
+                  </div>
+                  <div className="oa-endpoint-meta">
+                    <div className="oa-endpoint-meta-item">
+                      <span className="oa-endpoint-meta-label">认证</span>
+                      <span className={`oa-tag ${activeDoc.auth === 'public' ? 'oa-tag-green' : 'oa-tag-blue'}`}>
+                        {activeDoc.auth === 'public' ? '公开接口' : 'Token 认证'}
+                      </span>
+                    </div>
+                    {activeDoc.rateLimit && (
+                      <div className="oa-endpoint-meta-item oa-endpoint-meta-limit">
+                        <span className="oa-endpoint-meta-label">限流</span>
+                        <div className="oa-endpoint-limit oa-num">
+                          {activeDoc.rateLimit.split(/\s*·\s*/).map((part) => (
+                            <span key={part} className="oa-endpoint-limit-chip">
+                              {part}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}

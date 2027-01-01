@@ -107,6 +107,58 @@ export type SpotRuleCalcDefaults = {
   };
 };
 
+export type NationalPolicyOfficialLink = {
+  label: string;
+  url: string;
+  kind: 'official' | 'qa' | 'pdf' | 'draft' | string;
+};
+
+export type NationalPolicyKeyPoint = {
+  tag: string;
+  title: string;
+  detail: string;
+  clause_ref: string;
+  calc_link?: string | null;
+};
+
+export type NationalPolicyOriginalSection = {
+  heading: string;
+  paragraphs: string[];
+};
+
+export type NationalPolicyDoc = {
+  id: string;
+  short_title: string;
+  badge: string;
+  title: string;
+  doc_no: string;
+  issuer: string;
+  issued_date: string;
+  published_date?: string;
+  status: string;
+  status_code: 'enacted' | 'revising' | string;
+  calc_tab?: '136' | '114' | null;
+  summary: string;
+  official_links: NationalPolicyOfficialLink[];
+  key_points: NationalPolicyKeyPoint[];
+  original_text_mode: 'full' | 'excerpt' | string;
+  original_note?: string;
+  original_sections: NationalPolicyOriginalSection[];
+};
+
+export type ProvincialPolicyDoc = {
+  ref: string;
+  title: string;
+  issuer?: string;
+  category: string;
+  status: string;
+  status_code: 'enacted' | 'draft' | 'notice' | string;
+  url?: string | null;
+  source_label?: string | null;
+  extra_links?: { label: string; url: string }[];
+  excerpt?: string;
+};
+
 export type ProvinceRuleItem = {
   area_code: string;
   name: string;
@@ -118,6 +170,7 @@ export type ProvinceRuleItem = {
   storage_114: SpotRuleStorage114;
   two_rules: SpotRuleTwoRules;
   policy_refs?: string[];
+  policy_docs?: ProvincialPolicyDoc[];
   live: SpotRuleLive;
   calc_defaults: SpotRuleCalcDefaults;
 };
@@ -135,6 +188,7 @@ export type RulesListResponse = {
     draft_storage_cap_count?: number;
   };
   items: ProvinceRuleItem[];
+  national_docs?: NationalPolicyDoc[];
 };
 
 export type Renewable136Input = {

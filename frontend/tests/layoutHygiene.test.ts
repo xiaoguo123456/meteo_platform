@@ -74,7 +74,7 @@ for (const css of cssByRelPath.values()) {
   }
 }
 
-for (const file of ['StationTradingCard.tsx', 'PriceDartPanel.tsx', 'SpotRulesPage.tsx', 'components/CardHeader.tsx', 'components/ChartFrame.tsx']) {
+for (const file of ['StationTradingCard.tsx', 'PriceDartPanel.tsx', 'SpotRulesPage.tsx', 'SpotPolicyDocsView.tsx', 'components/CardHeader.tsx', 'components/ChartFrame.tsx']) {
   const tsx = readFileSync(resolve(srcDir, file), 'utf8');
   const staticClasses = new Set<string>();
   for (const match of tsx.matchAll(/className="([^"]+)"/g)) {

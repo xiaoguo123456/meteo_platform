@@ -317,6 +317,15 @@ async function runLayoutAudit(cdp, routeLabel) {
       }
     }
 
+    // 3b. API 文档路径栏不允许被挤压出横向滚动条
+    const epPaths = document.querySelectorAll('.oa-endpoint-path');
+    for (const el of epPaths) {
+      if (!isVisible(el)) continue;
+      if (el.scrollWidth > el.clientWidth + 2) {
+        issues.push(\`文档接口路径栏横向溢出 \${describeEl(el)}: scrollWidth=\${el.scrollWidth} > clientWidth=\${el.clientWidth}\`);
+      }
+    }
+
     // 4. 所有 100x100 SVG 必须在父容器内且高度合理（防 1:1 纵横比撑高爆炸）
     const svgs = document.querySelectorAll('svg[viewBox="0 0 100 100"]');
     for (const svg of svgs) {
@@ -465,7 +474,17 @@ const ROUTES = [
   {
     name: 'rules',
     hash: '#rules',
-    waitSelector: '.rules-table tbody tr',
+    waitSelector: '.rules-prov-chip',
+  },
+  {
+    name: 'rules-docs-national',
+    hash: '#rules?view=docs&doc=ndrc-136',
+    waitSelector: '.rules-orig-paper',
+  },
+  {
+    name: 'rules-docs-prov',
+    hash: '#rules?view=docs&doc=prov-shandong',
+    waitSelector: '.rules-ref-list',
   },
   {
     name: 'api-docs',
@@ -475,6 +494,11 @@ const ROUTES = [
   {
     name: 'api-docs-tiles',
     hash: '#api-docs?doc=tiles-xyz',
+    waitSelector: '.oa-endpoint-bar',
+  },
+  {
+    name: 'api-docs-grid',
+    hash: '#api-docs?doc=grid-raw',
     waitSelector: '.oa-endpoint-bar',
   },
   {

@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from . import arbitrage as price_arb
+from . import policy_docs as price_policy_docs
 from . import store as price_store
 
 log = logging.getLogger(__name__)
@@ -1880,6 +1881,7 @@ def _enrich_rule(base: dict[str, Any], live_map: dict[str, dict[str, Any]]) -> d
         "storage_114": dict(st),
         "two_rules": dict(base["two_rules"]),
         "policy_refs": list(base.get("policy_refs") or []),
+        "policy_docs": price_policy_docs.build_provincial_policy_docs(base),
         "live": dict(live),
         "calc_defaults": calc_defaults,
     }
@@ -1940,6 +1942,7 @@ def list_rules(
         "regions": list(REGION_ORDER),
         "summary": summary,
         "items": filtered,
+        "national_docs": price_policy_docs.get_national_policy_docs(),
     }
 
 

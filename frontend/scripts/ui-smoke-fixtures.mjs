@@ -1181,6 +1181,17 @@ export function resolveMockApi(rawUrl) {
         key_note: '强化功率预测准确率与现货偏差考核。',
       },
       policy_refs: refs,
+      policy_docs: refs.map((ref) => ({
+        ref,
+        title: ref === '鲁发改价格〔2025〕576号' ? '山东省新能源上网电价市场化改革实施方案及配套差价结算/竞价实施细则' : ref,
+        issuer: ref === '鲁发改价格〔2025〕576号' ? '山东省发改委 · 山东省能源局' : '',
+        category: ref.includes('储能') || ref.includes('容量') ? '114 储能容量' : '136 号文细则',
+        status: ref.includes('征求意见') ? '征求意见' : '正式印发',
+        status_code: ref.includes('征求意见') ? 'draft' : 'enacted',
+        url: ref === '鲁发改价格〔2025〕576号' ? 'http://gb.shandong.gov.cn/art/2026/1/18/art_100623_47048.html' : null,
+        source_label: ref === '鲁发改价格〔2025〕576号' ? '山东省人民政府公报' : null,
+        excerpt: ref === '鲁发改价格〔2025〕576号' ? '第十二条【存量项目】存量项目机制电价，按照我省燃煤基准电价（每千瓦时0.3949元，含增值税）执行。' : undefined,
+      })),
       live: {
         latest_date: BASE_DATE,
         valid_days_30d: 30,
@@ -1213,9 +1224,97 @@ export function resolveMockApi(rawUrl) {
           draft_storage_cap_count: 6,
         },
         items: [
-          sample('370000000000', '山东', 'shandong', '华北', '正式运行', 'formal', -100, 1500, true, 394.9, 261.0, 310.0, 343.0, 6, 'draft', '拟 2027 转可靠容量 343 元', ['鲁发改价格〔2026〕149号']),
+          sample('370000000000', '山东', 'shandong', '华北', '正式运行', 'formal', -100, 1500, true, 394.9, 261.0, 310.0, 343.0, 6, 'draft', '拟 2027 转可靠容量 343 元', ['鲁发改价格〔2026〕149号', '鲁发改价格〔2025〕576号', '山东2026.11.23可靠容量补偿二次征求意见稿']),
           sample('320000000000', '江苏', 'jiangsu', '华东', '正式运行', 'formal', 0, 1500, false, 391.0, 358.8, 391.0, 165.0, 4, 'national_default', '未出省细则·暂按 114 参考', ['苏发改价格发〔2025〕1208号']),
           sample('460000000000', '海南', 'hainan', '华南', '正式运行', 'formal', -57, 1260, true, 429.8, 399.8, 399.8, 165.0, 4, 'national_default', '拟 2027 纳入可靠容量·暂按 114 参考', ['南方电网总调〔2026〕16号']),
+        ],
+        national_docs: [
+          {
+            id: 'ndrc-136',
+            short_title: '136 号文 · 新能源电价改革',
+            badge: '136 号文',
+            title: '关于深化新能源上网电价市场化改革 促进新能源高质量发展的通知',
+            doc_no: '发改价格〔2025〕136号',
+            issuer: '国家发展改革委 · 国家能源局',
+            issued_date: '2025-01-27',
+            published_date: '2025-02-09',
+            status: '现行有效',
+            status_code: 'enacted',
+            calc_tab: '136',
+            summary: '确立风电、光伏上网电量原则上全面进入电力市场，并在市场外建立“多退少补”的新能源可持续发展价格结算机制。',
+            official_links: [
+              { label: '国家发改委原文', url: 'https://www.ndrc.gov.cn/xxgk/zcfb/tz/202502/t20250209_1396066.html', kind: 'official' },
+              { label: '官方答记者问', url: 'https://www.ndrc.gov.cn/xxgk/jd/jd/202502/t20250209_1396069.html', kind: 'qa' },
+            ],
+            key_points: [
+              {
+                tag: '存量托底',
+                title: '2025 年 6 月 1 日前投产存量项目：机制电价不高于当地煤电基准价',
+                detail: '电量规模妥善衔接现行保障性政策，项目每年可自主下调执行比例（不得高于上一年）。',
+                clause_ref: '三、（五）存量项目',
+                calc_link: '对应测算器「存量项目」预设（默认以各省煤电基准价托底）',
+              },
+              {
+                tag: '差价结算',
+                title: '场外按月开展“多退少补”差价结算，差额纳入系统运行费用',
+                detail: '电力现货市场连续运行地区以月度发电侧实时市场同类项目加权平均价格确定结算基准。',
+                clause_ref: '三、（四）、（六）',
+                calc_link: '公式：机制差价 = 机制电量 × (机制电价 − 同类市场均价)',
+              },
+            ],
+            original_text_mode: 'full',
+            original_note: '以下为国家发展改革委网站公布的《发改价格〔2025〕136号》正式通知全文。',
+            original_sections: [
+              {
+                heading: '一、总体思路',
+                paragraphs: [
+                  '按照价格市场形成、责任公平承担、区分存量增量、政策统筹协调的要求，深化新能源上网电价市场化改革。',
+                ],
+              },
+              {
+                heading: '三、建立健全支持新能源高质量发展的制度机制',
+                paragraphs: [
+                  '（四）建立新能源可持续发展价格结算机制。对纳入机制的电量，市场交易均价低于或高于机制电价的部分，由电网企业按规定开展差价结算，结算费用纳入当地系统运行费用。',
+                ],
+              },
+            ],
+          },
+          {
+            id: 'ndrc-114',
+            short_title: '114 号文 · 发电侧容量电价',
+            badge: '114 号文',
+            title: '关于完善发电侧容量电价机制的通知',
+            doc_no: '发改价格〔2026〕114号',
+            issuer: '国家发展改革委 · 国家能源局',
+            issued_date: '2026-01-27',
+            published_date: '2026-01-30',
+            status: '现行有效',
+            status_code: 'enacted',
+            calc_tab: '114',
+            summary: '首次在国家层面建立电网侧独立新型储能容量电价机制，按顶峰持续时长折算煤电容量基准。',
+            official_links: [
+              { label: '国家发改委原文', url: 'https://www.ndrc.gov.cn/xxgk/zcfb/tz/202601/t20260130_1403524.html', kind: 'official' },
+            ],
+            key_points: [
+              {
+                tag: '独立储能容量',
+                title: '以当地煤电容量电价为基础，按顶峰持续时长比例折算（封顶 100%）',
+                detail: '折算比例为满功率连续放电时长除以全年最长净负荷高峰持续时长，最高不超过 1。',
+                clause_ref: '二、（三）',
+                calc_link: '公式：等效容量电价 = 容量基准 × min(1, 放电时长 / 净负荷高峰时长)',
+              },
+            ],
+            original_text_mode: 'full',
+            original_note: '以下为国家发展改革委网站公布的《发改价格〔2026〕114号》正式通知全文。',
+            original_sections: [
+              {
+                heading: '二、分类完善容量电价机制',
+                paragraphs: [
+                  '（三）建立电网侧独立新型储能容量电价机制。对服务于电力系统安全运行、未参与配储的电网侧独立新型储能电站，各地可给予容量电价。',
+                ],
+              },
+            ],
+          },
         ],
       },
     };

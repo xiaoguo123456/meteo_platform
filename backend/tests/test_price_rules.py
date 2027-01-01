@@ -162,6 +162,19 @@ class PriceRulesTests(unittest.TestCase):
         r_doc = self.client.get("/api/price/rules", params={"q": "617号"})
         self.assertEqual([i["slug"] for i in r_doc.json()["items"]], ["ningxia"])
 
+        # 国家顶层政策文档库与分省结构化政策依据校验
+        nat_docs = payload.get("national_docs") or []
+        self.assertEqual([d["id"] for d in nat_docs], ["ndrc-136", "ndrc-114", "ndrc-1217", "nea-411"])
+        for doc in nat_docs:
+            self.assertTrue(doc["doc_no"])
+            self.assertTrue(doc["official_links"])
+            self.assertTrue(doc["key_points"])
+            self.assertTrue(doc["original_sections"])
+        for item in payload["items"]:
+            self.assertEqual(len(item["policy_docs"]), len(item["policy_refs"]))
+        sd_576 = next(d for d in sd["policy_docs"] if d["ref"] == "鲁发改价格〔2025〕576号")
+        self.assertIn("shandong.gov.cn", sd_576["url"])
+
     def test_detail_endpoint_by_code_slug_name_and_404(self) -> None:
         r_code = self.client.get("/api/price/rules/370000000000")
         r_slug = self.client.get("/api/price/rules/shandong")
@@ -171,6 +184,7 @@ class PriceRulesTests(unittest.TestCase):
         self.assertEqual(r_name.status_code, 200)
         self.assertEqual(r_code.json()["area_code"], r_slug.json()["area_code"])
         self.assertEqual(r_code.json()["area_code"], r_name.json()["area_code"])
+        self.assertTrue(r_slug.json().get("policy_docs"))
         self.assertEqual(self.client.get("/api/price/rules/not-a-province").status_code, 404)
 
 
