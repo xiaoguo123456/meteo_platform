@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import io
 import json
 import logging
@@ -116,6 +117,16 @@ class SettingsUpdatePayload(BaseModel):
     clear_weread_cookie: bool = False
 
 
+class StructuredVerifyPayload(BaseModel):
+    verified: bool
+
+
+class StructuredBackfillPayload(BaseModel):
+    limit: int = Field(default=100, ge=1, le=500)
+    force: bool = False
+    wait: bool = False
+
+
 def _validate_source_config(cfg: SourceConfigPayload) -> dict[str, Any]:
     clean_urls: list[str] = []
     for u in cfg.website_urls:
@@ -175,12 +186,15 @@ def admin_knowledge_overview(
         "stats": stats,
         "schedule": schedule,
         "sync_status": pipeline.get_sync_runtime_status(),
+        "backfill_status": pipeline.get_backfill_runtime_status(),
         "llm": {
             "configured": bool(llm_cfg.get("configured")),
             "model": str(llm_cfg.get("model") or ""),
         },
         "tavily": tavily_pool.get_tavily_pool_status(),
         "categories": [{"id": k, "label": v} for k, v in store.CATEGORY_LABELS.items()],
+        "metric_types": [{"id": k, "label": v} for k, v in store.METRIC_TYPE_LABELS.items()],
+        "rule_dims": [{"id": k, "label": v} for k, v in store.RULE_DIM_LABELS.items()],
         "recent_runs": store.list_sync_runs(limit=5),
     }
 
@@ -221,6 +235,7 @@ def admin_knowledge_article_detail(
     art = store.get_article(article_id)
     if not art:
         raise HTTPException(status_code=404, detail="文章不存在")
+    art["structured"] = store.get_article_structured_data(article_id)
     return art
 
 
@@ -245,6 +260,7 @@ def admin_knowledge_article_patch(
     )
     if not updated:
         raise HTTPException(status_code=404, detail="文章不存在")
+    updated["structured"] = store.get_article_structured_data(article_id)
     return updated
 
 
@@ -295,6 +311,17 @@ async def admin_knowledge_article_reanalyze(
         llm_model=decision.llm_model,
     )
     assert updated is not None
+    if updated["status"] == "published" and (
+        decision.llm_called or decision.metrics or decision.policy_changes or decision.drivers
+    ):
+        store.replace_article_structured_data(
+            article_id,
+            metrics=decision.metrics,
+            policy_changes=decision.policy_changes,
+            drivers=decision.drivers,
+            mark_extracted=decision.llm_called,
+        )
+    updated["structured"] = store.get_article_structured_data(article_id)
     return updated
 
 
@@ -766,3 +793,269 @@ def admin_knowledge_export(
             "Content-Disposition": f'attachment; filename="knowledge_md_{date_tag}.zip"',
         },
     )
+
+
+def _csv_cell(val: Any) -> str:
+    """防止电子表格公式注入，同时保留合法负数（如 -40 元/MWh）。"""
+    s = "" if val is None else str(val)
+    if not s:
+        return ""
+    ch = s[0]
+    if ch in ("=", "@", "\t", "\r"):
+        return "'" + s
+    if ch in ("+", "-") and not re.match(r"^[+-]\d", s):
+        return "'" + s
+    return s
+
+
+@router.get("/structured/metrics")
+def admin_knowledge_structured_metrics(
+    response: Response,
+    province: str = Query(default="", max_length=32),
+    metric_type: str = Query(default="", max_length=32),
+    verified: Optional[bool] = Query(default=None),
+    q: str = Query(default="", max_length=120),
+    page: int = Query(default=1, ge=1, le=500),
+    page_size: int = Query(default=30, ge=1, le=200),
+    _admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    vpp_auth.private(response)
+    return store.list_metrics(
+        province=province,
+        metric_type=metric_type,
+        verified=verified,
+        q=q,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/structured/policies")
+def admin_knowledge_structured_policies(
+    response: Response,
+    province: str = Query(default="", max_length=32),
+    rule_dim: str = Query(default="", max_length=32),
+    verified: Optional[bool] = Query(default=None),
+    q: str = Query(default="", max_length=120),
+    page: int = Query(default=1, ge=1, le=500),
+    page_size: int = Query(default=30, ge=1, le=200),
+    _admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    vpp_auth.private(response)
+    return store.list_policy_changes(
+        province=province,
+        rule_dim=rule_dim,
+        verified=verified,
+        q=q,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/structured/drivers")
+def admin_knowledge_structured_drivers(
+    response: Response,
+    province: str = Query(default="", max_length=32),
+    verified: Optional[bool] = Query(default=None),
+    q: str = Query(default="", max_length=120),
+    page: int = Query(default=1, ge=1, le=500),
+    page_size: int = Query(default=30, ge=1, le=200),
+    _admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    vpp_auth.private(response)
+    return store.list_drivers(
+        province=province,
+        verified=verified,
+        q=q,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.post("/structured/backfill")
+async def admin_knowledge_structured_backfill(
+    payload: StructuredBackfillPayload,
+    response: Response,
+    _admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    vpp_auth.private(response)
+    if pipeline.get_backfill_runtime_status().get("running"):
+        raise HTTPException(status_code=409, detail="当前已有结构化台账补抽任务正在执行，请稍候")
+
+    if payload.wait:
+        try:
+            return await pipeline.backfill_structured_data(limit=payload.limit, force=payload.force)
+        except pipeline.BackfillAlreadyRunningError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    async def _runner() -> None:
+        try:
+            await pipeline.backfill_structured_data(limit=payload.limit, force=payload.force)
+        except Exception:
+            log.exception("后台结构化台账补抽失败")
+
+    task = asyncio.create_task(_runner(), name="knowledge-structured-backfill")
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return {"started": True, "limit": payload.limit, "force": payload.force}
+
+
+@router.get("/structured/export")
+def admin_knowledge_structured_export(
+    kind: Literal["metrics", "policies", "drivers"] = Query(default="metrics"),
+    format: Literal["csv", "json"] = Query(default="csv"),
+    province: str = Query(default="", max_length=32),
+    metric_type: str = Query(default="", max_length=32),
+    rule_dim: str = Query(default="", max_length=32),
+    verified: Optional[bool] = Query(default=None),
+    q: str = Query(default="", max_length=120),
+    _admin=Depends(vpp_auth.require_admin),
+) -> Response:
+    all_items: list[dict[str, Any]] = []
+    for page_no in range(1, 11):
+        if kind == "metrics":
+            batch = store.list_metrics(
+                province=province,
+                metric_type=metric_type,
+                verified=verified,
+                q=q,
+                page=page_no,
+                page_size=200,
+            )
+        elif kind == "policies":
+            batch = store.list_policy_changes(
+                province=province,
+                rule_dim=rule_dim,
+                verified=verified,
+                q=q,
+                page=page_no,
+                page_size=200,
+            )
+        else:
+            batch = store.list_drivers(
+                province=province,
+                verified=verified,
+                q=q,
+                page=page_no,
+                page_size=200,
+            )
+        all_items.extend(batch["items"])
+        if page_no >= batch["total_pages"]:
+            break
+
+    date_tag = store.now_cn().strftime("%Y%m%d")
+    if format == "json":
+        body = json.dumps(
+            {"exported_at": store.now_iso(), "kind": kind, "count": len(all_items), "items": all_items},
+            ensure_ascii=False,
+            indent=2,
+        ).encode("utf-8")
+        return Response(
+            content=body,
+            media_type="application/json; charset=utf-8",
+            headers={
+                "Cache-Control": "no-store",
+                "Content-Disposition": f'attachment; filename="knowledge_{kind}_{date_tag}.json"',
+            },
+        )
+
+    sio = io.StringIO()
+    sio.write("\ufeff")
+    writer = csv.writer(sio)
+    if kind == "metrics":
+        writer.writerow([
+            "省份", "周期", "指标分类", "指标名称", "电源类型", "数值", "文本值", "单位",
+            "核验状态", "原文依据", "来源机构", "来源文章", "发布日期", "原文链接",
+        ])
+        for it in all_items:
+            writer.writerow([
+                _csv_cell(it.get("province")),
+                _csv_cell(it.get("period")),
+                _csv_cell(it.get("metric_type_label")),
+                _csv_cell(it.get("metric_label")),
+                _csv_cell(it.get("power_type")),
+                _csv_cell("" if it.get("value_num") is None else it.get("value_num")),
+                _csv_cell(it.get("value_text")),
+                _csv_cell(it.get("unit")),
+                "已核验" if it.get("verified") else "待核验",
+                _csv_cell(it.get("evidence")),
+                _csv_cell(it.get("source_name")),
+                _csv_cell(it.get("article_title")),
+                _csv_cell(it.get("published_at")),
+                _csv_cell(it.get("article_url")),
+            ])
+    elif kind == "policies":
+        writer.writerow([
+            "省份", "规则维度", "政策名称", "生效时间", "核心变动", "影响对象",
+            "核验状态", "原文依据", "来源机构", "来源文章", "发布日期", "原文链接",
+        ])
+        for it in all_items:
+            writer.writerow([
+                _csv_cell(it.get("province")),
+                _csv_cell(it.get("rule_dim_label")),
+                _csv_cell(it.get("policy_name")),
+                _csv_cell(it.get("effective_date")),
+                _csv_cell(it.get("change_summary")),
+                _csv_cell(it.get("impact_target")),
+                "已核验" if it.get("verified") else "待核验",
+                _csv_cell(it.get("evidence")),
+                _csv_cell(it.get("source_name")),
+                _csv_cell(it.get("article_title")),
+                _csv_cell(it.get("published_at")),
+                _csv_cell(it.get("article_url")),
+            ])
+    else:
+        writer.writerow([
+            "省份", "时段", "气象/物理驱动因子", "竞价空间与电价机制", "策略启示",
+            "核验状态", "原文依据", "来源机构", "来源文章", "发布日期", "原文链接",
+        ])
+        for it in all_items:
+            writer.writerow([
+                _csv_cell(it.get("province")),
+                _csv_cell(it.get("period")),
+                _csv_cell(it.get("meteo_factor")),
+                _csv_cell(it.get("market_mechanism")),
+                _csv_cell(it.get("strategy_hint")),
+                "已核验" if it.get("verified") else "待核验",
+                _csv_cell(it.get("evidence")),
+                _csv_cell(it.get("source_name")),
+                _csv_cell(it.get("article_title")),
+                _csv_cell(it.get("published_at")),
+                _csv_cell(it.get("article_url")),
+            ])
+
+    return Response(
+        content=sio.getvalue().encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": f'attachment; filename="knowledge_{kind}_{date_tag}.csv"',
+        },
+    )
+
+
+@router.patch("/structured/{kind}/{item_id}")
+def admin_knowledge_structured_patch(
+    kind: Literal["metrics", "policies", "drivers"],
+    item_id: int,
+    payload: StructuredVerifyPayload,
+    response: Response,
+    _admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    vpp_auth.private(response)
+    if not store.set_structured_verified(kind, item_id, payload.verified):
+        raise HTTPException(status_code=404, detail="台账记录不存在")
+    return {"id": item_id, "kind": kind, "verified": payload.verified}
+
+
+@router.delete("/structured/{kind}/{item_id}")
+def admin_knowledge_structured_delete(
+    kind: Literal["metrics", "policies", "drivers"],
+    item_id: int,
+    response: Response,
+    _admin=Depends(vpp_auth.require_admin),
+) -> dict[str, Any]:
+    vpp_auth.private(response)
+    if not store.delete_structured_item(kind, item_id):
+        raise HTTPException(status_code=404, detail="台账记录不存在")
+    return {"deleted": True, "id": item_id, "kind": kind}

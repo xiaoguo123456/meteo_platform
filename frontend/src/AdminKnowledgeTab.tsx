@@ -4,11 +4,23 @@ import { AdminConfirmModal, AdminModal } from './admin/AdminModal';
 import { fmtBytes, fmtDateTime } from './admin/types';
 import { fetchBlob, fetchJson, mutateJson } from './net';
 
-type KnowledgeSubTab = 'articles' | 'sources' | 'runs';
+type KnowledgeSubTab = 'articles' | 'structured' | 'sources' | 'runs';
+type StructuredKind = 'metrics' | 'policies' | 'drivers';
 type ArticleStatus = 'published' | 'filtered' | 'archived';
 type ImportMode = 'files' | 'urls' | 'manual';
 
 type CategoryItem = { id: string; label: string };
+
+type BackfillStatus = {
+  running: boolean;
+  started_at: string;
+  total: number;
+  done: number;
+  metrics: number;
+  policies: number;
+  drivers: number;
+  errors: number;
+};
 
 type KnowledgeSchedule = {
   enabled: boolean;
@@ -33,6 +45,14 @@ type KnowledgeOverview = {
     active_auto_sources: number;
     by_category: { category: string; label: string; count: number }[];
     top_provinces: { province: string; count: number }[];
+    structured?: {
+      metrics: number;
+      policies: number;
+      drivers: number;
+      total: number;
+      verified: number;
+      pending_articles: number;
+    };
   };
   schedule: KnowledgeSchedule;
   sync_status: {
@@ -42,9 +62,84 @@ type KnowledgeOverview = {
     started_at: string;
     run_id: number | null;
   };
+  backfill_status?: BackfillStatus;
   llm: { configured: boolean; model: string };
   tavily: { configured: boolean; healthy_keys: number; total_keys: number };
   categories: CategoryItem[];
+  metric_types?: CategoryItem[];
+  rule_dims?: CategoryItem[];
+};
+
+type StructuredMetric = {
+  id: number;
+  article_id: number;
+  province: string;
+  period: string;
+  metric_type: string;
+  metric_type_label: string;
+  metric_label: string;
+  power_type: string;
+  value_num: number | null;
+  value_text: string;
+  unit: string;
+  evidence: string;
+  verified: boolean;
+  created_at: string;
+  article_title?: string;
+  source_name?: string;
+  published_at?: string;
+  article_url?: string;
+};
+
+type StructuredPolicy = {
+  id: number;
+  article_id: number;
+  province: string;
+  policy_name: string;
+  effective_date: string;
+  rule_dim: string;
+  rule_dim_label: string;
+  change_summary: string;
+  impact_target: string;
+  evidence: string;
+  verified: boolean;
+  created_at: string;
+  article_title?: string;
+  source_name?: string;
+  published_at?: string;
+  article_url?: string;
+};
+
+type StructuredDriver = {
+  id: number;
+  article_id: number;
+  province: string;
+  period: string;
+  meteo_factor: string;
+  market_mechanism: string;
+  strategy_hint: string;
+  evidence: string;
+  verified: boolean;
+  created_at: string;
+  article_title?: string;
+  source_name?: string;
+  published_at?: string;
+  article_url?: string;
+};
+
+type StructuredBundle = {
+  metrics: StructuredMetric[];
+  policies: StructuredPolicy[];
+  drivers: StructuredDriver[];
+};
+
+type StructuredListResponse<T> = {
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  provinces: string[];
+  items: T[];
 };
 
 type KnowledgeSource = {
@@ -92,6 +187,7 @@ type KnowledgeArticle = {
   updated_at: string;
   content_md?: string;
   content_text?: string;
+  structured?: StructuredBundle;
 };
 
 type ArticleListResponse = {
@@ -140,7 +236,7 @@ const CATEGORY_BADGE_CLASS: Record<string, string> = {
   power_forecast: 'admin-badge-blue',
   spot_trading: 'admin-badge-green',
   storage_vpp: 'admin-badge-purple',
-  policy_rules: 'admin-badge-orange',
+  policy_rules: 'admin-badge-amber',
   other: 'admin-badge-gray',
 };
 
@@ -212,6 +308,22 @@ export default function AdminKnowledgeTab({ refreshNonce }: { refreshNonce: numb
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
+  // 结构化台账状态
+  const [ledgerKind, setLedgerKind] = useState<StructuredKind>('metrics');
+  const [structProvince, setStructProvince] = useState('');
+  const [structDim, setStructDim] = useState('');
+  const [structVerifiedOnly, setStructVerifiedOnly] = useState(false);
+  const [structSearchInput, setStructSearchInput] = useState('');
+  const [debouncedStructQuery, setDebouncedStructQuery] = useState('');
+  const [structPage, setStructPage] = useState(1);
+  const [loadingStruct, setLoadingStruct] = useState(false);
+  const [metricsData, setMetricsData] = useState<StructuredListResponse<StructuredMetric> | null>(null);
+  const [policiesData, setPoliciesData] = useState<StructuredListResponse<StructuredPolicy> | null>(null);
+  const [driversData, setDriversData] = useState<StructuredListResponse<StructuredDriver> | null>(null);
+  const [backfilling, setBackfilling] = useState(false);
+  const [backfillStatus, setBackfillStatus] = useState<BackfillStatus | null>(null);
+  const [exportingCsv, setExportingCsv] = useState(false);
+
   // 文章详情弹窗
   const [readerOpen, setReaderOpen] = useState(false);
   const [readerLoading, setReaderLoading] = useState(false);
@@ -275,6 +387,14 @@ export default function AdminKnowledgeTab({ refreshNonce }: { refreshNonce: numb
     return () => window.clearTimeout(t);
   }, [searchInput]);
 
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      setDebouncedStructQuery(structSearchInput.trim());
+      setStructPage(1);
+    }, 260);
+    return () => window.clearTimeout(t);
+  }, [structSearchInput]);
+
   const loadMeta = useCallback(async () => {
     try {
       const [ov, srcs, runRes] = await Promise.all([
@@ -286,6 +406,8 @@ export default function AdminKnowledgeTab({ refreshNonce }: { refreshNonce: numb
       setSources(srcs.items || []);
       setRuns(runRes.items || []);
       setSyncing(Boolean(ov.sync_status?.running));
+      setBackfilling(Boolean(ov.backfill_status?.running));
+      if (ov.backfill_status) setBackfillStatus(ov.backfill_status);
     } catch (err) {
       setError(err instanceof Error ? err.message : '加载知识库概览失败');
     }
@@ -317,6 +439,48 @@ export default function AdminKnowledgeTab({ refreshNonce }: { refreshNonce: numb
     }
   }, [statusFilter, categoryFilter, sourceFilter, provinceFilter, starredOnly, debouncedQuery, page]);
 
+  const loadStructured = useCallback(async () => {
+    setLoadingStruct(true);
+    setError('');
+    try {
+      const qs = new URLSearchParams({
+        page: String(structPage),
+        page_size: '25',
+      });
+      if (structProvince) qs.set('province', structProvince);
+      if (structVerifiedOnly) qs.set('verified', 'true');
+      if (debouncedStructQuery) qs.set('q', debouncedStructQuery);
+      if (ledgerKind === 'metrics') {
+        if (structDim) qs.set('metric_type', structDim);
+        const res = await fetchJson<StructuredListResponse<StructuredMetric>>(
+          `/api/admin/knowledge/structured/metrics?${qs}`,
+          { cache: 'no-store' },
+        );
+        setMetricsData(res);
+        if (res.page !== structPage) setStructPage(res.page);
+      } else if (ledgerKind === 'policies') {
+        if (structDim) qs.set('rule_dim', structDim);
+        const res = await fetchJson<StructuredListResponse<StructuredPolicy>>(
+          `/api/admin/knowledge/structured/policies?${qs}`,
+          { cache: 'no-store' },
+        );
+        setPoliciesData(res);
+        if (res.page !== structPage) setStructPage(res.page);
+      } else {
+        const res = await fetchJson<StructuredListResponse<StructuredDriver>>(
+          `/api/admin/knowledge/structured/drivers?${qs}`,
+          { cache: 'no-store' },
+        );
+        setDriversData(res);
+        if (res.page !== structPage) setStructPage(res.page);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '加载结构化台账失败');
+    } finally {
+      setLoadingStruct(false);
+    }
+  }, [ledgerKind, structProvince, structDim, structVerifiedOnly, debouncedStructQuery, structPage]);
+
   useEffect(() => {
     void loadMeta();
   }, [loadMeta, refreshNonce]);
@@ -324,6 +488,12 @@ export default function AdminKnowledgeTab({ refreshNonce }: { refreshNonce: numb
   useEffect(() => {
     void loadArticles();
   }, [loadArticles, refreshNonce]);
+
+  useEffect(() => {
+    if (subTab === 'structured') {
+      void loadStructured();
+    }
+  }, [subTab, loadStructured, refreshNonce]);
 
   // 采集运行中时轮询状态，结束后自动刷新列表
   useEffect(() => {
@@ -339,6 +509,7 @@ export default function AdminKnowledgeTab({ refreshNonce }: { refreshNonce: numb
           setSyncing(false);
           void loadMeta();
           void loadArticles();
+          if (subTab === 'structured') void loadStructured();
           const latest = res.items?.[0];
           if (latest?.message) setNotice(latest.message);
         }
@@ -347,7 +518,32 @@ export default function AdminKnowledgeTab({ refreshNonce }: { refreshNonce: numb
       }
     }, 3500);
     return () => window.clearInterval(timer);
-  }, [syncing, loadMeta, loadArticles]);
+  }, [syncing, subTab, loadMeta, loadArticles, loadStructured]);
+
+  // 结构化补抽运行中时轮询进度
+  useEffect(() => {
+    if (!backfilling) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const ov = await fetchJson<KnowledgeOverview>('/api/admin/knowledge/overview', { cache: 'no-store' });
+        setOverview(ov);
+        if (ov.backfill_status) setBackfillStatus(ov.backfill_status);
+        if (!ov.backfill_status?.running) {
+          setBackfilling(false);
+          void loadStructured();
+          const bs = ov.backfill_status;
+          if (bs) {
+            setNotice(
+              `补抽完成：指标 ${bs.metrics} 条，政策 ${bs.policies} 条，归因 ${bs.drivers} 条${bs.errors ? `（失败 ${bs.errors}）` : ''}`,
+            );
+          }
+        }
+      } catch {
+        /* ignore transient poll error */
+      }
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [backfilling, loadStructured]);
 
   const handleTriggerSync = async (sourceId = 'all') => {
     setError('');
@@ -362,6 +558,79 @@ export default function AdminKnowledgeTab({ refreshNonce }: { refreshNonce: numb
       void loadMeta();
     } catch (err) {
       setError(err instanceof Error ? err.message : '启动采集失败');
+    }
+  };
+
+  const handleTriggerBackfill = async () => {
+    setError('');
+    setNotice('');
+    try {
+      await mutateJson('/api/admin/knowledge/structured/backfill', {
+        method: 'POST',
+        body: { limit: 100, force: false, wait: false },
+      });
+      setBackfilling(true);
+      setNotice('已启动存量文章结构化补抽');
+      void loadMeta();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '启动补抽失败');
+    }
+  };
+
+  const handleExportStructuredCsv = async () => {
+    setExportingCsv(true);
+    setError('');
+    try {
+      const qs = new URLSearchParams({ kind: ledgerKind, format: 'csv' });
+      if (structProvince) qs.set('province', structProvince);
+      if (structVerifiedOnly) qs.set('verified', 'true');
+      if (debouncedStructQuery) qs.set('q', debouncedStructQuery);
+      if (ledgerKind === 'metrics' && structDim) qs.set('metric_type', structDim);
+      if (ledgerKind === 'policies' && structDim) qs.set('rule_dim', structDim);
+      const { blob, headers } = await fetchBlob(`/api/admin/knowledge/structured/export?${qs}`, {
+        cache: 'no-store',
+        timeout: 45000,
+      });
+      const disp = headers.get('content-disposition') || '';
+      const m = /filename="([^"]+)"/.exec(disp);
+      const filename = m ? m[1] : `knowledge_${ledgerKind}.csv`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '导出 CSV 失败');
+    } finally {
+      setExportingCsv(false);
+    }
+  };
+
+  const handleToggleVerified = async (kind: StructuredKind, itemId: number, current: boolean) => {
+    setError('');
+    try {
+      await mutateJson(`/api/admin/knowledge/structured/${kind}/${itemId}`, {
+        method: 'PATCH',
+        body: { verified: !current },
+      });
+      void loadStructured();
+      void loadMeta();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '更新核验状态失败');
+    }
+  };
+
+  const handleDeleteStructured = async (kind: StructuredKind, itemId: number) => {
+    setError('');
+    try {
+      await mutateJson(`/api/admin/knowledge/structured/${kind}/${itemId}`, { method: 'DELETE' });
+      void loadStructured();
+      void loadMeta();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '删除台账记录失败');
     }
   };
 
@@ -393,6 +662,52 @@ export default function AdminKnowledgeTab({ refreshNonce }: { refreshNonce: numb
       setError(err instanceof Error ? err.message : '导出失败');
     } finally {
       setExporting(false);
+    }
+  };
+
+  const openReaderById = async (articleId: number, fallbackTitle = '文章详情') => {
+    setReaderOpen(true);
+    setActiveArticle((prev) =>
+      prev && prev.id === articleId
+        ? prev
+        : {
+            id: articleId,
+            source_id: '',
+            source_name: '',
+            channel: '',
+            title: fallbackTitle,
+            url: '',
+            author: '',
+            published_at: '',
+            category: 'other',
+            category_label: '综合研报',
+            provinces: [],
+            tags: [],
+            summary: '',
+            key_points: [],
+            word_count: 0,
+            status: 'published',
+            starred: false,
+            relevance_score: 0,
+            filter_stage: 'llm',
+            filter_reason: '',
+            admin_note: '',
+            llm_model: '',
+            created_at: '',
+            updated_at: '',
+          },
+    );
+    setReaderLoading(true);
+    try {
+      const detail = await fetchJson<KnowledgeArticle>(`/api/admin/knowledge/articles/${articleId}`, {
+        cache: 'no-store',
+      });
+      setActiveArticle(detail);
+      setNoteDraft(detail.admin_note || '');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '加载文章正文失败');
+    } finally {
+      setReaderLoading(false);
     }
   };
 
@@ -450,12 +765,13 @@ export default function AdminKnowledgeTab({ refreshNonce }: { refreshNonce: numb
     try {
       const updated = await mutateJson<KnowledgeArticle>(
         `/api/admin/knowledge/articles/${activeArticle.id}/reanalyze`,
-        { method: 'POST', body: { apply_status: false }, timeout: 55000 },
+        { method: 'POST', body: { apply_status: false }, timeout: 60000 },
       );
       setActiveArticle(updated);
       void loadArticles();
       void loadMeta();
-      setNotice('已完成重新解析');
+      if (subTab === 'structured') void loadStructured();
+      setNotice('已完成重新解析与结构化提取');
     } catch (err) {
       setError(err instanceof Error ? err.message : '重新解析失败');
     } finally {
@@ -475,6 +791,7 @@ export default function AdminKnowledgeTab({ refreshNonce }: { refreshNonce: numb
       setDeleteArticleTarget(null);
       void loadArticles();
       void loadMeta();
+      if (subTab === 'structured') void loadStructured();
     } catch (err) {
       setError(err instanceof Error ? err.message : '删除失败');
     } finally {
@@ -747,8 +1064,15 @@ export default function AdminKnowledgeTab({ refreshNonce }: { refreshNonce: numb
 
   const stats = overview?.stats;
   const categories = overview?.categories || [];
+  const metricTypes = overview?.metric_types || [];
+  const ruleDims = overview?.rule_dims || [];
   const provinces = stats?.top_provinces || [];
   const items = articlesData?.items || [];
+  const structuredStats = stats?.structured;
+  const pendingExtract = structuredStats?.pending_articles ?? 0;
+  const activeStructResp =
+    ledgerKind === 'metrics' ? metricsData : ledgerKind === 'policies' ? policiesData : driversData;
+  const structProvinces = activeStructResp?.provinces || [];
 
   return (
     <div className="admin-stations-wrap">
@@ -772,9 +1096,12 @@ export default function AdminKnowledgeTab({ refreshNonce }: { refreshNonce: numb
           <span className="admin-kpi-label">已收录文章</span>
           <span className="admin-kpi-val">{stats?.published ?? 0}</span>
         </div>
-        <div className="admin-kpi">
-          <span className="admin-kpi-label">近 7 天新增</span>
-          <span className="admin-kpi-val">{stats?.week_new ?? 0}</span>
+        <div
+          className="admin-kpi admin-kb-kpi-click"
+          onClick={() => setSubTab('structured')}
+        >
+          <span className="admin-kpi-label">结构化台账</span>
+          <span className="admin-kpi-val">{structuredStats?.total ?? 0}</span>
         </div>
         <div
           className="admin-kpi admin-kb-kpi-click"
@@ -807,6 +1134,15 @@ export default function AdminKnowledgeTab({ refreshNonce }: { refreshNonce: numb
               onClick={() => setSubTab('articles')}
             >
               文章库
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'structured'}
+              className={subTab === 'structured' ? 'active' : ''}
+              onClick={() => setSubTab('structured')}
+            >
+              结构化台账 ({structuredStats?.total ?? 0})
             </button>
             <button
               type="button"
@@ -852,6 +1188,435 @@ export default function AdminKnowledgeTab({ refreshNonce }: { refreshNonce: numb
             </button>
           </div>
         </div>
+
+        {subTab === 'structured' && (
+          <div className="admin-kb-panel">
+            <div className="admin-kb-struct-bar">
+              <div className="admin-range" role="tablist" aria-label="台账类型">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={ledgerKind === 'metrics'}
+                  className={ledgerKind === 'metrics' ? 'active' : ''}
+                  onClick={() => {
+                    setLedgerKind('metrics');
+                    setStructDim('');
+                    setStructPage(1);
+                  }}
+                >
+                  电价与收益指标 ({structuredStats?.metrics ?? 0})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={ledgerKind === 'policies'}
+                  className={ledgerKind === 'policies' ? 'active' : ''}
+                  onClick={() => {
+                    setLedgerKind('policies');
+                    setStructDim('');
+                    setStructPage(1);
+                  }}
+                >
+                  政策规则变动 ({structuredStats?.policies ?? 0})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={ledgerKind === 'drivers'}
+                  className={ledgerKind === 'drivers' ? 'active' : ''}
+                  onClick={() => {
+                    setLedgerKind('drivers');
+                    setStructDim('');
+                    setStructPage(1);
+                  }}
+                >
+                  气象×电价归因 ({structuredStats?.drivers ?? 0})
+                </button>
+              </div>
+
+              <div className="admin-kb-actions">
+                <button
+                  type="button"
+                  className="admin-btn admin-btn-primary"
+                  disabled={backfilling || pendingExtract === 0}
+                  onClick={() => void handleTriggerBackfill()}
+                >
+                  <IconRefresh size={14} className={backfilling ? 'admin-spin' : undefined} />
+                  {backfilling
+                    ? `补抽中 (${backfillStatus?.done ?? 0}/${backfillStatus?.total ?? 0})`
+                    : pendingExtract > 0
+                      ? `补抽存量 (${pendingExtract})`
+                      : '补抽存量'}
+                </button>
+                <button
+                  type="button"
+                  className="admin-btn"
+                  disabled={exportingCsv}
+                  onClick={() => void handleExportStructuredCsv()}
+                >
+                  {exportingCsv ? '导出中…' : '导出 CSV'}
+                </button>
+              </div>
+            </div>
+
+            <div className="admin-ledger-filters">
+              <div className="admin-search-box admin-ledger-search">
+                <span className="admin-search-ico">
+                  <IconSearch size={14} />
+                </span>
+                <input
+                  type="search"
+                  className="admin-input"
+                  placeholder="搜索省份、指标、政策、气象因子或原文依据…"
+                  value={structSearchInput}
+                  onChange={(e) => setStructSearchInput(e.target.value)}
+                />
+              </div>
+
+              {structProvinces.length > 0 && (
+                <select
+                  className="admin-input admin-kb-select"
+                  aria-label="省份"
+                  value={structProvince}
+                  onChange={(e) => {
+                    setStructProvince(e.target.value);
+                    setStructPage(1);
+                  }}
+                >
+                  <option value="">全部省份</option>
+                  {structProvinces.map((p) => (
+                    <option key={p} value={p}>
+                      {p}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {ledgerKind === 'metrics' && metricTypes.length > 0 && (
+                <select
+                  className="admin-input admin-kb-select"
+                  aria-label="指标分类"
+                  value={structDim}
+                  onChange={(e) => {
+                    setStructDim(e.target.value);
+                    setStructPage(1);
+                  }}
+                >
+                  <option value="">全部指标</option>
+                  {metricTypes.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {ledgerKind === 'policies' && ruleDims.length > 0 && (
+                <select
+                  className="admin-input admin-kb-select"
+                  aria-label="规则维度"
+                  value={structDim}
+                  onChange={(e) => {
+                    setStructDim(e.target.value);
+                    setStructPage(1);
+                  }}
+                >
+                  <option value="">全部维度</option>
+                  {ruleDims.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <label className="admin-check-label">
+                <input
+                  type="checkbox"
+                  checked={structVerifiedOnly}
+                  onChange={(e) => {
+                    setStructVerifiedOnly(e.target.checked);
+                    setStructPage(1);
+                  }}
+                />
+                仅已核验
+              </label>
+            </div>
+
+            {ledgerKind === 'metrics' && (
+              <div className="admin-table-wrap">
+                <table className="admin-table">
+                  <thead>
+                    <tr>
+                      <th>省份 / 周期</th>
+                      <th>指标与电源</th>
+                      <th>数值</th>
+                      <th>原文依据</th>
+                      <th>来源文章</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {loadingStruct && !metricsData ? (
+                      <tr>
+                        <td colSpan={6} className="admin-empty">
+                          加载中…
+                        </td>
+                      </tr>
+                    ) : !metricsData || metricsData.items.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="admin-empty">
+                          暂无指标台账
+                        </td>
+                      </tr>
+                    ) : (
+                      metricsData.items.map((m) => (
+                        <tr key={m.id}>
+                          <td>
+                            <span className="admin-kb-chip is-prov">{m.province}</span>
+                            {m.period && <div className="admin-sub-val">{m.period}</div>}
+                          </td>
+                          <td className="admin-cell-wrap">
+                            <div>
+                              <strong>{m.metric_label}</strong>
+                            </div>
+                            <div className="admin-sub-val">
+                              {m.metric_type_label} · {m.power_type}
+                            </div>
+                          </td>
+                          <td>
+                            <span className="admin-kb-metric-val">{m.value_text}</span>
+                            {m.unit && <span className="admin-kb-metric-unit">{m.unit}</span>}
+                          </td>
+                          <td className="admin-cell-wrap">
+                            <div className="admin-kb-evidence">{m.evidence || '—'}</div>
+                          </td>
+                          <td className="admin-cell-wrap">
+                            <button
+                              type="button"
+                              className="admin-link-btn admin-kb-src-link"
+                              onClick={() => void openReaderById(m.article_id, m.article_title)}
+                            >
+                              {m.article_title || `#${m.article_id}`}
+                            </button>
+                            <div className="admin-sub-val">
+                              {m.source_name || '—'} · {m.published_at || '—'}
+                            </div>
+                          </td>
+                          <td>
+                            <div className="admin-row-actions">
+                              <button
+                                type="button"
+                                className={`admin-kb-verify-btn ${m.verified ? 'is-verified' : ''}`}
+                                onClick={() => void handleToggleVerified('metrics', m.id, m.verified)}
+                              >
+                                {m.verified ? '已核验' : '待核验'}
+                              </button>
+                              <button
+                                type="button"
+                                className="admin-link-btn admin-kb-danger-link"
+                                onClick={() => void handleDeleteStructured('metrics', m.id)}
+                              >
+                                删除
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {ledgerKind === 'policies' && (
+              <div className="admin-table-wrap">
+                <table className="admin-table">
+                  <thead>
+                    <tr>
+                      <th>省份 / 维度</th>
+                      <th>政策与生效时间</th>
+                      <th>核心条款变动</th>
+                      <th>影响对象</th>
+                      <th>来源文章</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {loadingStruct && !policiesData ? (
+                      <tr>
+                        <td colSpan={6} className="admin-empty">
+                          加载中…
+                        </td>
+                      </tr>
+                    ) : !policiesData || policiesData.items.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="admin-empty">
+                          暂无政策变动台账
+                        </td>
+                      </tr>
+                    ) : (
+                      policiesData.items.map((p) => (
+                        <tr key={p.id}>
+                          <td>
+                            <span className="admin-kb-chip is-prov">{p.province}</span>
+                            <div>
+                              <span className="admin-badge admin-badge-amber">{p.rule_dim_label}</span>
+                            </div>
+                          </td>
+                          <td className="admin-cell-wrap">
+                            <strong>{p.policy_name || '—'}</strong>
+                            {p.effective_date && <div className="admin-sub-val">{p.effective_date}</div>}
+                          </td>
+                          <td className="admin-cell-wrap">
+                            <div>{p.change_summary}</div>
+                            {p.evidence && <div className="admin-kb-evidence">{p.evidence}</div>}
+                          </td>
+                          <td className="admin-cell-wrap">{p.impact_target || '—'}</td>
+                          <td className="admin-cell-wrap">
+                            <button
+                              type="button"
+                              className="admin-link-btn admin-kb-src-link"
+                              onClick={() => void openReaderById(p.article_id, p.article_title)}
+                            >
+                              {p.article_title || `#${p.article_id}`}
+                            </button>
+                            <div className="admin-sub-val">
+                              {p.source_name || '—'} · {p.published_at || '—'}
+                            </div>
+                          </td>
+                          <td>
+                            <div className="admin-row-actions">
+                              <button
+                                type="button"
+                                className={`admin-kb-verify-btn ${p.verified ? 'is-verified' : ''}`}
+                                onClick={() => void handleToggleVerified('policies', p.id, p.verified)}
+                              >
+                                {p.verified ? '已核验' : '待核验'}
+                              </button>
+                              <button
+                                type="button"
+                                className="admin-link-btn admin-kb-danger-link"
+                                onClick={() => void handleDeleteStructured('policies', p.id)}
+                              >
+                                删除
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {ledgerKind === 'drivers' && (
+              <div className="admin-table-wrap">
+                <table className="admin-table">
+                  <thead>
+                    <tr>
+                      <th>省份 / 时段</th>
+                      <th>气象 / 物理因子</th>
+                      <th>竞价空间与电价传导</th>
+                      <th>策略启示</th>
+                      <th>来源文章</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {loadingStruct && !driversData ? (
+                      <tr>
+                        <td colSpan={6} className="admin-empty">
+                          加载中…
+                        </td>
+                      </tr>
+                    ) : !driversData || driversData.items.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="admin-empty">
+                          暂无归因案例
+                        </td>
+                      </tr>
+                    ) : (
+                      driversData.items.map((d) => (
+                        <tr key={d.id}>
+                          <td>
+                            <span className="admin-kb-chip is-prov">{d.province}</span>
+                            {d.period && <div className="admin-sub-val">{d.period}</div>}
+                          </td>
+                          <td className="admin-cell-wrap">
+                            <strong>{d.meteo_factor}</strong>
+                          </td>
+                          <td className="admin-cell-wrap">
+                            <div>{d.market_mechanism}</div>
+                            {d.evidence && <div className="admin-kb-evidence">{d.evidence}</div>}
+                          </td>
+                          <td className="admin-cell-wrap">{d.strategy_hint || '—'}</td>
+                          <td className="admin-cell-wrap">
+                            <button
+                              type="button"
+                              className="admin-link-btn admin-kb-src-link"
+                              onClick={() => void openReaderById(d.article_id, d.article_title)}
+                            >
+                              {d.article_title || `#${d.article_id}`}
+                            </button>
+                            <div className="admin-sub-val">
+                              {d.source_name || '—'} · {d.published_at || '—'}
+                            </div>
+                          </td>
+                          <td>
+                            <div className="admin-row-actions">
+                              <button
+                                type="button"
+                                className={`admin-kb-verify-btn ${d.verified ? 'is-verified' : ''}`}
+                                onClick={() => void handleToggleVerified('drivers', d.id, d.verified)}
+                              >
+                                {d.verified ? '已核验' : '待核验'}
+                              </button>
+                              <button
+                                type="button"
+                                className="admin-link-btn admin-kb-danger-link"
+                                onClick={() => void handleDeleteStructured('drivers', d.id)}
+                              >
+                                删除
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {activeStructResp && activeStructResp.total > 0 && (
+              <div className="admin-ledger-pager">
+                <span className="admin-sub-val">
+                  共 {activeStructResp.total} 条 · 第 {activeStructResp.page} / {activeStructResp.total_pages} 页
+                </span>
+                <div className="admin-pager-controls">
+                  <button
+                    type="button"
+                    className="admin-pager-num"
+                    disabled={structPage <= 1}
+                    onClick={() => setStructPage((p) => Math.max(1, p - 1))}
+                  >
+                    上一页
+                  </button>
+                  <button
+                    type="button"
+                    className="admin-pager-num"
+                    disabled={structPage >= activeStructResp.total_pages}
+                    onClick={() => setStructPage((p) => Math.min(activeStructResp.total_pages, p + 1))}
+                  >
+                    下一页
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {subTab === 'articles' && (
           <div className="admin-kb-panel">
@@ -1209,7 +1974,7 @@ export default function AdminKnowledgeTab({ refreshNonce }: { refreshNonce: numb
                                 : r.status === 'running'
                                   ? 'admin-badge-blue'
                                   : r.status === 'partial'
-                                    ? 'admin-badge-orange'
+                                    ? 'admin-badge-amber'
                                     : 'admin-badge-gray'
                             }`}
                           >
@@ -1328,6 +2093,66 @@ export default function AdminKnowledgeTab({ refreshNonce }: { refreshNonce: numb
                 )}
               </div>
             )}
+
+            {activeArticle.structured &&
+              (activeArticle.structured.metrics.length > 0 ||
+                activeArticle.structured.policies.length > 0 ||
+                activeArticle.structured.drivers.length > 0) && (
+                <div className="admin-kb-struct-card">
+                  {activeArticle.structured.metrics.length > 0 && (
+                    <div className="admin-kb-struct-group">
+                      <span className="admin-kb-struct-heading">电价与收益指标</span>
+                      <ul className="admin-kb-struct-list">
+                        {activeArticle.structured.metrics.map((m) => (
+                          <li key={m.id} className="admin-kb-struct-item">
+                            <span className="admin-kb-chip is-prov">{m.province}</span>
+                            {m.period && <span className="admin-sub-val">{m.period}</span>}
+                            <span>{m.metric_label}</span>
+                            <span className="admin-kb-metric-val">
+                              {m.value_text}
+                              {m.unit && <span className="admin-kb-metric-unit">{m.unit}</span>}
+                            </span>
+                            <span className="admin-sub-val">{m.power_type}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {activeArticle.structured.policies.length > 0 && (
+                    <div className="admin-kb-struct-group">
+                      <span className="admin-kb-struct-heading">政策规则变动</span>
+                      <ul className="admin-kb-struct-list">
+                        {activeArticle.structured.policies.map((p) => (
+                          <li key={p.id} className="admin-kb-struct-item">
+                            <span className="admin-kb-chip is-prov">{p.province}</span>
+                            <span className="admin-badge admin-badge-amber">{p.rule_dim_label}</span>
+                            {p.policy_name && <strong>{p.policy_name}</strong>}
+                            <span>{p.change_summary}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {activeArticle.structured.drivers.length > 0 && (
+                    <div className="admin-kb-struct-group">
+                      <span className="admin-kb-struct-heading">气象×电价归因</span>
+                      <ul className="admin-kb-struct-list">
+                        {activeArticle.structured.drivers.map((d) => (
+                          <li key={d.id} className="admin-kb-struct-item">
+                            <span className="admin-kb-chip is-prov">{d.province}</span>
+                            {d.period && <span className="admin-sub-val">{d.period}</span>}
+                            <strong>{d.meteo_factor}</strong>
+                            <span className="admin-kb-struct-arrow">→</span>
+                            <span>{d.market_mechanism}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
 
             <div className="admin-kb-body-head">
               <span className="admin-field-label">正文内容</span>

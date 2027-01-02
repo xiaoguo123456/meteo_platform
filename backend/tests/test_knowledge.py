@@ -154,6 +154,85 @@ class KnowledgeFilterTests(unittest.TestCase):
             self.assertEqual(dec2.filter_stage, "rule")
             self.assertFalse(dec2.llm_called)
 
+    def test_llm_single_pass_structured_extraction_and_sanitization(self):
+        title = "2026年Q1山东现货市场复盘与136号文机制电价解读"
+        body = (
+            "一季度山东日前出清均价 263.82 元/MWh，午间光伏大发期间多次出现 -40 元/MWh 负电价。"
+            "发改价格〔2025〕136号文明确机制电价区间 0.20~0.4012 元/kWh。"
+            "受强寒潮驱动，山东风电大发导致竞价空间骤降，实时电价深跌。"
+        )
+        fake_llm_keep = (
+            {
+                "keep": True,
+                "relevance_score": 92,
+                "category": "spot_trading",
+                "reject_reason": "",
+                "summary": "山东一季度日前均价 263.82 元/MWh，含负电价与 136 号文测算。",
+                "key_points": ["日前均价 263.82 元/MWh", "寒潮风电大发压低竞价空间"],
+                "provinces": ["山东"],
+                "tags": ["竞价空间", "负电价", "136号文"],
+                "metrics": [
+                    {
+                        "province": "山东",
+                        "period": "2026-Q1",
+                        "metric_type": "day_ahead_price",
+                        "metric_label": "日前出清均价",
+                        "power_type": "全市场",
+                        "value_num": 263.82,
+                        "value_text": "263.82",
+                        "unit": "元/MWh",
+                        "evidence": "一季度山东日前出清均价 263.82 元/MWh",
+                    },
+                    {
+                        "province": "山东",
+                        "period": "2026-Q1",
+                        "metric_type": "invalid_enum",
+                        "metric_label": "负电价极值",
+                        "power_type": "光伏",
+                        "value_num": None,
+                        "value_text": "-40",
+                        "unit": "元/MWh",
+                        "evidence": "午间多次出现 -40 元/MWh 负电价",
+                    },
+                    {"province": "", "value_text": "100"},  # 缺省省份应被过滤
+                ],
+                "policy_changes": [
+                    {
+                        "province": "山东",
+                        "policy_name": "136号文",
+                        "effective_date": "2026-01",
+                        "rule_dim": "mechanism_price",
+                        "change_summary": "机制电价区间明确为 0.20~0.4012 元/kWh",
+                        "impact_target": "风电/光伏新能源项目",
+                        "evidence": "机制电价区间 0.20~0.4012 元/kWh",
+                    }
+                ],
+                "drivers": [
+                    {
+                        "province": "山东",
+                        "period": "2026-Q1",
+                        "meteo_factor": "强寒潮大风",
+                        "market_mechanism": "风电大发压低竞价空间引发实时电价深跌",
+                        "strategy_hint": "日前增持高价时段申报并控制午间偏差",
+                        "evidence": "强寒潮驱动风电大发导致竞价空间骤降",
+                    }
+                ],
+            },
+            {"total_tokens": 900},
+        )
+        with (
+            mock.patch("app.stations.llm_client.get_llm_config", return_value={"configured": True, "model": "mock-llm"}),
+            mock.patch("app.stations.llm_client.chat_json", new=mock.AsyncMock(return_value=fake_llm_keep)),
+        ):
+            dec = asyncio.run(filtering.evaluate_article(title, body, source_name="兰木达电力现货", use_llm=True))
+            self.assertTrue(dec.keep)
+            self.assertEqual(len(dec.metrics), 2)
+            self.assertEqual(dec.metrics[0]["metric_type"], "day_ahead_price")
+            self.assertEqual(dec.metrics[1]["metric_type"], "other")
+            self.assertEqual(dec.metrics[1]["value_num"], -40.0)
+            self.assertEqual(len(dec.policy_changes), 1)
+            self.assertEqual(len(dec.drivers), 1)
+
 
 class CollectorAndImporterTests(unittest.TestCase):
     def test_parse_wechat_html_and_detect_captcha(self):
@@ -301,11 +380,18 @@ class KnowledgeAdminApiTests(unittest.TestCase):
         self.assertEqual(anon.get("/api/admin/knowledge/overview").status_code, 401)
         self.assertEqual(anon.get("/api/admin/knowledge/articles").status_code, 401)
         self.assertEqual(anon.post("/api/admin/knowledge/sync", json={"source_id": "all"}).status_code, 401)
+        self.assertEqual(anon.get("/api/admin/knowledge/structured/metrics").status_code, 401)
+        self.assertEqual(anon.get("/api/admin/knowledge/structured/export?kind=metrics").status_code, 401)
+        self.assertEqual(anon.post("/api/admin/knowledge/structured/backfill", json={}).status_code, 401)
 
         user_client = TestClient(app_main.app)
         self._register_and_login(user_client, "normal-user@example.com")
         self.assertEqual(user_client.get("/api/admin/knowledge/overview").status_code, 403)
         self.assertEqual(user_client.get("/api/admin/knowledge/sources").status_code, 403)
+        self.assertEqual(user_client.get("/api/admin/knowledge/structured/metrics").status_code, 403)
+        self.assertEqual(user_client.get("/api/admin/knowledge/structured/policies").status_code, 403)
+        self.assertEqual(user_client.get("/api/admin/knowledge/structured/drivers").status_code, 403)
+        self.assertEqual(user_client.post("/api/admin/knowledge/structured/backfill", json={}).status_code, 403)
 
     def test_end_to_end_import_filter_audit_settings_and_export(self):
         admin = TestClient(app_main.app)
@@ -456,6 +542,146 @@ class KnowledgeAdminApiTests(unittest.TestCase):
         self.assertEqual(ov["stats"]["published"], 3)
         runs = admin.get("/api/admin/knowledge/runs").json()["items"]
         self.assertGreaterEqual(len(runs), 3)
+
+    def test_structured_ledgers_backfill_verify_export_and_cascade_delete(self):
+        admin = TestClient(app_main.app)
+        self._register_and_login(admin, "kb-admin@example.com")
+
+        # 1. 手工录入一篇文章（尚未配置 LLM 时不会抽取结构化台账 -> pending_articles=1）
+        imp = admin.post(
+            "/api/admin/knowledge/import/manual",
+            json={
+                "title": "2026年5月四川与山东电力现货出清复盘与136号文落地",
+                "content_md": (
+                    "2026年5月山东午间光伏大发，现货实时最低电价跌至 -40 元/MWh，日前均价 248.6 元/MWh。"
+                    "四川丰水期来水偏丰叠加外送通道受阻，竞价空间收窄。"
+                    "136号文落地后机制电价差价结算规则调整。"
+                ),
+                "source_id": "terraqt",
+                "published_at": "2026-05-20",
+                "bypass_filter": True,
+                "use_llm": False,
+            },
+        )
+        self.assertEqual(imp.status_code, 200, imp.text)
+        art_id = imp.json()["article"]["id"]
+
+        ov0 = admin.get("/api/admin/knowledge/overview").json()
+        self.assertEqual(ov0["stats"]["structured"]["pending_articles"], 1)
+        self.assertEqual(ov0["stats"]["structured"]["total"], 0)
+        self.assertTrue(len(ov0["metric_types"]) >= 5)
+        self.assertTrue(len(ov0["rule_dims"]) >= 5)
+
+        # 2. Mock LLM 执行同步补抽
+        fake_extracted = (
+            {
+                "metrics": [
+                    {
+                        "province": "山东",
+                        "period": "2026-05",
+                        "metric_type": "negative_price",
+                        "metric_label": "午间最低实时电价",
+                        "power_type": "光伏",
+                        "value_num": -40,
+                        "value_text": "-40",
+                        "unit": "元/MWh",
+                        "evidence": "现货实时最低电价跌至 -40 元/MWh",
+                    },
+                    {
+                        "province": "山东",
+                        "period": "2026-05",
+                        "metric_type": "day_ahead_price",
+                        "metric_label": "日前出清均价",
+                        "power_type": "全市场",
+                        "value_num": 248.6,
+                        "value_text": "248.6",
+                        "unit": "元/MWh",
+                        "evidence": "=CMD测试注入防御",
+                    },
+                ],
+                "policy_changes": [
+                    {
+                        "province": "全国",
+                        "policy_name": "136号文",
+                        "effective_date": "2026-05",
+                        "rule_dim": "mechanism_price",
+                        "change_summary": "新能源全面入市并按机制电价差价结算",
+                        "impact_target": "风光场站",
+                        "evidence": "136号文落地后机制电价差价结算规则调整",
+                    }
+                ],
+                "drivers": [
+                    {
+                        "province": "四川",
+                        "period": "2026-05",
+                        "meteo_factor": "丰水期来水偏丰",
+                        "market_mechanism": "来水偏丰叠加外送受阻压缩竞价空间",
+                        "strategy_hint": "汛期降低中长期高价持仓比例",
+                        "evidence": "四川丰水期来水偏丰叠加外送通道受阻",
+                    }
+                ],
+            },
+            {"total_tokens": 600},
+        )
+        with (
+            mock.patch("app.stations.llm_client.get_llm_config", return_value={"configured": True, "model": "mock-llm"}),
+            mock.patch("app.stations.llm_client.chat_json", new=mock.AsyncMock(return_value=fake_extracted)),
+        ):
+            bf = admin.post("/api/admin/knowledge/structured/backfill", json={"limit": 50, "force": False, "wait": True})
+            self.assertEqual(bf.status_code, 200, bf.text)
+            bf_body = bf.json()
+            self.assertEqual(bf_body["processed"], 1)
+            self.assertEqual(bf_body["metrics"], 2)
+            self.assertEqual(bf_body["policies"], 1)
+            self.assertEqual(bf_body["drivers"], 1)
+
+        # 3. 概览统计、文章详情附带结构化块、三张台账筛选查询
+        ov1 = admin.get("/api/admin/knowledge/overview").json()
+        self.assertEqual(ov1["stats"]["structured"]["pending_articles"], 0)
+        self.assertEqual(ov1["stats"]["structured"]["total"], 4)
+        self.assertEqual(ov1["stats"]["structured"]["verified"], 0)
+
+        detail = admin.get(f"/api/admin/knowledge/articles/{art_id}").json()
+        self.assertEqual(len(detail["structured"]["metrics"]), 2)
+        self.assertEqual(len(detail["structured"]["policies"]), 1)
+        self.assertEqual(len(detail["structured"]["drivers"]), 1)
+
+        m_list = admin.get("/api/admin/knowledge/structured/metrics?province=山东&metric_type=negative_price").json()
+        self.assertEqual(m_list["total"], 1)
+        m_id = m_list["items"][0]["id"]
+        self.assertEqual(m_list["items"][0]["value_num"], -40.0)
+
+        p_list = admin.get("/api/admin/knowledge/structured/policies?rule_dim=mechanism_price").json()
+        self.assertEqual(p_list["total"], 1)
+
+        d_list = admin.get("/api/admin/knowledge/structured/drivers?province=四川").json()
+        self.assertEqual(d_list["total"], 1)
+        d_id = d_list["items"][0]["id"]
+
+        # 4. 人工核验切换与已核验筛选
+        ver = admin.patch(f"/api/admin/knowledge/structured/metrics/{m_id}", json={"verified": True})
+        self.assertEqual(ver.status_code, 200)
+        self.assertTrue(ver.json()["verified"])
+        only_ver = admin.get("/api/admin/knowledge/structured/metrics?verified=true").json()
+        self.assertEqual(only_ver["total"], 1)
+        self.assertEqual(admin.get("/api/admin/knowledge/overview").json()["stats"]["structured"]["verified"], 1)
+
+        # 5. CSV 导出：含 UTF-8 BOM、保留负数 -40、转义公式 =CMD
+        csv_resp = admin.get("/api/admin/knowledge/structured/export?kind=metrics&format=csv")
+        self.assertEqual(csv_resp.status_code, 200)
+        self.assertTrue(csv_resp.content.startswith(b"\xef\xbb\xbf"))
+        csv_text = csv_resp.content.decode("utf-8-sig")
+        self.assertIn("省份,周期,指标分类", csv_text)
+        self.assertIn(",-40,", csv_text)
+        self.assertIn("'=CMD测试注入防御", csv_text)
+
+        # 6. 单条删除与删除原文级联清理
+        self.assertEqual(admin.delete(f"/api/admin/knowledge/structured/drivers/{d_id}").status_code, 200)
+        self.assertEqual(admin.get("/api/admin/knowledge/structured/drivers").json()["total"], 0)
+
+        self.assertEqual(admin.delete(f"/api/admin/knowledge/articles/{art_id}").status_code, 200)
+        self.assertEqual(admin.get("/api/admin/knowledge/structured/metrics").json()["total"], 0)
+        self.assertEqual(admin.get("/api/admin/knowledge/structured/policies").json()["total"], 0)
 
 
 class LocalSyncScriptTests(unittest.TestCase):

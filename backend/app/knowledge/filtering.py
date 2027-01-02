@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from .store import VALID_CATEGORIES
+from .store import METRIC_TYPE_LABELS, RULE_DIM_LABELS, VALID_CATEGORIES
 
 log = logging.getLogger("app.knowledge.filtering")
 
@@ -305,8 +305,18 @@ PROVINCE_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("省间", ("省间现货", "跨省跨区", "跨经营区")),
 )
 
-_LLM_SYSTEM_PROMPT = """你是电力气象与电力市场投研知识库的资深审核编辑。
-你的任务是严格甄别行业文章，**只保留**对「新能源功率预测 / 气象预报建模 / 电力现货交易 / 竞价空间与电价复盘 / 储能与虚拟电厂交易优化 / 电力市场政策与规则解读」有实质信息价值的专业内容。
+_LLM_STRUCTURED_RULES = """结构化台账抽取严格要求（宁缺毋滥，严禁编造原文未出现的数字或条款）：
+- metrics（最多 8 条）：仅抽原文明确给出「省份/全国 + 具体数值」的电价、价差、负电价、机制电价/电量、绿电价值、储能收益、预测误差、电量或消纳指标。
+  metric_type 仅限：day_ahead_price | realtime_price | price_spread | negative_price | mechanism_price | green_value | storage_revenue | forecast_accuracy | market_volume | curtailment | other
+  字段：{"province":"省份或全国","period":"周期如2026-H1/2026-05/丰水期","metric_type":"枚举值","metric_label":"简短指标名","power_type":"全市场/风电/光伏/水电/火电/独立储能/用户侧","value_num":数字或null,"value_text":"原始数值或区间如263.82或0.20~0.4012","unit":"元/MWh或元/kWh或%等","evidence":"不超过80字的原文依据句"}
+- policy_changes（最多 5 条）：仅抽原文明确提及的电力市场政策/规则条款或参数变动（如机制电量、考核区间、价格上下限、容量电价、储能调频/调峰补偿、分时电价、绿电直连）。
+  rule_dim 仅限：mechanism_price | deviation_settlement | price_limits | capacity_price | storage_ancillary | tou_tariff | green_direct | market_entry | other
+  字段：{"province":"省份或全国","policy_name":"文号或政策简称","effective_date":"生效时间如2026-04或空字符串","rule_dim":"枚举值","change_summary":"一句话概括核心参数变化","impact_target":"受影响主体或方向如利好独立储能","evidence":"不超过80字的原文依据句"}
+- drivers（最多 4 条）：仅抽原文明确论述了「气象/来水/新能源出力/负荷物理因子 -> 供需/竞价空间 -> 电价异动」的因果复盘案例。
+  字段：{"province":"省份或全国","period":"时段或季节","meteo_factor":"气象或物理驱动因子","market_mechanism":"竞价空间与电价传导机制","strategy_hint":"交易或预测策略启示","evidence":"不超过80字的原文依据句"}"""
+
+_LLM_SYSTEM_PROMPT = f"""你是电力气象与电力市场投研知识库的资深审核编辑与数据抽取专家。
+你的任务是严格甄别行业文章，**只保留**对「新能源功率预测 / 气象预报建模 / 电力现货交易 / 竞价空间与电价复盘 / 储能与虚拟电厂交易优化 / 电力市场政策与规则解读」有实质信息价值的专业内容；并对保留文章同步抽取结构化台账。
 
 必须淘汰（keep=false）的内容类型：
 1. 公司宣传软文、产品推销广告（只有功能吹嘘或泛泛口号，没有实质算法原理、实测数据、市场复盘或规则拆解）；
@@ -320,8 +330,10 @@ _LLM_SYSTEM_PROMPT = """你是电力气象与电力市场投研知识库的资�
 3. 储能套利/容量电价/辅助服务/虚拟电厂参与电力市场的量化测算与实盘机制分析；
 4. 国家或省级电力市场政策、交易规则、结算细则、136号文机制电价等实质性条款解读与影响测算。
 
+{_LLM_STRUCTURED_RULES}
+
 严格仅输出一个 JSON 对象，不要附加任何解释或 Markdown 代码块，字段如下：
-{
+{{
   "keep": true 或 false,
   "relevance_score": 0 到 100 的整数（>=60 才可 keep=true）,
   "category": "power_forecast" | "spot_trading" | "storage_vpp" | "policy_rules" | "other",
@@ -329,8 +341,23 @@ _LLM_SYSTEM_PROMPT = """你是电力气象与电力市场投研知识库的资�
   "summary": "若 keep=true，用 80-180 字提炼核心数据、方法或政策结论；keep=false 时可简写 1 句话",
   "key_points": ["3到5条干货要点，优先包含具体省份、数值、规则条款或策略结论"],
   "provinces": ["涉及的省份或区域，如 山东/四川/蒙西/南方区域/全国，最多5个"],
-  "tags": ["3到6个核心专业标签，如 竞价空间/负电价/136号文/气象大模型"]
-}"""
+  "tags": ["3到6个核心专业标签，如 竞价空间/负电价/136号文/气象大模型"],
+  "metrics": [],
+  "policy_changes": [],
+  "drivers": []
+}}
+若 keep=false，metrics / policy_changes / drivers 必须均为空数组 []。"""
+
+_LLM_EXTRACT_ONLY_PROMPT = f"""你是电力气象与电力市场投研数据抽取专家。
+请从给定的已入库专业文章中，严格依据原文事实抽取三类半结构化台账。
+{_LLM_STRUCTURED_RULES}
+
+严格仅输出一个 JSON 对象，不要附加任何解释或 Markdown 代码块：
+{{
+  "metrics": [],
+  "policy_changes": [],
+  "drivers": []
+}}"""
 
 
 @dataclass
@@ -344,6 +371,9 @@ class FilterDecision:
     key_points: list[str] = field(default_factory=list)
     provinces: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
+    metrics: list[dict[str, Any]] = field(default_factory=list)
+    policy_changes: list[dict[str, Any]] = field(default_factory=list)
+    drivers: list[dict[str, Any]] = field(default_factory=list)
     llm_model: str = ""
     llm_called: bool = False
 
@@ -584,6 +614,139 @@ def evaluate_by_rules(
     )
 
 
+def _coerce_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        return float(val)
+    s = str(val).strip().replace(",", "")
+    if re.fullmatch(r"[+-]?\d+(?:\.\d+)?", s):
+        try:
+            return float(s)
+        except ValueError:
+            return None
+    return None
+
+
+def _sanitize_structured_payload(
+    parsed: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """清洗并强约束 LLM 返回的三类半结构化台账，杜绝超长、缺项或无效枚举值。"""
+    metrics: list[dict[str, Any]] = []
+    seen_m: set[tuple[str, str, str, str, str]] = set()
+    raw_metrics = parsed.get("metrics")
+    if isinstance(raw_metrics, list):
+        for item in raw_metrics:
+            if not isinstance(item, dict):
+                continue
+            prov = str(item.get("province") or "").strip()[:24]
+            val_txt = str(
+                item.get("value_text") if item.get("value_text") is not None else item.get("value") or ""
+            ).strip()[:48]
+            val_num = _coerce_float(item.get("value_num") if item.get("value_num") is not None else val_txt)
+            if not val_txt and val_num is not None:
+                val_txt = str(val_num)
+            if not prov or not val_txt:
+                continue
+            m_type = str(item.get("metric_type") or "other").strip()
+            if m_type not in METRIC_TYPE_LABELS:
+                m_type = "other"
+            m_label = str(item.get("metric_label") or "").strip()[:48] or METRIC_TYPE_LABELS[m_type]
+            period = str(item.get("period") or "").strip()[:32]
+            power_type = (str(item.get("power_type") or "").strip() or "全市场")[:24]
+            unit = str(item.get("unit") or "").strip()[:24]
+            evidence = str(item.get("evidence") or "").strip()[:240]
+            sig = (prov, period, m_type, m_label, val_txt)
+            if sig in seen_m:
+                continue
+            seen_m.add(sig)
+            metrics.append(
+                {
+                    "province": prov,
+                    "period": period,
+                    "metric_type": m_type,
+                    "metric_label": m_label,
+                    "power_type": power_type,
+                    "value_num": val_num,
+                    "value_text": val_txt,
+                    "unit": unit,
+                    "evidence": evidence,
+                }
+            )
+            if len(metrics) >= 8:
+                break
+
+    policies: list[dict[str, Any]] = []
+    seen_p: set[tuple[str, str, str, str]] = set()
+    raw_policies = parsed.get("policy_changes")
+    if isinstance(raw_policies, list):
+        for item in raw_policies:
+            if not isinstance(item, dict):
+                continue
+            summary = str(item.get("change_summary") or "").strip()[:300]
+            if not summary:
+                continue
+            prov = str(item.get("province") or "").strip()[:24] or "全国"
+            policy_name = str(item.get("policy_name") or "").strip()[:100]
+            effective_date = str(item.get("effective_date") or "").strip()[:32]
+            dim = str(item.get("rule_dim") or "other").strip()
+            if dim not in RULE_DIM_LABELS:
+                dim = "other"
+            impact = str(item.get("impact_target") or "").strip()[:80]
+            evidence = str(item.get("evidence") or "").strip()[:240]
+            sig = (prov, policy_name, dim, summary[:40])
+            if sig in seen_p:
+                continue
+            seen_p.add(sig)
+            policies.append(
+                {
+                    "province": prov,
+                    "policy_name": policy_name,
+                    "effective_date": effective_date,
+                    "rule_dim": dim,
+                    "change_summary": summary,
+                    "impact_target": impact,
+                    "evidence": evidence,
+                }
+            )
+            if len(policies) >= 5:
+                break
+
+    drivers: list[dict[str, Any]] = []
+    seen_d: set[tuple[str, str, str]] = set()
+    raw_drivers = parsed.get("drivers")
+    if isinstance(raw_drivers, list):
+        for item in raw_drivers:
+            if not isinstance(item, dict):
+                continue
+            meteo = str(item.get("meteo_factor") or "").strip()[:120]
+            mech = str(item.get("market_mechanism") or "").strip()[:300]
+            if not (meteo and mech):
+                continue
+            prov = str(item.get("province") or "").strip()[:24] or "全国"
+            period = str(item.get("period") or "").strip()[:32]
+            hint = str(item.get("strategy_hint") or "").strip()[:240]
+            evidence = str(item.get("evidence") or "").strip()[:240]
+            sig = (prov, period, meteo[:32])
+            if sig in seen_d:
+                continue
+            seen_d.add(sig)
+            drivers.append(
+                {
+                    "province": prov,
+                    "period": period,
+                    "meteo_factor": meteo,
+                    "market_mechanism": mech,
+                    "strategy_hint": hint,
+                    "evidence": evidence,
+                }
+            )
+            if len(drivers) >= 4:
+                break
+
+    return metrics, policies, drivers
+
+
 async def evaluate_article(
     title: str,
     text: str,
@@ -593,7 +756,7 @@ async def evaluate_article(
     custom_include: str = "",
     custom_exclude: str = "",
 ) -> FilterDecision:
-    """两级过滤主入口：先规则快筛，必要时调用 OpenAI 兼容 LLM 语义精筛并输出结构化摘要。"""
+    """两级过滤主入口：先规则快筛，必要时调用 OpenAI 兼容 LLM 语义精筛并同步输出半结构化台账。"""
     rule_res, needs_llm = evaluate_by_rules(
         title,
         text,
@@ -611,9 +774,9 @@ async def evaluate_article(
             return rule_res
 
         excerpt = (text or "").strip()
-        if len(excerpt) > 5500:
-            # 保留开头 + 中段 + 结尾，兼顾核心结论与软文识别
-            excerpt = excerpt[:3600] + "\n...\n" + excerpt[-1600:]
+        if len(excerpt) > 6000:
+            # 保留开头 + 中段 + 结尾，兼顾核心结论、数据表与软文识别
+            excerpt = excerpt[:4000] + "\n...\n" + excerpt[-1800:]
 
         user_payload = json.dumps(
             {
@@ -632,8 +795,8 @@ async def evaluate_article(
             _LLM_SYSTEM_PROMPT,
             user_payload,
             temperature=0.0,
-            max_tokens=900,
-            timeout=40.0,
+            max_tokens=1800,
+            timeout=55.0,
         )
         if not isinstance(parsed, dict):
             return rule_res
@@ -674,6 +837,11 @@ async def evaluate_article(
             else rule_res.tags
         )
 
+        if keep:
+            metrics, policy_changes, drivers = _sanitize_structured_payload(parsed)
+        else:
+            metrics, policy_changes, drivers = [], [], []
+
         return FilterDecision(
             keep=keep,
             relevance_score=round(score, 1),
@@ -684,9 +852,82 @@ async def evaluate_article(
             key_points=key_points or rule_res.key_points,
             provinces=provinces,
             tags=tags,
+            metrics=metrics,
+            policy_changes=policy_changes,
+            drivers=drivers,
             llm_model=str(cfg.get("model") or ""),
             llm_called=True,
         )
     except Exception as exc:
         log.warning("LLM 过滤降级为规则模式 (%s): %s", (title or "")[:40], exc)
         return rule_res
+
+
+async def extract_structured_only(
+    title: str,
+    text: str,
+    *,
+    source_name: str = "",
+) -> dict[str, Any]:
+    """对已入库文章单独执行半结构化三类台账抽取（不改动文章收录状态与人工批注）。"""
+    from ..stations import llm_client
+
+    cfg = llm_client.get_llm_config()
+    if not cfg.get("configured"):
+        return {
+            "metrics": [],
+            "policy_changes": [],
+            "drivers": [],
+            "llm_called": False,
+            "llm_model": "",
+            "error": "未配置 LLM 模型",
+        }
+
+    excerpt = (text or "").strip()
+    if len(excerpt) > 6500:
+        excerpt = excerpt[:4200] + "\n...\n" + excerpt[-2000:]
+
+    user_payload = json.dumps(
+        {
+            "source": source_name,
+            "title": (title or "").strip(),
+            "content": excerpt,
+        },
+        ensure_ascii=False,
+    )
+    try:
+        parsed, _usage = await llm_client.chat_json(
+            _LLM_EXTRACT_ONLY_PROMPT,
+            user_payload,
+            temperature=0.0,
+            max_tokens=1600,
+            timeout=55.0,
+        )
+        if not isinstance(parsed, dict):
+            return {
+                "metrics": [],
+                "policy_changes": [],
+                "drivers": [],
+                "llm_called": False,
+                "llm_model": str(cfg.get("model") or ""),
+                "error": "LLM 返回非 JSON 对象",
+            }
+        metrics, policy_changes, drivers = _sanitize_structured_payload(parsed)
+        return {
+            "metrics": metrics,
+            "policy_changes": policy_changes,
+            "drivers": drivers,
+            "llm_called": True,
+            "llm_model": str(cfg.get("model") or ""),
+            "error": "",
+        }
+    except Exception as exc:
+        log.warning("结构化补抽失败 (%s): %s", (title or "")[:40], exc)
+        return {
+            "metrics": [],
+            "policy_changes": [],
+            "drivers": [],
+            "llm_called": False,
+            "llm_model": str(cfg.get("model") or ""),
+            "error": str(exc),
+        }

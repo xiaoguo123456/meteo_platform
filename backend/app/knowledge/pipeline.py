@@ -21,13 +21,33 @@ _sync_runtime: dict[str, Any] = {
     "run_id": None,
 }
 
+_backfill_lock = asyncio.Lock()
+_backfill_runtime: dict[str, Any] = {
+    "running": False,
+    "started_at": "",
+    "total": 0,
+    "done": 0,
+    "metrics": 0,
+    "policies": 0,
+    "drivers": 0,
+    "errors": 0,
+}
+
 
 class SyncAlreadyRunningError(RuntimeError):
     """已有采集任务正在执行。"""
 
 
+class BackfillAlreadyRunningError(RuntimeError):
+    """已有结构化补抽任务正在执行。"""
+
+
 def get_sync_runtime_status() -> dict[str, Any]:
     return dict(_sync_runtime)
+
+
+def get_backfill_runtime_status() -> dict[str, Any]:
+    return dict(_backfill_runtime)
 
 
 def seconds_until_next_weekly_run(
@@ -134,6 +154,18 @@ async def process_raw_article(
         upgrade_if_richer=True,
         override=override,
     )
+    structured_counts = {"metrics": 0, "policies": 0, "drivers": 0}
+    if status == "published" and action in {"inserted", "upgraded"} and (
+        decision.llm_called or decision.metrics or decision.policy_changes or decision.drivers
+    ):
+        structured_counts = store.replace_article_structured_data(
+            article_id,
+            metrics=decision.metrics,
+            policy_changes=decision.policy_changes,
+            drivers=decision.drivers,
+            mark_extracted=decision.llm_called,
+            override=override,
+        )
     return {
         "action": action,
         "article_id": article_id,
@@ -144,6 +176,7 @@ async def process_raw_article(
         "filter_stage": decision.filter_stage,
         "filter_reason": decision.filter_reason,
         "llm_called": decision.llm_called,
+        "structured_counts": structured_counts,
         "title": clean_title,
     }
 
@@ -362,6 +395,102 @@ async def run_sync(
                     "trigger_mode": "",
                     "started_at": "",
                     "run_id": None,
+                }
+            )
+
+
+async def backfill_structured_data(
+    *,
+    limit: int = 100,
+    force: bool = False,
+    override: Path | None = None,
+) -> dict[str, Any]:
+    """批量补抽已收录文章的三类半结构化台账（电价指标 / 政策变动 / 气象×电价归因）。"""
+    store.initialize(override)
+    if _backfill_lock.locked():
+        raise BackfillAlreadyRunningError("当前已有结构化台账补抽任务正在执行，请稍候")
+
+    async with _backfill_lock:
+        articles = store.list_articles_pending_extraction(limit=limit, force=force, override=override)
+        _backfill_runtime.update(
+            {
+                "running": True,
+                "started_at": store.now_iso(),
+                "total": len(articles),
+                "done": 0,
+                "metrics": 0,
+                "policies": 0,
+                "drivers": 0,
+                "errors": 0,
+            }
+        )
+        processed = 0
+        m_total = 0
+        p_total = 0
+        d_total = 0
+        errors: list[str] = []
+
+        try:
+            for art in articles:
+                art_id = int(art["id"])
+                title = str(art.get("title") or "")
+                body = str(art.get("content_text") or art.get("content_md") or "")
+                res = await filtering.extract_structured_only(
+                    title,
+                    body,
+                    source_name=str(art.get("source_name") or ""),
+                )
+                if res.get("llm_called"):
+                    counts = store.replace_article_structured_data(
+                        art_id,
+                        metrics=res["metrics"],
+                        policy_changes=res["policy_changes"],
+                        drivers=res["drivers"],
+                        mark_extracted=True,
+                        override=override,
+                    )
+                    processed += 1
+                    m_total += counts["metrics"]
+                    p_total += counts["policies"]
+                    d_total += counts["drivers"]
+                else:
+                    err = res.get("error") or "LLM 未返回有效结果"
+                    errors.append(f"#{art_id} {title[:24]}: {err}")
+                    if err == "未配置 LLM 模型":
+                        break
+
+                _backfill_runtime.update(
+                    {
+                        "done": processed + len(errors),
+                        "metrics": m_total,
+                        "policies": p_total,
+                        "drivers": d_total,
+                        "errors": len(errors),
+                    }
+                )
+            log.info(
+                "行业知识库结构化补抽完成：总计 %d 篇，成功 %d 篇（指标 %d / 政策 %d / 归因 %d），异常 %d",
+                len(articles),
+                processed,
+                m_total,
+                p_total,
+                d_total,
+                len(errors),
+            )
+            return {
+                "total": len(articles),
+                "processed": processed,
+                "metrics": m_total,
+                "policies": p_total,
+                "drivers": d_total,
+                "errors": len(errors),
+                "error_samples": errors[:8],
+            }
+        finally:
+            _backfill_runtime.update(
+                {
+                    "running": False,
+                    "started_at": "",
                 }
             )
 

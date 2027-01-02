@@ -37,6 +37,32 @@ CATEGORY_LABELS: dict[str, str] = {
     "other": "综合研报",
 }
 
+METRIC_TYPE_LABELS: dict[str, str] = {
+    "day_ahead_price": "日前均价",
+    "realtime_price": "实时均价",
+    "price_spread": "峰谷/日前实时价差",
+    "negative_price": "负/零电价",
+    "mechanism_price": "机制电价/电量",
+    "green_value": "绿电环境价值",
+    "storage_revenue": "储能收益/套利",
+    "forecast_accuracy": "预测精度/误差",
+    "market_volume": "市场化/现货电量",
+    "curtailment": "弃风弃光/消纳",
+    "other": "其他指标",
+}
+
+RULE_DIM_LABELS: dict[str, str] = {
+    "mechanism_price": "136号文/机制电价",
+    "deviation_settlement": "偏差考核与结算",
+    "price_limits": "电价上下限",
+    "capacity_price": "容量电价/补偿",
+    "storage_ancillary": "储能与辅助服务",
+    "tou_tariff": "分时电价机制",
+    "green_direct": "绿电直连/绿证",
+    "market_entry": "入市与交易组织",
+    "other": "其他规则",
+}
+
 VALID_ARTICLE_STATUSES = ("published", "filtered", "archived")
 VALID_CHANNEL_TYPES = ("hybrid", "website", "rss", "tavily_wechat", "weread_mp", "manual")
 
@@ -392,8 +418,63 @@ def initialize(override: Path | None = None) -> None:
                   value TEXT NOT NULL DEFAULT '',
                   updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS knowledge_metrics (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  article_id INTEGER NOT NULL REFERENCES knowledge_articles(id) ON DELETE CASCADE,
+                  province TEXT NOT NULL DEFAULT '',
+                  period TEXT NOT NULL DEFAULT '',
+                  metric_type TEXT NOT NULL DEFAULT 'other',
+                  metric_label TEXT NOT NULL DEFAULT '',
+                  power_type TEXT NOT NULL DEFAULT '全市场',
+                  value_num REAL,
+                  value_text TEXT NOT NULL DEFAULT '',
+                  unit TEXT NOT NULL DEFAULT '',
+                  evidence TEXT NOT NULL DEFAULT '',
+                  verified INTEGER NOT NULL DEFAULT 0,
+                  created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_km_prov_type ON knowledge_metrics(province, metric_type);
+                CREATE INDEX IF NOT EXISTS idx_km_article ON knowledge_metrics(article_id);
+                CREATE INDEX IF NOT EXISTS idx_km_verified ON knowledge_metrics(verified);
+
+                CREATE TABLE IF NOT EXISTS knowledge_policy_changes (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  article_id INTEGER NOT NULL REFERENCES knowledge_articles(id) ON DELETE CASCADE,
+                  province TEXT NOT NULL DEFAULT '',
+                  policy_name TEXT NOT NULL DEFAULT '',
+                  effective_date TEXT NOT NULL DEFAULT '',
+                  rule_dim TEXT NOT NULL DEFAULT 'other',
+                  change_summary TEXT NOT NULL DEFAULT '',
+                  impact_target TEXT NOT NULL DEFAULT '',
+                  evidence TEXT NOT NULL DEFAULT '',
+                  verified INTEGER NOT NULL DEFAULT 0,
+                  created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_kpc_prov_dim ON knowledge_policy_changes(province, rule_dim);
+                CREATE INDEX IF NOT EXISTS idx_kpc_article ON knowledge_policy_changes(article_id);
+                CREATE INDEX IF NOT EXISTS idx_kpc_verified ON knowledge_policy_changes(verified);
+
+                CREATE TABLE IF NOT EXISTS knowledge_drivers (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  article_id INTEGER NOT NULL REFERENCES knowledge_articles(id) ON DELETE CASCADE,
+                  province TEXT NOT NULL DEFAULT '',
+                  period TEXT NOT NULL DEFAULT '',
+                  meteo_factor TEXT NOT NULL DEFAULT '',
+                  market_mechanism TEXT NOT NULL DEFAULT '',
+                  strategy_hint TEXT NOT NULL DEFAULT '',
+                  evidence TEXT NOT NULL DEFAULT '',
+                  verified INTEGER NOT NULL DEFAULT 0,
+                  created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_kd_prov ON knowledge_drivers(province);
+                CREATE INDEX IF NOT EXISTS idx_kd_article ON knowledge_drivers(article_id);
+                CREATE INDEX IF NOT EXISTS idx_kd_verified ON knowledge_drivers(verified);
                 """
             )
+            art_cols = {str(r["name"]) for r in c.execute("PRAGMA table_info(knowledge_articles)").fetchall()}
+            if "structured_extracted_at" not in art_cols:
+                c.execute("ALTER TABLE knowledge_articles ADD COLUMN structured_extracted_at TEXT NOT NULL DEFAULT ''")
             now = now_iso()
             for src in DEFAULT_SOURCES:
                 c.execute(
@@ -1109,6 +1190,36 @@ def get_overview_stats(*, override: Path | None = None) -> dict[str, Any]:
                FROM knowledge_sources"""
         ).fetchone()
 
+        m_row = c.execute(
+            """SELECT COUNT(*) AS total, SUM(CASE WHEN m.verified = 1 THEN 1 ELSE 0 END) AS verified
+               FROM knowledge_metrics m
+               JOIN knowledge_articles a ON a.id = m.article_id
+               WHERE a.status = 'published'"""
+        ).fetchone()
+        p_row = c.execute(
+            """SELECT COUNT(*) AS total, SUM(CASE WHEN p.verified = 1 THEN 1 ELSE 0 END) AS verified
+               FROM knowledge_policy_changes p
+               JOIN knowledge_articles a ON a.id = p.article_id
+               WHERE a.status = 'published'"""
+        ).fetchone()
+        d_row = c.execute(
+            """SELECT COUNT(*) AS total, SUM(CASE WHEN d.verified = 1 THEN 1 ELSE 0 END) AS verified
+               FROM knowledge_drivers d
+               JOIN knowledge_articles a ON a.id = d.article_id
+               WHERE a.status = 'published'"""
+        ).fetchone()
+        pending_extract = int(
+            c.execute(
+                """SELECT COUNT(*) FROM knowledge_articles
+                   WHERE status = 'published' AND COALESCE(structured_extracted_at, '') = ''"""
+            ).fetchone()[0]
+        )
+
+    m_tot = int(m_row["total"] or 0)
+    p_tot = int(p_row["total"] or 0)
+    d_tot = int(d_row["total"] or 0)
+    v_tot = int(m_row["verified"] or 0) + int(p_row["verified"] or 0) + int(d_row["verified"] or 0)
+
     return {
         "published": int(row["published"] or 0),
         "filtered": int(row["filtered"] or 0),
@@ -1119,4 +1230,503 @@ def get_overview_stats(*, override: Path | None = None) -> dict[str, Any]:
         "active_auto_sources": int(src_row["active_auto"] or 0),
         "by_category": by_category,
         "top_provinces": top_provinces,
+        "structured": {
+            "metrics": m_tot,
+            "policies": p_tot,
+            "drivers": d_tot,
+            "total": m_tot + p_tot + d_tot,
+            "verified": v_tot,
+            "pending_articles": pending_extract,
+        },
     }
+
+
+# ── 半结构化台账（电价指标 / 政策规则变动 / 气象×电价归因）持久化与查询 ─────────────
+
+def _parse_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        return float(val)
+    s = str(val).strip().replace(",", "")
+    m = re.match(r"^[+-]?\d+(?:\.\d+)?$", s)
+    if not m:
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def replace_article_structured_data(
+    article_id: int,
+    *,
+    metrics: list[dict[str, Any]] | None = None,
+    policy_changes: list[dict[str, Any]] | None = None,
+    drivers: list[dict[str, Any]] | None = None,
+    mark_extracted: bool = True,
+    override: Path | None = None,
+) -> dict[str, int]:
+    """原子替换单篇文章对应的三类半结构化台账记录，并标记已抽取时间戳。"""
+    initialize(override)
+    now = now_iso()
+    m_cnt = 0
+    p_cnt = 0
+    d_cnt = 0
+    with _db(override) as c:
+        exists = c.execute("SELECT 1 FROM knowledge_articles WHERE id = ?", (article_id,)).fetchone()
+        if not exists:
+            return {"metrics": 0, "policies": 0, "drivers": 0}
+
+        c.execute("DELETE FROM knowledge_metrics WHERE article_id = ?", (article_id,))
+        c.execute("DELETE FROM knowledge_policy_changes WHERE article_id = ?", (article_id,))
+        c.execute("DELETE FROM knowledge_drivers WHERE article_id = ?", (article_id,))
+
+        for item in (metrics or [])[:12]:
+            if not isinstance(item, dict):
+                continue
+            prov = str(item.get("province") or "").strip()[:24]
+            val_txt = str(item.get("value_text") if item.get("value_text") is not None else item.get("value") or "").strip()[:48]
+            m_label = str(item.get("metric_label") or "").strip()[:48]
+            m_type = str(item.get("metric_type") or "other").strip()
+            if m_type not in METRIC_TYPE_LABELS:
+                m_type = "other"
+            if not val_txt and item.get("value_num") is not None:
+                val_txt = str(item["value_num"])
+            if not prov or not val_txt:
+                continue
+            val_num = _parse_float(item.get("value_num") if item.get("value_num") is not None else val_txt)
+            c.execute(
+                """INSERT INTO knowledge_metrics
+                   (article_id, province, period, metric_type, metric_label, power_type,
+                    value_num, value_text, unit, evidence, verified, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
+                (
+                    article_id,
+                    prov,
+                    str(item.get("period") or "").strip()[:32],
+                    m_type,
+                    m_label or METRIC_TYPE_LABELS[m_type],
+                    (str(item.get("power_type") or "").strip() or "全市场")[:24],
+                    val_num,
+                    val_txt,
+                    str(item.get("unit") or "").strip()[:24],
+                    str(item.get("evidence") or "").strip()[:240],
+                    now,
+                ),
+            )
+            m_cnt += 1
+
+        for item in (policy_changes or [])[:8]:
+            if not isinstance(item, dict):
+                continue
+            prov = str(item.get("province") or "").strip()[:24] or "全国"
+            summary = str(item.get("change_summary") or "").strip()[:300]
+            if not summary:
+                continue
+            dim = str(item.get("rule_dim") or "other").strip()
+            if dim not in RULE_DIM_LABELS:
+                dim = "other"
+            c.execute(
+                """INSERT INTO knowledge_policy_changes
+                   (article_id, province, policy_name, effective_date, rule_dim,
+                    change_summary, impact_target, evidence, verified, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
+                (
+                    article_id,
+                    prov,
+                    str(item.get("policy_name") or "").strip()[:100],
+                    str(item.get("effective_date") or "").strip()[:32],
+                    dim,
+                    summary,
+                    str(item.get("impact_target") or "").strip()[:80],
+                    str(item.get("evidence") or "").strip()[:240],
+                    now,
+                ),
+            )
+            p_cnt += 1
+
+        for item in (drivers or [])[:6]:
+            if not isinstance(item, dict):
+                continue
+            prov = str(item.get("province") or "").strip()[:24] or "全国"
+            meteo = str(item.get("meteo_factor") or "").strip()[:120]
+            mech = str(item.get("market_mechanism") or "").strip()[:300]
+            if not (meteo and mech):
+                continue
+            c.execute(
+                """INSERT INTO knowledge_drivers
+                   (article_id, province, period, meteo_factor, market_mechanism,
+                    strategy_hint, evidence, verified, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)""",
+                (
+                    article_id,
+                    prov,
+                    str(item.get("period") or "").strip()[:32],
+                    meteo,
+                    mech,
+                    str(item.get("strategy_hint") or "").strip()[:240],
+                    str(item.get("evidence") or "").strip()[:240],
+                    now,
+                ),
+            )
+            d_cnt += 1
+
+        if mark_extracted:
+            c.execute(
+                "UPDATE knowledge_articles SET structured_extracted_at = ?, updated_at = ? WHERE id = ?",
+                (now, now, article_id),
+            )
+
+    return {"metrics": m_cnt, "policies": p_cnt, "drivers": d_cnt}
+
+
+def _row_to_metric(r: sqlite3.Row, *, with_article: bool = False) -> dict[str, Any]:
+    mt = str(r["metric_type"] or "other")
+    out: dict[str, Any] = {
+        "id": int(r["id"]),
+        "article_id": int(r["article_id"]),
+        "province": str(r["province"]),
+        "period": str(r["period"]),
+        "metric_type": mt,
+        "metric_type_label": METRIC_TYPE_LABELS.get(mt, "其他指标"),
+        "metric_label": str(r["metric_label"] or METRIC_TYPE_LABELS.get(mt, "其他指标")),
+        "power_type": str(r["power_type"] or "全市场"),
+        "value_num": float(r["value_num"]) if r["value_num"] is not None else None,
+        "value_text": str(r["value_text"]),
+        "unit": str(r["unit"]),
+        "evidence": str(r["evidence"]),
+        "verified": bool(r["verified"]),
+        "created_at": str(r["created_at"]),
+    }
+    if with_article:
+        out["article_title"] = str(r["article_title"])
+        out["source_name"] = str(r["source_name"])
+        out["published_at"] = str(r["published_at"])
+        out["article_url"] = str(r["article_url"])
+    return out
+
+
+def _row_to_policy(r: sqlite3.Row, *, with_article: bool = False) -> dict[str, Any]:
+    dim = str(r["rule_dim"] or "other")
+    out: dict[str, Any] = {
+        "id": int(r["id"]),
+        "article_id": int(r["article_id"]),
+        "province": str(r["province"]),
+        "policy_name": str(r["policy_name"]),
+        "effective_date": str(r["effective_date"]),
+        "rule_dim": dim,
+        "rule_dim_label": RULE_DIM_LABELS.get(dim, "其他规则"),
+        "change_summary": str(r["change_summary"]),
+        "impact_target": str(r["impact_target"]),
+        "evidence": str(r["evidence"]),
+        "verified": bool(r["verified"]),
+        "created_at": str(r["created_at"]),
+    }
+    if with_article:
+        out["article_title"] = str(r["article_title"])
+        out["source_name"] = str(r["source_name"])
+        out["published_at"] = str(r["published_at"])
+        out["article_url"] = str(r["article_url"])
+    return out
+
+
+def _row_to_driver(r: sqlite3.Row, *, with_article: bool = False) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "id": int(r["id"]),
+        "article_id": int(r["article_id"]),
+        "province": str(r["province"]),
+        "period": str(r["period"]),
+        "meteo_factor": str(r["meteo_factor"]),
+        "market_mechanism": str(r["market_mechanism"]),
+        "strategy_hint": str(r["strategy_hint"]),
+        "evidence": str(r["evidence"]),
+        "verified": bool(r["verified"]),
+        "created_at": str(r["created_at"]),
+    }
+    if with_article:
+        out["article_title"] = str(r["article_title"])
+        out["source_name"] = str(r["source_name"])
+        out["published_at"] = str(r["published_at"])
+        out["article_url"] = str(r["article_url"])
+    return out
+
+
+def get_article_structured_data(article_id: int, *, override: Path | None = None) -> dict[str, list[dict[str, Any]]]:
+    initialize(override)
+    with _db(override) as c:
+        m_rows = c.execute(
+            "SELECT * FROM knowledge_metrics WHERE article_id = ? ORDER BY id ASC",
+            (article_id,),
+        ).fetchall()
+        p_rows = c.execute(
+            "SELECT * FROM knowledge_policy_changes WHERE article_id = ? ORDER BY id ASC",
+            (article_id,),
+        ).fetchall()
+        d_rows = c.execute(
+            "SELECT * FROM knowledge_drivers WHERE article_id = ? ORDER BY id ASC",
+            (article_id,),
+        ).fetchall()
+    return {
+        "metrics": [_row_to_metric(r) for r in m_rows],
+        "policies": [_row_to_policy(r) for r in p_rows],
+        "drivers": [_row_to_driver(r) for r in d_rows],
+    }
+
+
+def list_metrics(
+    *,
+    province: str = "",
+    metric_type: str = "",
+    verified: bool | None = None,
+    q: str = "",
+    page: int = 1,
+    page_size: int = 30,
+    override: Path | None = None,
+) -> dict[str, Any]:
+    initialize(override)
+    clauses = ["a.status = 'published'"]
+    params: list[Any] = []
+    if province and province != "all":
+        clauses.append("m.province = ?")
+        params.append(province)
+    if metric_type and metric_type != "all" and metric_type in METRIC_TYPE_LABELS:
+        clauses.append("m.metric_type = ?")
+        params.append(metric_type)
+    if verified is True:
+        clauses.append("m.verified = 1")
+    clean_q = (q or "").strip()
+    if clean_q:
+        like = f"%{clean_q}%"
+        clauses.append(
+            "(m.province LIKE ? OR m.metric_label LIKE ? OR m.period LIKE ? OR m.power_type LIKE ? OR m.evidence LIKE ? OR a.title LIKE ?)"
+        )
+        params.extend([like, like, like, like, like, like])
+
+    where_sql = f"WHERE {' AND '.join(clauses)}"
+    safe_ps = max(1, min(200, int(page_size)))
+    safe_p = max(1, int(page))
+    with _db(override) as c:
+        total = int(
+            c.execute(
+                f"SELECT COUNT(*) FROM knowledge_metrics m JOIN knowledge_articles a ON a.id = m.article_id {where_sql}",
+                params,
+            ).fetchone()[0]
+        )
+        total_pages = max(1, (total + safe_ps - 1) // safe_ps)
+        if safe_p > total_pages:
+            safe_p = total_pages
+        rows = c.execute(
+            f"""SELECT m.*, a.title AS article_title, a.source_name, a.published_at, a.url AS article_url
+                FROM knowledge_metrics m
+                JOIN knowledge_articles a ON a.id = m.article_id
+                {where_sql}
+                ORDER BY m.verified DESC, a.published_at DESC, m.id DESC
+                LIMIT ? OFFSET ?""",
+            [*params, safe_ps, (safe_p - 1) * safe_ps],
+        ).fetchall()
+        provs = [
+            str(r[0])
+            for r in c.execute(
+                """SELECT DISTINCT m.province
+                   FROM knowledge_metrics m
+                   JOIN knowledge_articles a ON a.id = m.article_id
+                   WHERE a.status = 'published' AND m.province != ''
+                   ORDER BY m.province ASC"""
+            ).fetchall()
+        ]
+    return {
+        "total": total,
+        "page": safe_p,
+        "page_size": safe_ps,
+        "total_pages": total_pages,
+        "provinces": provs,
+        "items": [_row_to_metric(r, with_article=True) for r in rows],
+    }
+
+
+def list_policy_changes(
+    *,
+    province: str = "",
+    rule_dim: str = "",
+    verified: bool | None = None,
+    q: str = "",
+    page: int = 1,
+    page_size: int = 30,
+    override: Path | None = None,
+) -> dict[str, Any]:
+    initialize(override)
+    clauses = ["a.status = 'published'"]
+    params: list[Any] = []
+    if province and province != "all":
+        clauses.append("p.province = ?")
+        params.append(province)
+    if rule_dim and rule_dim != "all" and rule_dim in RULE_DIM_LABELS:
+        clauses.append("p.rule_dim = ?")
+        params.append(rule_dim)
+    if verified is True:
+        clauses.append("p.verified = 1")
+    clean_q = (q or "").strip()
+    if clean_q:
+        like = f"%{clean_q}%"
+        clauses.append(
+            "(p.province LIKE ? OR p.policy_name LIKE ? OR p.change_summary LIKE ? OR p.impact_target LIKE ? OR p.evidence LIKE ? OR a.title LIKE ?)"
+        )
+        params.extend([like, like, like, like, like, like])
+
+    where_sql = f"WHERE {' AND '.join(clauses)}"
+    safe_ps = max(1, min(200, int(page_size)))
+    safe_p = max(1, int(page))
+    with _db(override) as c:
+        total = int(
+            c.execute(
+                f"SELECT COUNT(*) FROM knowledge_policy_changes p JOIN knowledge_articles a ON a.id = p.article_id {where_sql}",
+                params,
+            ).fetchone()[0]
+        )
+        total_pages = max(1, (total + safe_ps - 1) // safe_ps)
+        if safe_p > total_pages:
+            safe_p = total_pages
+        rows = c.execute(
+            f"""SELECT p.*, a.title AS article_title, a.source_name, a.published_at, a.url AS article_url
+                FROM knowledge_policy_changes p
+                JOIN knowledge_articles a ON a.id = p.article_id
+                {where_sql}
+                ORDER BY p.verified DESC, a.published_at DESC, p.id DESC
+                LIMIT ? OFFSET ?""",
+            [*params, safe_ps, (safe_p - 1) * safe_ps],
+        ).fetchall()
+        provs = [
+            str(r[0])
+            for r in c.execute(
+                """SELECT DISTINCT p.province
+                   FROM knowledge_policy_changes p
+                   JOIN knowledge_articles a ON a.id = p.article_id
+                   WHERE a.status = 'published' AND p.province != ''
+                   ORDER BY p.province ASC"""
+            ).fetchall()
+        ]
+    return {
+        "total": total,
+        "page": safe_p,
+        "page_size": safe_ps,
+        "total_pages": total_pages,
+        "provinces": provs,
+        "items": [_row_to_policy(r, with_article=True) for r in rows],
+    }
+
+
+def list_drivers(
+    *,
+    province: str = "",
+    verified: bool | None = None,
+    q: str = "",
+    page: int = 1,
+    page_size: int = 30,
+    override: Path | None = None,
+) -> dict[str, Any]:
+    initialize(override)
+    clauses = ["a.status = 'published'"]
+    params: list[Any] = []
+    if province and province != "all":
+        clauses.append("d.province = ?")
+        params.append(province)
+    if verified is True:
+        clauses.append("d.verified = 1")
+    clean_q = (q or "").strip()
+    if clean_q:
+        like = f"%{clean_q}%"
+        clauses.append(
+            "(d.province LIKE ? OR d.meteo_factor LIKE ? OR d.market_mechanism LIKE ? OR d.strategy_hint LIKE ? OR d.evidence LIKE ? OR a.title LIKE ?)"
+        )
+        params.extend([like, like, like, like, like, like])
+
+    where_sql = f"WHERE {' AND '.join(clauses)}"
+    safe_ps = max(1, min(200, int(page_size)))
+    safe_p = max(1, int(page))
+    with _db(override) as c:
+        total = int(
+            c.execute(
+                f"SELECT COUNT(*) FROM knowledge_drivers d JOIN knowledge_articles a ON a.id = d.article_id {where_sql}",
+                params,
+            ).fetchone()[0]
+        )
+        total_pages = max(1, (total + safe_ps - 1) // safe_ps)
+        if safe_p > total_pages:
+            safe_p = total_pages
+        rows = c.execute(
+            f"""SELECT d.*, a.title AS article_title, a.source_name, a.published_at, a.url AS article_url
+                FROM knowledge_drivers d
+                JOIN knowledge_articles a ON a.id = d.article_id
+                {where_sql}
+                ORDER BY d.verified DESC, a.published_at DESC, d.id DESC
+                LIMIT ? OFFSET ?""",
+            [*params, safe_ps, (safe_p - 1) * safe_ps],
+        ).fetchall()
+        provs = [
+            str(r[0])
+            for r in c.execute(
+                """SELECT DISTINCT d.province
+                   FROM knowledge_drivers d
+                   JOIN knowledge_articles a ON a.id = d.article_id
+                   WHERE a.status = 'published' AND d.province != ''
+                   ORDER BY d.province ASC"""
+            ).fetchall()
+        ]
+    return {
+        "total": total,
+        "page": safe_p,
+        "page_size": safe_ps,
+        "total_pages": total_pages,
+        "provinces": provs,
+        "items": [_row_to_driver(r, with_article=True) for r in rows],
+    }
+
+
+_STRUCTURED_TABLES = {
+    "metrics": "knowledge_metrics",
+    "policies": "knowledge_policy_changes",
+    "drivers": "knowledge_drivers",
+}
+
+
+def set_structured_verified(
+    kind: str,
+    item_id: int,
+    verified: bool,
+    *,
+    override: Path | None = None,
+) -> bool:
+    table = _STRUCTURED_TABLES.get(kind)
+    if not table:
+        raise ValueError("不支持的结构化台账类型")
+    initialize(override)
+    with _db(override) as c:
+        cur = c.execute(f"UPDATE {table} SET verified = ? WHERE id = ?", (1 if verified else 0, item_id))
+        return cur.rowcount > 0
+
+
+def delete_structured_item(kind: str, item_id: int, *, override: Path | None = None) -> bool:
+    table = _STRUCTURED_TABLES.get(kind)
+    if not table:
+        raise ValueError("不支持的结构化台账类型")
+    initialize(override)
+    with _db(override) as c:
+        cur = c.execute(f"DELETE FROM {table} WHERE id = ?", (item_id,))
+        return cur.rowcount > 0
+
+
+def list_articles_pending_extraction(
+    *,
+    limit: int = 100,
+    force: bool = False,
+    override: Path | None = None,
+) -> list[dict[str, Any]]:
+    initialize(override)
+    sql = "SELECT * FROM knowledge_articles WHERE status = 'published'"
+    if not force:
+        sql += " AND COALESCE(structured_extracted_at, '') = ''"
+    sql += " ORDER BY id DESC LIMIT ?"
+    with _db(override) as c:
+        rows = c.execute(sql, (max(1, min(500, int(limit))),)).fetchall()
+    return [_row_to_article(r, include_content=True) for r in rows]
