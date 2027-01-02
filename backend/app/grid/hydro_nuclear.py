@@ -1130,6 +1130,8 @@ def summarize_hydro_nuclear_status(
             "name": nb.name,
             "node_id": nb.node_id,
             "province": nb.province,
+            "lat": nb.lat,
+            "lon": nb.lon,
             "installed_gw": nb.installed_gw,
             "units": nb.units,
             "reactor_tech": nb.reactor_tech,

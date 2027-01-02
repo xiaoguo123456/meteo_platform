@@ -49,14 +49,68 @@ export type HydroBasinDemItem = {
   outline?: [number, number][];
 };
 
-type LayerMode = 'anomaly' | 'forcing' | 'elevation';
+export type NuclearMapBaseItem = {
+  base_id: string;
+  name: string;
+  node_id: string;
+  province: string;
+  lat?: number;
+  lon?: number;
+  installed_gw: number;
+  units: number;
+  reactor_tech: string;
+  avail_pct: number;
+};
 
-const ELEV_BAND_META = [
-  { label: '<1.5km 河谷低山', color: '#34d399' },
-  { label: '1.5–3km 峡谷中山', color: '#fbbf24' },
-  { label: '3–4.5km 高原雪带', color: '#60a5fa' },
-  { label: '>4.5km 极高寒冰川', color: '#6366f1' },
-] as const;
+export type HydroNuclearMapMode = 'hydro' | 'nuclear';
+type LayerMode = 'anomaly' | 'forcing' | 'alert';
+export type BasinAlertKind = 'storm' | 'ice_jam' | 'frozen' | 'dry' | 'none';
+
+const NUCLEAR_FALLBACK_COORDS: Record<string, [number, number]> = {
+  nuc_dayawan: [114.54, 22.6],
+  nuc_taipingling: [115.05, 22.71],
+  nuc_yangjiang: [112.26, 21.71],
+  nuc_taishan: [112.98, 21.92],
+  nuc_ningde: [120.28, 27.04],
+  nuc_fuqing: [119.45, 25.44],
+  nuc_zhangzhou: [117.49, 23.83],
+  nuc_qinshan: [120.96, 30.44],
+  nuc_sanmen: [121.64, 29.1],
+  nuc_sanao: [120.51, 27.2],
+  nuc_tianwan: [119.46, 34.69],
+  nuc_hongyanhe: [121.48, 39.8],
+  nuc_haiyang: [121.38, 36.71],
+  nuc_shidaowan: [122.52, 36.97],
+  nuc_fangchenggang: [108.56, 21.67],
+  nuc_changjiang: [108.9, 19.46],
+};
+
+const NUCLEAR_MONTHLY_AVAIL = [94, 90, 85, 84, 86, 92, 96, 96, 91, 85, 87, 94] as const;
+
+export function shortProvinceName(province: string): string {
+  return province.replace(/省|市|壮族自治区|自治区/g, '');
+}
+
+export function isStormAlertBasin(b: HydroBasinDemItem): boolean {
+  return (b.rain_72h_mm ?? 0) >= 25 || (b.storm_delta_pct ?? 0) >= 20;
+}
+
+export function classifyBasinAlert(b: HydroBasinDemItem): BasinAlertKind {
+  if (isStormAlertBasin(b)) return 'storm';
+  if (b.ice_regime === 'ice_jam') return 'ice_jam';
+  if (b.ice_regime && b.ice_regime !== 'none') return 'frozen';
+  if (b.status === '特枯' || b.status === '偏枯') return 'dry';
+  return 'none';
+}
+
+export function alertLabelForBasin(b: HydroBasinDemItem): string {
+  const kind = classifyBasinAlert(b);
+  if (kind === 'storm') return '强降水';
+  if (kind === 'ice_jam') return b.ice_regime_label || '凌汛期';
+  if (kind === 'frozen') return b.ice_regime_label || '冰封期';
+  if (kind === 'dry') return b.status;
+  return '';
+}
 
 function colorForAnomaly(anom: number): string {
   if (anom <= -35) return '#dc2626';
@@ -76,13 +130,18 @@ function colorForForcing(mm72: number): string {
   return '#7c3aed';
 }
 
-function colorForElevation(elevM: number): string {
-  if (elevM < 600) return '#6ee7b7';
-  if (elevM < 1300) return '#a7f3d0';
-  if (elevM < 2400) return '#fde68a';
-  if (elevM < 3500) return '#93c5fd';
-  if (elevM < 4400) return '#60a5fa';
-  return '#6366f1';
+function colorForAlert(kind: BasinAlertKind): string {
+  if (kind === 'storm') return '#dc2626';
+  if (kind === 'ice_jam') return '#4f46e5';
+  if (kind === 'frozen') return '#0284c7';
+  if (kind === 'dry') return '#f59e0b';
+  return '#e2e8f0';
+}
+
+function nuclearRadius(gw: number): number {
+  if (gw >= 5.5) return 7.6;
+  if (gw >= 3.0) return 6.0;
+  return 4.6;
 }
 
 function fmtFlow(v: number | undefined): string {
@@ -96,23 +155,37 @@ function fmtAreaWan(km2: number | undefined): string {
 }
 
 export default function WatershedDemMap({
+  mode = 'hydro',
   basins,
   selectedBasinId,
   onSelectBasin,
-  onDrillBasin,
+  nationalHydroAnomalyPct = 0,
+  nuclearBases = [],
+  selectedNuclearId = '',
+  onSelectNuclear,
+  nationalNuclearGw = 0,
+  nuclearUnitCount = 0,
+  nuclearSeasonalAvailPct = 94,
+  targetDate = '',
 }: {
+  mode?: HydroNuclearMapMode;
   basins: HydroBasinDemItem[];
   selectedBasinId: string;
   onSelectBasin: (basinId: string) => void;
-  onDrillBasin: (basinId: string) => void;
-  hydroSource?: string;
-  l6Count?: number;
-  zoneCount?: number;
+  nationalHydroAnomalyPct?: number;
+  nuclearBases?: NuclearMapBaseItem[];
+  selectedNuclearId?: string;
+  onSelectNuclear?: (baseId: string) => void;
+  nationalNuclearGw?: number;
+  nuclearUnitCount?: number;
+  nuclearSeasonalAvailPct?: number;
+  targetDate?: string;
 }) {
   const uid = useId().replace(/:/g, '');
   const [shapes, setShapes] = useState<ChinaShapeCollection | null>(() => getCachedProvinceShapes());
   const [layer, setLayer] = useState<LayerMode>('anomaly');
-  const [hoverId, setHoverId] = useState<string | null>(null);
+  const [hoverBasinId, setHoverBasinId] = useState<string | null>(null);
+  const [hoverNuclearId, setHoverNuclearId] = useState<string | null>(null);
 
   useEffect(() => {
     if (shapes) return;
@@ -142,10 +215,58 @@ export default function WatershedDemMap({
     return m;
   }, [basins]);
 
+  const alertSummary = useMemo(() => {
+    const storm: HydroBasinDemItem[] = [];
+    const ice: HydroBasinDemItem[] = [];
+    const dry: HydroBasinDemItem[] = [];
+    for (const b of basins) {
+      const kind = classifyBasinAlert(b);
+      if (kind === 'storm') storm.push(b);
+      else if (kind === 'ice_jam' || kind === 'frozen') ice.push(b);
+      else if (kind === 'dry') dry.push(b);
+    }
+    return {
+      storm,
+      ice,
+      dry,
+      all: [...storm, ...ice, ...dry],
+    };
+  }, [basins]);
+
   const activeBasin = useMemo(() => {
-    const targetId = hoverId || selectedBasinId;
+    const targetId = hoverBasinId || selectedBasinId;
     return basinById.get(targetId) || basins[0] || null;
-  }, [hoverId, selectedBasinId, basinById, basins]);
+  }, [hoverBasinId, selectedBasinId, basinById, basins]);
+
+  const nuclearById = useMemo(() => {
+    const m = new Map<string, NuclearMapBaseItem>();
+    for (const nb of nuclearBases) m.set(nb.base_id, nb);
+    return m;
+  }, [nuclearBases]);
+
+  const activeNuclear = useMemo(() => {
+    const targetId = hoverNuclearId || selectedNuclearId;
+    return nuclearById.get(targetId) || nuclearBases[0] || null;
+  }, [hoverNuclearId, selectedNuclearId, nuclearById, nuclearBases]);
+
+  const nuclearProvStats = useMemo(() => {
+    const map = new Map<string, { short: string; gw: number; units: number; bases: NuclearMapBaseItem[] }>();
+    for (const nb of nuclearBases) {
+      const short = shortProvinceName(nb.province);
+      const prev = map.get(short);
+      if (prev) {
+        prev.gw += nb.installed_gw;
+        prev.units += nb.units;
+        prev.bases.push(nb);
+      } else {
+        map.set(short, { short, gw: nb.installed_gw, units: nb.units, bases: [nb] });
+      }
+    }
+    for (const entry of map.values()) {
+      entry.bases.sort((a, b) => b.installed_gw - a.installed_gw);
+    }
+    return map;
+  }, [nuclearBases]);
 
   const projected = useMemo(() => {
     if (!geo) return null;
@@ -184,14 +305,28 @@ export default function WatershedDemMap({
         lagH: target.basin.routing_lag_hours ?? 18,
       });
     }
-    return { polys, dagEdges };
-  }, [geo, basins]);
+
+    const nucPoints = nuclearBases
+      .map((nb) => {
+        const fallback = NUCLEAR_FALLBACK_COORDS[nb.base_id];
+        const lon = nb.lon ?? fallback?.[0];
+        const lat = nb.lat ?? fallback?.[1];
+        if (lon == null || lat == null) return null;
+        const pt = mainProj([lon, lat]);
+        if (!pt || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) return null;
+        return { base: nb, shortProv: shortProvinceName(nb.province), x: pt[0], y: pt[1], r: nuclearRadius(nb.installed_gw) };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+
+    return { polys, dagEdges, nucPoints };
+  }, [geo, basins, nuclearBases]);
 
   const hydroSpark = useMemo(() => {
     if (!activeBasin) return null;
-    const arr = activeBasin.hourly_q_m3s && activeBasin.hourly_q_m3s.length >= 2
-      ? activeBasin.hourly_q_m3s
-      : [activeBasin.discharge_m3s, activeBasin.storm_peak_m3s ?? activeBasin.discharge_m3s];
+    const arr =
+      activeBasin.hourly_q_m3s && activeBasin.hourly_q_m3s.length >= 2
+        ? activeBasin.hourly_q_m3s
+        : [activeBasin.discharge_m3s, activeBasin.storm_peak_m3s ?? activeBasin.discharge_m3s];
     const clim = activeBasin.clim_m3s;
     const allVals = [...arr, clim];
     const lo = Math.max(0, Math.min(...allVals) * 0.85);
@@ -214,15 +349,23 @@ export default function WatershedDemMap({
       pkX: toX(pkIdx),
       pkY: toY(arr[pkIdx]),
       pkVal: arr[pkIdx],
-      minVal: Math.min(...arr),
-      maxVal: Math.max(...arr),
     };
   }, [activeBasin]);
 
   const fillForBasin = (b: HydroBasinDemItem): string => {
     if (layer === 'forcing') return colorForForcing((b.rain_72h_mm ?? 0) + (b.snowmelt_72h_mm ?? 0));
-    if (layer === 'elevation') return colorForElevation(b.elev_mean_m ?? 1000);
+    if (layer === 'alert') return colorForAlert(classifyBasinAlert(b));
     return colorForAnomaly(b.anomaly_pct);
+  };
+
+  const handleSelectLayer = (next: LayerMode) => {
+    setLayer(next);
+    if (next === 'alert' && alertSummary.all.length > 0) {
+      const cur = basinById.get(selectedBasinId);
+      if (!cur || classifyBasinAlert(cur) === 'none') {
+        onSelectBasin(alertSummary.all[0].basin_id);
+      }
+    }
   };
 
   const activeTone =
@@ -232,44 +375,107 @@ export default function WatershedDemMap({
       ? 'dry'
       : 'normal';
 
+  const natTone =
+    nationalHydroAnomalyPct >= 12 ? 'wet' : nationalHydroAnomalyPct <= -12 ? 'dry' : 'normal';
+
   const activeForcing = (activeBasin?.rain_72h_mm ?? 0) + (activeBasin?.snowmelt_72h_mm ?? 0);
-  const activeBands = activeBasin?.elev_bands && activeBasin.elev_bands.length === 4
-    ? activeBasin.elev_bands
-    : [1, 0, 0, 0];
+  const activeNuclearShortProv = activeNuclear ? shortProvinceName(activeNuclear.province) : '';
+  const activeNuclearProvInfo = activeNuclearShortProv ? nuclearProvStats.get(activeNuclearShortProv) : undefined;
+  const activeMonthIdx = useMemo(() => {
+    const m = targetDate && targetDate.length >= 7 ? Number(targetDate.slice(5, 7)) : new Date().getMonth() + 1;
+    return Number.isFinite(m) && m >= 1 && m <= 12 ? m - 1 : 0;
+  }, [targetDate]);
+
+  const activeNucPoint = useMemo(() => {
+    if (!projected || !activeNuclear) return null;
+    return projected.nucPoints.find((pt) => pt.base.base_id === activeNuclear.base_id) || null;
+  }, [projected, activeNuclear]);
 
   return (
     <div className="gd-dem-wrap">
       <div className="gd-dem-toolbar">
         <div className="gd-dem-meta">
-          <span className="gd-dem-badge">流域水情交互地图</span>
+          <span className={`gd-dem-badge${mode === 'nuclear' ? ' is-nuc' : ''}`}>
+            {mode === 'hydro' ? '水电流域地图' : '沿海核电地图'}
+          </span>
+          {mode === 'hydro' ? (
+            <span className="gd-dem-stat">
+              全国来水较常年{' '}
+              <b className={`tone-${natTone}`}>{formatSignedNumber(nationalHydroAnomalyPct, 1)}%</b>
+            </span>
+          ) : (
+            <span className="gd-dem-stat">
+              总装机 <b>{nationalNuclearGw.toFixed(1)} GW</b> · {nuclearUnitCount} 台机组
+            </span>
+          )}
         </div>
-        <div className="gd-dem-tabs" role="tablist" aria-label="流域地图着色图层">
-          {(
-            [
-              ['anomaly', '水情距平 %'],
-              ['forcing', '72h 雨雪强迫'],
-              ['elevation', '高程分布'],
-            ] as const
-          ).map(([k, label]) => (
-            <button
-              key={k}
-              type="button"
-              role="tab"
-              aria-selected={layer === k}
-              className={layer === k ? 'active' : ''}
-              onClick={() => setLayer(k)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+
+        {mode === 'hydro' ? (
+          <div className="gd-dem-tabs" role="tablist" aria-label="流域地图图层切换">
+            {(
+              [
+                ['anomaly', '来水距平'],
+                ['forcing', '72h 降水量'],
+                ['alert', '水情预警'],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                role="tab"
+                aria-selected={layer === k}
+                className={layer === k ? 'active' : ''}
+                onClick={() => handleSelectLayer(k)}
+              >
+                {label}
+                {k === 'alert' && alertSummary.all.length > 0 && (
+                  <em className="gd-dem-tab-badge">{alertSummary.all.length}</em>
+                )}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <span
+            className="gd-hn-pill has-tip"
+            tabIndex={0}
+            aria-describedby={`gd-nuc-avail-tip-${uid}`}
+          >
+            当月可用率 <b>{nuclearSeasonalAvailPct.toFixed(0)}%</b>
+            <i className="gd-info-dot" aria-hidden="true">?</i>
+            <span id={`gd-nuc-avail-tip-${uid}`} className="gd-hn-tip" role="tooltip">
+              <span className="gd-hn-tip-head">
+                <strong>当月核电季节可用率 {nuclearSeasonalAvailPct.toFixed(0)}%</strong>
+                <em>可用约 {((nationalNuclearGw * nuclearSeasonalAvailPct) / 100).toFixed(1)} GW</em>
+              </span>
+              <span className="gd-hn-tip-desc">
+                {nationalNuclearGw.toFixed(1)} GW 为全国 {nuclearUnitCount} 台机组总装机，可用率反映换料大修对实际在运基荷的影响：
+              </span>
+              <span className="gd-hn-tip-rows">
+                <span><b>7–8 月（迎峰度夏）</b><em>96%</em></span>
+                <span><b>12–1 月（迎峰度冬）</b><em>94%</em></span>
+                <span><b>3–5 / 10–11 月（大修季）</b><em>84%–87%</em></span>
+              </span>
+              <span className="gd-hn-tip-foot">沿海遇 ≥ 24 m/s 强风/台风时自动叠加减载。</span>
+            </span>
+          </span>
+        )}
       </div>
 
       <div className="gd-dem-body">
-        {/* 左：真实 90m-DEM 18 大水电流域多边形地图 */}
-        <div className="gd-dem-canvas" onMouseLeave={() => setHoverId(null)}>
+        {/* 左：全国水电流域 / 沿海核电交互地图 */}
+        <div
+          className="gd-dem-canvas"
+          onMouseLeave={() => {
+            setHoverBasinId(null);
+            setHoverNuclearId(null);
+          }}
+        >
           {geo && projected ? (
-            <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="全国 18 大水电流域水情地图">
+            <svg
+              viewBox={`0 0 ${width} ${height}`}
+              role="img"
+              aria-label={mode === 'hydro' ? '全国主要水电流域水情地图' : '全国沿海在运核电基地分布地图'}
+            >
               <defs>
                 <marker
                   id={`dagArrow_${uid}`}
@@ -291,95 +497,194 @@ export default function WatershedDemMap({
                 <path d={geo.graticulePath} fill="none" stroke="#edf1f7" strokeWidth={0.7} />
               )}
 
-              {/* 全国省级底图（浅灰轮廓） */}
+              {/* 全国省级底图 */}
               <g className="gd-dem-base">
-                {geo.mainPaths.map((p) => (
-                  <path
-                    key={p.code}
-                    d={p.d}
-                    fill="#f4f6fa"
-                    stroke="#dce3ee"
-                    strokeWidth={0.75}
-                    strokeLinejoin="round"
-                  />
-                ))}
-              </g>
-
-              {/* 18 大流域真实 HydroBASINS Level-6 外轮廓多边形 */}
-              <g className="gd-dem-basins">
-                {projected.polys.map(({ basin, d }) => {
-                  if (!d) return null;
-                  const isSel = basin.basin_id === selectedBasinId;
-                  const isHov = basin.basin_id === hoverId;
-                  const fill = fillForBasin(basin);
+                {geo.mainPaths.map((p) => {
+                  const shortName = shortProvinceName(p.name);
+                  const hasNuc = mode === 'nuclear' && nuclearProvStats.has(shortName);
+                  const isActiveProv = hasNuc && shortName === activeNuclearShortProv;
+                  const fill = hasNuc ? (isActiveProv ? '#dbeafe' : '#eef4ff') : '#f4f6fa';
+                  const stroke = isActiveProv ? '#3b82f6' : hasNuc ? '#bfd4f8' : '#dce3ee';
                   return (
                     <path
-                      key={basin.basin_id}
-                      d={d}
+                      key={p.code}
+                      d={p.d}
                       fill={fill}
-                      fillOpacity={isHov || isSel ? 0.88 : 0.68}
-                      stroke={isSel ? '#0f172a' : isHov ? '#165dff' : '#ffffff'}
-                      strokeWidth={isSel ? 2.0 : isHov ? 1.6 : 1.0}
+                      stroke={stroke}
+                      strokeWidth={isActiveProv ? 1.2 : 0.75}
                       strokeLinejoin="round"
-                      className="gd-dem-poly"
-                      onMouseEnter={() => setHoverId(basin.basin_id)}
-                      onClick={() => onSelectBasin(basin.basin_id)}
+                      className={hasNuc ? 'gd-nuc-prov-path' : undefined}
+                      onClick={
+                        hasNuc
+                          ? () => {
+                              const firstBase = nuclearProvStats.get(shortName)?.bases[0];
+                              if (firstBase) onSelectNuclear?.(firstBase.base_id);
+                            }
+                          : undefined
+                      }
                     />
                   );
                 })}
               </g>
 
-              {/* 上下游河网 DAG 演进箭头（金沙江/雅砻江/大渡河/乌江 → 三峡，红水河 → 珠江） */}
-              <g className="gd-dem-dag" pointerEvents="none">
-                {projected.dagEdges.map((e) => {
-                  const mx = (e.x1 + e.x2) / 2;
-                  const my = (e.y1 + e.y2) / 2 - 8;
-                  return (
-                    <path
-                      key={e.id}
-                      d={`M${e.x1.toFixed(1)},${e.y1.toFixed(1)} Q${mx.toFixed(1)},${my.toFixed(1)} ${e.x2.toFixed(1)},${e.y2.toFixed(1)}`}
-                      fill="none"
-                      stroke="#1e40af"
-                      strokeOpacity={0.55}
-                      strokeWidth={1.3}
-                      strokeDasharray="3 2.5"
-                      markerEnd={`url(#dagArrow_${uid})`}
-                    />
-                  );
-                })}
-              </g>
+              {mode === 'hydro' ? (
+                <>
+                  {/* 流域轮廓多边形 */}
+                  <g className="gd-dem-basins">
+                    {projected.polys.map(({ basin, d }) => {
+                      if (!d) return null;
+                      const isSel = basin.basin_id === selectedBasinId;
+                      const isHov = basin.basin_id === hoverBasinId;
+                      const alertKind = classifyBasinAlert(basin);
+                      const fill = fillForBasin(basin);
+                      const dimmed = layer === 'alert' && alertKind === 'none' && !isSel && !isHov;
+                      return (
+                        <path
+                          key={basin.basin_id}
+                          d={d}
+                          fill={fill}
+                          fillOpacity={dimmed ? 0.45 : isHov || isSel ? 0.9 : 0.72}
+                          stroke={isSel ? '#0f172a' : isHov ? '#165dff' : '#ffffff'}
+                          strokeWidth={isSel ? 2.0 : isHov ? 1.6 : 1.0}
+                          strokeLinejoin="round"
+                          className="gd-dem-poly"
+                          onMouseEnter={() => setHoverBasinId(basin.basin_id)}
+                          onClick={() => onSelectBasin(basin.basin_id)}
+                        />
+                      );
+                    })}
+                  </g>
 
-              {/* 重点大流域紧凑地名注记 */}
-              <g className="gd-dem-labels" pointerEvents="none">
-                {projected.polys.map(({ basin, cx, cy }) => {
-                  const isSel = basin.basin_id === (hoverId || selectedBasinId);
-                  const shortName = basin.name
-                    .replace('(三峡)', '')
-                    .replace('/浙闽', '')
-                    .replace('/东北', '')
-                    .replace('/西江', '')
-                    .replace('/滇西', '')
-                    .replace('中上游', '上游')
-                    .replace('长江干流', '三峡干流');
-                  return (
-                    <g key={basin.basin_id} transform={`translate(${cx.toFixed(1)}, ${cy.toFixed(1)})`}>
-                      <circle
-                        r={isSel ? 3.4 : 2.1}
-                        fill={isSel ? '#0f172a' : '#1e293b'}
-                        stroke="#ffffff"
-                        strokeWidth={1}
-                      />
-                      <text
-                        y={-5.5}
-                        textAnchor="middle"
-                        className={isSel ? 'gd-dem-label active' : 'gd-dem-label'}
-                      >
-                        {shortName}
-                      </text>
-                    </g>
-                  );
-                })}
-              </g>
+                  {/* 上下游河网流向箭头 */}
+                  <g className="gd-dem-dag" pointerEvents="none">
+                    {projected.dagEdges.map((e) => {
+                      const mx = (e.x1 + e.x2) / 2;
+                      const my = (e.y1 + e.y2) / 2 - 8;
+                      return (
+                        <path
+                          key={e.id}
+                          d={`M${e.x1.toFixed(1)},${e.y1.toFixed(1)} Q${mx.toFixed(1)},${my.toFixed(1)} ${e.x2.toFixed(1)},${e.y2.toFixed(1)}`}
+                          fill="none"
+                          stroke="#1e40af"
+                          strokeOpacity={0.5}
+                          strokeWidth={1.3}
+                          strokeDasharray="3 2.5"
+                          markerEnd={`url(#dagArrow_${uid})`}
+                        />
+                      );
+                    })}
+                  </g>
+
+                  {/* 流域紧凑地名注记 */}
+                  <g className="gd-dem-labels" pointerEvents="none">
+                    {projected.polys.map(({ basin, cx, cy }) => {
+                      const isSel = basin.basin_id === (hoverBasinId || selectedBasinId);
+                      const alertKind = classifyBasinAlert(basin);
+                      const shortName = basin.name
+                        .replace('(三峡)', '')
+                        .replace('/浙闽', '')
+                        .replace('/东北', '')
+                        .replace('/西江', '')
+                        .replace('/滇西', '')
+                        .replace('中上游', '上游')
+                        .replace('长江干流', '三峡干流');
+                      return (
+                        <g key={basin.basin_id} transform={`translate(${cx.toFixed(1)}, ${cy.toFixed(1)})`}>
+                          <circle
+                            r={isSel ? 3.4 : layer === 'alert' && alertKind !== 'none' ? 2.8 : 2.1}
+                            fill={isSel ? '#0f172a' : '#1e293b'}
+                            stroke="#ffffff"
+                            strokeWidth={1}
+                          />
+                          <text
+                            y={-5.5}
+                            textAnchor="middle"
+                            className={isSel ? 'gd-dem-label active' : 'gd-dem-label'}
+                          >
+                            {shortName}
+                          </text>
+                        </g>
+                      );
+                    })}
+                  </g>
+                </>
+              ) : (
+                <>
+                  {/* 沿海核电省份名称 */}
+                  <g className="gd-dem-labels" pointerEvents="none">
+                    {geo.labels
+                      .filter((lb) => nuclearProvStats.has(lb.short))
+                      .map((lb) => {
+                        const isActive = lb.short === activeNuclearShortProv;
+                        return (
+                          <text
+                            key={lb.code}
+                            x={lb.x + (lb.short === '海南' ? 6 : 0)}
+                            y={lb.y + (lb.short === '海南' ? 5 : 0)}
+                            textAnchor="middle"
+                            className={isActive ? 'gd-nuc-prov-label active' : 'gd-nuc-prov-label'}
+                          >
+                            {lb.short}
+                          </text>
+                        );
+                      })}
+                  </g>
+
+                  {/* 16 座沿海在运核电基地点位 */}
+                  <g className="gd-nuc-markers">
+                    {projected.nucPoints.map((pt) => {
+                      const isSel = pt.base.base_id === selectedNuclearId;
+                      const isHov = pt.base.base_id === hoverNuclearId;
+                      const isSameProv = pt.shortProv === activeNuclearShortProv;
+                      const active = isSel || isHov;
+                      return (
+                        <g
+                          key={pt.base.base_id}
+                          transform={`translate(${pt.x.toFixed(1)}, ${pt.y.toFixed(1)})`}
+                          className="gd-nuc-marker"
+                          onMouseEnter={() => setHoverNuclearId(pt.base.base_id)}
+                          onClick={() => onSelectNuclear?.(pt.base.base_id)}
+                        >
+                          {active && (
+                            <circle
+                              r={pt.r + 4.5}
+                              fill="rgba(22, 93, 255, 0.16)"
+                              stroke="#165dff"
+                              strokeWidth={1.1}
+                            />
+                          )}
+                          <circle
+                            r={active ? pt.r + 1.1 : pt.r}
+                            fill={active ? '#165dff' : isSameProv ? '#4f46e5' : '#6366f1'}
+                            fillOpacity={active ? 1 : isSameProv ? 0.92 : 0.78}
+                            stroke="#ffffff"
+                            strokeWidth={active ? 2 : 1.4}
+                          />
+                        </g>
+                      );
+                    })}
+                  </g>
+
+                  {/* 当前选中 / 悬停核电基地标注 */}
+                  {activeNucPoint && (() => {
+                    const labelText = `${activeNucPoint.base.name.replace('核电基地', '').replace('核电', '')} ${activeNucPoint.base.installed_gw.toFixed(1)}GW`;
+                    const placeLeft = activeNucPoint.x > width - 190;
+                    const tx = placeLeft ? activeNucPoint.x - activeNucPoint.r - 8 : activeNucPoint.x + activeNucPoint.r + 8;
+                    return (
+                      <g pointerEvents="none">
+                        <text
+                          x={tx}
+                          y={activeNucPoint.y + 3.5}
+                          textAnchor={placeLeft ? 'end' : 'start'}
+                          className="gd-nuc-active-callout"
+                        >
+                          {labelText}
+                        </text>
+                      </g>
+                    );
+                  })()}
+                </>
+              )}
 
               {/* 南海诸岛插图框 */}
               <g>
@@ -407,44 +712,79 @@ export default function WatershedDemMap({
               </g>
             </svg>
           ) : (
-            <div className="gd-dem-loading">正在加载流域底图…</div>
+            <div className="gd-dem-loading">正在加载中国地图…</div>
           )}
 
           {/* 图例条 */}
           <div className="gd-dem-legend">
-            {layer === 'anomaly' && (
+            {mode === 'hydro' ? (
               <>
-                <span><i style={{ background: '#dc2626' }} />特枯 ≤-35%</span>
-                <span><i style={{ background: '#f97316' }} />偏枯 -15%</span>
-                <span><i style={{ background: '#38bdf8' }} />平水</span>
-                <span><i style={{ background: '#10b981' }} />偏丰 +12%</span>
-                <span><i style={{ background: '#047857' }} />强丰 ≥+35%</span>
+                {layer === 'anomaly' && (
+                  <>
+                    <span><i style={{ background: '#dc2626' }} />特枯 ≤-35%</span>
+                    <span><i style={{ background: '#f97316' }} />偏枯 -15%</span>
+                    <span><i style={{ background: '#38bdf8' }} />平水</span>
+                    <span><i style={{ background: '#10b981' }} />偏丰 +12%</span>
+                    <span><i style={{ background: '#047857' }} />强丰 ≥+35%</span>
+                  </>
+                )}
+                {layer === 'forcing' && (
+                  <>
+                    <span><i style={{ background: '#e2e8f0' }} />无降水</span>
+                    <span><i style={{ background: '#bae6fd' }} />小雨 &lt;5mm</span>
+                    <span><i style={{ background: '#38bdf8' }} />中雨 5-15</span>
+                    <span><i style={{ background: '#0284c7' }} />大雨 15-35</span>
+                    <span><i style={{ background: '#4f46e5' }} />暴雨 ≥35mm</span>
+                  </>
+                )}
+                {layer === 'alert' && (
+                  <>
+                    <span><i style={{ background: '#dc2626' }} />强降水预警 ({alertSummary.storm.length})</span>
+                    <span><i style={{ background: '#0284c7' }} />冰封/防凌 ({alertSummary.ice.length})</span>
+                    <span><i style={{ background: '#f59e0b' }} />偏枯/特枯 ({alertSummary.dry.length})</span>
+                    <span><i style={{ background: '#e2e8f0' }} />正常</span>
+                  </>
+                )}
+                <span className="gd-dem-legend-dag">- -▸ 河网流向</span>
+              </>
+            ) : (
+              <>
+                <span><i className="is-dot sm" style={{ background: '#6366f1' }} />&lt;3 GW</span>
+                <span><i className="is-dot md" style={{ background: '#4f46e5' }} />3–5.5 GW</span>
+                <span><i className="is-dot lg" style={{ background: '#165dff' }} />≥5.5 GW</span>
+                <span><i style={{ background: '#dbeafe', border: '1px solid #93c5fd' }} />核电省份</span>
               </>
             )}
-            {layer === 'forcing' && (
-              <>
-                <span><i style={{ background: '#e2e8f0' }} />无雨雪</span>
-                <span><i style={{ background: '#bae6fd' }} />小雨 &lt;5mm</span>
-                <span><i style={{ background: '#38bdf8' }} />中雨 5-15</span>
-                <span><i style={{ background: '#0284c7' }} />大雨 15-35</span>
-                <span><i style={{ background: '#4f46e5' }} />暴雨 ≥35mm</span>
-              </>
-            )}
-            {layer === 'elevation' && (
-              <>
-                <span><i style={{ background: '#6ee7b7' }} />&lt;600m</span>
-                <span><i style={{ background: '#fde68a' }} />1.3–2.4km</span>
-                <span><i style={{ background: '#93c5fd' }} />2.4–3.5km</span>
-                <span><i style={{ background: '#6366f1' }} />&gt;4.4km 雪源</span>
-              </>
-            )}
-            <span className="gd-dem-legend-dag">- -▸ 河网演进方向</span>
           </div>
         </div>
 
-        {/* 右：选中流域 90m-DEM 高程带 + 72h 暴雨/融雪洪水波诊断卡 */}
-        {activeBasin && (
+        {/* 右：选中流域 / 核电基地详情面板 */}
+        {mode === 'hydro' && activeBasin && (
           <aside className="gd-dem-inspector">
+            {layer === 'alert' && (
+              <div className="gd-dem-alert-bar" aria-label="当前流域水情预警清单">
+                {alertSummary.all.length > 0 ? (
+                  alertSummary.all.map((ab) => {
+                    const kind = classifyBasinAlert(ab);
+                    const isSel = ab.basin_id === activeBasin.basin_id;
+                    return (
+                      <button
+                        key={ab.basin_id}
+                        type="button"
+                        className={`gd-dem-alert-chip kind-${kind}${isSel ? ' active' : ''}`}
+                        onClick={() => onSelectBasin(ab.basin_id)}
+                      >
+                        <em>{alertLabelForBasin(ab)}</em>
+                        <span>{ab.name}</span>
+                      </button>
+                    );
+                  })
+                ) : (
+                  <span className="gd-dem-alert-empty">当前无流域水情预警</span>
+                )}
+              </div>
+            )}
+
             <div className="gd-dem-ins-head">
               <div>
                 <div className="gd-dem-ins-title-row">
@@ -452,6 +792,9 @@ export default function WatershedDemMap({
                   <span className={`gd-hydro-tag ${activeTone}`}>
                     {activeBasin.status} {formatSignedNumber(activeBasin.anomaly_pct, 1)}%
                   </span>
+                  {isStormAlertBasin(activeBasin) && (
+                    <span className="gd-storm-tag">强降水</span>
+                  )}
                   {activeBasin.ice_regime && activeBasin.ice_regime !== 'none' && (() => {
                     const isJam = activeBasin.ice_regime === 'ice_jam';
                     const iceLabel = activeBasin.ice_regime_label || (isJam ? '凌汛期' : '冰封期');
@@ -490,18 +833,13 @@ export default function WatershedDemMap({
                 </div>
                 <p className="gd-dem-ins-sub">
                   {activeBasin.region_label} · 区间集水 {fmtAreaWan(activeBasin.excl_area_km2)}
-                  {activeBasin.total_up_area_km2 && activeBasin.excl_area_km2 && activeBasin.total_up_area_km2 > activeBasin.excl_area_km2 * 1.05
+                  {activeBasin.total_up_area_km2 &&
+                  activeBasin.excl_area_km2 &&
+                  activeBasin.total_up_area_km2 > activeBasin.excl_area_km2 * 1.05
                     ? `（含上游总计 ${fmtAreaWan(activeBasin.total_up_area_km2)}）`
                     : ''}
                 </p>
               </div>
-              <button
-                type="button"
-                className="gd-dem-drill-btn"
-                onClick={() => onDrillBasin(activeBasin.basin_id)}
-              >
-                下钻电网 ▸
-              </button>
             </div>
 
             {/* 4 项实时物理指标 */}
@@ -512,7 +850,7 @@ export default function WatershedDemMap({
                 <em>常年 {fmtFlow(activeBasin.clim_m3s)} m³/s</em>
               </div>
               <div className="gd-dem-kpi">
-                <span>未来 72h 流域雨雪</span>
+                <span>未来 72h 降水量</span>
                 <strong>{activeForcing.toFixed(1)} <small>mm</small></strong>
                 <em>
                   降雨 {(activeBasin.rain_72h_mm ?? 0).toFixed(1)} · 融雪 {(activeBasin.snowmelt_72h_mm ?? 0).toFixed(1)}
@@ -529,40 +867,6 @@ export default function WatershedDemMap({
                 <em>
                   {activeBasin.major_station_count} 座梯级 · 库容 {(activeBasin.reg_storage_100m3 ?? 0).toFixed(0)} 亿m³
                 </em>
-              </div>
-            </div>
-
-            {/* 四高程带面积分布 */}
-            <div className="gd-dem-hypso">
-              <div className="gd-dem-hypso-head">
-                <span>高程带分布</span>
-                <span>
-                  均海拔 <b>{Math.round(activeBasin.elev_mean_m ?? 0)} m</b> · 汇流滞时 <b>{(activeBasin.routing_lag_hours ?? 18).toFixed(0)}h</b>
-                </span>
-              </div>
-              <div className="gd-dem-hypso-bar">
-                {activeBands.map((share, idx) =>
-                  share > 0.005 ? (
-                    <span
-                      key={idx}
-                      style={{
-                        width: `${(share * 100).toFixed(1)}%`,
-                        background: ELEV_BAND_META[idx].color,
-                      }}
-                      title={`${ELEV_BAND_META[idx].label}: ${(share * 100).toFixed(1)}%`}
-                    />
-                  ) : null,
-                )}
-              </div>
-              <div className="gd-dem-hypso-legend">
-                {activeBands.map((share, idx) =>
-                  share > 0.01 ? (
-                    <span key={idx}>
-                      <i style={{ background: ELEV_BAND_META[idx].color }} />
-                      {ELEV_BAND_META[idx].label.split(' ')[0]} <b>{(share * 100).toFixed(0)}%</b>
-                    </span>
-                  ) : null,
-                )}
               </div>
             </div>
 
@@ -608,8 +912,9 @@ export default function WatershedDemMap({
               </div>
             )}
 
-            {/* 河网上下游拓扑联接提示 */}
-            {((activeBasin.upstream_basin_ids && activeBasin.upstream_basin_ids.length > 0) || activeBasin.downstream_basin_id) && (
+            {/* 河网上下游拓扑联接 */}
+            {((activeBasin.upstream_basin_ids && activeBasin.upstream_basin_ids.length > 0) ||
+              activeBasin.downstream_basin_id) && (
               <div className="gd-dem-dag-chips">
                 {activeBasin.upstream_basin_ids && activeBasin.upstream_basin_ids.length > 0 && (
                   <span>
@@ -617,11 +922,7 @@ export default function WatershedDemMap({
                     {activeBasin.upstream_basin_ids.map((uidItem) => {
                       const up = basinById.get(uidItem);
                       return (
-                        <button
-                          key={uidItem}
-                          type="button"
-                          onClick={() => onSelectBasin(uidItem)}
-                        >
+                        <button key={uidItem} type="button" onClick={() => onSelectBasin(uidItem)}>
                           {up?.name || uidItem}
                         </button>
                       );
@@ -631,16 +932,121 @@ export default function WatershedDemMap({
                 {activeBasin.downstream_basin_id && (
                   <span>
                     汇入下游：
-                    <button
-                      type="button"
-                      onClick={() => onSelectBasin(activeBasin.downstream_basin_id!)}
-                    >
+                    <button type="button" onClick={() => onSelectBasin(activeBasin.downstream_basin_id!)}>
                       {basinById.get(activeBasin.downstream_basin_id)?.name || activeBasin.downstream_basin_id}
                     </button>
                   </span>
                 )}
               </div>
             )}
+          </aside>
+        )}
+
+        {mode === 'nuclear' && activeNuclear && (
+          <aside className="gd-dem-inspector">
+            <div className="gd-dem-ins-head">
+              <div>
+                <div className="gd-dem-ins-title-row">
+                  <h4>{activeNuclear.name}</h4>
+                  <span className="gd-nuc-units">{activeNuclearShortProv}</span>
+                </div>
+                <p className="gd-dem-ins-sub">
+                  {activeNuclear.reactor_tech} · {activeNuclear.units} 台在运机组
+                </p>
+              </div>
+            </div>
+
+            <div className="gd-dem-kpis">
+              <div className="gd-dem-kpi">
+                <span>单基地装机</span>
+                <strong>{activeNuclear.installed_gw.toFixed(2)} <small>GW</small></strong>
+                <em>{activeNuclear.units} 台机组</em>
+              </div>
+              <div className="gd-dem-kpi">
+                <span>当月可用出力</span>
+                <strong>
+                  {((activeNuclear.installed_gw * (activeNuclear.avail_pct || nuclearSeasonalAvailPct)) / 100).toFixed(2)}{' '}
+                  <small>GW</small>
+                </strong>
+                <em>季节可用率 {(activeNuclear.avail_pct || nuclearSeasonalAvailPct).toFixed(0)}%</em>
+              </div>
+              <div className="gd-dem-kpi">
+                <span>{activeNuclearShortProv}核电合计</span>
+                <strong>{(activeNuclearProvInfo?.gw ?? activeNuclear.installed_gw).toFixed(1)} <small>GW</small></strong>
+                <em>
+                  {activeNuclearProvInfo?.bases.length ?? 1} 基地 · 占全国{' '}
+                  {nationalNuclearGw > 0
+                    ? (((activeNuclearProvInfo?.gw ?? activeNuclear.installed_gw) / nationalNuclearGw) * 100).toFixed(0)
+                    : 0}
+                  %
+                </em>
+              </div>
+              <div className="gd-dem-kpi">
+                <span>全国在运核电</span>
+                <strong>{nationalNuclearGw.toFixed(1)} <small>GW</small></strong>
+                <em>可用约 {((nationalNuclearGw * nuclearSeasonalAvailPct) / 100).toFixed(1)} GW</em>
+              </div>
+            </div>
+
+            {/* 同省核电基地切换列表 */}
+            {activeNuclearProvInfo && activeNuclearProvInfo.bases.length > 0 && (
+              <div className="gd-nuc-base-box">
+                <div className="gd-dem-hypso-head">
+                  <span>{activeNuclearShortProv}在运基地</span>
+                  <span>
+                    共 <b>{activeNuclearProvInfo.units}</b> 台
+                  </span>
+                </div>
+                <div className="gd-nuc-base-list">
+                  {activeNuclearProvInfo.bases.map((b) => {
+                    const isSel = b.base_id === activeNuclear.base_id;
+                    return (
+                      <button
+                        key={b.base_id}
+                        type="button"
+                        className={`gd-nuc-base-row${isSel ? ' active' : ''}`}
+                        onClick={() => onSelectNuclear?.(b.base_id)}
+                      >
+                        <span className="gd-nuc-base-name">
+                          <strong>{b.name}</strong>
+                          <small>{b.reactor_tech}</small>
+                        </span>
+                        <span className="gd-nuc-base-val">
+                          <b>{b.installed_gw.toFixed(2)} GW</b>
+                          <em>{b.units} 台</em>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* 全年核电季节可用率走势 */}
+            <div className="gd-dem-spark-box">
+              <div className="gd-dem-hypso-head">
+                <span>月度季节可用率</span>
+                <span>
+                  当月 <b>{nuclearSeasonalAvailPct.toFixed(0)}%</b>
+                </span>
+              </div>
+              <div className="gd-nuc-season-bars" aria-label="1至12月核电季节可用率">
+                {NUCLEAR_MONTHLY_AVAIL.map((pct, idx) => {
+                  const isCur = idx === activeMonthIdx;
+                  const hPct = Math.max(24, Math.round(((pct - 78) / 20) * 100));
+                  return (
+                    <span
+                      key={idx}
+                      className={`gd-nuc-season-col${isCur ? ' active' : ''}`}
+                      title={`${idx + 1}月：${pct}%`}
+                    >
+                      <i style={{ height: `${hPct}%` }} />
+                      <em>{idx + 1}</em>
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
           </aside>
         )}
       </div>

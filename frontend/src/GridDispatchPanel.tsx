@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { fetchJson } from './net';
-import WatershedDemMap, { type HydroBasinDemItem } from './WatershedDemMap';
+import WatershedDemMap, {
+  isStormAlertBasin,
+  shortProvinceName,
+  type HydroBasinDemItem,
+  type HydroNuclearMapMode,
+} from './WatershedDemMap';
 import { corridorAt, HIGH_LOADING_PCT } from './gridFlow';
 import { gridDispatchClientCache } from './gridDispatchCache';
 import {
@@ -232,6 +237,8 @@ export type NuclearBaseSummary = {
   name: string;
   node_id: string;
   province: string;
+  lat?: number;
+  lon?: number;
   installed_gw: number;
   units: number;
   reactor_tech: string;
@@ -359,27 +366,6 @@ const RISK_LABEL: Record<'high' | 'medium' | 'low', string> = {
   low: '消纳顺畅',
 };
 
-const BASIN_TO_NODE: Record<string, string> = {
-  jinsha_lower: 'sc',
-  jinsha_upper: 'yn',
-  yalong: 'sc',
-  dadu: 'sc',
-  min_jialing: 'sc',
-  yangtze_tg: 'hb_c',
-  qing_han: 'hb_c',
-  lancang: 'yn',
-  nujiang: 'yn',
-  wujiang: 'gz',
-  hongshui: 'gx',
-  yellow_upper: 'qh',
-  yuan_xiang: 'hn_c',
-  minjiang_fj: 'fj',
-  ganjiang_jx: 'jx',
-  pearl_gd: 'gd_wing',
-  yarlung_xz: 'xz',
-  songhua_yalu: 'jl',
-};
-
 // 跨组件轻量客户端缓存，切 Tab 零闪烁
 export { gridDispatchClientCache };
 
@@ -491,7 +477,9 @@ export default function GridDispatchPanel({
   const [nodeSearch, setNodeSearch] = useState<string>('');
   const [alertsExpanded, setAlertsExpanded] = useState<boolean>(false);
   const [basinsExpanded, setBasinsExpanded] = useState<boolean>(false);
+  const [hnMode, setHnMode] = useState<HydroNuclearMapMode>('hydro');
   const [selectedBasinId, setSelectedBasinId] = useState<string>('jinsha_lower');
+  const [selectedNuclearId, setSelectedNuclearId] = useState<string>('nuc_yangjiang');
   const chartCardRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -797,40 +785,46 @@ export default function GridDispatchPanel({
 
   if (!data || !activeTarget) return null;
 
-  // 独立「水电与核电」一级 Tab 视图
+  // 独立「水电与核电」一级 Tab 视图（单卡内可切换水电流域与沿海核电地图）
   if (view === 'hydro') {
     const hn = data.hydro_nuclear;
     if (!hn || !hn.basins.length) {
       return <div className="gd-ver-empty">暂无流域来水与核电基荷数据。</div>;
     }
     const visibleBasins = basinsExpanded ? hn.basins : hn.basins.slice(0, 9);
-    const frozenBasins = hn.basins.filter((b) => b.ice_regime && b.ice_regime !== 'none');
-    const natTone = hn.national_hydro_anomaly_pct >= 12 ? 'wet' : hn.national_hydro_anomaly_pct <= -12 ? 'dry' : 'normal';
-    const drillBasinNode = (basinId: string) => {
-      const targetNid = BASIN_TO_NODE[basinId];
-      if (!targetNid) return;
-      const nd = data.nodes.find((n) => n.node_id === targetNid);
-      if (nd) selectNodeDrill(nd.node_id, nd.region);
-    };
-    const nucByProv = new Map<string, { label: string; gw: number; units: number; bases: number; nodeId: string }>();
+    const hasNuclear = hn.nuclear_bases.length > 0;
+    const activeMode: HydroNuclearMapMode = hnMode === 'nuclear' && hasNuclear ? 'nuclear' : 'hydro';
+
+    const nucByProv = new Map<
+      string,
+      { label: string; gw: number; units: number; bases: number; leadBaseId: string; leadGw: number }
+    >();
     for (const nb of hn.nuclear_bases) {
-      const shortProv = nb.province.replace(/省|市|壮族自治区|自治区/g, '');
+      const shortProv = shortProvinceName(nb.province);
       const prev = nucByProv.get(shortProv);
       if (prev) {
         prev.gw += nb.installed_gw;
         prev.units += nb.units;
         prev.bases += 1;
+        if (nb.installed_gw > prev.leadGw) {
+          prev.leadGw = nb.installed_gw;
+          prev.leadBaseId = nb.base_id;
+        }
       } else {
         nucByProv.set(shortProv, {
           label: shortProv,
           gw: nb.installed_gw,
           units: nb.units,
           bases: 1,
-          nodeId: nb.node_id,
+          leadBaseId: nb.base_id,
+          leadGw: nb.installed_gw,
         });
       }
     }
     const nucGroups = Array.from(nucByProv.values()).sort((a, b) => b.gw - a.gw);
+    const currentNuclearBase =
+      hn.nuclear_bases.find((nb) => nb.base_id === selectedNuclearId) ?? hn.nuclear_bases[0] ?? null;
+    const activeNuclearProv = currentNuclearBase ? shortProvinceName(currentNuclearBase.province) : '';
 
     return (
       <div className="gd-root" style={{ opacity: loading ? 0.72 : 1, transition: 'opacity .16s ease' }}>
@@ -838,50 +832,36 @@ export default function GridDispatchPanel({
           <div className="gd-section-head">
             <div>
               <span className="outlook-card-kicker">{hn.target_date} · 更新于 {fmtTime(data.generated_at)}</span>
-              <h3>全国 {hn.basin_count} 个主要流域来水</h3>
+              <h3>
+                {activeMode === 'hydro'
+                  ? `全国 ${hn.basin_count} 个主要流域来水`
+                  : `全国 ${hn.nuclear_base_count} 座沿海核电基地`}
+              </h3>
             </div>
-            <div className="gd-hn-pills">
-              <span className={`gd-hn-pill ${natTone}`}>
-                全国来水较常年
-                <b>{formatSignedNumber(hn.national_hydro_anomaly_pct, 1)}%</b>
-              </span>
-              {(hn.storm_alert_basin_count ?? 0) > 0 && (
-                <span className="gd-hn-pill wet">
-                  72h 强降水预警 <b>{hn.storm_alert_basin_count} 流域</b>
-                </span>
-              )}
-              {frozenBasins.length > 0 && (
-                <span
-                  className="gd-hn-pill ice has-tip"
-                  tabIndex={0}
-                  aria-describedby="gd-ice-summary-tip"
+            <div className="gd-hn-head-actions">
+              <div className="gd-seg-group" role="tablist" aria-label="水电与核电视图切换">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeMode === 'hydro'}
+                  className={activeMode === 'hydro' ? 'active' : ''}
+                  onClick={() => setHnMode('hydro')}
                 >
-                  冰封/防凌 <b>{frozenBasins.length} 流域</b>
-                  <i className="gd-info-dot" aria-hidden="true">?</i>
-                  <span id="gd-ice-summary-tip" className="gd-hn-tip" role="tooltip">
-                    <span className="gd-hn-tip-head">
-                      <strong>北方高寒河道冰期</strong>
-                      <em>冰下发电</em>
-                    </span>
-                    <span className="gd-hn-tip-desc">
-                      河面冬季封冻时，断面径流为冰盖下过流；主力大水库通过深水口照常发电，中小径流水电因结冰降载。
-                    </span>
-                    <span className="gd-hn-tip-rows">
-                      {frozenBasins.map((fb) => (
-                        <span key={fb.basin_id}>
-                          <b>{fb.name}</b>
-                          <em>
-                            {fb.ice_regime_label || (fb.ice_regime === 'ice_jam' ? '凌汛期' : '冰封期')}
-                            {fb.temp_mean_c != null && Number.isFinite(fb.temp_mean_c) ? ` · ${fb.temp_mean_c.toFixed(0)}°C` : ''}
-                          </em>
-                        </span>
-                      ))}
-                    </span>
-                    <span className="gd-hn-tip-foot">各流域「平水 / 偏丰」为相对当月常年同期均值的比较。</span>
-                  </span>
-                </span>
-              )}
-              {hn.basins.length > 9 && (
+                  水电流域 ({hn.basin_count})
+                </button>
+                {hasNuclear && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeMode === 'nuclear'}
+                    className={activeMode === 'nuclear' ? 'active' : ''}
+                    onClick={() => setHnMode('nuclear')}
+                  >
+                    沿海核电 ({hn.nuclear_base_count})
+                  </button>
+                )}
+              </div>
+              {activeMode === 'hydro' && hn.basins.length > 9 && (
                 <button type="button" className="gd-link-btn" onClick={() => setBasinsExpanded((v) => !v)}>
                   {basinsExpanded ? '收起流域' : `展开全部 ${hn.basins.length} 流域`}
                 </button>
@@ -890,135 +870,106 @@ export default function GridDispatchPanel({
           </div>
 
           <WatershedDemMap
+            mode={activeMode}
             basins={hn.basins}
             selectedBasinId={selectedBasinId}
             onSelectBasin={(bid) => setSelectedBasinId(bid)}
-            onDrillBasin={drillBasinNode}
+            nationalHydroAnomalyPct={hn.national_hydro_anomaly_pct}
+            nuclearBases={hn.nuclear_bases}
+            selectedNuclearId={currentNuclearBase?.base_id ?? ''}
+            onSelectNuclear={(baseId) => setSelectedNuclearId(baseId)}
+            nationalNuclearGw={hn.national_nuclear_gw}
+            nuclearUnitCount={hn.nuclear_unit_count}
+            nuclearSeasonalAvailPct={hn.nuclear_seasonal_avail_pct}
+            targetDate={hn.target_date}
           />
 
-          <div className="gd-basin-grid">
-            {visibleBasins.map((b) => {
-              const tone = b.status === '偏丰' ? 'wet' : b.status === '偏枯' || b.status === '特枯' ? 'dry' : 'normal';
-              const isSelected = selectedBasinId === b.basin_id;
-              const rain72 = (b.rain_72h_mm ?? 0) + (b.snowmelt_72h_mm ?? 0);
-              const hasIce = Boolean(b.ice_regime && b.ice_regime !== 'none');
-              const isJam = b.ice_regime === 'ice_jam';
-              const iceLabel = b.ice_regime_label || (isJam ? '凌汛期' : '冰封期');
-              const peakPct = b.ice_peak_cap_pct ?? (isJam ? 78 : 88);
-              const rorPct = b.ice_small_ror_pct ?? (isJam ? 55 : 28);
-              return (
-                <button
-                  key={b.basin_id}
-                  type="button"
-                  className={`gd-basin-item${isSelected ? ' selected' : ''}`}
-                  title={`点击查看 ${b.name} 详情，双击下钻 ${b.region_label} 电网`}
-                  onClick={() => setSelectedBasinId(b.basin_id)}
-                  onDoubleClick={() => drillBasinNode(b.basin_id)}
-                >
-                  <div className="gd-basin-top">
-                    <div className="gd-basin-title">
-                      <strong>{b.name}</strong>
-                      <small>{b.region_label}</small>
-                    </div>
-                    <span className="gd-basin-tags">
-                      {hasIce && (
-                        <span className={`gd-ice-tag compact has-tip${isJam ? ' jam' : ''}`}>
-                          {iceLabel}
-                          <span className="gd-hn-tip gd-ice-card-tip" role="tooltip">
-                            <span className="gd-hn-tip-head">
-                              <strong>{b.name} · {iceLabel}</strong>
-                              <em>{isJam ? '防凌控泄' : '冰下发电'}</em>
+          {activeMode === 'hydro' ? (
+            <div className="gd-basin-grid">
+              {visibleBasins.map((b) => {
+                const tone = b.status === '偏丰' ? 'wet' : b.status === '偏枯' || b.status === '特枯' ? 'dry' : 'normal';
+                const isSelected = selectedBasinId === b.basin_id;
+                const rain72 = (b.rain_72h_mm ?? 0) + (b.snowmelt_72h_mm ?? 0);
+                const hasStorm = isStormAlertBasin(b);
+                const hasIce = Boolean(b.ice_regime && b.ice_regime !== 'none');
+                const isJam = b.ice_regime === 'ice_jam';
+                const iceLabel = b.ice_regime_label || (isJam ? '凌汛期' : '冰封期');
+                const peakPct = b.ice_peak_cap_pct ?? (isJam ? 78 : 88);
+                const rorPct = b.ice_small_ror_pct ?? (isJam ? 55 : 28);
+                return (
+                  <button
+                    key={b.basin_id}
+                    type="button"
+                    className={`gd-basin-item${isSelected ? ' selected' : ''}`}
+                    title={`点击查看 ${b.name} 详情`}
+                    onClick={() => setSelectedBasinId(b.basin_id)}
+                  >
+                    <div className="gd-basin-top">
+                      <div className="gd-basin-title">
+                        <strong>{b.name}</strong>
+                        <small>{b.region_label}</small>
+                      </div>
+                      <span className="gd-basin-tags">
+                        {hasStorm && <span className="gd-storm-tag">强降水</span>}
+                        {hasIce && (
+                          <span className={`gd-ice-tag compact has-tip${isJam ? ' jam' : ''}`}>
+                            {iceLabel}
+                            <span className="gd-hn-tip gd-ice-card-tip" role="tooltip">
+                              <span className="gd-hn-tip-head">
+                                <strong>{b.name} · {iceLabel}</strong>
+                                <em>{isJam ? '防凌控泄' : '冰下发电'}</em>
+                              </span>
+                              <span className="gd-hn-tip-desc">
+                                {isJam
+                                  ? '封河/开河防凌窗口，梯级大坝控泄平抑流量波动。'
+                                  : '河面冬季封冻，大型调节水库照常冰下深水发电，中小径流水电因结冰降载。'}
+                              </span>
+                              <span className="gd-hn-tip-rows">
+                                <span><b>主力大库</b><em>正常发电 · 调峰 ×{peakPct}%</em></span>
+                                <span><b>中小径流水电</b><em>约 ×{rorPct}%</em></span>
+                              </span>
+                              <span className="gd-hn-tip-foot">「{b.status}」为相对当月常年同期均值的比较。</span>
                             </span>
-                            <span className="gd-hn-tip-desc">
-                              {isJam
-                                ? '封河/开河防凌窗口，梯级大坝控泄平抑流量波动。'
-                                : '河面冬季封冻，大型调节水库照常冰下深水发电，中小径流水电因结冰降载。'}
-                            </span>
-                            <span className="gd-hn-tip-rows">
-                              <span><b>主力大库</b><em>正常发电 · 调峰 ×{peakPct}%</em></span>
-                              <span><b>中小径流水电</b><em>约 ×{rorPct}%</em></span>
-                            </span>
-                            <span className="gd-hn-tip-foot">「{b.status}」为相对当月常年同期均值的比较。</span>
                           </span>
+                        )}
+                        <span className={`gd-hydro-tag ${tone}`}>
+                          {b.status} {formatSignedNumber(b.anomaly_pct, 0)}%
                         </span>
-                      )}
-                      <span className={`gd-hydro-tag ${tone}`}>
-                        {b.status} {formatSignedNumber(b.anomaly_pct, 0)}%
                       </span>
-                    </span>
-                  </div>
-                  <div className="gd-basin-metrics">
-                    <span>
-                      径流 <b>{b.discharge_m3s >= 1000 ? `${(b.discharge_m3s / 1000).toFixed(2)}k` : b.discharge_m3s.toFixed(0)}</b> m³/s
-                      <small> / 常年 {b.clim_m3s >= 1000 ? `${(b.clim_m3s / 1000).toFixed(2)}k` : b.clim_m3s.toFixed(0)}</small>
-                    </span>
-                    <span>
-                      梯级 <b>{b.major_installed_gw.toFixed(1)}</b> GW
-                    </span>
-                  </div>
-                  <div className="gd-basin-bar-row">
-                    <span>来水 {b.wetness_pct.toFixed(0)}%</span>
-                    <span className="gd-basin-bar-track">
-                      <i className={tone} style={{ width: `${Math.max(4, Math.min(100, b.wetness_pct))}%` }} />
-                    </span>
-                    <span>{rain72 >= 0.5 ? `72h雨雪 ${rain72.toFixed(0)}mm` : `海拔 ${Math.round(b.elev_mean_m ?? 0)}m`}</span>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-
-        {nucGroups.length > 0 && (
-          <section className="outlook-card gd-hn-card gd-nuc-card">
-            <div className="gd-section-head">
-              <div>
-                <span className="outlook-card-kicker">
-                  {hn.nuclear_base_count} 座在运基地 · {hn.nuclear_unit_count} 台机组
-                </span>
-                <h3>沿海核电基荷</h3>
-              </div>
-              <div className="gd-hn-pills">
-                <span
-                  className="gd-hn-pill has-tip"
-                  tabIndex={0}
-                  aria-describedby="gd-nuc-avail-tip"
-                >
-                  总装机 <b>{hn.national_nuclear_gw.toFixed(1)} GW</b>（可用率 {hn.nuclear_seasonal_avail_pct.toFixed(0)}%）
-                  <i className="gd-info-dot" aria-hidden="true">?</i>
-                  <span id="gd-nuc-avail-tip" className="gd-hn-tip" role="tooltip">
-                    <span className="gd-hn-tip-head">
-                      <strong>当月核电季节可用率 {hn.nuclear_seasonal_avail_pct.toFixed(0)}%</strong>
-                      <em>可用约 {((hn.national_nuclear_gw * hn.nuclear_seasonal_avail_pct) / 100).toFixed(1)} GW</em>
-                    </span>
-                    <span className="gd-hn-tip-desc">
-                      {hn.national_nuclear_gw.toFixed(1)} GW 为全国 {hn.nuclear_unit_count} 台机组总装机，可用率反映换料大修对实际在运基荷的影响：
-                    </span>
-                    <span className="gd-hn-tip-rows">
-                      <span><b>7–8 月（迎峰度夏）</b><em>96%</em></span>
-                      <span><b>12–1 月（迎峰度冬）</b><em>94%</em></span>
-                      <span><b>3–5 / 10–11 月（大修季）</b><em>84%–87%</em></span>
-                    </span>
-                    <span className="gd-hn-tip-foot">沿海遇 ≥ 24 m/s 强风/台风时自动叠加减载。</span>
-                  </span>
-                </span>
-              </div>
+                    </div>
+                    <div className="gd-basin-metrics">
+                      <span>
+                        径流 <b>{b.discharge_m3s >= 1000 ? `${(b.discharge_m3s / 1000).toFixed(2)}k` : b.discharge_m3s.toFixed(0)}</b> m³/s
+                        <small> / 常年 {b.clim_m3s >= 1000 ? `${(b.clim_m3s / 1000).toFixed(2)}k` : b.clim_m3s.toFixed(0)}</small>
+                      </span>
+                      <span>
+                        梯级 <b>{b.major_installed_gw.toFixed(1)}</b> GW
+                      </span>
+                    </div>
+                    <div className="gd-basin-bar-row">
+                      <span>来水 {b.wetness_pct.toFixed(0)}%</span>
+                      <span className="gd-basin-bar-track">
+                        <i className={tone} style={{ width: `${Math.max(4, Math.min(100, b.wetness_pct))}%` }} />
+                      </span>
+                      <span>{rain72 >= 0.5 ? `72h降水 ${rain72.toFixed(0)}mm` : `${b.major_station_count} 座梯级`}</span>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
-
-            <div className="gd-nuc-grid" aria-label="沿海在运核电基地分布">
+          ) : (
+            <div className="gd-nuc-grid" aria-label="沿海在运核电省份分布">
               {nucGroups.map((g) => {
                 const availGw = (g.gw * hn.nuclear_seasonal_avail_pct) / 100;
                 const sharePct = hn.national_nuclear_gw > 0 ? (g.gw / hn.national_nuclear_gw) * 100 : 0;
+                const isSelected = g.label === activeNuclearProv;
                 return (
                   <button
                     key={g.label}
                     type="button"
-                    className="gd-nuc-item"
-                    title={`点击下钻 ${g.label} 所在电网调度`}
-                    onClick={() => {
-                      const nd = data.nodes.find((n) => n.node_id === g.nodeId);
-                      if (nd) selectNodeDrill(nd.node_id, nd.region);
-                    }}
+                    className={`gd-nuc-item${isSelected ? ' selected' : ''}`}
+                    title={`查看 ${g.label} 核电基地分布`}
+                    onClick={() => setSelectedNuclearId(g.leadBaseId)}
                   >
                     <div className="gd-nuc-item-top">
                       <strong>{g.label}</strong>
@@ -1041,8 +992,8 @@ export default function GridDispatchPanel({
                 );
               })}
             </div>
-          </section>
-        )}
+          )}
+        </section>
       </div>
     );
   }

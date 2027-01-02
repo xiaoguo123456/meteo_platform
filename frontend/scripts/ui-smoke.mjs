@@ -485,15 +485,44 @@ const ROUTES = [
         const btn = Array.from(document.querySelectorAll('.outlook-module-tabs button')).find((b) => b.textContent?.includes('水电与核电'));
         if (btn) btn.click();
       })()`);
+      await waitForSelector(cdp, '.gd-basin-grid');
+    },
+    postCheck: async (cdp) =>
+      cdp.eval(`(() => {
+        const cards = document.querySelectorAll('.gd-hn-card');
+        if (cards.length !== 1) return \`水电与核电应收拢为单卡切换视图，实际渲染 \${cards.length} 张卡片\`;
+        const txt = document.body?.innerText || '';
+        if (txt.includes('下钻电网') || txt.includes('高程分布') || txt.includes('高程带分布') || txt.includes('雨雪强迫')) {
+          return '水电与核电仍残留已移除的下钻电网、高程分布或雨雪强迫文案';
+        }
+        const tabLabels = Array.from(document.querySelectorAll('.gd-dem-tabs button')).map((b) => b.textContent?.trim() || '');
+        if (!tabLabels.some((t) => t.includes('72h 降水量')) || !tabLabels.some((t) => t.includes('水情预警'))) {
+          return \`流域地图图层切换缺少 72h 降水量 或 水情预警: \${tabLabels.join(', ')}\`;
+        }
+        return null;
+      })()`),
+  },
+  {
+    name: 'outlook-nuclear',
+    hash: '#outlook',
+    waitSelector: '.outlook-module-tabs button',
+    beforeAudit: async (cdp) => {
+      await cdp.eval(`(() => {
+        const btn = Array.from(document.querySelectorAll('.outlook-module-tabs button')).find((b) => b.textContent?.includes('水电与核电'));
+        if (btn) btn.click();
+      })()`);
+      await waitForSelector(cdp, '.gd-hn-head-actions button');
+      await cdp.eval(`(() => {
+        const btn = Array.from(document.querySelectorAll('.gd-hn-head-actions button')).find((b) => b.textContent?.includes('沿海核电'));
+        if (btn) btn.click();
+      })()`);
       await waitForSelector(cdp, '.gd-nuc-grid');
     },
     postCheck: async (cdp) =>
       cdp.eval(`(() => {
-        const hydroCard = document.querySelector('.gd-hn-card:not(.gd-nuc-card)');
-        const nucCard = document.querySelector('.gd-nuc-card');
-        if (!hydroCard || !nucCard) return '水电与核电未拆分为两张独立卡片';
-        const gap = nucCard.getBoundingClientRect().top - hydroCard.getBoundingClientRect().bottom;
-        if (gap < 12) return \`水电与核电卡片间距过窄 (\${gap.toFixed(1)}px < 12px)\`;
+        const cards = document.querySelectorAll('.gd-hn-card');
+        if (cards.length !== 1) return \`沿海核电视图应在同一卡片内切换，实际渲染 \${cards.length} 张卡片\`;
+        if (!document.querySelector('.gd-nuc-grid')) return '沿海核电省份网格未渲染';
         return null;
       })()`),
   },

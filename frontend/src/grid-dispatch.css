@@ -1670,23 +1670,6 @@
   color: var(--text-3);
 }
 
-.gd-dem-drill-btn {
-  padding: 4px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--brand-border);
-  background: var(--brand-soft);
-  color: var(--brand);
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.gd-dem-drill-btn:hover {
-  background: var(--brand);
-  color: #ffffff;
-}
-
 .gd-dem-kpis {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1725,8 +1708,8 @@
   color: var(--text-3);
 }
 
-.gd-dem-hypso,
-.gd-dem-spark-box {
+.gd-dem-spark-box,
+.gd-nuc-base-box {
   padding: 8px 10px;
   border-radius: 7px;
   border: 1px solid var(--border-light);
@@ -1754,44 +1737,9 @@
   font-weight: 600;
 }
 
-.gd-dem-hypso-bar {
-  display: flex;
-  height: 8px;
-  border-radius: 999px;
-  overflow: hidden;
-  background: #e5e9f2;
-  margin-bottom: 6px;
-}
-
-.gd-dem-hypso-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: 10px;
-  color: var(--text-3);
-}
-
-.gd-dem-hypso-legend span {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-}
-
-.gd-dem-hypso-legend i {
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  border-radius: 2px;
-}
-
-.gd-dem-hypso-legend b {
-  font-family: var(--font-mono);
-  color: var(--text-2);
-}
-
 .gd-dem-spark-svg {
   width: 100%;
-  height: 54px;
+  height: 60px;
   display: block;
 }
 
@@ -1833,6 +1781,288 @@
   border-color: #165dff;
 }
 
+/* 水情预警图层与核电地图增强样式 */
+.gd-hn-head-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.gd-dem-badge.is-nuc {
+  background: #eef2ff;
+  color: #4338ca;
+}
+
+.gd-dem-stat {
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.gd-dem-stat b {
+  font-family: var(--font-mono);
+  color: var(--text-1);
+}
+
+.gd-dem-stat b.tone-wet {
+  color: #007d22;
+}
+
+.gd-dem-stat b.tone-dry {
+  color: #b85000;
+}
+
+.gd-dem-stat b.tone-normal {
+  color: var(--brand);
+}
+
+.gd-dem-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #fee2e2;
+  color: #dc2626;
+  font: 600 10px/1 var(--font-mono);
+  font-style: normal;
+}
+
+.gd-dem-tabs button.active .gd-dem-tab-badge {
+  background: #dc2626;
+  color: #ffffff;
+}
+
+.gd-dem-alert-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-light);
+}
+
+.gd-dem-alert-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-page);
+  font-size: 11px;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: border-color 0.14s, background-color 0.14s;
+}
+
+.gd-dem-alert-chip em {
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.gd-dem-alert-chip.kind-storm em {
+  color: #dc2626;
+}
+
+.gd-dem-alert-chip.kind-frozen em {
+  color: #0284c7;
+}
+
+.gd-dem-alert-chip.kind-ice_jam em {
+  color: #4f46e5;
+}
+
+.gd-dem-alert-chip.kind-dry em {
+  color: #d97706;
+}
+
+.gd-dem-alert-chip:hover,
+.gd-dem-alert-chip.active {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  color: var(--text-1);
+}
+
+.gd-dem-alert-empty {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.gd-storm-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid #fecaca;
+  background: #fef2f2;
+  color: #dc2626;
+  font: 600 10px/1.35 var(--font-sans);
+  white-space: nowrap;
+}
+
+.gd-dem-legend i.is-dot {
+  border-radius: 999px;
+}
+
+.gd-dem-legend i.is-dot.sm {
+  width: 6px;
+  height: 6px;
+}
+
+.gd-dem-legend i.is-dot.md {
+  width: 8px;
+  height: 8px;
+}
+
+.gd-dem-legend i.is-dot.lg {
+  width: 10px;
+  height: 10px;
+}
+
+.gd-nuc-prov-path {
+  cursor: pointer;
+  transition: fill 0.15s ease;
+}
+
+.gd-nuc-prov-label {
+  font: 600 9.5px var(--font-sans);
+  fill: #475569;
+  paint-order: stroke;
+  stroke: rgba(255, 255, 255, 0.9);
+  stroke-width: 2.5px;
+}
+
+.gd-nuc-prov-label.active {
+  fill: #1e40af;
+  font-weight: 700;
+}
+
+.gd-nuc-marker {
+  cursor: pointer;
+}
+
+.gd-nuc-active-callout {
+  font: 600 10.5px var(--font-sans);
+  fill: #0f172a;
+  paint-order: stroke;
+  stroke: rgba(255, 255, 255, 0.95);
+  stroke-width: 3.5px;
+}
+
+.gd-nuc-base-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 176px;
+  overflow-y: auto;
+}
+
+.gd-nuc-base-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: var(--bg-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s, background-color 0.14s;
+}
+
+.gd-nuc-base-row:hover {
+  border-color: var(--brand-border);
+}
+
+.gd-nuc-base-row.active {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.gd-nuc-base-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.gd-nuc-base-name strong {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gd-nuc-base-name small {
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+.gd-nuc-base-val {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  flex-shrink: 0;
+}
+
+.gd-nuc-base-val b {
+  font: 600 11.5px var(--font-mono);
+  color: var(--text-1);
+}
+
+.gd-nuc-base-val em {
+  font-style: normal;
+  font: 10px var(--font-mono);
+  color: var(--text-3);
+}
+
+.gd-nuc-season-bars {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  align-items: end;
+  gap: 4px;
+  height: 54px;
+  padding-top: 4px;
+}
+
+.gd-nuc-season-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  height: 100%;
+  gap: 3px;
+}
+
+.gd-nuc-season-col i {
+  width: 100%;
+  max-width: 14px;
+  border-radius: 3px 3px 1px 1px;
+  background: #cbd5e1;
+  transition: background-color 0.14s;
+}
+
+.gd-nuc-season-col.active i {
+  background: #165dff;
+}
+
+.gd-nuc-season-col em {
+  font-style: normal;
+  font: 9.5px/1 var(--font-mono);
+  color: var(--text-3);
+}
+
+.gd-nuc-season-col.active em {
+  color: var(--brand);
+  font-weight: 700;
+}
+
 @media (max-width: 980px) {
   .gd-dem-body {
     grid-template-columns: minmax(0, 1fr);
@@ -1860,6 +2090,12 @@
 .gd-nuc-item:hover {
   border-color: var(--brand-border);
   background: var(--brand-soft);
+}
+
+.gd-nuc-item.selected {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  box-shadow: 0 0 0 1px rgba(22, 93, 255, 0.14);
 }
 
 .gd-nuc-item-top {
