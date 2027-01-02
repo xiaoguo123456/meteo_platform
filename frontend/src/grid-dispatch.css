@@ -134,45 +134,119 @@
   color: var(--brand);
 }
 
-.gd-region-pills {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 7px;
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border-light);
+.gd-region-select {
+  position: relative;
 }
 
-.gd-region-pill {
+.gd-region-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 11px;
-  border-radius: 999px;
+  gap: 7px;
+  height: 30px;
+  padding: 0 10px;
+  min-width: 158px;
+  border-radius: 7px;
   border: 1px solid var(--border-default);
-  background: var(--bg-page);
-  color: var(--text-2);
+  background: var(--bg-surface);
+  color: var(--text-1);
   font-size: 12px;
-  transition: border-color 0.14s, background-color 0.14s, color 0.14s;
+  cursor: pointer;
+  transition: border-color 0.14s, box-shadow 0.14s;
 }
 
-.gd-region-pill:hover {
+.gd-region-trigger:hover {
   border-color: var(--brand-border);
+}
+
+.gd-region-trigger[aria-expanded='true'] {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 2px rgba(22, 93, 255, 0.12);
+}
+
+.gd-region-trigger-label {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.gd-region-trigger strong {
+  font-weight: 600;
   color: var(--text-1);
 }
 
-.gd-region-pill.active {
-  border-color: var(--brand);
+.gd-region-trigger em {
+  margin-left: auto;
+  font-style: normal;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.gd-region-trigger svg {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  color: var(--text-3);
+  transition: transform 0.15s;
+}
+
+.gd-region-trigger[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+.gd-region-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 224px;
+  padding: 5px;
+  z-index: 30;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  box-shadow: var(--shadow-lg, 0 12px 28px rgba(15, 23, 42, 0.12));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.gd-region-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s, color 0.12s;
+}
+
+.gd-region-option:hover {
+  background: var(--bg-page);
+  color: var(--text-1);
+}
+
+.gd-region-option.selected {
   background: var(--brand-soft);
   color: var(--brand);
 }
 
-.gd-region-pill strong {
+.gd-region-option strong {
   font-weight: 600;
+  color: inherit;
 }
 
-.gd-region-pill em {
+.gd-region-option em {
+  margin-left: auto;
   font-style: normal;
   font-family: var(--font-mono);
   font-size: 11px;
@@ -183,6 +257,7 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
+  flex-shrink: 0;
 }
 
 .gd-dot.risk-high {
@@ -201,22 +276,25 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
-  border-radius: 999px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 7px;
   background: #eef4ff;
   border: 1px solid #bed3ff;
   color: var(--brand);
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
 .gd-node-crumb button {
   width: 16px;
   height: 16px;
   border-radius: 50%;
+  border: none;
   background: rgba(22, 93, 255, 0.14);
   color: var(--brand);
   font-size: 12px;
   line-height: 1;
+  cursor: pointer;
 }
 
 /* 6 格 KPI */
@@ -651,9 +729,13 @@
 }
 
 .gd-link-btn {
+  padding: 2px 4px;
+  border: none;
+  background: transparent;
   font-size: 12px;
   color: var(--brand);
   font-weight: 500;
+  cursor: pointer;
 }
 
 .gd-alert-grid {
@@ -1257,6 +1339,48 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
+}
+
+.gd-basin-more {
+  display: flex;
+  justify-content: center;
+  margin-top: 12px;
+}
+
+.gd-basin-more-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.14s, background-color 0.14s, color 0.14s;
+}
+
+.gd-basin-more-btn:hover {
+  border-color: var(--brand-border);
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.gd-basin-more-btn svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.15s;
+}
+
+.gd-basin-more-btn[aria-expanded='true'] svg {
+  transform: rotate(180deg);
 }
 
 .gd-basin-item {

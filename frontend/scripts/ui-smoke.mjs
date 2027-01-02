@@ -473,6 +473,12 @@ const ROUTES = [
         if (labels.includes('交易晨报') || labels.includes('刷新')) {
           return '消纳与调度控制栏仍包含已移除的交易晨报或手动刷新按钮';
         }
+        if (document.querySelector('.gd-region-pills')) {
+          return '消纳与调度仍渲染平铺区域胶囊栏，未替换为筛选下拉框';
+        }
+        if (!document.querySelector('.gd-region-trigger')) {
+          return '消纳与调度缺少同步电网筛选下拉框';
+        }
         return null;
       })()`),
   },
@@ -498,6 +504,12 @@ const ROUTES = [
         const tabLabels = Array.from(document.querySelectorAll('.gd-dem-tabs button')).map((b) => b.textContent?.trim() || '');
         if (!tabLabels.some((t) => t.includes('72h 降水量')) || !tabLabels.some((t) => t.includes('水情预警'))) {
           return \`流域地图图层切换缺少 72h 降水量 或 水情预警: \${tabLabels.join(', ')}\`;
+        }
+        const grid = document.querySelector('.gd-basin-grid');
+        const moreBtn = document.querySelector('.gd-basin-more-btn');
+        if (!moreBtn) return '超过 9 个流域时缺少流域网格下方的展开按钮';
+        if (moreBtn.getBoundingClientRect().top < grid.getBoundingClientRect().bottom - 1) {
+          return '流域展开按钮未位于流域网格下方';
         }
         return null;
       })()`),

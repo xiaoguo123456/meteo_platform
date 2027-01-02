@@ -440,6 +440,103 @@ function nodeToSeries(node: DispatchNode, times: string[]): DispatchSeriesPoint[
   }));
 }
 
+function GridRegionSelect({
+  national,
+  regions,
+  selectedRegion,
+  selectedNodeId,
+  onSelectRegion,
+}: {
+  national: DispatchSummary;
+  regions: DispatchRegion[];
+  selectedRegion: string;
+  selectedNodeId: string | null;
+  onSelectRegion: (region: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: globalThis.PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [open]);
+
+  const activeRegionObj = selectedRegion ? regions.find((r) => r.region === selectedRegion) : null;
+  const triggerRisk = activeRegionObj?.risk_level ?? national.risk_level;
+  const triggerLabel = activeRegionObj ? `${activeRegionObj.region}电网` : '全国总览';
+  const triggerUtil = (activeRegionObj?.re_util_pct ?? national.re_util_pct).toFixed(1);
+
+  return (
+    <div
+      className="gd-region-select"
+      ref={root}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') setOpen(false);
+      }}
+    >
+      <button
+        type="button"
+        className="gd-region-trigger"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label="筛选同步电网区域"
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="gd-region-trigger-label">电网</span>
+        <span className={`gd-dot risk-${triggerRisk}`} />
+        <strong>{triggerLabel}</strong>
+        <em>{triggerUtil}%</em>
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M4 6l4 4 4-4" />
+        </svg>
+      </button>
+      {open && (
+        <div className="gd-region-menu" role="listbox" aria-label="选择同步电网区域">
+          <button
+            type="button"
+            role="option"
+            aria-selected={!selectedRegion && !selectedNodeId}
+            className={`gd-region-option${!selectedRegion && !selectedNodeId ? ' selected' : ''}`}
+            onClick={() => {
+              onSelectRegion('');
+              setOpen(false);
+            }}
+          >
+            <span className={`gd-dot risk-${national.risk_level}`} />
+            <strong>全国总览</strong>
+            <em>{national.re_util_pct.toFixed(1)}%</em>
+          </button>
+          {regions.map((r) => {
+            const isSelected = selectedRegion === r.region && !selectedNodeId;
+            return (
+              <button
+                key={r.region}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                className={`gd-region-option${isSelected ? ' selected' : ''}`}
+                title={`${r.operator} · 弃电 ${r.re_curtail_gwh.toFixed(1)} GWh`}
+                onClick={() => {
+                  onSelectRegion(r.region);
+                  setOpen(false);
+                }}
+              >
+                <span className={`gd-dot risk-${r.risk_level}`} />
+                <strong>{r.region}</strong>
+                <em>{r.re_util_pct.toFixed(1)}%</em>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function GridDispatchPanel({
   initialData,
   view = 'dispatch',
@@ -861,11 +958,6 @@ export default function GridDispatchPanel({
                   </button>
                 )}
               </div>
-              {activeMode === 'hydro' && hn.basins.length > 9 && (
-                <button type="button" className="gd-link-btn" onClick={() => setBasinsExpanded((v) => !v)}>
-                  {basinsExpanded ? '收起流域' : `展开全部 ${hn.basins.length} 流域`}
-                </button>
-              )}
             </div>
           </div>
 
@@ -885,78 +977,95 @@ export default function GridDispatchPanel({
           />
 
           {activeMode === 'hydro' ? (
-            <div className="gd-basin-grid">
-              {visibleBasins.map((b) => {
-                const tone = b.status === '偏丰' ? 'wet' : b.status === '偏枯' || b.status === '特枯' ? 'dry' : 'normal';
-                const isSelected = selectedBasinId === b.basin_id;
-                const rain72 = (b.rain_72h_mm ?? 0) + (b.snowmelt_72h_mm ?? 0);
-                const hasStorm = isStormAlertBasin(b);
-                const hasIce = Boolean(b.ice_regime && b.ice_regime !== 'none');
-                const isJam = b.ice_regime === 'ice_jam';
-                const iceLabel = b.ice_regime_label || (isJam ? '凌汛期' : '冰封期');
-                const peakPct = b.ice_peak_cap_pct ?? (isJam ? 78 : 88);
-                const rorPct = b.ice_small_ror_pct ?? (isJam ? 55 : 28);
-                return (
-                  <button
-                    key={b.basin_id}
-                    type="button"
-                    className={`gd-basin-item${isSelected ? ' selected' : ''}`}
-                    title={`点击查看 ${b.name} 详情`}
-                    onClick={() => setSelectedBasinId(b.basin_id)}
-                  >
-                    <div className="gd-basin-top">
-                      <div className="gd-basin-title">
-                        <strong>{b.name}</strong>
-                        <small>{b.region_label}</small>
-                      </div>
-                      <span className="gd-basin-tags">
-                        {hasStorm && <span className="gd-storm-tag">强降水</span>}
-                        {hasIce && (
-                          <span className={`gd-ice-tag compact has-tip${isJam ? ' jam' : ''}`}>
-                            {iceLabel}
-                            <span className="gd-hn-tip gd-ice-card-tip" role="tooltip">
-                              <span className="gd-hn-tip-head">
-                                <strong>{b.name} · {iceLabel}</strong>
-                                <em>{isJam ? '防凌控泄' : '冰下发电'}</em>
+            <>
+              <div className="gd-basin-grid">
+                {visibleBasins.map((b) => {
+                  const tone = b.status === '偏丰' ? 'wet' : b.status === '偏枯' || b.status === '特枯' ? 'dry' : 'normal';
+                  const isSelected = selectedBasinId === b.basin_id;
+                  const rain72 = (b.rain_72h_mm ?? 0) + (b.snowmelt_72h_mm ?? 0);
+                  const hasStorm = isStormAlertBasin(b);
+                  const hasIce = Boolean(b.ice_regime && b.ice_regime !== 'none');
+                  const isJam = b.ice_regime === 'ice_jam';
+                  const iceLabel = b.ice_regime_label || (isJam ? '凌汛期' : '冰封期');
+                  const peakPct = b.ice_peak_cap_pct ?? (isJam ? 78 : 88);
+                  const rorPct = b.ice_small_ror_pct ?? (isJam ? 55 : 28);
+                  return (
+                    <button
+                      key={b.basin_id}
+                      type="button"
+                      className={`gd-basin-item${isSelected ? ' selected' : ''}`}
+                      title={`点击查看 ${b.name} 详情`}
+                      onClick={() => setSelectedBasinId(b.basin_id)}
+                    >
+                      <div className="gd-basin-top">
+                        <div className="gd-basin-title">
+                          <strong>{b.name}</strong>
+                          <small>{b.region_label}</small>
+                        </div>
+                        <span className="gd-basin-tags">
+                          {hasStorm && <span className="gd-storm-tag">强降水</span>}
+                          {hasIce && (
+                            <span className={`gd-ice-tag compact has-tip${isJam ? ' jam' : ''}`}>
+                              {iceLabel}
+                              <span className="gd-hn-tip gd-ice-card-tip" role="tooltip">
+                                <span className="gd-hn-tip-head">
+                                  <strong>{b.name} · {iceLabel}</strong>
+                                  <em>{isJam ? '防凌控泄' : '冰下发电'}</em>
+                                </span>
+                                <span className="gd-hn-tip-desc">
+                                  {isJam
+                                    ? '封河/开河防凌窗口，梯级大坝控泄平抑流量波动。'
+                                    : '河面冬季封冻，大型调节水库照常冰下深水发电，中小径流水电因结冰降载。'}
+                                </span>
+                                <span className="gd-hn-tip-rows">
+                                  <span><b>主力大库</b><em>正常发电 · 调峰 ×{peakPct}%</em></span>
+                                  <span><b>中小径流水电</b><em>约 ×{rorPct}%</em></span>
+                                </span>
+                                <span className="gd-hn-tip-foot">「{b.status}」为相对当月常年同期均值的比较。</span>
                               </span>
-                              <span className="gd-hn-tip-desc">
-                                {isJam
-                                  ? '封河/开河防凌窗口，梯级大坝控泄平抑流量波动。'
-                                  : '河面冬季封冻，大型调节水库照常冰下深水发电，中小径流水电因结冰降载。'}
-                              </span>
-                              <span className="gd-hn-tip-rows">
-                                <span><b>主力大库</b><em>正常发电 · 调峰 ×{peakPct}%</em></span>
-                                <span><b>中小径流水电</b><em>约 ×{rorPct}%</em></span>
-                              </span>
-                              <span className="gd-hn-tip-foot">「{b.status}」为相对当月常年同期均值的比较。</span>
                             </span>
+                          )}
+                          <span className={`gd-hydro-tag ${tone}`}>
+                            {b.status} {formatSignedNumber(b.anomaly_pct, 0)}%
                           </span>
-                        )}
-                        <span className={`gd-hydro-tag ${tone}`}>
-                          {b.status} {formatSignedNumber(b.anomaly_pct, 0)}%
                         </span>
-                      </span>
-                    </div>
-                    <div className="gd-basin-metrics">
-                      <span>
-                        径流 <b>{b.discharge_m3s >= 1000 ? `${(b.discharge_m3s / 1000).toFixed(2)}k` : b.discharge_m3s.toFixed(0)}</b> m³/s
-                        <small> / 常年 {b.clim_m3s >= 1000 ? `${(b.clim_m3s / 1000).toFixed(2)}k` : b.clim_m3s.toFixed(0)}</small>
-                      </span>
-                      <span>
-                        梯级 <b>{b.major_installed_gw.toFixed(1)}</b> GW
-                      </span>
-                    </div>
-                    <div className="gd-basin-bar-row">
-                      <span>来水 {b.wetness_pct.toFixed(0)}%</span>
-                      <span className="gd-basin-bar-track">
-                        <i className={tone} style={{ width: `${Math.max(4, Math.min(100, b.wetness_pct))}%` }} />
-                      </span>
-                      <span>{rain72 >= 0.5 ? `72h降水 ${rain72.toFixed(0)}mm` : `${b.major_station_count} 座梯级`}</span>
-                    </div>
+                      </div>
+                      <div className="gd-basin-metrics">
+                        <span>
+                          径流 <b>{b.discharge_m3s >= 1000 ? `${(b.discharge_m3s / 1000).toFixed(2)}k` : b.discharge_m3s.toFixed(0)}</b> m³/s
+                          <small> / 常年 {b.clim_m3s >= 1000 ? `${(b.clim_m3s / 1000).toFixed(2)}k` : b.clim_m3s.toFixed(0)}</small>
+                        </span>
+                        <span>
+                          梯级 <b>{b.major_installed_gw.toFixed(1)}</b> GW
+                        </span>
+                      </div>
+                      <div className="gd-basin-bar-row">
+                        <span>来水 {b.wetness_pct.toFixed(0)}%</span>
+                        <span className="gd-basin-bar-track">
+                          <i className={tone} style={{ width: `${Math.max(4, Math.min(100, b.wetness_pct))}%` }} />
+                        </span>
+                        <span>{rain72 >= 0.5 ? `72h降水 ${rain72.toFixed(0)}mm` : `${b.major_station_count} 座梯级`}</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+              {hn.basins.length > 9 && (
+                <div className="gd-basin-more">
+                  <button
+                    type="button"
+                    className="gd-basin-more-btn"
+                    aria-expanded={basinsExpanded}
+                    onClick={() => setBasinsExpanded((v) => !v)}
+                  >
+                    <span>{basinsExpanded ? '收起部分流域' : `展开全部 ${hn.basins.length} 个流域`}</span>
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M4 6l4 4 4-4" />
+                    </svg>
                   </button>
-                );
-              })}
-            </div>
+                </div>
+              )}
+            </>
           ) : (
             <div className="gd-nuc-grid" aria-label="沿海在运核电省份分布">
               {nucGroups.map((g) => {
@@ -1013,6 +1122,25 @@ export default function GridDispatchPanel({
             {activeTarget.subtitle && <p className="gd-subtitle">{activeTarget.subtitle}</p>}
           </div>
           <div className="gd-control-actions">
+            {selectedNodeId && activeTarget.kind === 'node' && (
+              <span className="gd-node-crumb">
+                节点：<b>{activeTarget.title}</b>
+                <button
+                  type="button"
+                  onClick={() => setSelectedNodeId(null)}
+                  aria-label="退出节点筛选"
+                >
+                  ×
+                </button>
+              </span>
+            )}
+            <GridRegionSelect
+              national={data.national.summary}
+              regions={data.regions}
+              selectedRegion={selectedRegion}
+              selectedNodeId={selectedNodeId}
+              onSelectRegion={selectRegionPill}
+            />
             <div className="gd-seg-group" role="group" aria-label="预报时长">
               {HORIZONS.map((h) => (
                 <button
@@ -1039,51 +1167,6 @@ export default function GridDispatchPanel({
               ))}
             </div>
           </div>
-        </div>
-
-        {/* 8 大真实同步电网区切换条 */}
-        <div className="gd-region-pills" role="tablist" aria-label="8 大真实同步电网区域">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={!selectedRegion && !selectedNodeId}
-            className={`gd-region-pill ${!selectedRegion && !selectedNodeId ? 'active' : ''}`}
-            onClick={() => selectRegionPill('')}
-          >
-            <span className={`gd-dot risk-${data.national.summary.risk_level}`} />
-            <strong>全国总览</strong>
-            <em>{data.national.summary.re_util_pct.toFixed(1)}%</em>
-          </button>
-          {data.regions.map((r) => {
-            const isActive = selectedRegion === r.region && !selectedNodeId;
-            return (
-              <button
-                key={r.region}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                className={`gd-region-pill ${isActive ? 'active' : ''}`}
-                title={`${r.operator} · 弃电 ${r.re_curtail_gwh.toFixed(1)} GWh`}
-                onClick={() => selectRegionPill(r.region)}
-              >
-                <span className={`gd-dot risk-${r.risk_level}`} />
-                <strong>{r.region}</strong>
-                <em>{r.re_util_pct.toFixed(1)}%</em>
-              </button>
-            );
-          })}
-          {selectedNodeId && activeTarget.kind === 'node' && (
-            <span className="gd-node-crumb">
-              节点：<b>{activeTarget.title}</b>
-              <button
-                type="button"
-                onClick={() => setSelectedNodeId(null)}
-                aria-label="退出节点下钻"
-              >
-                ×
-              </button>
-            </span>
-          )}
         </div>
       </section>
 
