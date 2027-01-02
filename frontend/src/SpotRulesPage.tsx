@@ -194,10 +194,8 @@ function RulesProvinceSelect({
 
 export default function SpotRulesPage({
   onOpenPrice,
-  onOpenVpp,
 }: {
   onOpenPrice?: (areaCode: string) => void;
-  onOpenVpp?: () => void;
 }) {
   const [data, setData] = useState<RulesListResponse | null>(() => rulesCache);
   const [loading, setLoading] = useState(() => !rulesCache);
@@ -287,11 +285,6 @@ export default function SpotRulesPage({
     } else {
       syncHash(`#rules?area=${encodeURIComponent(selected?.area_code || selectedCode)}`);
     }
-  };
-
-  const openProvinceDocs = (prov: ProvinceRuleItem) => {
-    setSelectedCode(prov.area_code);
-    switchView('docs', `prov-${prov.slug}`);
   };
 
   const openCalcFromDocs = (opts?: { areaCode?: string; calcTab?: CalcTab }) => {
@@ -935,26 +928,6 @@ export default function SpotRulesPage({
                           {selected.live.avg_spread_30d != null ? `${fmtNum(selected.live.avg_spread_30d)} 元/MWh` : '—'}
                         </strong>
                       </div>
-                    </div>
-
-                    <div className="rules-prov-foot">
-                      <button
-                        type="button"
-                        className="rules-jump-btn rules-jump-btn-primary"
-                        onClick={() => openProvinceDocs(selected)}
-                      >
-                        政策解读与原文
-                      </button>
-                      {onOpenPrice && (
-                        <button type="button" className="rules-jump-btn" onClick={() => onOpenPrice(selected.area_code)}>
-                          本省 96 点行情
-                        </button>
-                      )}
-                      {onOpenVpp && (
-                        <button type="button" className="rules-jump-btn" onClick={onOpenVpp}>
-                          虚拟电厂
-                        </button>
-                      )}
                     </div>
                   </div>
                 </div>

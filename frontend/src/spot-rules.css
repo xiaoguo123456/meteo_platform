@@ -467,16 +467,6 @@
   flex-wrap: wrap;
 }
 
-.rules-prov-foot {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 11px 18px;
-  background: var(--bg-subtle);
-  border-top: 1px solid var(--border-light);
-}
-
 .rules-jump-btn {
   height: 30px;
   padding: 0 12px;
