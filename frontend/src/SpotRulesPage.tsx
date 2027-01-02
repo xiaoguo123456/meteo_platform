@@ -874,33 +874,14 @@ export default function SpotRulesPage({
 
                   <div className="rules-prov-card">
                     <div className="rules-prov-card-head">
-                      <div className="rules-prov-card-title">
-                        <h3>{selected.name}规则参数</h3>
+                      <h3 className="rules-prov-card-title">{selected.name}规则参数</h3>
+                      <div className="rules-prov-tags">
                         <span
                           className={`rules-tag ${selected.spot.stage_code === 'formal' ? 'rules-tag-formal' : 'rules-tag-continuous'}`}
                         >
                           {selected.spot.stage}
                         </span>
                         {selected.spot.allows_negative && <span className="rules-tag rules-tag-neg">允许负电价</span>}
-                      </div>
-                      <div className="rules-prov-actions">
-                        <button
-                          type="button"
-                          className="rules-jump-btn rules-jump-btn-primary"
-                          onClick={() => openProvinceDocs(selected)}
-                        >
-                          政策解读与原文
-                        </button>
-                        {onOpenPrice && (
-                          <button type="button" className="rules-jump-btn" onClick={() => onOpenPrice(selected.area_code)}>
-                            本省 96 点行情
-                          </button>
-                        )}
-                        {onOpenVpp && (
-                          <button type="button" className="rules-jump-btn" onClick={onOpenVpp}>
-                            虚拟电厂
-                          </button>
-                        )}
                       </div>
                     </div>
 
@@ -954,6 +935,26 @@ export default function SpotRulesPage({
                           {selected.live.avg_spread_30d != null ? `${fmtNum(selected.live.avg_spread_30d)} 元/MWh` : '—'}
                         </strong>
                       </div>
+                    </div>
+
+                    <div className="rules-prov-foot">
+                      <button
+                        type="button"
+                        className="rules-jump-btn rules-jump-btn-primary"
+                        onClick={() => openProvinceDocs(selected)}
+                      >
+                        政策解读与原文
+                      </button>
+                      {onOpenPrice && (
+                        <button type="button" className="rules-jump-btn" onClick={() => onOpenPrice(selected.area_code)}>
+                          本省 96 点行情
+                        </button>
+                      )}
+                      {onOpenVpp && (
+                        <button type="button" className="rules-jump-btn" onClick={onOpenVpp}>
+                          虚拟电厂
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
