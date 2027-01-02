@@ -27,6 +27,21 @@ gh workflow run deploy.yml -R xiaoguo123456/meteo_platform --ref main
 
 部署只更新 `/opt/qingchuan` 下的服务，不碰 Open-Meteo。
 
+## Cloudflare Pages 前端自动预览（零占用生产机）
+
+在确认发布生产前，可将本仓库绑定到 **Cloudflare Pages**，每次推送 `main` 或提 PR 都会自动生成独立预览链接（生产机 0 内存占用）：
+
+- **Root directory**：`frontend`
+- **Build command**：`npm run build`
+- **Build output directory**：`dist`
+- **Node 版本**：由 `frontend/.node-version` 自动锁定为 `22`
+
+预览站由 `frontend/functions/_middleware.js` 自动接管（仅在 Cloudflare Pages 执行，不影响生产 Nginx）：
+- 自动将 `/api/*` 与服务端直出页面（`/spot-price`、`/spot-rules`、`/vpp-storage`、`/trading-briefing`）反代至线上后端（默认 `https://meteo.weishenai.cn`，可通过环境变量 `PREVIEW_UPSTREAM_ORIGIN` 覆盖），直接使用线上真实气象与电价数据；
+- 自动覆盖 `/robots.txt` 为 `Disallow: /`、拦截 `/sitemap.xml` 并为所有响应添加 `X-Robots-Tag: noindex, nofollow, noarchive`，彻底避免搜索引擎收录；
+- 自动吞掉 `/api/analytics/pv`（返回 `204`），不污染正式站 PV/UV 统计；
+- 如需访问密码保护，可在 Cloudflare Pages 环境变量中配置 `PREVIEW_PASSWORD`（可选 `PREVIEW_USER`，默认 `preview`），或直接开启 **Cloudflare Access**（邮箱验证码登录，免费 50 人）。
+
 在 **Settings → Secrets and variables → Actions** 配置：
 
 | Secret | 值 |
