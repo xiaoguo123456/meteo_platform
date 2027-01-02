@@ -840,6 +840,9 @@
 .oa-modal {
   width: 100%;
   max-width: 480px;
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
   background: #FFFFFF;
   border-radius: 10px;
   padding: 22px 24px;

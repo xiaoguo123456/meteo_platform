@@ -74,7 +74,7 @@ for (const css of cssByRelPath.values()) {
   }
 }
 
-for (const file of ['StationTradingCard.tsx', 'PriceDartPanel.tsx', 'SpotRulesPage.tsx', 'SpotPolicyDocsView.tsx', 'components/CardHeader.tsx', 'components/ChartFrame.tsx']) {
+for (const file of ['StationTradingCard.tsx', 'PriceDartPanel.tsx', 'SpotRulesPage.tsx', 'SpotPolicyDocsView.tsx', 'AdminKnowledgeTab.tsx', 'components/CardHeader.tsx', 'components/ChartFrame.tsx']) {
   const tsx = readFileSync(resolve(srcDir, file), 'utf8');
   const staticClasses = new Set<string>();
   for (const match of tsx.matchAll(/className="([^"]+)"/g)) {
@@ -85,5 +85,25 @@ for (const file of ['StationTradingCard.tsx', 'PriceDartPanel.tsx', 'SpotRulesPa
   const missing = [...staticClasses].filter((cls) => !definedClasses.has(cls));
   assert.deepEqual(missing, [], `${file} 存在未在 CSS 中定义的静态类名: ${missing.join(', ')}`);
 }
+
+// 4. 全站模态弹窗必须限制 max-height 并允许内部滚动，避免矮屏笔记本上 Flex 垂直居中把标题栏和底部按钮挤出视口。
+const modalHeightChecks: [string, RegExp][] = [
+  ['admin.css', /^\.admin-modal$/],
+  ['open-api.css', /^\.oa-modal$/],
+  ['styles.css', /^\.auth-modal$/],
+  ['new-stations-feed.css', /^\.nsf-modal$/],
+  ['power-outlook.css', /^\.outlook-feed-modal$/],
+  ['price.css', /^\.pf-modal-panel$/],
+  ['station-dataset-modal.css', /^\.sdm-panel$/],
+];
+for (const [cssFile, selector] of modalHeightChecks) {
+  const css = cssByRelPath.get(cssFile) ?? '';
+  const body = findRuleBodies(css, selector).join('\n');
+  assert.match(body, /max-height\s*:/, `${cssFile} 中的 ${selector} 必须声明 max-height 防止超出视口裁切`);
+}
+const adminCss = cssByRelPath.get('admin.css') ?? '';
+const adminModalBody = findRuleBodies(adminCss, /^\.admin-modal-body$/).join('\n');
+assert.match(adminModalBody, /overflow-y\s*:\s*auto/, 'admin.css 中 .admin-modal-body 必须允许纵向滚动');
+assert.match(adminModalBody, /min-height\s*:\s*0/, 'admin.css 中 .admin-modal-body 必须声明 min-height: 0');
 
 console.log('layoutHygiene.test.ts 通过');

@@ -166,6 +166,30 @@ function formatScheduleText(schedule?: KnowledgeSchedule): string {
   return `每${wd} ${hh}:${mm}`;
 }
 
+function formatReadableBody(raw?: string): string {
+  if (!raw) return '';
+  const cleaned = raw
+    .replace(/\[!\[[^\]]*\]\([^)]+\)\]\([^)]+\)/g, '')
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, '');
+  const out: string[] = [];
+  for (const rawLine of cleaned.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) {
+      if (out.length > 0 && out[out.length - 1] !== '') out.push('');
+      continue;
+    }
+    const links = [...line.matchAll(/\[([^\]]{1,40})\]\([^)]+\)/g)];
+    const rest = line.replace(/\[[^\]]*\]\([^)]+\)/g, '').replace(/[\s*\-+|｜/·•>]+/g, '');
+    if (links.length > 0 && !rest && (links.length >= 2 || (links[0]?.[1]?.length ?? 0) <= 12)) {
+      continue;
+    }
+    const textLine = line.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/\s+/g, ' ').trim();
+    if (!textLine) continue;
+    out.push(textLine);
+  }
+  return out.join('\n').trim();
+}
+
 export default function AdminKnowledgeTab({ refreshNonce }: { refreshNonce: number }) {
   const [subTab, setSubTab] = useState<KnowledgeSubTab>('articles');
   const [overview, setOverview] = useState<KnowledgeOverview | null>(null);
@@ -1313,7 +1337,9 @@ export default function AdminKnowledgeTab({ refreshNonce }: { refreshNonce: numb
               </button>
             </div>
             <div className="admin-kb-reader-body">
-              {readerLoading ? '加载正文中…' : activeArticle.content_md || activeArticle.content_text || '暂无正文'}
+              {readerLoading
+                ? '加载正文中…'
+                : formatReadableBody(activeArticle.content_md || activeArticle.content_text) || '暂无正文'}
             </div>
 
             <div className="admin-field">

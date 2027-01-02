@@ -1005,6 +1005,41 @@ async def collect_weread_mp_source(
     return articles, skipped, errors
 
 
+def clean_web_markdown(raw_md: str) -> str:
+    """清洗 Tavily raw_content 等网页抓取 Markdown 中的导航菜单、图片标记与重复空行。"""
+    s = (raw_md or "").strip()
+    if not s:
+        return ""
+    # 剥离嵌套图片链接 [![alt](img)](url) 与普通图片 ![alt](img)
+    s = re.sub(r"\[!\[[^\]]*\]\([^)]+\)\]\([^)]+\)", "", s)
+    s = re.sub(r"!\[[^\]]*\]\([^)]+\)", "", s)
+
+    out_lines: list[str] = []
+    for raw_line in s.splitlines():
+        line = raw_line.strip()
+        if not line:
+            if out_lines and out_lines[-1] != "":
+                out_lines.append("")
+            continue
+        # 丢弃纯导航链接行（如 "* [首页](/)" 或连续多个短链接菜单 "[产品A](/p1) [产品B](/p2)"）
+        links_in_line = re.findall(r"\[([^\]]{1,40})\]\([^)]+\)", line)
+        stripped_without_links = re.sub(r"\[[^\]]*\]\([^)]+\)", "", line)
+        stripped_without_links = re.sub(r"[\s*\-+|｜/·•>]+", "", stripped_without_links)
+        if links_in_line and not stripped_without_links:
+            if len(links_in_line) >= 2 or len(links_in_line[0]) <= 12:
+                continue
+        # 将正文中的内联链接还原为可读文本
+        clean_line = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", line)
+        clean_line = re.sub(r"\s+", " ", clean_line).strip()
+        if not clean_line or clean_line in _BOILERPLATE_LINES:
+            continue
+        if clean_line in {"首页", "关于我们", "联系我们", "返回顶部", "登录", "注册", "法律声明", "隐私政策", "网站地图", "查看详情", "了解更多"}:
+            continue
+        out_lines.append(clean_line)
+
+    return "\n".join(out_lines).strip()
+
+
 async def collect_tavily_source(
     source: dict[str, Any],
     *,
@@ -1057,7 +1092,7 @@ async def collect_tavily_source(
                     skipped += 1
                     continue
 
-                raw_c = (hit.get("raw_content") or "").strip()
+                raw_c = clean_web_markdown((hit.get("raw_content") or "").strip())
                 snippet = (hit.get("content") or "").strip()
                 pub = normalize_date(hit.get("published_date") or "")
 

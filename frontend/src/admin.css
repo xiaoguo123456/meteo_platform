@@ -2025,6 +2025,7 @@
   align-items: center;
   justify-content: center;
   padding: 20px;
+  overflow-y: auto;
   animation: adminFadeIn 0.14s ease-out;
 }
 
@@ -2035,6 +2036,10 @@
 
 .admin-modal {
   width: 100%;
+  max-height: calc(100vh - 40px);
+  max-height: calc(100dvh - 40px);
+  display: flex;
+  flex-direction: column;
   background: #ffffff;
   border: 1px solid #e5e8ef;
   border-radius: 14px;
@@ -2049,7 +2054,8 @@
 }
 
 .admin-modal-head {
-  padding: 18px 20px 14px;
+  flex-shrink: 0;
+  padding: 16px 20px 14px;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -2079,9 +2085,14 @@
 
 .admin-modal-body {
   padding: 18px 20px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .admin-modal-foot {
+  flex-shrink: 0;
   padding: 12px 20px;
   background: #f8fafd;
   border-top: 1px solid #eef1f6;
@@ -2794,6 +2805,10 @@
   display: flex;
   align-items: flex-end;
   gap: 8px;
+}
+
+.admin-kb-note-row > .admin-btn {
+  flex-shrink: 0;
 }
 
 .admin-kb-check-align {
