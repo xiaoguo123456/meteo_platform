@@ -2532,3 +2532,124 @@
   border-top: 2px dashed #d97706;
   background: transparent;
 }
+
+/* 单省供需拆解、起报漂移与量价散点分析卡片 */
+.pfa-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pfa-kpi-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.pfa-driver-val {
+  font-size: 16px !important;
+  line-height: 1.3;
+}
+.pfa-lg-line {
+  width: 14px;
+  height: 3px;
+  border-radius: 2px;
+}
+.pfa-lg-dash {
+  width: 14px;
+  height: 0;
+  border-top: 2px dashed #64748b;
+}
+.pfa-lg-box {
+  width: 10px;
+  height: 9px;
+  border-radius: 2px;
+}
+.pfa-lg-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+}
+.pfa-c-bid { background: #165dff; }
+.pfa-c-load { border-top-color: #64748b; }
+.pfa-c-wind { background: rgba(14, 165, 233, 0.55); border: 1px solid #0ea5e9; }
+.pfa-c-solar { background: rgba(245, 158, 11, 0.55); border: 1px solid #f59e0b; }
+.pfa-c-hn { background: rgba(139, 92, 246, 0.48); border: 1px solid #8b5cf6; }
+.pfa-c-imp { background: rgba(16, 185, 129, 0.48); border: 1px solid #10b981; }
+.pfa-c-exp { background: rgba(249, 115, 22, 0.42); border: 1px solid #f97316; }
+.pfa-c-valley { background: #0fc6c2; }
+.pfa-c-peak { background: #f53f3f; }
+.pfa-c-other { background: #94a3b8; }
+.pfa-c-target { background: #ff7d00; }
+
+.pfa-rev-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.pfa-rev-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-2);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  cursor: pointer;
+  transition: border-color .15s, color .15s, background-color .15s;
+}
+.pfa-rev-pill i {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  margin-right: 0 !important;
+}
+.pfa-rev-pill.latest {
+  border-color: rgba(22, 93, 255, 0.45);
+  color: #165dff;
+  font-weight: 600;
+}
+.pfa-rev-pill.active,
+.pfa-rev-pill:hover {
+  border-color: #165dff;
+  background: #eef4ff;
+  color: #165dff;
+}
+.pfa-delta-wrap {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-light);
+}
+.pfa-delta-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-bottom: 6px;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.pfa-sig-tag {
+  font-family: var(--font-mono);
+  color: #d25f00;
+  font-weight: 600;
+}
+.pfa-delta-up { color: #cb2634; font-weight: 600; }
+.pfa-delta-dn { color: #009a89; font-weight: 600; }
+.pfa-cold-empty {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-page);
+  color: var(--text-3);
+  font-size: 12px;
+  text-align: center;
+}
+
+@media (max-width: 900px) {
+  .pfa-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+

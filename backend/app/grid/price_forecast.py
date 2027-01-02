@@ -410,6 +410,10 @@ def blend_dispatch_payloads(
             nl_v = np.zeros(len(hrs_sorted), dtype=float)
             ra_v = np.zeros(len(hrs_sorted), dtype=float)
             ract_v = np.zeros(len(hrs_sorted), dtype=float)
+            wact_v = np.zeros(len(hrs_sorted), dtype=float)
+            sact_v = np.zeros(len(hrs_sorted), dtype=float)
+            hyd_v = np.zeros(len(hrs_sorted), dtype=float)
+            nuc_v = np.zeros(len(hrs_sorted), dtype=float)
             cu_v = np.zeros(len(hrs_sorted), dtype=float)
             ne_v = np.zeros(len(hrs_sorted), dtype=float)
             st_v = np.zeros(len(hrs_sorted), dtype=float)
@@ -418,6 +422,7 @@ def blend_dispatch_payloads(
             ps_std_v = np.zeros(len(hrs_sorted), dtype=float)
             ps_blend_v = np.zeros(len(hrs_sorted), dtype=float)
             has_ps = True
+            has_ws_split = True
 
             for idx_h, h in enumerate(hrs_sorted):
                 items = hr_bucket[h]
@@ -435,6 +440,13 @@ def blend_dispatch_payloads(
                 nl_v[idx_h], nl_sp_v[idx_h], _ = _wavg("net_load_gw")
                 ra_v[idx_h], re_sp_v[idx_h], _ = _wavg("re_avail_gw")
                 ract_v[idx_h], _, _ = _wavg("re_actual_gw")
+                if all(it[2].get("wind_actual_gw") is not None and it[2].get("solar_actual_gw") is not None for it in items):
+                    wact_v[idx_h], _, _ = _wavg("wind_actual_gw")
+                    sact_v[idx_h], _, _ = _wavg("solar_actual_gw")
+                else:
+                    has_ws_split = False
+                hyd_v[idx_h], _, _ = _wavg("hydro_floor_gw")
+                nuc_v[idx_h], _, _ = _wavg("nuclear_floor_gw")
                 cu_v[idx_h], _, _ = _wavg("re_curtail_gw")
                 if area_net is not None:
                     ne_v[idx_h] = area_net[index_by_hour[f"{d_str}T{h:02d}"]]
@@ -452,24 +464,38 @@ def blend_dispatch_payloads(
             day_rows: list[dict[str, Any]] = []
             for idx_h, h in enumerate(hrs_sorted):
                 util = 100.0 if ra_v[idx_h] <= 0.05 else min(100.0, max(0.0, ract_v[idx_h] / ra_v[idx_h] * 100.0))
-                day_rows.append(
-                    {
-                        "hour": h,
-                        "time": f"{h:02d}:00",
-                        "load_gw": _r2(ld_v[idx_h]),
-                        "net_load_gw": _r2(nl_v[idx_h]),
-                        "re_avail_gw": _r2(ra_v[idx_h]),
-                        "re_actual_gw": _r2(ract_v[idx_h]),
-                        "re_curtail_gw": _r2(cu_v[idx_h]),
-                        "net_export_gw": _r2(ne_v[idx_h]),
-                        "storage_net_gw": _r2(st_v[idx_h]),
-                        "util_pct": _r1(util),
-                        "price_stress": round(float(ps_blend_v[idx_h]), 4),
-                        "net_load_spread_gw": _r2(nl_sp_v[idx_h]),
-                        "re_spread_gw": _r2(re_sp_v[idx_h]),
-                        "price_stress_spread": round(float(ps_std_v[idx_h]), 4),
-                    }
-                )
+                ld_r = _r2(ld_v[idx_h])
+                ne_r = _r2(ne_v[idx_h])
+                ract_r = _r2(ract_v[idx_h])
+                hyd_r = _r2(hyd_v[idx_h])
+                nuc_r = _r2(nuc_v[idx_h])
+                row_d: dict[str, Any] = {
+                    "hour": h,
+                    "time": f"{h:02d}:00",
+                    "load_gw": ld_r,
+                    "net_load_gw": _r2(nl_v[idx_h]),
+                    "re_avail_gw": _r2(ra_v[idx_h]),
+                    "re_actual_gw": ract_r,
+                    "re_curtail_gw": _r2(cu_v[idx_h]),
+                    "net_export_gw": ne_r,
+                    "hydro_floor_gw": hyd_r,
+                    "nuclear_floor_gw": nuc_r,
+                    "storage_net_gw": _r2(st_v[idx_h]),
+                    "util_pct": _r1(util),
+                    "price_stress": round(float(ps_blend_v[idx_h]), 4),
+                    "net_load_spread_gw": _r2(nl_sp_v[idx_h]),
+                    "re_spread_gw": _r2(re_sp_v[idx_h]),
+                    "price_stress_spread": round(float(ps_std_v[idx_h]), 4),
+                }
+                if has_ws_split:
+                    w_r = _r2(wact_v[idx_h])
+                    s_r = _r2(sact_v[idx_h])
+                    row_d["wind_actual_gw"] = w_r
+                    row_d["solar_actual_gw"] = s_r
+                    row_d["bidding_space_gw"] = _r2(ld_r + ne_r - w_r - s_r - hyd_r - nuc_r)
+                else:
+                    row_d["bidding_space_gw"] = _r2(ld_r + ne_r - ract_r - hyd_r - nuc_r)
+                day_rows.append(row_d)
             by_date_out[d_str] = day_rows
 
         if not by_date_out:

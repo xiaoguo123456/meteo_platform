@@ -1436,6 +1436,183 @@ export function resolveMockApi(rawUrl) {
       json: makePriceForecast(reqDate, reqModel),
     };
   }
+  if (p === '/api/price/forecast-analysis') {
+    const areaCode = url.searchParams.get('area_code') || '320000000000';
+    const reqDate = url.searchParams.get('date') || addDays(BASE_DATE, 1);
+    const reqModel = url.searchParams.get('model') || 'ensemble';
+    const lookback = Number(url.searchParams.get('lookback_days') || 45);
+    const hourly = Array.from({ length: 24 }, (_, h) => {
+      const load = Number((68 + (h >= 17 && h <= 21 ? 14 : h <= 5 ? -8 : 2)).toFixed(2));
+      const wind = Number((7.5 + (h % 4) * 0.5).toFixed(2));
+      const solar = h >= 7 && h <= 18 ? Number(Math.max(0, 18 * (1 - Math.abs(h - 12.5) / 5.5)).toFixed(2)) : 0;
+      const re = Number((wind + solar).toFixed(2));
+      const hn = 4.2;
+      const netExp = -8.5;
+      const bid = Number((load + netExp - wind - solar - hn).toFixed(2));
+      const p50 = Number((130 + bid * 5.2).toFixed(1));
+      return {
+        hour: h,
+        time: `${String(h).padStart(2, '0')}:00`,
+        load_gw: load,
+        wind_actual_gw: wind,
+        solar_actual_gw: solar,
+        re_actual_gw: re,
+        re_curtail_gw: 0,
+        net_export_gw: netExp,
+        hydro_floor_gw: 0.4,
+        nuclear_floor_gw: 3.8,
+        hydro_nuclear_gw: hn,
+        net_load_gw: Number((load - re).toFixed(2)),
+        bidding_space_gw: bid,
+        price_p50: p50,
+      };
+    });
+    const prevP50 = hourly.map((r) => Number((r.price_p50 - (r.hour >= 17 && r.hour <= 20 ? 32 : 6)).toFixed(1)));
+    const prevBid = hourly.map((r) => Number((r.bidding_space_gw - (r.hour >= 17 && r.hour <= 20 ? 2.6 : 0.4)).toFixed(2)));
+    const prevRe = hourly.map((r) => Number((r.re_actual_gw + 1.1).toFixed(2)));
+    const prevLoad = hourly.map((r) => Number((r.load_gw - 0.5).toFixed(2)));
+    const deltaP = hourly.map((r, i) => Number((r.price_p50 - prevP50[i]).toFixed(1)));
+    const deltaBid = hourly.map((r, i) => Number((r.bidding_space_gw - prevBid[i]).toFixed(2)));
+    const deltaRe = hourly.map((r, i) => Number((r.re_actual_gw - prevRe[i]).toFixed(2)));
+    const deltaLoad = hourly.map((r, i) => Number((r.load_gw - prevLoad[i]).toFixed(2)));
+    const scatterPoints = [];
+    for (let d = 1; d <= 10; d++) {
+      const ds = addDays(BASE_DATE, -d);
+      for (const r of hourly) {
+        const x = Number((r.bidding_space_gw + ((d % 5) - 2) * 1.6).toFixed(2));
+        const da = Number((125 + x * 5.1 + ((d + r.hour) % 3 - 1) * 12).toFixed(1));
+        scatterPoints.push({
+          d: ds,
+          h: r.hour,
+          x,
+          da,
+          rt: Number((da + 8).toFixed(1)),
+          p: r.hour >= 10 && r.hour <= 15 ? 'valley' : r.hour >= 17 && r.hour <= 21 ? 'peak' : 'other',
+        });
+      }
+    }
+    const fitObj = {
+      n_points: scatterPoints.length,
+      n_days: 10,
+      slope: 5.1,
+      intercept: 125.0,
+      r2: 0.91,
+      pearson_r: 0.95,
+      line: [[25, 252.5], [72, 492.2]],
+      curve: [
+        { x: 28, p25: 245, p50: 268, p75: 290, n: 40 },
+        { x: 38, p25: 295, p50: 319, p75: 342, n: 40 },
+        { x: 48, p25: 345, p50: 370, p75: 395, n: 40 },
+        { x: 58, p25: 398, p50: 421, p75: 446, n: 40 },
+        { x: 68, p25: 448, p50: 472, p75: 498, n: 40 },
+      ],
+    };
+    return {
+      status: 200,
+      json: {
+        area_code: areaCode,
+        name: areaCode === '370000000000' ? '山东' : '江苏',
+        region: areaCode === '370000000000' ? '华北' : '华东',
+        target_date: reqDate,
+        model: reqModel,
+        dispatch_generated_at: `${BASE_DATE}T12:15:00+08:00`,
+        generated_at: `${BASE_DATE}T12:16:00+08:00`,
+        bidding_space: {
+          has_wind_solar_split: true,
+          summary: {
+            avg_gw: 43.2,
+            min_gw: 28.4,
+            min_hour: 12,
+            max_gw: 62.5,
+            max_hour: 19,
+            midday_min_gw: 28.4,
+            midday_min_hour: 12,
+            evening_max_gw: 62.5,
+            evening_max_hour: 19,
+            evening_ramp_gw: 34.1,
+            avg_load_gw: 71.2,
+            avg_wind_gw: 8.2,
+            avg_solar_gw: 7.1,
+            avg_re_gw: 15.3,
+            avg_net_export_gw: -8.5,
+            avg_hydro_nuclear_gw: 4.2,
+            hist_7d_avg_gw: 41.0,
+            delta_vs_7d_gw: 2.2,
+            dominant_driver: '风电偏弱 +1.8 GW',
+          },
+          hourly,
+        },
+        drift: {
+          revision_count: 2,
+          revisions: [
+            {
+              revision_slot: `${BASE_DATE}T06`,
+              label: `${BASE_DATE.slice(5)} 06时`,
+              issued_at: `${BASE_DATE}T06:30:00+08:00`,
+              lead_hours: 17,
+              is_latest: false,
+              avg_price_p50: 342.0,
+              avg_bidding_space_gw: 42.3,
+              avg_re_gw: 16.4,
+              avg_load_gw: 70.7,
+              price_p50: prevP50,
+              bidding_space_gw: prevBid,
+              net_load_gw: prevBid,
+              re_gw: prevRe,
+              load_gw: prevLoad,
+            },
+            {
+              revision_slot: `${BASE_DATE}T12`,
+              label: `${BASE_DATE.slice(5)} 12时`,
+              issued_at: `${BASE_DATE}T12:15:00+08:00`,
+              lead_hours: 11,
+              is_latest: true,
+              avg_price_p50: 354.5,
+              avg_bidding_space_gw: 43.2,
+              avg_re_gw: 15.3,
+              avg_load_gw: 71.2,
+              price_p50: hourly.map((r) => r.price_p50),
+              bidding_space_gw: hourly.map((r) => r.bidding_space_gw),
+              net_load_gw: hourly.map((r) => r.net_load_gw),
+              re_gw: hourly.map((r) => r.re_actual_gw),
+              load_gw: hourly.map((r) => r.load_gw),
+            },
+          ],
+          delta_vs_prev: {
+            base_slot: `${BASE_DATE}T06`,
+            base_label: `${BASE_DATE.slice(5)} 06时`,
+            latest_slot: `${BASE_DATE}T12`,
+            latest_label: `${BASE_DATE.slice(5)} 12时`,
+            metrics: {
+              price_p50: { hourly: deltaP, mean_delta: 10.3, max_up_hour: 19, max_up_delta: 32.0, max_down_hour: null, max_down_delta: null, significant_hours: [17, 18, 19, 20], threshold: 28.0 },
+              bidding_space_gw: { hourly: deltaBid, mean_delta: 0.9, max_up_hour: 19, max_up_delta: 2.6, max_down_hour: null, max_down_delta: null, significant_hours: [17, 18, 19, 20], threshold: 2.0 },
+              re_gw: { hourly: deltaRe, mean_delta: -1.1, max_up_hour: null, max_up_delta: null, max_down_hour: 12, max_down_delta: -1.1, significant_hours: [], threshold: 2.0 },
+              load_gw: { hourly: deltaLoad, mean_delta: 0.5, max_up_hour: 19, max_up_delta: 0.5, max_down_hour: null, max_down_delta: null, significant_hours: [], threshold: 2.0 },
+            },
+          },
+          delta_vs_first: null,
+        },
+        scatter: {
+          lookback_days: lookback,
+          metric: 'bidding_space_gw',
+          metric_label: '竞价空间',
+          unit_x: 'GW',
+          unit_y: '元/MWh',
+          day_ahead_fit: fitObj,
+          real_time_fit: fitObj,
+          points: scatterPoints,
+          target_points: hourly.map((r) => ({
+            h: r.hour,
+            x: r.bidding_space_gw,
+            p50: r.price_p50,
+            p10: Number((r.price_p50 - 30).toFixed(1)),
+            p90: Number((r.price_p50 + 30).toFixed(1)),
+            p: r.hour >= 10 && r.hour <= 15 ? 'valley' : r.hour >= 17 && r.hour <= 21 ? 'peak' : 'other',
+          })),
+        },
+      },
+    };
+  }
   if (p === '/api/price/dart') {
     return { status: 200, json: PRICE_DART };
   }
