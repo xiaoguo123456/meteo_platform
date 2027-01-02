@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
+import CustomSelect from './CustomSelect';
 import { gwFromKw, powerLabel } from './outlookPower';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import type { OutlookCatalogPoint, ProvinceForecast } from './PowerOutlookMap';
@@ -160,6 +161,16 @@ export function SelectedRegionRailCard({
     () => sortedByPower.reduce((sum, item) => sum + item.p50, 0),
     [sortedByPower],
   );
+  const regionOptions = useMemo(
+    () =>
+      sortedByPower.map((item, idx) => ({
+        value: item.region,
+        label: item.region,
+        meta: powerLabel(item.p50),
+        dotColor: colorForRegion(item.region, idx),
+      })),
+    [sortedByPower],
+  );
   const activeIndex = Math.max(
     0,
     sortedByPower.findIndex((item) => item.region === selectedRegion),
@@ -230,7 +241,9 @@ export function SelectedRegionRailCard({
     <article className="outlook-card outlook-region-rail-card" aria-label="当前选中区域速览">
       <div className="outlook-card-head outlook-rail-head">
         <div>
-          <span className="outlook-card-kicker">SELECTED REGION · 区域速览</span>
+          <span className="outlook-card-kicker">
+            SELECTED REGION · 集中式 {stationCount.toLocaleString('zh-CN')} 座
+          </span>
           <h2 className="outlook-rail-title">
             <i className="outlook-region-dot" style={{ background: color }} />
             {active.region}区域
@@ -239,28 +252,15 @@ export function SelectedRegionRailCard({
             </span>
           </h2>
         </div>
-        <span className="outlook-time">集中式 {stationCount.toLocaleString('zh-CN')} 座</span>
-      </div>
-
-      <div className="outlook-region-pills" role="tablist" aria-label="按当前出力排序快速切换大区">
-        {sortedByPower.map((item, idx) => {
-          const isCurrent = item.region === active.region;
-          const dotColor = colorForRegion(item.region, idx);
-          return (
-            <button
-              key={item.region}
-              type="button"
-              role="tab"
-              aria-selected={isCurrent}
-              className={`outlook-region-pill ${isCurrent ? 'active' : ''}`}
-              onClick={() => onSelectRegion(item.region)}
-              title={`${item.region} · 当前 ${powerLabel(item.p50)}`}
-            >
-              <i style={{ background: dotColor }} />
-              <span>{item.region}</span>
-            </button>
-          );
-        })}
+        <CustomSelect
+          size="sm"
+          align="right"
+          menuMinWidth={200}
+          ariaLabel="按当前出力排序切换大区"
+          value={active.region}
+          onChange={onSelectRegion}
+          options={regionOptions}
+        />
       </div>
 
       <div className="outlook-rail-metrics">

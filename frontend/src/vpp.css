@@ -498,6 +498,9 @@
   padding-top: 12px;
   border-top: 1px solid var(--border-light);
 }
+.storage-param-grid.is-tomorrow {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
 .storage-param-grid label {
   display: flex;
   flex-direction: column;
@@ -522,6 +525,7 @@
 
 @media (max-width: 960px) {
   .storage-param-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .storage-param-grid.is-tomorrow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 600px) {
   .storage-param-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

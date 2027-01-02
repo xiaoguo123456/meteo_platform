@@ -418,7 +418,19 @@ const ROUTES = [
     name: 'station',
     hash: '#station',
     waitSelector: '.station-trading-card .qc-chart-plot svg',
-    postCheck: async (cdp) => checkHoverStability(cdp, '.station-trading-card .qc-chart-plot', '.station-trading-card .qc-chart-grid'),
+    postCheck: async (cdp) => {
+      const hoverErr = await checkHoverStability(cdp, '.station-trading-card .qc-chart-plot', '.station-trading-card .qc-chart-grid');
+      if (hoverErr) return hoverErr;
+      return cdp.eval(`(() => {
+        const days = document.querySelector('.station-days-card');
+        const power = document.querySelector('.station-power-card');
+        if (!days || !power) return '单站页缺少近14天日期切换卡或功率曲线卡';
+        if (days.getBoundingClientRect().bottom > power.getBoundingClientRect().top + 1) {
+          return '近 14 天日期切换卡未位于功率曲线卡上方';
+        }
+        return null;
+      })()`);
+    },
   },
   {
     name: 'price-nexus',
@@ -450,11 +462,51 @@ const ROUTES = [
     },
   },
   {
+    name: 'price-verification',
+    hash: '#price',
+    waitSelector: '.price-mode-tabs button',
+    beforeAudit: async (cdp) => {
+      await cdp.eval(`(() => {
+        const btn = Array.from(document.querySelectorAll('.price-mode-tabs button')).find((b) => b.textContent?.includes('日前复盘'));
+        if (btn) btn.click();
+      })()`);
+      await waitForSelector(cdp, '.gd-ver-table-wrap');
+    },
+    postCheck: async (cdp) =>
+      cdp.eval(`(() => {
+        if (document.querySelector('.gd-refresh-btn')) {
+          return '日前复盘卡片仍包含冗余手动刷新按钮';
+        }
+        const wrap = document.querySelector('.gd-ver-table-wrap');
+        const moreBtn = document.querySelector('.gd-ver-table-block .gd-basin-more-btn');
+        if (!wrap || !moreBtn) return '日前复盘省级榜单缺少下方展开按钮';
+        if (moreBtn.getBoundingClientRect().top < wrap.getBoundingClientRect().bottom - 1) {
+          return '日前复盘展开按钮未位于滚动表格下方';
+        }
+        return null;
+      })()`),
+  },
+  {
     name: 'outlook',
     hash: '#outlook',
     waitSelector: '.outlook-map-card',
     postCheck: async (cdp) =>
-      cdp.eval(`document.querySelector('.outlook-dispatch-ribbon') ? '概览页仍渲染了重复的 72h 联合出清入口条' : null`),
+      cdp.eval(`(() => {
+        if (document.querySelector('.outlook-dispatch-ribbon')) {
+          return '概览页仍渲染了重复的 72h 联合出清入口条';
+        }
+        const scopeLabels = Array.from(document.querySelectorAll('.outlook-scope-btn')).map((b) => b.textContent?.trim() || '');
+        if (scopeLabels.length !== 2 || scopeLabels.includes('仅分布式光伏')) {
+          return \`概览页口径切换应仅保留全国全口径/仅集中式场站，实际为: \${scopeLabels.join(', ')}\`;
+        }
+        if (document.querySelector('.outlook-region-pills')) {
+          return '右侧区域速览仍渲染平铺大区胶囊栏，未替换为下拉框';
+        }
+        if (!document.querySelector('.outlook-rail-head .qc-select-trigger')) {
+          return '右侧区域速览缺少大区下拉选择器';
+        }
+        return null;
+      })()`),
   },
   {
     name: 'outlook-dispatch',
@@ -478,6 +530,12 @@ const ROUTES = [
         }
         if (!document.querySelector('.gd-region-trigger')) {
           return '消纳与调度缺少同步电网筛选下拉框';
+        }
+        const alertGrid = document.querySelector('.gd-alert-grid');
+        const alertMore = document.querySelector('.gd-alerts-card .gd-basin-more-btn');
+        if (!alertGrid || !alertMore) return '未来 72h 预警超过 6 条时缺少预警网格下方展开按钮';
+        if (alertMore.getBoundingClientRect().top < alertGrid.getBoundingClientRect().bottom - 1) {
+          return '未来 72h 预警展开按钮未位于预警网格下方';
         }
         return null;
       })()`),
@@ -539,9 +597,70 @@ const ROUTES = [
       })()`),
   },
   {
+    name: 'outlook-distributed',
+    hash: '#outlook',
+    waitSelector: '.outlook-module-tabs button',
+    beforeAudit: async (cdp) => {
+      await cdp.eval(`(() => {
+        const btn = Array.from(document.querySelectorAll('.outlook-module-tabs button')).find((b) => b.textContent?.includes('分布式光伏'));
+        if (btn) btn.click();
+      })()`);
+      await waitForSelector(cdp, '.dpv-table tbody tr');
+      await cdp.eval(`(() => {
+        const row = document.querySelector('.dpv-table tbody tr');
+        if (row) row.click();
+      })()`);
+      await waitForSelector(cdp, '.dpv-drill-panel .dpv-drill-actions .qc-select-trigger');
+    },
+    postCheck: async (cdp) =>
+      cdp.eval(`(() => {
+        if (document.querySelector('.dpv-region-tabs') || document.querySelector('.dpv-city-pills')) {
+          return '分布式光伏仍存在平铺区域或地市胶囊栏';
+        }
+        const provWrap = document.querySelector('.dpv-card > .dpv-table-wrap');
+        const expandBar = document.querySelector('.dpv-card > .dpv-expand-bar');
+        const drillPanel = document.querySelector('.dpv-drill-panel');
+        if (!provWrap || !expandBar || !drillPanel) {
+          return '分布式光伏缺少省表、省表展开条或区县下钻面板';
+        }
+        if (expandBar.getBoundingClientRect().top < provWrap.getBoundingClientRect().bottom - 1) {
+          return '分布式光伏省表展开条未位于省级表格下方';
+        }
+        if (expandBar.getBoundingClientRect().bottom > drillPanel.getBoundingClientRect().top + 1) {
+          return '分布式光伏省表展开条被区县下钻面板推到了页面底部';
+        }
+        return null;
+      })()`),
+  },
+  {
     name: 'vpp-rank',
     hash: '#vpp',
     waitSelector: '.vpp-page .price-card',
+  },
+  {
+    name: 'vpp-tomorrow',
+    hash: '#vpp',
+    waitSelector: '.vpp-demo-bar-head .vpp-switch button',
+    beforeAudit: async (cdp) => {
+      await cdp.eval(`(() => {
+        const btn = Array.from(document.querySelectorAll('.vpp-demo-bar-head .vpp-switch button')).find((b) => b.textContent?.includes('明日预测实战计划'));
+        if (btn) btn.click();
+      })()`);
+      await waitForSelector(cdp, '.storage-param-grid.is-tomorrow');
+      await waitForSelector(cdp, '.pf-chart-box .qc-chart-plot svg');
+    },
+    postCheck: async (cdp) =>
+      cdp.eval(`(() => {
+        const labels = Array.from(document.querySelectorAll('.vpp-demo-bar .vpp-demo-label')).map((el) => el.textContent?.trim() || '');
+        if (labels.includes('统计窗口') || labels.includes('结算基准')) {
+          return '明日预测模式仍显示对预测无效的统计窗口或结算基准控件';
+        }
+        const inputs = document.querySelectorAll('.storage-param-grid.is-tomorrow label');
+        if (inputs.length !== 4) {
+          return \`明日预测模式应仅保留 4 个有效储能参数输入框，实际为 \${inputs.length}\`;
+        }
+        return null;
+      })()`),
   },
   {
     name: 'vpp-demo',
@@ -553,7 +672,18 @@ const ROUTES = [
         if (btn) btn.click();
       })()`);
       await waitForSelector(cdp, '.vpp-chart svg');
+      await waitForSelector(cdp, '.pf-vpp-live-card .qc-select-trigger');
     },
+    postCheck: async (cdp) =>
+      cdp.eval(`(() => {
+        if (document.querySelector('.pf-vpp-live-card .vpp-switch')) {
+          return 'VPP 实盘联动卡片仍使用平铺省份按钮，未替换为搜索下拉框';
+        }
+        if (!document.querySelector('.pf-vpp-live-card .qc-select-trigger')) {
+          return 'VPP 实盘联动卡片缺少省份搜索下拉框';
+        }
+        return null;
+      })()`),
   },
   {
     name: 'rules',

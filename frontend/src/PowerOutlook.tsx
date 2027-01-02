@@ -101,7 +101,7 @@ type Outlook = {
   stations: OutlookStation[];
 };
 
-type OutlookScope = 'all' | 'centralized' | 'distributed';
+type OutlookScope = 'all' | 'centralized';
 type OutlookTab = 'overview' | 'dispatch' | 'hydro' | 'distributed';
 type TrendTab = 'regional' | 'national';
 
@@ -645,18 +645,11 @@ export default function PowerOutlook({
   const centSeries = totals?.series ?? [];
   const distSeries = dpv?.series ?? [];
   const combinedSeries = useMemo(() => combineSeries(centSeries, distSeries), [centSeries, distSeries]);
-  const activeSeries =
-    scope === 'distributed' && distSeries.length
-      ? distSeries
-      : scope === 'all' && distSeries.length
-        ? combinedSeries
-        : centSeries;
+  const activeSeries = scope === 'all' && distSeries.length ? combinedSeries : centSeries;
   const activeCapacityKw =
-    scope === 'distributed'
-      ? dpv?.capacity_kw ?? 0
-      : scope === 'all'
-        ? (totals?.capacity_kw ?? 0) + (dpv?.capacity_kw ?? 0)
-        : totals?.capacity_kw ?? 0;
+    scope === 'all'
+      ? (totals?.capacity_kw ?? 0) + (dpv?.capacity_kw ?? 0)
+      : totals?.capacity_kw ?? 0;
 
   const clampedTimeIdx = Math.min(timeIndex, Math.max(activeSeries.length - 1, 0));
   const selectedPoint = activeSeries[clampedTimeIdx];
@@ -680,20 +673,9 @@ export default function PowerOutlook({
   );
 
   const scopeTitle =
-    scope === 'distributed'
-      ? '全国分布式光伏预测（独立县级台账）'
-      : scope === 'all'
-        ? '全国全口径新能源预测（集中式 + 分布式）'
-        : '全国集中式场站功率预测';
-
-  const handleScopeChange = (next: OutlookScope) => {
-    setScope(next);
-    if (next === 'distributed' && dpv) {
-      setActiveTab('distributed');
-    } else if (next === 'centralized' && activeTab === 'distributed') {
-      setActiveTab('overview');
-    }
-  };
+    scope === 'all'
+      ? '全国全口径新能源预测（集中式 + 分布式）'
+      : '全国集中式场站功率预测';
 
   const handleJumpToAlerts = () => {
     if (!data?.alerts.length) return;
@@ -737,7 +719,7 @@ export default function PowerOutlook({
                   role="tab"
                   aria-selected={scope === 'all'}
                   className={`outlook-scope-btn ${scope === 'all' ? 'active' : ''}`}
-                  onClick={() => handleScopeChange('all')}
+                  onClick={() => setScope('all')}
                 >
                   全国全口径
                 </button>
@@ -746,18 +728,9 @@ export default function PowerOutlook({
                   role="tab"
                   aria-selected={scope === 'centralized'}
                   className={`outlook-scope-btn ${scope === 'centralized' ? 'active' : ''}`}
-                  onClick={() => handleScopeChange('centralized')}
+                  onClick={() => setScope('centralized')}
                 >
                   仅集中式场站
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={scope === 'distributed'}
-                  className={`outlook-scope-btn ${scope === 'distributed' ? 'dpv-active' : ''}`}
-                  onClick={() => handleScopeChange('distributed')}
-                >
-                  仅分布式光伏
                 </button>
               </div>
               <span className="outlook-heading-divider" aria-hidden="true" />
@@ -792,7 +765,11 @@ export default function PowerOutlook({
             className="outlook-dataset-btn"
             onClick={() => {
               setDatasetInitialScope(
-                scope === 'distributed' ? 'distributed_counties' : scope === 'centralized' ? 'centralized' : 'all',
+                activeTab === 'distributed'
+                  ? 'distributed_counties'
+                  : scope === 'centralized'
+                    ? 'centralized'
+                    : 'all',
               );
               setDatasetModalOpen(true);
             }}
@@ -964,11 +941,7 @@ export default function PowerOutlook({
               <section className="outlook-kpis">
                 <div>
                   <span>
-                    {scope === 'distributed'
-                      ? '分布式光伏容量'
-                      : scope === 'all'
-                        ? '全国纳入总容量'
-                        : '集中式场站容量'}
+                    {scope === 'all' ? '全国纳入总容量' : '集中式场站容量'}
                   </span>
                   <strong>
                     {gwFromKw(activeCapacityKw)} <small>GW</small>
@@ -977,9 +950,7 @@ export default function PowerOutlook({
                     <em className="outlook-kpi-sub">
                       {scope === 'all'
                         ? `集中 ${gwFromKw(totals?.capacity_kw, 1)} + 分布 ${dpv.total_distributed_gw.toFixed(1)} GW`
-                        : scope === 'distributed'
-                          ? `工商业 ${dpv.commercial_gw.toFixed(1)} / 户用 ${dpv.household_gw.toFixed(1)} GW`
-                          : `独立分布式另计 ${dpv.total_distributed_gw.toFixed(1)} GW`}
+                        : `独立分布式另计 ${dpv.total_distributed_gw.toFixed(1)} GW`}
                     </em>
                   )}
                 </div>
@@ -1033,23 +1004,6 @@ export default function PowerOutlook({
                   )}
                 </div>
               </section>
-
-              {scope === 'distributed' && dpv && (
-                <div className="outlook-scope-notice" role="status">
-                  <span>
-                    当前顶部口径为<strong>仅分布式光伏</strong>（地图展示集中式单站空间分布，31 省 /{' '}
-                    {(dpv.county_count ?? 2846).toLocaleString('zh-CN')} 县分布式装机与逐县出力已独立收纳至台账模块）
-                  </span>
-                  <div className="outlook-scope-notice-actions">
-                    <button type="button" onClick={() => setScope('all')}>
-                      切回全口径
-                    </button>
-                    <button type="button" className="primary" onClick={() => setActiveTab('distributed')}>
-                      打开分布式光伏台账 ▸
-                    </button>
-                  </div>
-                </div>
-              )}
 
               <section className="outlook-main-grid">
                 <article className="outlook-card outlook-map-card">
@@ -1211,7 +1165,7 @@ export default function PowerOutlook({
                       <PowerChart
                         series={activeSeries}
                         selected={timeIndex}
-                        tone={scope === 'distributed' ? 'amber' : 'brand'}
+                        tone="brand"
                         overlaySeries={scope === 'all' ? distSeries : undefined}
                         onSelectIndex={setTimeIndex}
                       />

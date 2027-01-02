@@ -119,21 +119,6 @@
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
 }
 
-.gd-refresh-btn {
-  padding: 5px 11px;
-  border-radius: 6px;
-  border: 1px solid var(--border-default);
-  background: var(--bg-surface);
-  color: var(--text-2);
-  font-size: 11px;
-  font-weight: 500;
-}
-
-.gd-refresh-btn:hover {
-  border-color: var(--brand-border);
-  color: var(--brand);
-}
-
 .gd-region-select {
   position: relative;
 }

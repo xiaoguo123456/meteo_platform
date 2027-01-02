@@ -235,17 +235,18 @@
 .radiation-compare small { color: var(--text-3); font-size: 11px; }
 .radiation-divider { text-align: center; color: var(--text-3); font: 500 12px var(--font-sans); }
 
+.station-days-card { padding: 16px 24px 18px; }
 .station-days {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
-  margin-top: 16px;
+  margin-top: 12px;
   border: 1px solid var(--border-default);
   border-radius: 8px;
   overflow: hidden;
 }
 .station-days button {
   min-width: 0;
-  padding: 14px 8px 12px;
+  padding: 9px 6px 8px;
   background: var(--bg-surface);
   border: 0;
   border-right: 1px solid var(--border-light);
@@ -266,11 +267,13 @@
 .station-days button.active strong { color: var(--brand); opacity: 1; }
 .station-days button.active span { font-weight: 600; }
 .station-days span, .station-days strong, .station-days small, .station-days em { display: block; }
-.station-days span { color: var(--text-2); font-size: 12px; }
-.station-days strong { margin-top: 10px; color: var(--text-1); font: 600 15px var(--font-mono); font-variant-numeric: tabular-nums; }
+.station-days span { color: var(--text-2); font-size: 11.5px; }
+.station-days strong { margin-top: 5px; color: var(--text-1); font: 600 14px var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.station-days strong b { margin-left: 2px; font: 400 10px var(--font-sans); color: var(--text-3); }
 .station-days button.active strong { color: var(--brand); }
-.station-days small { margin-top: 4px; color: var(--text-3); font-size: 10px; }
-.station-days em { margin-top: 10px; color: var(--text-2); font-style: normal; font-size: 11px; }
+.station-days button.active strong b { color: var(--brand); opacity: 0.85; }
+.station-days em { margin-top: 4px; color: var(--text-2); font-style: normal; font-size: 10.5px; }
+.station-days small { margin-top: 2px; color: var(--text-3); font-size: 10px; }
 
 .satellite-switch { display: flex; gap: 6px; padding: 3px; border-radius: 6px; background: var(--bg-subtle); }
 .satellite-switch button { padding: 4px 10px; border: 0; border-radius: 4px; background: transparent; color: var(--text-2); font-size: 11px; cursor: pointer; }
@@ -325,7 +328,7 @@
   .station-layout { grid-template-columns: 236px minmax(0, 1fr); gap: 16px; }
   .station-hero-meta { gap: 14px; }
   .station-days { overflow-x: auto; grid-template-columns: repeat(7, 90px); }
-  .station-days button { min-height: 126px; }
+  .station-days button { min-height: 88px; }
 }
 @media (max-width: 680px) {
   .station-page { padding: 16px 16px 32px; }

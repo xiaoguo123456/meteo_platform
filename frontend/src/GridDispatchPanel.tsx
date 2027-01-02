@@ -1454,11 +1454,6 @@ export default function GridDispatchPanel({
         <section className="outlook-card gd-alerts-card">
           <div className="gd-section-head">
             <h3>未来 {data.hours}h 弃电与通道高载预警（{data.alerts.length}）</h3>
-            {data.alerts.length > 6 && (
-              <button type="button" className="gd-link-btn" onClick={() => setAlertsExpanded((v) => !v)}>
-                {alertsExpanded ? '收起' : `展开全部 ${data.alerts.length} 条`}
-              </button>
-            )}
           </div>
           <div className="gd-alert-grid">
             {visibleAlerts.map((a) => (
@@ -1480,6 +1475,21 @@ export default function GridDispatchPanel({
               </button>
             ))}
           </div>
+          {data.alerts.length > 6 && (
+            <div className="gd-basin-more">
+              <button
+                type="button"
+                className="gd-basin-more-btn"
+                aria-expanded={alertsExpanded}
+                onClick={() => setAlertsExpanded((v) => !v)}
+              >
+                <span>{alertsExpanded ? '收起部分预警' : `展开全部 ${data.alerts.length} 条预警`}</span>
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M4 6l4 4 4-4" />
+                </svg>
+              </button>
+            </div>
+          )}
         </section>
       )}
 

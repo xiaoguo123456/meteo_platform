@@ -133,9 +133,8 @@ export default function GridVerificationCard({
   const [days, setDays] = useState<number>(30);
   const [model, setModel] = useState<string>('all');
   const [expanded, setExpanded] = useState<boolean>(false);
-  const [tick, setTick] = useState<number>(0);
   const { data, error, retry } = usePanoramaData<GridVerificationPayload>(
-    `/api/grid/verification?days=${days}&model=${model}&engine_version=current`, tick,
+    `/api/grid/verification?days=${days}&model=${model}&engine_version=current`,
   );
   if (!data) return <section className="gd-ver-card">
     {error ? <div className="gd-error-card">复盘加载失败<button onClick={retry}>重试</button></div> : <div className="gd-ver-empty">正在读取日前复盘…</div>}
@@ -176,9 +175,6 @@ export default function GridVerificationCard({
               </button>
             ))}
           </div>
-          <button type="button" className="gd-refresh-btn" onClick={() => setTick(Date.now())}>
-            刷新
-          </button>
         </div>
       </div>
 
@@ -317,11 +313,6 @@ export default function GridVerificationCard({
         <div className="gd-ver-table-block">
           <div className="gd-ver-table-head">
             <span className="gd-ver-sub-title">分区复盘 · {provinces.length} 个交易区</span>
-            {provinces.length > 10 && (
-              <button type="button" className="gd-link-btn" onClick={() => setExpanded((v) => !v)}>
-                {expanded ? '收起' : `展开全部 ${provinces.length} 省`}
-              </button>
-            )}
           </div>
           <div className="gd-table-wrap gd-ver-table-wrap">
             <table className="gd-table">
@@ -383,6 +374,21 @@ export default function GridVerificationCard({
               </tbody>
             </table>
           </div>
+          {provinces.length > 10 && (
+            <div className="gd-basin-more">
+              <button
+                type="button"
+                className="gd-basin-more-btn"
+                aria-expanded={expanded}
+                onClick={() => setExpanded((v) => !v)}
+              >
+                <span>{expanded ? '收起至前 10 省' : `展开全部 ${provinces.length} 个交易区`}</span>
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M4 6l4 4 4-4" />
+                </svg>
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <div className="gd-ver-empty">

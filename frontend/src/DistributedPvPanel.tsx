@@ -2,6 +2,7 @@ import { type CSSProperties, Fragment, useCallback, useEffect, useMemo, useState
 import { createPortal } from 'react-dom';
 import { gwFromKw, gwFromMw } from './outlookPower';
 import { fetchJson } from './net';
+import CustomSelect from './CustomSelect';
 
 export type DistributedPvPoint = {
   time: string;
@@ -624,22 +625,20 @@ export default function DistributedPvPanel({
       </div>
 
       <div className="dpv-toolbar">
-        <div className="dpv-region-tabs" role="tablist" aria-label="按大区筛选分布式光伏">
-          {REGION_TABS.map((reg) => (
-            <button
-              key={reg}
-              type="button"
-              role="tab"
-              aria-selected={regionFilter === reg}
-              className={`dpv-tab ${regionFilter === reg ? 'active' : ''}`}
-              onClick={() => {
-                setRegionFilter(reg);
-                setShowAll(false);
-              }}
-            >
-              {reg}
-            </button>
-          ))}
+        <div className="dpv-filter-row">
+          <CustomSelect
+            size="sm"
+            ariaLabel="按大区筛选分布式光伏"
+            value={regionFilter}
+            onChange={(next) => {
+              setRegionFilter(next);
+              setShowAll(false);
+            }}
+            options={REGION_TABS.map((reg) => ({
+              value: reg,
+              label: reg === '全部' ? '全部大区' : `${reg}大区`,
+            }))}
+          />
         </div>
         <div className="dpv-legend">
           <span>
@@ -767,6 +766,16 @@ export default function DistributedPvPanel({
         </table>
       </div>
 
+      {filteredProvinces.length > 12 && (
+        <div className="dpv-expand-bar">
+          <button type="button" className="dpv-expand-btn" onClick={() => setShowAll((v) => !v)}>
+            {showAll
+              ? '收起至前 12 省'
+              : `展开查看全部 ${filteredProvinces.length} 个省级行政区`}
+          </button>
+        </div>
+      )}
+
       {drillProvince && (
         <div className="dpv-drill-panel" aria-label={`${drillProvince}县级分布式光伏明细`}>
           <div className="dpv-drill-head">
@@ -809,6 +818,32 @@ export default function DistributedPvPanel({
               </div>
             </div>
             <div className="dpv-drill-actions">
+              {activeCountyData && activeCountyData.cities.length > 1 && (
+                <CustomSelect
+                  size="sm"
+                  searchable
+                  searchPlaceholder="搜索地市…"
+                  ariaLabel="按地市筛选区县"
+                  value={cityFilter}
+                  onChange={(next) => {
+                    setCityFilter(next);
+                    setShowAllCounties(false);
+                  }}
+                  options={[
+                    {
+                      value: '全部',
+                      label: '全部地市',
+                      meta: `${activeCountyData.summary.county_count} 县`,
+                    },
+                    ...activeCountyData.cities.map((ct) => ({
+                      value: ct.city,
+                      label: ct.city.replace(/市|地区|自治州|盟/g, ''),
+                      meta: `${gwFromMw(ct.distributed_mw)} GW`,
+                      keywords: ct.city,
+                    })),
+                  ]}
+                />
+              )}
               <input
                 type="search"
                 className="dpv-search-input"
@@ -836,35 +871,6 @@ export default function DistributedPvPanel({
 
           {activeCountyData && (
             <>
-              {activeCountyData.cities.length > 1 && (
-                <div className="dpv-city-pills" role="tablist" aria-label="按地市筛选区县">
-                  <button
-                    type="button"
-                    className={`dpv-city-pill ${cityFilter === '全部' ? 'active' : ''}`}
-                    onClick={() => {
-                      setCityFilter('全部');
-                      setShowAllCounties(false);
-                    }}
-                  >
-                    全部地市 ({activeCountyData.summary.county_count})
-                  </button>
-                  {activeCountyData.cities.map((ct) => (
-                    <button
-                      key={ct.city}
-                      type="button"
-                      className={`dpv-city-pill ${cityFilter === ct.city ? 'active' : ''}`}
-                      onClick={() => {
-                        setCityFilter(ct.city);
-                        setShowAllCounties(false);
-                      }}
-                    >
-                      {ct.city.replace(/市|地区|自治州|盟/g, '')}{' '}
-                      <small>{gwFromMw(ct.distributed_mw)} GW</small>
-                    </button>
-                  ))}
-                </div>
-              )}
-
               {drillTab === 'counties' ? (
                 <>
                   <div className="outlook-station-table-wrap dpv-table-wrap">
@@ -1099,16 +1105,6 @@ export default function DistributedPvPanel({
               )}
             </>
           )}
-        </div>
-      )}
-
-      {filteredProvinces.length > 12 && (
-        <div className="dpv-expand-bar">
-          <button type="button" className="dpv-expand-btn" onClick={() => setShowAll((v) => !v)}>
-            {showAll
-              ? '收起至前 12 省'
-              : `展开查看全部 ${filteredProvinces.length} 个省级行政区`}
-          </button>
         </div>
       )}
       <BadgeTooltipPopover tip={badgeTip} />

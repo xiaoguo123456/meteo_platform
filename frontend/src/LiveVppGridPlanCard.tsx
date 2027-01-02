@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import CustomSelect, { type CustomSelectOption } from './CustomSelect';
 import { fetchJson } from './net';
 
 type LiveVppGridPlan = {
@@ -55,15 +56,36 @@ type LiveVppGridPlan = {
   };
 };
 
-const QUICK_AREAS: readonly [string, string][] = [
-  ['320000000000', '江苏'],
-  ['370000000000', '山东'],
-  ['140000000000', '山西'],
-  ['440000000000', '广东'],
-  ['620000000000', '甘肃'],
-  ['150000000000', '蒙西'],
-  ['330000000000', '浙江'],
-  ['510000000000', '四川'],
+const SPOT_AREA_OPTIONS: CustomSelectOption[] = [
+  { value: '320000000000', label: '江苏', meta: '华东', keywords: 'jiangsu js' },
+  { value: '370000000000', label: '山东', meta: '华北', keywords: 'shandong sd' },
+  { value: '140000000000', label: '山西', meta: '华北', keywords: 'shanxi sx' },
+  { value: '440000000000', label: '广东', meta: '南方', keywords: 'guangdong gd' },
+  { value: '620000000000', label: '甘肃', meta: '西北', keywords: 'gansu gs' },
+  { value: '150000000000', label: '蒙西', meta: '华北', keywords: 'mengxi neimenggu nmg' },
+  { value: '330000000000', label: '浙江', meta: '华东', keywords: 'zhejiang zj' },
+  { value: '510000000000', label: '四川', meta: '西南', keywords: 'sichuan sc' },
+  { value: '130000000001', label: '河北南网', meta: '华北', keywords: 'hebei hb' },
+  { value: '150000000001', label: '蒙东', meta: '东北', keywords: 'mengdong neimenggu' },
+  { value: '210000000000', label: '辽宁', meta: '东北', keywords: 'liaoning ln' },
+  { value: '220000000000', label: '吉林', meta: '东北', keywords: 'jilin jl' },
+  { value: '230000000000', label: '黑龙江', meta: '东北', keywords: 'heilongjiang hlj' },
+  { value: '310000000000', label: '上海', meta: '华东', keywords: 'shanghai sh' },
+  { value: '340000000000', label: '安徽', meta: '华东', keywords: 'anhui ah' },
+  { value: '350000000000', label: '福建', meta: '华东', keywords: 'fujian fj' },
+  { value: '360000000000', label: '江西', meta: '华中', keywords: 'jiangxi jx' },
+  { value: '410000000000', label: '河南', meta: '华中', keywords: 'henan ha' },
+  { value: '420000000000', label: '湖北', meta: '华中', keywords: 'hubei hb' },
+  { value: '430000000000', label: '湖南', meta: '华中', keywords: 'hunan hn' },
+  { value: '450000000000', label: '广西', meta: '南方', keywords: 'guangxi gx' },
+  { value: '460000000000', label: '海南', meta: '南方', keywords: 'hainan hi' },
+  { value: '500000000000', label: '重庆', meta: '西南', keywords: 'chongqing cq' },
+  { value: '520000000000', label: '贵州', meta: '南方', keywords: 'guizhou gz' },
+  { value: '530000000000', label: '云南', meta: '南方', keywords: 'yunnan yn' },
+  { value: '610000000000', label: '陕西', meta: '西北', keywords: 'shaanxi sn' },
+  { value: '630000000000', label: '青海', meta: '西北', keywords: 'qinghai qh' },
+  { value: '640000000000', label: '宁夏', meta: '西北', keywords: 'ningxia nx' },
+  { value: '650000000000', label: '新疆', meta: '西北', keywords: 'xinjiang xj' },
 ];
 
 const fmtWins = (wins: { start: string; end: string }[]) =>
@@ -114,18 +136,17 @@ export default function LiveVppGridPlanCard({
             直接接入全国 38 节点动态消纳调度 + 四模式融合 P10/P50/P90 定量电价预测，按当前电厂真实参数（含效率/折旧/政策费率）实时求解明日最优充放电计划
           </p>
         </div>
-        <div className="vpp-switch" role="group" aria-label="切换联动电网省份">
-          {QUICK_AREAS.map(([code, name]) => (
-            <button
-              key={code}
-              type="button"
-              className={areaCode === code ? 'active' : ''}
-              onClick={() => setAreaCode(code)}
-            >
-              {name}
-            </button>
-          ))}
-        </div>
+        <CustomSelect
+          size="sm"
+          align="right"
+          searchable
+          searchPlaceholder="搜索省份或区域…"
+          menuMinWidth={190}
+          ariaLabel="切换联动电网省份"
+          value={areaCode}
+          onChange={setAreaCode}
+          options={SPOT_AREA_OPTIONS}
+        />
       </div>
 
       {error && <div className="price-error"><span>{error}</span></div>}

@@ -637,31 +637,35 @@ export default function StorageRankPanel() {
             </div>
           </div>
 
-          <div className="vpp-demo-group">
-            <span className="vpp-demo-label">统计窗口</span>
-            <div className="vpp-switch">
-              {WINDOWS.map((w) => (
-                <button key={w.days} type="button" className={days === w.days ? 'active' : ''} onClick={() => setDays(w.days)}>
-                  {w.label}
-                </button>
-              ))}
-            </div>
-          </div>
+          {panelMode === 'history' && (
+            <>
+              <div className="vpp-demo-group">
+                <span className="vpp-demo-label">统计窗口</span>
+                <div className="vpp-switch">
+                  {WINDOWS.map((w) => (
+                    <button key={w.days} type="button" className={days === w.days ? 'active' : ''} onClick={() => setDays(w.days)}>
+                      {w.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-          <div className="vpp-demo-group">
-            <span className="vpp-demo-label">结算基准</span>
-            <div className="vpp-switch">
-              <button type="button" className={market === 'day_ahead' ? 'active' : ''} onClick={() => setMarket('day_ahead')}>
-                日前出清优化（可执行）
-              </button>
-              <button type="button" className={market === 'real_time' ? 'active' : ''} onClick={() => setMarket('real_time')}>
-                实时先知上限（波动空间）
-              </button>
-            </div>
-          </div>
+              <div className="vpp-demo-group">
+                <span className="vpp-demo-label">结算基准</span>
+                <div className="vpp-switch">
+                  <button type="button" className={market === 'day_ahead' ? 'active' : ''} onClick={() => setMarket('day_ahead')}>
+                    日前出清优化（可执行）
+                  </button>
+                  <button type="button" className={market === 'real_time' ? 'active' : ''} onClick={() => setMarket('real_time')}>
+                    实时先知上限（波动空间）
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
         </div>
 
-        <div className="storage-param-grid">
+        <div className={`storage-param-grid ${panelMode === 'tomorrow' ? 'is-tomorrow' : ''}`}>
           <label>
             <span>功率 (MW)</span>
             <input type="number" min={0.1} max={1000} step={0.5} value={powerMw} onChange={(e) => setPowerMw(Number(e.target.value))} />
@@ -674,18 +678,22 @@ export default function StorageRankPanel() {
             <span>往返效率 (%)</span>
             <input type="number" min={50} max={98} step={1} value={effPct} onChange={(e) => setEffPct(Number(e.target.value))} />
           </label>
-          <label>
-            <span>日最大循环 (次)</span>
-            <input type="number" min={0.5} max={3} step={0.5} value={maxCycles} onChange={(e) => setMaxCycles(Number(e.target.value))} />
-          </label>
+          {panelMode === 'history' && (
+            <label>
+              <span>日最大循环 (次)</span>
+              <input type="number" min={0.5} max={3} step={0.5} value={maxCycles} onChange={(e) => setMaxCycles(Number(e.target.value))} />
+            </label>
+          )}
           <label>
             <span>度电损耗 (元/MWh)</span>
             <input type="number" min={0} max={500} step={10} value={degradation} onChange={(e) => setDegradation(Number(e.target.value))} />
           </label>
-          <label>
-            <span>EPC 造价 (元/kWh)</span>
-            <input type="number" min={200} max={3000} step={50} value={capex} onChange={(e) => setCapex(Number(e.target.value))} />
-          </label>
+          {panelMode === 'history' && (
+            <label>
+              <span>EPC 造价 (元/kWh)</span>
+              <input type="number" min={200} max={3000} step={50} value={capex} onChange={(e) => setCapex(Number(e.target.value))} />
+            </label>
+          )}
         </div>
       </section>
 

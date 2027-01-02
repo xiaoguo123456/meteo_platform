@@ -290,12 +290,6 @@
   font-weight: 600;
   box-shadow: 0 1px 2px rgba(15, 23, 42, .08);
 }
-.outlook-scope-btn.dpv-active {
-  background: #fff7e8;
-  color: #d25f00;
-  font-weight: 600;
-  box-shadow: 0 1px 3px rgba(210, 95, 0, .12);
-}
 .outlook-kpi-sub {
   display: block;
   margin-top: 4px;
@@ -345,6 +339,7 @@ button.dpv-source-link {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
+  margin-top: 14px;
   margin-bottom: 16px;
 }
 .dpv-kpi {
@@ -383,23 +378,7 @@ button.dpv-source-link {
   flex-wrap: wrap;
   margin-bottom: 12px;
 }
-.dpv-region-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
-.dpv-tab {
-  border: 1px solid var(--border-default);
-  background: var(--bg-surface);
-  color: var(--text-2);
-  font-size: 12px;
-  padding: 4px 10px;
-  border-radius: 6px;
-  cursor: pointer;
-}
-.dpv-tab:hover { border-color: #ff9a2e; color: #d25f00; }
-.dpv-tab.active {
-  background: #fff7e8;
-  border-color: #ff9a2e;
-  color: #d25f00;
-  font-weight: 600;
-}
+.dpv-filter-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .dpv-legend { display: flex; align-items: center; gap: 12px; font-size: 11px; color: var(--text-2); }
 .dpv-legend span { display: inline-flex; align-items: center; gap: 5px; }
 .dpv-dot-comm, .dpv-dot-house { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
@@ -494,7 +473,7 @@ button.dpv-source-link {
 }
 .dpv-drill-crumb { font-size: 12px; color: var(--text-2); }
 .dpv-drill-crumb strong { color: #d25f00; font-size: 14px; }
-.dpv-drill-actions { display: flex; align-items: center; gap: 8px; }
+.dpv-drill-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .dpv-search-input {
   width: 210px;
   padding: 5px 10px;
@@ -518,30 +497,6 @@ button.dpv-source-link {
 .dpv-drill-state { padding: 18px 8px; text-align: center; font-size: 12px; color: var(--text-3); }
 .dpv-drill-state.error { color: var(--danger); }
 
-.dpv-city-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 12px;
-}
-.dpv-city-pill {
-  border: 1px solid var(--border-light);
-  background: var(--bg-surface);
-  color: var(--text-2);
-  font-size: 11px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  cursor: pointer;
-  transition: all .14s ease;
-}
-.dpv-city-pill small { color: var(--text-3); font-family: var(--font-mono); margin-left: 2px; }
-.dpv-city-pill:hover { border-color: #ff9a2e; color: #c25700; }
-.dpv-city-pill.active {
-  background: #fff2de;
-  border-color: #ff7d00;
-  color: #c25700;
-  font-weight: 600;
-}
 .dpv-county-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .dpv-county-title strong { font-size: 13px; color: var(--text-1); }
 .dpv-coord-line { display: block; margin-top: 2px; font-size: 10px; font-family: var(--font-mono); color: var(--text-3); white-space: nowrap; }
@@ -1009,47 +964,6 @@ button.dpv-source-link {
   white-space: nowrap;
 }
 
-.outlook-scope-notice {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 10px 16px;
-  margin-bottom: 14px;
-  border-radius: 10px;
-  background: #fffaf2;
-  border: 1px solid #ffe4ba;
-  color: #8a4b08;
-  font-size: 12px;
-}
-.outlook-scope-notice strong {
-  color: #c25700;
-  margin: 0 2px;
-}
-.outlook-scope-notice-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.outlook-scope-notice-actions button {
-  padding: 4px 11px;
-  border-radius: 6px;
-  border: 1px solid #ffd599;
-  background: #fff;
-  color: #9a4a06;
-  font-size: 12px;
-  font-weight: 500;
-}
-.outlook-scope-notice-actions button.primary {
-  background: #ff7d00;
-  border-color: #ff7d00;
-  color: #fff;
-}
-.outlook-scope-notice-actions button.primary:hover {
-  background: #e06d00;
-}
-
 .outlook-ranking-head {
   align-items: center;
 }
@@ -1230,6 +1144,7 @@ button.dpv-source-link {
 /* 右侧栏：当前选中区域速览卡（与地图齐高，释放空间给首屏爬坡预警） */
 .outlook-rail-head {
   align-items: center;
+  flex-wrap: wrap;
 }
 .outlook-rail-title {
   display: inline-flex;
@@ -1251,50 +1166,6 @@ button.dpv-source-link {
   color: var(--brand);
   font: 600 10.5px/1.3 var(--font-mono);
   font-variant-numeric: tabular-nums;
-}
-
-.outlook-region-pills {
-  display: flex;
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
-  gap: 4px;
-  margin-top: 9px;
-}
-.outlook-region-pills::-webkit-scrollbar {
-  display: none;
-}
-.outlook-region-pill {
-  flex: 1 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  padding: 3px 6px;
-  border-radius: 6px;
-  border: 1px solid var(--border-light);
-  background: var(--bg-page);
-  color: var(--text-2);
-  font-size: 10.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  transition: border-color .14s ease, background-color .14s ease, color .14s ease;
-}
-.outlook-region-pill i {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  flex: 0 0 5px;
-}
-.outlook-region-pill:hover {
-  border-color: var(--border-strong);
-  color: var(--text-1);
-}
-.outlook-region-pill.active {
-  border-color: var(--brand-border);
-  background: var(--brand-soft);
-  color: var(--brand);
-  font-weight: 600;
 }
 
 .outlook-rail-metrics {
