@@ -224,6 +224,7 @@ def start_worker_tasks(supervisor: TaskSupervisor) -> None:
     from .satellite_service import satellite_loop
     from .seo import seo_push_loop
     from .stations.pipeline import station_sync_loop
+    from .knowledge.pipeline import knowledge_sync_loop
     from .vpp.service import vpp_loop
 
     settings = get_settings()
@@ -243,3 +244,4 @@ def start_worker_tasks(supervisor: TaskSupervisor) -> None:
     supervisor.start("precip_nowcast_sync", precip_nowcast_sync_loop, initial_delay=65.0)
     supervisor.start("station_sync", station_sync_loop, initial_delay=75.0)
     supervisor.start("seo_push", seo_push_loop, initial_delay=90.0)
+    supervisor.start("knowledge_sync", knowledge_sync_loop, initial_delay=95.0)

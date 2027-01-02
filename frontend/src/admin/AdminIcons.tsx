@@ -62,6 +62,15 @@ export function IconStations(props: IconProps) {
   );
 }
 
+export function IconKnowledge(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M3.2 4.2A1.7 1.7 0 0 1 4.9 2.5H9v12.3H4.9a1.7 1.7 0 0 0-1.7 1.2V4.2Z" />
+      <path d="M14.8 4.2a1.7 1.7 0 0 0-1.7-1.7H9v12.3h4.1a1.7 1.7 0 0 1 1.7 1.2V4.2Z" />
+    </Svg>
+  );
+}
+
 export function IconDownloads(props: IconProps) {
   return (
     <Svg {...props}>

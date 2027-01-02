@@ -28,6 +28,7 @@ SQLITE_REL_PATHS = (
     "vpp/vpp.sqlite",
     "price/price.sqlite",
     "stations/stations.sqlite",
+    "knowledge/knowledge.sqlite",
     "grid_verification.sqlite",
     "briefing_webhooks.sqlite",
 )

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import AdminDownloadsTab, { type DownloadStatsData } from './AdminDownloadsTab';
 import AdminFeedbackTab, { type FeedbackListResponse } from './AdminFeedbackTab';
+import AdminKnowledgeTab from './AdminKnowledgeTab';
 import AdminStationsTab from './AdminStationsTab';
 import AdminApiTab from './admin/AdminApiTab';
 import {
@@ -9,6 +10,7 @@ import {
   IconDownloads,
   IconFeedback,
   IconHome,
+  IconKnowledge,
   IconMenu,
   IconOverview,
   IconRefresh,
@@ -83,6 +85,12 @@ const NAV_GROUPS: NavGroupDef[] = [
         label: '场站多源同步',
         subtitle: '集中式风光台账、分布式县域承载力与多源采集调度',
         icon: <IconStations size={16} />,
+      },
+      {
+        id: 'knowledge',
+        label: '行业知识库',
+        subtitle: '行业文章周度采集、相关性过滤与内部知识沉淀',
+        icon: <IconKnowledge size={16} />,
       },
       {
         id: 'downloads',
@@ -167,6 +175,7 @@ export default function AdminPage({
   const [system, setSystem] = useState<SystemData | null>(null);
   const [priceStatus, setPriceStatus] = useState<SpotPriceStatus | null>(null);
   const [stationRefreshNonce, setStationRefreshNonce] = useState(0);
+  const [knowledgeRefreshNonce, setKnowledgeRefreshNonce] = useState(0);
   const [feedbackRefreshNonce, setFeedbackRefreshNonce] = useState(0);
   const [openFeedbackCount, setOpenFeedbackCount] = useState(0);
   const loadAbortRef = useRef<AbortController | null>(null);
@@ -220,6 +229,11 @@ export default function AdminPage({
       .catch(() => {});
     if (tab === 'stations') {
       setStationRefreshNonce((n) => n + 1);
+      setUpdatedAt(fmtClockNow());
+      return;
+    }
+    if (tab === 'knowledge') {
+      setKnowledgeRefreshNonce((n) => n + 1);
       setUpdatedAt(fmtClockNow());
       return;
     }
@@ -536,6 +550,8 @@ export default function AdminPage({
             )}
 
             {tab === 'stations' && <AdminStationsTab refreshNonce={stationRefreshNonce} />}
+
+            {tab === 'knowledge' && <AdminKnowledgeTab refreshNonce={knowledgeRefreshNonce} />}
 
             {tab === 'downloads' && downloadStats && (
               <AdminDownloadsTab data={downloadStats} refreshNonce={downloadRefreshNonce} />

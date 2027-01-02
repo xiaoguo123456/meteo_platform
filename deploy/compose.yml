@@ -39,6 +39,7 @@ x-backend-env: &backend-env
   VPP_DATA_DIR: /data/vpp
   ADMIN_EMAILS: ${ADMIN_EMAILS:-}
   STATIONS_DATA_DIR: /data/stations
+  KNOWLEDGE_DATA_DIR: /data/knowledge
   BAIDU_MAP_AK: ${BAIDU_MAP_AK:-}
   NEWS_LLM_URL: ${NEWS_LLM_URL:-}
   NEWS_LLM_MODEL: ${NEWS_LLM_MODEL:-}

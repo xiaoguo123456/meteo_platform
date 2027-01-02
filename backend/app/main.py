@@ -791,6 +791,7 @@ from .open_api.api import router as open_api_router
 from .admin_api import router as admin_router
 from .feedback_api import router as feedback_router
 from .stations.api import public_router as stations_public_router, router as stations_admin_router
+from .knowledge.api import router as knowledge_admin_router
 from .seo import router as seo_router
 app.include_router(auth_router)
 app.include_router(vpp_demo_router)
@@ -800,4 +801,5 @@ app.include_router(admin_router)
 app.include_router(feedback_router)
 app.include_router(stations_admin_router)
 app.include_router(stations_public_router)
+app.include_router(knowledge_admin_router)
 app.include_router(seo_router)

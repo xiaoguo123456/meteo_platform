@@ -3,6 +3,7 @@ export type AdminTab =
   | 'users'
   | 'api'
   | 'stations'
+  | 'knowledge'
   | 'downloads'
   | 'feedback'
   | 'system';
