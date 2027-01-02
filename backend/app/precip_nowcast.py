@@ -940,6 +940,71 @@ async def _list_recent_glb5_keys(client: httpx.AsyncClient, hours_back: int = 3)
     return sorted(found.items(), key=lambda pair: pair[0])
 
 
+# ── 卫星红外短临 NWP 邻域联合质控（抑制冬季高空冷卷云 / 幡状云空报假雨） ─────────────
+
+NOWCAST_QC_VERSION = 2
+NWP_QC_WINDOW_HOURS = 3
+NWP_QC_SPATIAL_KERNEL = 13       # 0.1° 网格 13×13 -> ±0.6° (~±60 km) 空间相位容差
+NWP_QC_DRY_MAX_MM_H = 0.05       # 邻域 3h 累计 < 0.15 mm 视为 NWP 明确无雨干区
+NWP_QC_WET_MIN_MM_H = 0.25       # 邻域 >= 0.25 mm/h 视为 NWP 有降水支撑，完整保留卫星实况
+NWP_QC_IR_SUPPRESS_MM_H = 3.0    # NWP 明确干区下，<= 3.0 mm/h 弱红外信号按冷云/幡状云空报置零
+NWP_QC_IR_CONVECTIVE_MM_H = 5.0  # >= 5.0 mm/h 强对流核心即使 NWP 漏报仍 100% 保留
+
+
+def _build_nwp_dry_weight_mr(
+    nwp_frames: dict[str, Path] | None,
+    ref_dt: datetime,
+) -> np.ndarray | None:
+    """在 0.1° MR 网格上构建 NWP 干区权重图 [0, 1]（1 表示 ±60km / ±3h 邻域内 NWP 明确无雨）。"""
+    if not nwp_frames:
+        return None
+    nwp_max: np.ndarray | None = None
+    win_sec = float(NWP_QC_WINDOW_HOURS * 3600)
+    for iso, path in nwp_frames.items():
+        dt = _parse_iso_utc(iso)
+        if dt is None or abs((dt - ref_dt).total_seconds()) > win_sec:
+            continue
+        if not path.exists():
+            continue
+        try:
+            u16, scale = read_u16_frame(path)
+        except OSError:
+            continue
+        rate = u16.astype(np.float32) * float(scale)
+        if nwp_max is None:
+            nwp_max = rate
+        else:
+            np.maximum(nwp_max, rate, out=nwp_max)
+    if nwp_max is None:
+        return None
+    # 空间膨胀 ±0.6° 容忍 NWP 锋面/雨带位置偏移，防止误杀真实降水
+    nwp_env = maximum_filter(nwp_max, size=NWP_QC_SPATIAL_KERNEL)
+    span = max(1e-4, NWP_QC_WET_MIN_MM_H - NWP_QC_DRY_MAX_MM_H)
+    dry_weight = np.clip((NWP_QC_WET_MIN_MM_H - nwp_env) / span, 0.0, 1.0).astype(np.float32)
+    return dry_weight
+
+
+def _apply_nwp_ir_qc_u16(
+    raw_u16: np.ndarray,
+    dry_weight_mr: np.ndarray | None,
+) -> np.ndarray:
+    """按行带对 0.04° 卫星红外降水帧执行 NWP 干区消空报质控，同时完整保留强对流核心。"""
+    if dry_weight_mr is None:
+        return raw_u16
+    out = np.empty_like(raw_u16)
+    ramp_span = max(1e-4, NWP_QC_IR_CONVECTIVE_MM_H - NWP_QC_IR_SUPPRESS_MM_H)
+    for r_start in range(0, HR_HEIGHT, 300):
+        r_end = min(HR_HEIGHT, r_start + 300)
+        strip_mm = raw_u16[r_start:r_end, :].astype(np.float32) * VALUE_SCALE
+        dry_strip = _resample_mr_to_hr_strip(dry_weight_mr, r_start, r_end)
+        # 干区下 <= 3.0 mm/h 置零，3.0..5.0 mm/h 平滑过渡，>= 5.0 mm/h 强对流完整保留
+        conv_keep = np.clip((strip_mm - NWP_QC_IR_SUPPRESS_MM_H) / ramp_span, 0.0, 1.0)
+        gain = (1.0 - dry_strip) + dry_strip * conv_keep
+        cleaned = strip_mm * gain
+        out[r_start:r_end, :] = np.clip(np.rint(cleaned / VALUE_SCALE), 0, 65535).astype(np.uint16)
+    return out
+
+
 # ── 核心流水线：生成 56 小时无缝短临批次 ──────────────────────────────────────────
 
 def _build_nowcast_run_sync(
@@ -952,9 +1017,18 @@ def _build_nowcast_run_sync(
     run_dir = _runs_dir() / run_key
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. 加载最近 4 帧实况用于光流估计
+    nwp_source = nwp_bundle[0] if nwp_bundle else None
+    nwp_run_key = nwp_bundle[1] if nwp_bundle else None
+    nwp_frames = nwp_bundle[2] if nwp_bundle else None
+
+    # 1. 加载最近 4 帧实况，并在有本地 NWP 时执行冷云/幡状云红外消空报质控
     recent_obs = obs_entries[-4:]
     obs_u16_list = [read_u16_frame(p)[0] for _, p in recent_obs]
+    dry_weight_mr = _build_nwp_dry_weight_mr(nwp_frames, latest_dt)
+    if dry_weight_mr is not None:
+        obs_u16_list = [_apply_nwp_ir_qc_u16(frame, dry_weight_mr) for frame in obs_u16_list]
+        del dry_weight_mr
+
     step_min = 10.0
     if len(recent_obs) >= 2:
         dt_gap = (recent_obs[-1][0] - recent_obs[-2][0]).total_seconds() / 60.0
@@ -966,22 +1040,23 @@ def _build_nowcast_run_sync(
         obs_step_minutes=step_min,
         target_step_minutes=float(NOWCAST_STEP_MINUTES),
     )
-    latest_f32 = obs_u16_list[-1].astype(np.float32)  # 仍为 0.1 mm/h 单位
-    del obs_u16_list
+    latest_qc_u16 = obs_u16_list[-1]
+    latest_f32 = latest_qc_u16.astype(np.float32)  # 仍为 0.1 mm/h 单位
+    fc_000_path = run_dir / "fc_000m.u16.z"
+    write_u16_frame(fc_000_path, latest_qc_u16)
+    del obs_u16_list, latest_qc_u16
     gc.collect()
-
-    nwp_source = nwp_bundle[0] if nwp_bundle else None
-    nwp_run_key = nwp_bundle[1] if nwp_bundle else None
-    nwp_frames = nwp_bundle[2] if nwp_bundle else None
 
     frames_meta: dict[str, dict[str, Any]] = {}
     times_ordered: list[str] = []
     phases_map: dict[str, str] = {}
 
-    # 2. 注册过去 2 小时实况帧（最多 12 帧）
+    # 2. 注册过去 2 小时实况帧（最多 12 帧），最新时刻指向已质控的 fc_000m
+    latest_iso = _fmt_iso_utc(latest_dt)
     for dt_obs, obs_path in obs_entries[-OBS_TIMELINE_FRAMES:]:
         iso = _fmt_iso_utc(dt_obs)
-        rel = os.path.relpath(obs_path, root_dir())
+        target_p = fc_000_path if iso == latest_iso else obs_path
+        rel = os.path.relpath(target_p, root_dir())
         frames_meta[iso] = {"path": rel, "phase": "obs", "grid": "hr"}
         times_ordered.append(iso)
         phases_map[iso] = "obs"
@@ -999,8 +1074,8 @@ def _build_nowcast_run_sync(
     dyc = np.zeros((hc, wc), dtype=np.float32)
     dxc = np.zeros((hc, wc), dtype=np.float32)
 
-    hr_cube_paths: list[Path] = [latest_obs_path]
-    hr_cube_times: list[str] = [_fmt_iso_utc(latest_dt)]
+    hr_cube_paths: list[Path] = [fc_000_path]
+    hr_cube_times: list[str] = [latest_iso]
     xs_row = np.arange(HR_WIDTH, dtype=np.float32)
     xs_c = np.clip(xs_row * 0.5, 0.0, wc - 1.0)
 
@@ -1166,6 +1241,7 @@ def _build_nowcast_run_sync(
         "nwp_cube": nwp_cube_rel,
         "nwp_source": nwp_source,
         "nwp_run_key": nwp_run_key,
+        "qc_version": NOWCAST_QC_VERSION,
         "tracked_features": n_features,
         "frame_count": len(times_ordered),
         "horizon_hours": int(round((_parse_iso_utc(times_ordered[-1]) - latest_dt).total_seconds() / 3600.0))
@@ -1266,6 +1342,7 @@ async def sync_nowcast_once() -> bool:
         and active.get("key") == latest_key
         and active.get("state") == "ready"
         and active.get("nwp_run_key") == nwp_ready_key
+        and active.get("qc_version") == NOWCAST_QC_VERSION
     )
     if already_fresh:
         return True
@@ -1502,8 +1579,12 @@ def query_point_nowcast(
     anchor_offset_min = (anchor_dt - obs_dt).total_seconds() / 60.0
 
     # 未来 120 分钟逐分钟（0..119 min）与 5 分钟抽样（25 帧），均从 anchor_dt 起算
+    def _clean_rate(v: float) -> float:
+        fv = float(v)
+        return 0.0 if fv < 0.05 else round(fv, 2)
+
     q_1m = anchor_offset_min + np.arange(120, dtype=np.float64)
-    vals_1m = [round(float(v), 2) for v in _eval_series(q_1m)]
+    vals_1m = [_clean_rate(v) for v in _eval_series(q_1m)]
 
     q_5m = anchor_offset_min + np.arange(NOWCAST_STEPS + 1, dtype=np.float64) * float(NOWCAST_STEP_MINUTES)
     vals_5m_anchored = _eval_series(q_5m)
@@ -1511,8 +1592,8 @@ def query_point_nowcast(
         {
             "minute": i * NOWCAST_STEP_MINUTES,
             "time": _fmt_iso_utc(anchor_dt + timedelta(minutes=i * NOWCAST_STEP_MINUTES)),
-            "rain_rate_mm_h": round(float(vals_5m_anchored[i]), 2),
-            "level": classify_rain_rate(float(vals_5m_anchored[i]))[0],
+            "rain_rate_mm_h": _clean_rate(vals_5m_anchored[i]),
+            "level": classify_rain_rate(_clean_rate(vals_5m_anchored[i]))[0],
         }
         for i in range(len(vals_5m_anchored))
     ]
@@ -1526,7 +1607,7 @@ def query_point_nowcast(
         for m in range(len(vals_1m))
     ]
 
-    # 构建从当前整点起连续 48 小时的逐整点融合趋势（无跳小时、无 :20/:40 跳整点断层）
+    # 构建从当前整点起连续 48 小时的逐整点融合趋势（无跳小时、不回捞当前时刻之前的旧实况）
     start_hour_dt = anchor_dt.replace(minute=0, second=0, microsecond=0)
     hr_phase_end_dt = obs_dt + timedelta(hours=2)
     blend_end_dt = obs_dt + timedelta(hours=BLEND_END_HOURS)
@@ -1537,10 +1618,10 @@ def query_point_nowcast(
             break
         h_iso = _fmt_iso_utc(h_dt)
         if h_dt in nwp_exact_map:
-            rv = round(nwp_exact_map[h_dt], 2)
+            rv = _clean_rate(nwp_exact_map[h_dt])
             phase = "nwp"
         else:
-            win_start = max(min_t_min, (h_dt - obs_dt).total_seconds() / 60.0)
+            win_start = max(anchor_offset_min, min_t_min, (h_dt - obs_dt).total_seconds() / 60.0)
             win_end = min(max_t_min, (h_dt + timedelta(hours=1) - obs_dt).total_seconds() / 60.0)
             if win_end <= win_start:
                 sample_mins = np.array([win_start], dtype=np.float64)
@@ -1548,7 +1629,7 @@ def query_point_nowcast(
                 sample_mins = np.arange(win_start, win_end, 5.0, dtype=np.float64)
                 if sample_mins.size == 0:
                     sample_mins = np.array([win_start], dtype=np.float64)
-            rv = round(float(np.mean(_eval_series(sample_mins))), 2)
+            rv = _clean_rate(float(np.mean(_eval_series(sample_mins))))
             if h_dt <= hr_phase_end_dt:
                 phase = "nowcast"
             elif h_dt <= blend_end_dt:
@@ -1569,7 +1650,9 @@ def query_point_nowcast(
         hourly_48h,
         anchor_dt=anchor_dt,
     )
-    cur_rate = vals_1m[0] if vals_1m else 0.0
+    raw_cur_rate = vals_1m[0] if vals_1m else 0.0
+    # 低于 0.1 mm/h 气象降水阈值统一归零，避免前端 toFixed(1) 将 0.06 四舍五入显示为"0.1 mm/h · 无雨"
+    cur_rate = 0.0 if raw_cur_rate < 0.1 else raw_cur_rate
     cur_level, cur_code = classify_rain_rate(cur_rate)
 
     return {

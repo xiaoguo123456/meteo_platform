@@ -298,6 +298,78 @@ class PrecipNowcastCoreTests(unittest.TestCase):
         # 北京在 nwp_base + 8h = 21:00Z 起出现 3.5 mm/h 降水，距 14:25Z 约 7 小时
         self.assertIn("约 7 小时后可能有中雨", res_mid["summary"])
 
+    def test_nwp_ir_qc_suppresses_dry_zone_false_rain_and_preserves_convective_and_nwp_rain(self) -> None:
+        ref_dt = datetime(2027, 1, 2, 14, 30, tzinfo=timezone.utc)
+        nwp_dir = self.root / "nwp_qc_test"
+        nwp_dir.mkdir(parents=True, exist_ok=True)
+
+        # 构造 MR 网格：仅在 (31°N, 121°E -> r=310, c=560) 附近有 0.5 mm/h NWP 降水；重庆 (29.6°N, 106.5°E) 与华南均 0.0
+        mr = np.zeros((precip_nowcast.MR_HEIGHT, precip_nowcast.MR_WIDTH), dtype=np.uint16)
+        mr[308:313, 558:563] = 5  # 0.5 mm/h
+        p_nwp = nwp_dir / "20270102T1500.u16.z"
+        precip_nowcast.write_u16_frame(p_nwp, mr)
+        dry_w = precip_nowcast._build_nwp_dry_weight_mr({"2027-01-02T15:00Z": p_nwp}, ref_dt)
+        self.assertIsNotNone(dry_w)
+
+        raw = np.zeros((precip_nowcast.HR_HEIGHT, precip_nowcast.HR_WIDTH), dtype=np.uint16)
+        # 1. 重庆干区冬季冷卷云假雨 2.1 mm/h (raw=21) -> 必须被置零
+        r_cq = int(round((29.56 - precip_nowcast.HR_LAT0) / precip_nowcast.HR_STEP))
+        c_cq = int(round((106.55 - precip_nowcast.HR_LON0) / precip_nowcast.HR_STEP))
+        raw[r_cq, c_cq] = 21
+        # 2. 干区真实局地强对流核心 8.5 mm/h (raw=85) -> 必须 100% 保留
+        r_conv = int(round((24.0 - precip_nowcast.HR_LAT0) / precip_nowcast.HR_STEP))
+        c_conv = int(round((112.0 - precip_nowcast.HR_LON0) / precip_nowcast.HR_STEP))
+        raw[r_conv, c_conv] = 85
+        # 3. 上海 NWP 降水支撑区内的层状小雨 1.5 mm/h (raw=15) -> 必须 100% 保留
+        r_sh = int(round((31.0 - precip_nowcast.HR_LAT0) / precip_nowcast.HR_STEP))
+        c_sh = int(round((121.0 - precip_nowcast.HR_LON0) / precip_nowcast.HR_STEP))
+        raw[r_sh, c_sh] = 15
+
+        cleaned = precip_nowcast._apply_nwp_ir_qc_u16(raw, dry_w)
+        self.assertEqual(int(cleaned[r_cq, c_cq]), 0)
+        self.assertEqual(int(cleaned[r_conv, c_conv]), 85)
+        self.assertEqual(int(cleaned[r_sh, c_sh]), 15)
+
+    def test_hourly_48h_first_bar_never_leaks_past_rain_or_0_1_dry_label(self) -> None:
+        # 模拟 22:30 (14:30Z) 时某点有雨，但在 22:55 (14:55Z) 查询时该雨已移走、当前无雨
+        obs_dt = datetime(2027, 1, 2, 14, 30, tzinfo=timezone.utc)
+        run_dir = self.root / "runs" / "20270102T1430"
+        run_dir.mkdir(parents=True, exist_ok=True)
+
+        # 构造简单 hr_cube：14:30Z=2.0mm/h, 14:35Z..14:50Z 渐弱到 0.0, 14:55Z..16:30Z 全 0.0
+        times_hr = [precip_nowcast._fmt_iso_utc(obs_dt + timedelta(minutes=5 * i)) for i in range(25)]
+        paths_hr: list[Path] = []
+        vals_seq = [20, 15, 10, 5, 1] + [0] * 20  # 0.1 mm/h 单位 -> 14:50Z=0.1, 14:55Z=0.0
+        for i, v_u16 in enumerate(vals_seq):
+            arr = np.full((precip_nowcast.HR_HEIGHT, precip_nowcast.HR_WIDTH), v_u16, dtype=np.uint16)
+            fp = run_dir / f"t_{i:02d}.u16.z"
+            precip_nowcast.write_u16_frame(fp, arr)
+            paths_hr.append(fp)
+        hr_cube = run_dir / "hr_cube.bin"
+        precip_nowcast.build_spatial_cube(hr_cube, paths_hr, times_hr, precip_nowcast.GRID_META_HR, band_blocks=6)
+        precip_nowcast.write_json(
+            precip_nowcast._status_path(),
+            {
+                "state": "ready",
+                "key": "20270102T1430",
+                "obs_time": times_hr[0],
+                "hr_cube": "runs/20270102T1430/hr_cube.bin",
+                "nwp_cube": None,
+                "phases": {},
+            },
+        )
+
+        # 在 22:55 (14:55Z) 查询：过去 22:30-22:50 的雨不能污染 22:00 首柱，且当前无雨不能四舍五入成 0.1
+        res = precip_nowcast.query_point_nowcast(
+            longitude=106.5505,
+            latitude=29.5638,
+            now_utc=datetime(2027, 1, 2, 14, 55, tzinfo=timezone.utc),
+        )
+        self.assertFalse(res["current"]["is_raining"])
+        self.assertEqual(res["current"]["rain_rate_mm_h"], 0.0)
+        self.assertEqual(res["hourly_48h"][0]["time"], "2027-01-02T14:00Z")
+        self.assertEqual(res["hourly_48h"][0]["rain_rate_mm_h"], 0.0)
+
 
 class PrecipNowcastEndToEndTests(unittest.TestCase):
     @classmethod

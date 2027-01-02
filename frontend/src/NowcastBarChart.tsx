@@ -123,10 +123,10 @@ export default function NowcastBarChart({
       <div className="nowcast-summary">{data.summary}</div>
       <div className="nowcast-metrics">
         <span>
-          当前 <b>{data.current.rain_rate_mm_h.toFixed(1)}</b> mm/h
+          当前 <b>{(data.current.is_raining ? data.current.rain_rate_mm_h : 0).toFixed(1)}</b> mm/h
         </span>
         <span>
-          峰值 <b>{data.stats_2h.peak_mm_h.toFixed(1)}</b> mm/h
+          峰值 <b>{(data.stats_2h.peak_mm_h >= 0.1 ? data.stats_2h.peak_mm_h : 0).toFixed(1)}</b> mm/h
         </span>
         <span>
           2h 累计 <b>{data.stats_2h.accumulated_mm.toFixed(1)}</b> mm

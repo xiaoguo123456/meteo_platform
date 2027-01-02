@@ -2092,7 +2092,7 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
                   <div className="oa-kpi-card">
                     <span className="oa-kpi-label">当前雨强</span>
                     <span className="oa-kpi-val oa-num">
-                      {nowcastResult.current.rain_rate_mm_h.toFixed(1)}{' '}
+                      {(nowcastResult.current.is_raining ? nowcastResult.current.rain_rate_mm_h : 0).toFixed(1)}{' '}
                       <small style={{ fontSize: 12, color: '#86909C' }}>mm/h</small>
                     </span>
                     <span className="oa-kpi-sub">{nowcastResult.current.level}</span>
@@ -2100,7 +2100,7 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
                   <div className="oa-kpi-card">
                     <span className="oa-kpi-label">未来 2h 峰值</span>
                     <span className="oa-kpi-val oa-num">
-                      {nowcastResult.stats_2h.peak_mm_h.toFixed(1)}{' '}
+                      {(nowcastResult.stats_2h.peak_mm_h >= 0.1 ? nowcastResult.stats_2h.peak_mm_h : 0).toFixed(1)}{' '}
                       <small style={{ fontSize: 12, color: '#86909C' }}>mm/h</small>
                     </span>
                     <span className="oa-kpi-sub oa-num">
