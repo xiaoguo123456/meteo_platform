@@ -229,6 +229,33 @@
   border-radius: 9px;
   font-size: 12.5px;
 }
+.outlook-feed-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 13px;
+  border-radius: 9px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-1);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+.outlook-feed-btn:hover {
+  border-color: var(--brand-border);
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+.outlook-feed-btn svg {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+}
 .outlook-scope-switch {
   display: inline-flex;
   align-items: center;
@@ -1023,10 +1050,6 @@ button.dpv-source-link {
   background: #e06d00;
 }
 
-.outlook-compact-feed-wrap .nsf-compact {
-  margin-bottom: 16px;
-}
-
 .outlook-ranking-head {
   align-items: center;
 }
@@ -1774,58 +1797,6 @@ button.dpv-source-link {
   .outlook-trend-tabs button { flex: 1; }
   .outlook-rt-toolbar-right { margin-left: 0; width: 100%; justify-content: space-between; }
   .outlook-rt-rank-row { grid-template-columns: 18px 7px minmax(68px, 1fr) 44px 56px 52px; gap: 5px; padding: 7px 4px; }
-}
-
-/* 概览页上的全国 72h 联合出清联动入口条（随 PowerOutlook 首屏即加载，不依赖懒加载的 GridDispatchPanel CSS） */
-.outlook-dispatch-ribbon {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
-  margin-bottom: 16px;
-  padding: 11px 16px;
-  border-radius: 10px;
-  border: 1px solid #d4e3ff;
-  background: linear-gradient(90deg, #f5f9ff 0%, #ffffff 100%);
-  box-shadow: var(--shadow-sm);
-}
-
-.outlook-dispatch-ribbon-left {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  font-size: 12.5px;
-  color: var(--text-2);
-}
-
-.outlook-dispatch-ribbon-tag {
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--brand);
-  color: #fff;
-  font-size: 10.5px;
-  font-weight: 600;
-}
-
-.outlook-dispatch-ribbon-left b {
-  font-family: var(--font-mono);
-  color: var(--text-1);
-}
-
-.outlook-dispatch-ribbon-btn {
-  padding: 6px 13px;
-  border-radius: 7px;
-  background: var(--brand);
-  color: #fff;
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.outlook-dispatch-ribbon-btn:hover {
-  filter: brightness(1.06);
 }
 
 .outlook-module-tab.is-hydro.active {

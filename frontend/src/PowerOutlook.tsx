@@ -765,6 +765,30 @@ export default function PowerOutlook({
           )}
           <button
             type="button"
+            className="outlook-feed-btn"
+            onClick={() => setBroadcastModalOpen(true)}
+          >
+            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect
+                x="2.4"
+                y="2.4"
+                width="11.2"
+                height="11.2"
+                rx="2.4"
+                stroke="currentColor"
+                strokeWidth="1.5"
+              />
+              <path
+                d="M8 5.2v5.6M5.2 8h5.6"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+              />
+            </svg>
+            <span>新增场站</span>
+          </button>
+          <button
+            type="button"
             className="outlook-dataset-btn"
             onClick={() => {
               setDatasetInitialScope(
@@ -1010,31 +1034,6 @@ export default function PowerOutlook({
                 </div>
               </section>
 
-              {dispatchData && (
-                <div className="outlook-dispatch-ribbon" role="region" aria-label="全国动态消纳与弃电实时概览">
-                  <div className="outlook-dispatch-ribbon-left">
-                    <span className="outlook-dispatch-ribbon-tag">72h 联合出清</span>
-                    <span>
-                      全国 8 大同步电网预计消纳利用率 <b>{dispatchData.national.summary.re_util_pct.toFixed(1)}%</b>
-                    </span>
-                    <span>
-                      动态弃电 <b>{dispatchData.national.summary.re_curtail_gwh.toFixed(1)} GWh</b>
-                      （峰值 <b>{dispatchData.national.summary.peak_curtail_gw.toFixed(1)} GW</b>）
-                    </span>
-                    <span>
-                      高风险节点/断面预警 <b>{dispatchData.alerts.filter((a) => a.severity === 'high').length}</b> 条
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    className="outlook-dispatch-ribbon-btn"
-                    onClick={() => setActiveTab('dispatch')}
-                  >
-                    进入消纳与调度看板 ▸
-                  </button>
-                </div>
-              )}
-
               {scope === 'distributed' && dpv && (
                 <div className="outlook-scope-notice" role="status">
                   <span>
@@ -1051,17 +1050,6 @@ export default function PowerOutlook({
                   </div>
                 </div>
               )}
-
-              <div className="outlook-compact-feed-wrap">
-                <NewStationsFeed
-                  capacityUnit="MW"
-                  variant="compact"
-                  initialData={feedData}
-                  initialLoading={feedLoading}
-                  onOpenStation={onOpenStation}
-                  onViewAll={() => setBroadcastModalOpen(true)}
-                />
-              </div>
 
               <section className="outlook-main-grid">
                 <article className="outlook-card outlook-map-card">
