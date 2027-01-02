@@ -1122,9 +1122,8 @@ def _build_nowcast_run_sync(
             frames_meta[valid_iso] = {"path": rel, "phase": "blend", "grid": "mr"}
             times_ordered.append(valid_iso)
             phases_map[valid_iso] = "blend"
-            if lead_min % 60 == 0:
-                mr_cube_paths.append(fpath)
-                mr_cube_times.append(valid_iso)
+            mr_cube_paths.append(fpath)
+            mr_cube_times.append(valid_iso)
 
         # 未来 7–54 小时逐小时引用已缓存的光流补帧 NWP 0.1° 文件（零重复拷贝磁盘）
         # 对齐到整点小时，便于前后端与小时预报统一
@@ -1322,9 +1321,14 @@ def classify_rain_rate(mm_h: float) -> tuple[str, str]:
     return "暴雨", "storm"
 
 
+MAX_LIVE_ANCHOR_LAG_MINUTES = 180.0
+
+
 def _build_chinese_summary(
     minutely_vals: list[float],
     hourly_48h: list[dict[str, Any]],
+    *,
+    anchor_dt: datetime | None = None,
 ) -> tuple[str, int | None, int | None, float, int | None]:
     """生成贴近商业短临体验的简洁中文降水预报摘要。"""
     rain_thr = 0.1
@@ -1391,16 +1395,31 @@ def _build_chinese_summary(
     # 未来 2 小时无明显降水：顺带查看 2–48h 融合小时趋势给出一句前瞻
     for idx, item in enumerate(hourly_48h):
         val = float(item.get("rain_rate_mm_h") or 0.0)
-        if val >= 0.2:
-            lvl, _ = classify_rain_rate(val)
+        if val < 0.2:
+            continue
+        t_raw = item.get("time")
+        item_dt = _parse_iso_utc(t_raw) if isinstance(t_raw, str) else None
+        if item_dt is not None and anchor_dt is not None:
+            delta_h = (item_dt - anchor_dt).total_seconds() / 3600.0
+            # 该整点小时 [item_dt, item_dt+1h) 完全落在已检测的 2h 分钟级窗口内则跳过
+            if delta_h <= 1.0:
+                continue
+            hrs = max(2, int(round(delta_h)))
+        else:
             hrs = idx + 3
-            return f"未来 2 小时无明显降水，约 {hrs} 小时后可能有{lvl}", None, None, round(peak_val, 2), None
+        lvl, _ = classify_rain_rate(val)
+        return f"未来 2 小时无明显降水，约 {hrs} 小时后可能有{lvl}", None, None, round(peak_val, 2), None
 
     return "未来 2 小时无明显降水", None, None, round(peak_val, 2), None
 
 
-def query_point_nowcast(longitude: float, latitude: float) -> dict[str, Any]:
-    """查询东亚（65°E–150°E, 0°N–60°N）任意经纬度的未来 120 分钟逐分钟降水与 48 小时趋势。"""
+def query_point_nowcast(
+    longitude: float,
+    latitude: float,
+    *,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """查询东亚（65°E–150°E, 0°N–60°N）任意经纬度的未来 120 分钟逐分钟降水与 48 小时连续整点趋势。"""
     lon = float(longitude)
     lat = float(latitude)
     if not (EAST_ASIA_WEST <= lon <= EAST_ASIA_EAST and EAST_ASIA_SOUTH <= lat <= EAST_ASIA_NORTH):
@@ -1419,62 +1438,137 @@ def query_point_nowcast(longitude: float, latitude: float) -> dict[str, Any]:
         raise RuntimeError("短临降水空间索引正在刷新，请稍候重试")
 
     times_5m, vals_5m = sample_spatial_cube_point(hr_cube_path, lon, lat)
-    base_dt = _parse_iso_utc(times_5m[0]) if times_5m else _parse_iso_utc(status.get("obs_time"))
-    if base_dt is None:
-        base_dt = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    obs_dt = _parse_iso_utc(times_5m[0]) if times_5m else _parse_iso_utc(status.get("obs_time"))
+    if obs_dt is None:
+        obs_dt = datetime.now(timezone.utc).replace(second=0, microsecond=0)
 
-    # 5 分钟序列 -> 单调三次 PCHIP 平滑插值到 120 分钟逐分钟（0..119 min，无过冲振荡）
-    x_5m = np.arange(len(vals_5m), dtype=np.float64) * float(NOWCAST_STEP_MINUTES)
-    x_1m = np.arange(120, dtype=np.float64)
-    if len(vals_5m) >= 3:
-        interp = PchipInterpolator(x_5m, vals_5m.astype(np.float64), extrapolate=False)
-        vals_1m_raw = np.nan_to_num(interp(x_1m), nan=float(vals_5m[-1]))
-    else:
-        vals_1m_raw = np.interp(x_1m, x_5m, vals_5m.astype(np.float64))
-    vals_1m = [round(max(0.0, float(v)), 2) for v in vals_1m_raw]
+    phases = status.get("phases") or {}
+    timeline_map: dict[datetime, float] = {}
+    for t_iso, v in zip(times_5m, vals_5m):
+        dt = _parse_iso_utc(t_iso)
+        if dt is not None:
+            timeline_map[dt] = max(0.0, float(v))
+    if not timeline_map:
+        timeline_map[obs_dt] = 0.0
+    hr_end_dt = max(timeline_map.keys())
 
-    step_5m_out = [
-        {
-            "minute": i * NOWCAST_STEP_MINUTES,
-            "time": times_5m[i],
-            "rain_rate_mm_h": round(float(vals_5m[i]), 2),
-            "level": classify_rain_rate(float(vals_5m[i]))[0],
-        }
-        for i in range(len(times_5m))
-    ]
-
-    minutely_out = [
-        {
-            "minute": m,
-            "time": _fmt_iso_utc(base_dt + timedelta(minutes=m)),
-            "rain_rate_mm_h": vals_1m[m],
-        }
-        for m in range(len(vals_1m))
-    ]
-
-    # 读取 2–48h 融合逐小时降水趋势
-    hourly_48h: list[dict[str, Any]] = []
+    # 合并融合阶段（2.5–6h）与 NWP 阶段（7–54h）构造统一连续时序
+    mr_times: list[str] = []
+    nwp_exact_map: dict[datetime, float] = {}
     nwp_cube_rel = status.get("nwp_cube")
     if nwp_cube_rel:
         nwp_cube_path = root_dir() / str(nwp_cube_rel)
         if nwp_cube_path.exists():
             try:
-                h_times, h_vals = sample_spatial_cube_point(nwp_cube_path, lon, lat)
-                phases = status.get("phases") or {}
-                for t_iso, v in zip(h_times[:48], h_vals[:48]):
-                    rv = round(float(v), 2)
-                    hourly_48h.append(
-                        {
-                            "time": t_iso,
-                            "rain_rate_mm_h": rv,
-                            "level": classify_rain_rate(rv)[0],
-                            "phase": phases.get(t_iso, "nwp"),
-                        }
-                    )
+                mr_times, mr_vals = sample_spatial_cube_point(nwp_cube_path, lon, lat)
+                for t_iso, v in zip(mr_times, mr_vals):
+                    dt = _parse_iso_utc(t_iso)
+                    if dt is None:
+                        continue
+                    fv = max(0.0, float(v))
+                    if phases.get(t_iso, "nwp") == "nwp":
+                        nwp_exact_map[dt] = fv
+                    if dt > hr_end_dt:
+                        timeline_map[dt] = fv
             except Exception as exc:
                 log.debug("读取短临 48h 趋势块失败: %s", exc)
 
-    summary, start_min, stop_min, peak_val, peak_min = _build_chinese_summary(vals_1m, hourly_48h)
+    sorted_dts = sorted(timeline_map.keys())
+    all_t_min = np.array([(dt - obs_dt).total_seconds() / 60.0 for dt in sorted_dts], dtype=np.float64)
+    all_vals = np.array([timeline_map[dt] for dt in sorted_dts], dtype=np.float64)
+    min_t_min = float(all_t_min[0])
+    max_t_min = float(all_t_min[-1])
+    max_dt_available = sorted_dts[-1]
+
+    pchip = PchipInterpolator(all_t_min, all_vals, extrapolate=False) if len(all_t_min) >= 3 else None
+
+    def _eval_series(query_mins: np.ndarray) -> np.ndarray:
+        clipped = np.clip(query_mins, min_t_min, max_t_min)
+        if pchip is not None:
+            raw = np.nan_to_num(pchip(clipped), nan=float(all_vals[-1]))
+        else:
+            raw = np.interp(clipped, all_t_min, all_vals)
+        return np.maximum(0.0, raw)
+
+    # 实况扫描通常滞后真实时间 15–45 分钟：实时查询自动锚定到当前真实分钟，避免"现在"滞后半小时
+    ref_now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(second=0, microsecond=0)
+    lag_min = (ref_now - obs_dt).total_seconds() / 60.0
+    if 0.0 <= lag_min <= MAX_LIVE_ANCHOR_LAG_MINUTES and (
+        (mr_times and lag_min + 120.0 <= max_t_min) or (not mr_times and lag_min <= 60.0)
+    ):
+        anchor_dt = ref_now
+    else:
+        anchor_dt = obs_dt
+    anchor_offset_min = (anchor_dt - obs_dt).total_seconds() / 60.0
+
+    # 未来 120 分钟逐分钟（0..119 min）与 5 分钟抽样（25 帧），均从 anchor_dt 起算
+    q_1m = anchor_offset_min + np.arange(120, dtype=np.float64)
+    vals_1m = [round(float(v), 2) for v in _eval_series(q_1m)]
+
+    q_5m = anchor_offset_min + np.arange(NOWCAST_STEPS + 1, dtype=np.float64) * float(NOWCAST_STEP_MINUTES)
+    vals_5m_anchored = _eval_series(q_5m)
+    step_5m_out = [
+        {
+            "minute": i * NOWCAST_STEP_MINUTES,
+            "time": _fmt_iso_utc(anchor_dt + timedelta(minutes=i * NOWCAST_STEP_MINUTES)),
+            "rain_rate_mm_h": round(float(vals_5m_anchored[i]), 2),
+            "level": classify_rain_rate(float(vals_5m_anchored[i]))[0],
+        }
+        for i in range(len(vals_5m_anchored))
+    ]
+
+    minutely_out = [
+        {
+            "minute": m,
+            "time": _fmt_iso_utc(anchor_dt + timedelta(minutes=m)),
+            "rain_rate_mm_h": vals_1m[m],
+        }
+        for m in range(len(vals_1m))
+    ]
+
+    # 构建从当前整点起连续 48 小时的逐整点融合趋势（无跳小时、无 :20/:40 跳整点断层）
+    start_hour_dt = anchor_dt.replace(minute=0, second=0, microsecond=0)
+    hr_phase_end_dt = obs_dt + timedelta(hours=2)
+    blend_end_dt = obs_dt + timedelta(hours=BLEND_END_HOURS)
+    hourly_48h: list[dict[str, Any]] = []
+    for h_idx in range(48):
+        h_dt = start_hour_dt + timedelta(hours=h_idx)
+        if h_dt > max_dt_available:
+            break
+        h_iso = _fmt_iso_utc(h_dt)
+        if h_dt in nwp_exact_map:
+            rv = round(nwp_exact_map[h_dt], 2)
+            phase = "nwp"
+        else:
+            win_start = max(min_t_min, (h_dt - obs_dt).total_seconds() / 60.0)
+            win_end = min(max_t_min, (h_dt + timedelta(hours=1) - obs_dt).total_seconds() / 60.0)
+            if win_end <= win_start:
+                sample_mins = np.array([win_start], dtype=np.float64)
+            else:
+                sample_mins = np.arange(win_start, win_end, 5.0, dtype=np.float64)
+                if sample_mins.size == 0:
+                    sample_mins = np.array([win_start], dtype=np.float64)
+            rv = round(float(np.mean(_eval_series(sample_mins))), 2)
+            if h_dt <= hr_phase_end_dt:
+                phase = "nowcast"
+            elif h_dt <= blend_end_dt:
+                phase = "blend"
+            else:
+                phase = "nwp"
+        hourly_48h.append(
+            {
+                "time": h_iso,
+                "rain_rate_mm_h": rv,
+                "level": classify_rain_rate(rv)[0],
+                "phase": phase,
+            }
+        )
+
+    summary, start_min, stop_min, peak_val, peak_min = _build_chinese_summary(
+        vals_1m,
+        hourly_48h,
+        anchor_dt=anchor_dt,
+    )
     cur_rate = vals_1m[0] if vals_1m else 0.0
     cur_level, cur_code = classify_rain_rate(cur_rate)
 
@@ -1483,6 +1577,7 @@ def query_point_nowcast(longitude: float, latitude: float) -> dict[str, Any]:
         + (f" + {str(status.get('nwp_source')).upper()}" if status.get("nwp_source") else ""),
         "run_key": status.get("key"),
         "obs_time": status.get("obs_time"),
+        "anchor_time": _fmt_iso_utc(anchor_dt),
         "updated_at": status.get("published_at") or status.get("checked_at"),
         "resolution_km": 4,
         "latitude": round(lat, 4),

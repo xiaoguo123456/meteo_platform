@@ -573,6 +573,95 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 }
 .compare-toggle.active { border-color: var(--brand-border) !important; background: var(--brand-soft) !important; color: var(--brand) !important; }
 .nowcast-chart { margin-top: 10px; }
+.composite-compact { margin-top: 10px; }
+.composite-compact-head {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  margin-bottom: 6px;
+}
+.composite-compact .oa-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.composite-compact .oa-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.composite-compact .oa-legend-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.composite-compact .composite-legend-bar {
+  width: 8px;
+  height: 6px;
+  border-radius: 1.5px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.composite-compact .composite-legend-btn {
+  border: 1px solid var(--border-default);
+  background: var(--bg-subtle);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-1);
+  cursor: pointer;
+}
+.composite-compact .composite-legend-btn.is-hidden {
+  background: transparent;
+  border-color: var(--border-light);
+  color: var(--text-3);
+  text-decoration: line-through;
+}
+.composite-compact .composite-legend-unit {
+  font-size: 10px;
+  color: var(--text-3);
+}
+.composite-compact-readout {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 11px;
+  color: var(--text-2);
+  font-family: var(--font-mono);
+}
+.composite-readout-time {
+  font-weight: 600;
+  color: var(--text-1);
+}
+.composite-readout-vals {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.composite-readout-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.composite-readout-chip i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.composite-readout-chip b {
+  color: var(--text-1);
+  font-weight: 600;
+}
+.composite-readout-idle {
+  color: var(--text-3);
+}
 .nowcast-summary { font-size: 13px; font-weight: 600; color: var(--text-1); line-height: 1.45; }
 .nowcast-metrics { display: flex; flex-wrap: wrap; gap: 12px; margin: 6px 0 8px; font-size: 11.5px; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .nowcast-metrics b { color: var(--text-1); font-weight: 600; }

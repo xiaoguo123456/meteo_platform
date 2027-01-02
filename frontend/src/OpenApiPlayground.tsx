@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import CompositeMeteogram, { type CompositeSeries } from './CompositeMeteogram';
+import { findCurrentHourIndex } from './compositeMeteogramMath';
 import NowcastBarChart, { type NowcastPointPayload } from './NowcastBarChart';
 import OpenApiChart, { seriesColor, type ChartSeries } from './OpenApiChart';
 import type { OpenApiCatalog } from './OpenApiPage';
@@ -111,6 +113,8 @@ interface CityWeatherResponse {
     text: string;
     wind_speed: number | null;
     precipitation: number | null;
+    pressure?: number | null;
+    humidity?: number | null;
   }[];
   indices: { id: string; name: string; level: string; advice: string }[];
 }
@@ -233,6 +237,24 @@ const ENSEMBLE_VARS = ['temperature_2m', 'wind_speed_100m', 'shortwave_radiation
 const BAR_VARS = new Set(['precipitation', 'rain', 'snowfall']);
 const NON_NEGATIVE_VAR_RE =
   /^(wind_speed|wind_gusts|precipitation|rain|snowfall|cloud_cover|relative_humidity|shortwave_radiation|direct_radiation|diffuse_radiation|direct_normal_irradiance|global_tilted_irradiance|terrestrial_radiation|visibility|uv_index|cape|snow_depth|soil_moisture)/;
+const COMPOSITE_VAR_COLORS: Record<string, string> = {
+  temperature_2m: '#F53F3F',
+  apparent_temperature: '#FF7D00',
+  dew_point_2m: '#F7BA1E',
+  wind_speed_10m: '#0FC6C2',
+  wind_speed_80m: '#0FC6C2',
+  wind_speed_100m: '#0FC6C2',
+  wind_gusts_10m: '#00B42A',
+  precipitation: '#165DFF',
+  rain: '#165DFF',
+  snowfall: '#3491FA',
+  surface_pressure: '#4E5969',
+  pressure_msl: '#4E5969',
+  relative_humidity_2m: '#722ED1',
+  shortwave_radiation: '#FF7D00',
+  direct_radiation: '#F7BA1E',
+  cloud_cover: '#86909C',
+};
 const MAX_FORECAST_DAYS = 14;
 
 function isoDateOffset(offsetDays: number): string {
@@ -331,6 +353,8 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
   const [warnLevel, setWarnLevel] = useState<string>('');
   const [warnType, setWarnType] = useState<string>('');
   const [warnScopeAll, setWarnScopeAll] = useState<boolean>(true);
+  const [chartLayout, setChartLayout] = useState<'composite' | 'split'>('split');
+  const [compositeModel, setCompositeModel] = useState<string>('');
 
   const queryAbortRef = useRef<AbortController | null>(null);
   const lastQueryRef = useRef<{ url?: string; mode?: QueryMode }>({});
@@ -485,7 +509,7 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
         qs.set('longitude', nextLon.trim() || '121.09');
       }
       qs.set('days', '7');
-      qs.set('hours', '24');
+      qs.set('hours', '48');
       return `/api/open-api/playground/weather?${qs.toString()}`;
     }
 
@@ -746,6 +770,112 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
   }, [chartBlocks, result]);
 
   const hourlyTimes: string[] = result?.hourly?.time || [];
+
+  const forecastNowIndex = useMemo(
+    () => (queryMode === 'forecast' ? findCurrentHourIndex(hourlyTimes) : null),
+    [queryMode, hourlyTimes],
+  );
+
+  const compositeModels = useMemo(() => {
+    if (queryMode !== 'forecast') return [];
+    const ids: string[] = [];
+    for (const m of allModels) {
+      if (chartBlocks.some((blk) => blk.series.some((s) => s.id === `${blk.varId}_${m}`))) {
+        ids.push(m);
+      }
+    }
+    return ids;
+  }, [queryMode, allModels, chartBlocks]);
+
+  const activeCompositeModel = useMemo(() => {
+    if (queryMode !== 'forecast') return '';
+    if (compositeModel && compositeModels.includes(compositeModel)) return compositeModel;
+    return compositeModels[0] || '';
+  }, [queryMode, compositeModel, compositeModels]);
+
+  const compositeSeries = useMemo<CompositeSeries[]>(() => {
+    if (queryMode !== 'forecast' && queryMode !== 'archive') return [];
+    const out: CompositeSeries[] = [];
+    chartBlocks.forEach((blk, idx) => {
+      const target =
+        queryMode === 'forecast' && activeCompositeModel
+          ? blk.series.find((s) => s.id === `${blk.varId}_${activeCompositeModel}`) || blk.series[0]
+          : blk.series[0];
+      if (!target) return;
+      out.push({
+        id: blk.varId,
+        label: blk.title,
+        unit: blk.unit,
+        color: COMPOSITE_VAR_COLORS[blk.varId] || seriesColor(idx),
+        values: target.values,
+        kind: blk.barMode ? 'bar' : 'line',
+        minZero: NON_NEGATIVE_VAR_RE.test(blk.varId),
+        digits: blk.barMode ? 2 : 1,
+      });
+    });
+    return out;
+  }, [queryMode, chartBlocks, activeCompositeModel]);
+
+  const weatherCompositeSeries = useMemo<CompositeSeries[]>(() => {
+    const hrs = weatherResult?.hourly || [];
+    if (hrs.length < 2) return [];
+    const list: CompositeSeries[] = [
+      {
+        id: 'temp',
+        label: '气温',
+        unit: '°C',
+        color: '#F53F3F',
+        values: hrs.map((h) => h.temp),
+        kind: 'line',
+        digits: 1,
+      },
+      {
+        id: 'wind_speed',
+        label: '风速',
+        unit: 'm/s',
+        color: '#0FC6C2',
+        values: hrs.map((h) => h.wind_speed),
+        kind: 'line',
+        minZero: true,
+        digits: 1,
+      },
+      {
+        id: 'precipitation',
+        label: '降水',
+        unit: 'mm',
+        color: '#165DFF',
+        values: hrs.map((h) => h.precipitation),
+        kind: 'bar',
+        minZero: true,
+        digits: 2,
+      },
+    ];
+    if (hrs.some((h) => h.pressure != null && Number.isFinite(h.pressure))) {
+      list.push({
+        id: 'pressure',
+        label: '气压',
+        unit: 'hPa',
+        color: '#4E5969',
+        values: hrs.map((h) => h.pressure ?? null),
+        kind: 'line',
+        digits: 1,
+      });
+    }
+    if (hrs.some((h) => h.humidity != null && Number.isFinite(h.humidity))) {
+      list.push({
+        id: 'humidity',
+        label: '湿度',
+        unit: '%',
+        color: '#722ED1',
+        values: hrs.map((h) => h.humidity ?? null),
+        kind: 'line',
+        minZero: true,
+        digits: 0,
+        defaultHidden: true,
+      });
+    }
+    return list;
+  }, [weatherResult]);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://meteo.weishenai.cn';
   const prodRequest = useMemo(() => {
@@ -1925,19 +2055,12 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
                   ))}
                 </div>
 
-                {weatherResult.hourly.length > 1 && (
-                  <OpenApiChart
-                    title="未来 24 小时气温趋势"
-                    unit="°C"
+                {weatherResult.hourly.length > 1 && weatherCompositeSeries.length > 0 && (
+                  <CompositeMeteogram
+                    title={`未来 ${weatherResult.hourly.length} 小时综合气象趋势`}
                     times={weatherResult.hourly.map((h) => h.time)}
-                    series={[
-                      {
-                        id: 'temp',
-                        label: '气温',
-                        color: '#165DFF',
-                        values: weatherResult.hourly.map((h) => h.temp),
-                      },
-                    ]}
+                    series={weatherCompositeSeries}
+                    showNowLine={false}
                   />
                 )}
 
@@ -2082,6 +2205,46 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
               </div>
             )}
 
+            {(queryMode === 'forecast' || queryMode === 'archive') && compositeSeries.length >= 2 && (
+              <div className="oa-chart-toolbar">
+                <div className="oa-seg-tabs" role="tablist" aria-label="图表视图">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={chartLayout === 'composite'}
+                    className={`oa-seg-tab ${chartLayout === 'composite' ? 'active' : ''}`}
+                    onClick={() => setChartLayout('composite')}
+                  >
+                    综合视图
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={chartLayout === 'split'}
+                    className={`oa-seg-tab ${chartLayout === 'split' ? 'active' : ''}`}
+                    onClick={() => setChartLayout('split')}
+                  >
+                    分要素
+                  </button>
+                </div>
+                {chartLayout === 'composite' && queryMode === 'forecast' && compositeModels.length > 1 && (
+                  <div className="oa-chart-model-pills" role="group" aria-label="综合视图模型">
+                    {compositeModels.map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        className={`oa-chart-model-pill ${activeCompositeModel === m ? 'active' : ''}`}
+                        aria-pressed={activeCompositeModel === m}
+                        onClick={() => setCompositeModel(m)}
+                      >
+                        {modelNameMap[m] || m}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div
               className="oa-chart-stack"
               style={{ opacity: loading ? 0.58 : 1, transition: 'opacity 0.18s ease' }}
@@ -2091,17 +2254,33 @@ export default function OpenApiPlayground({ catalog, email, userToken, onRequire
                   {result ? '当前日期区间或要素暂无有效数据，请调整日期（ERA5 需 5 天前）或要素后重试' : '点击左侧「查询并生成曲线」查看气象曲线'}
                 </div>
               )}
-              {chartBlocks.map((blk) => (
-                <OpenApiChart
-                  key={blk.varId}
-                  title={blk.title}
-                  unit={blk.unit}
+              {(queryMode === 'forecast' || queryMode === 'archive') &&
+              chartLayout === 'composite' &&
+              compositeSeries.length >= 2 ? (
+                <CompositeMeteogram
+                  title={
+                    queryMode === 'archive'
+                      ? '多要素历史综合趋势'
+                      : `${modelNameMap[activeCompositeModel] || activeCompositeModel || '数值预报'} · 多要素综合趋势`
+                  }
                   times={hourlyTimes}
-                  series={blk.series}
-                  barMode={blk.barMode}
-                  minZero={NON_NEGATIVE_VAR_RE.test(blk.varId)}
+                  series={compositeSeries}
+                  showNowLine={queryMode === 'forecast'}
                 />
-              ))}
+              ) : (
+                chartBlocks.map((blk) => (
+                  <OpenApiChart
+                    key={blk.varId}
+                    title={blk.title}
+                    unit={blk.unit}
+                    times={hourlyTimes}
+                    series={blk.series}
+                    barMode={blk.barMode}
+                    minZero={NON_NEGATIVE_VAR_RE.test(blk.varId)}
+                    nowIndex={forecastNowIndex}
+                  />
+                ))
+              )}
             </div>
           </>
         )}

@@ -24,6 +24,7 @@ export interface NowcastPointPayload {
   source: string;
   run_key: string | null;
   obs_time: string | null;
+  anchor_time?: string | null;
   updated_at: string | null;
   resolution_km: number;
   latitude: number;

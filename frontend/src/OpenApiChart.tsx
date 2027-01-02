@@ -14,6 +14,7 @@ interface Props {
   series: ChartSeries[];
   barMode?: boolean;
   minZero?: boolean;
+  nowIndex?: number | null;
 }
 
 const COLORS = ['#165DFF', '#00B42A', '#FF7D00', '#722ED1', '#F53F3F', '#0FC6C2'];
@@ -28,7 +29,7 @@ function fmtShortTime(iso: string): string {
   return iso.replace('T', ' ').slice(5, 16);
 }
 
-export default function OpenApiChart({ title, unit, times, series, barMode = false, minZero = false }: Props) {
+export default function OpenApiChart({ title, unit, times, series, barMode = false, minZero = false, nowIndex = null }: Props) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [hiddenIds, setHiddenIds] = useState<string[]>([]);
 
@@ -105,10 +106,13 @@ export default function OpenApiChart({ title, unit, times, series, barMode = fal
   const dayBoundaryIndices = useMemo(() => {
     const out: number[] = [];
     for (let i = 1; i < count; i++) {
-      if ((times[i] || '').endsWith('T00:00')) out.push(i);
+      const t = times[i] || '';
+      if (t.endsWith('T00:00') || t.endsWith(' 00:00')) out.push(i);
     }
     return out;
   }, [times, count]);
+
+  const hasNowLine = nowIndex !== null && nowIndex > 0 && nowIndex < count;
 
   const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
     if (count === 0) return;
@@ -174,6 +178,40 @@ export default function OpenApiChart({ title, unit, times, series, barMode = fal
               </g>
             );
           })}
+
+          {/* 过去时段淡底与当前时刻竖线 */}
+          {hasNowLine && nowIndex !== null && (
+            <g>
+              <rect
+                x={padL}
+                y={padT}
+                width={Math.max(0, xOf(nowIndex) - padL)}
+                height={plotH}
+                fill="#F7F8FA"
+                opacity={0.72}
+              />
+              <line
+                x1={xOf(nowIndex)}
+                y1={padT}
+                x2={xOf(nowIndex)}
+                y2={height - padB}
+                stroke="#165DFF"
+                strokeWidth={1.25}
+                strokeDasharray="3 3"
+                opacity={0.85}
+              />
+              <text
+                x={Math.min(width - padR - 14, Math.max(padL + 14, xOf(nowIndex)))}
+                y={padT + 10}
+                textAnchor="middle"
+                fontSize="10"
+                fontWeight="600"
+                fill="#165DFF"
+              >
+                当前
+              </text>
+            </g>
+          )}
 
           {/* 按日 00:00 垂直淡虚线分隔 */}
           {dayBoundaryIndices.map((idx) => (

@@ -823,7 +823,7 @@ curl -s "\${BASE}/meta?model=ifs01&layer=wind_100m&apikey=\${API_KEY}"`,
           { name: 'stats_2h', type: 'object', description: '未来 2 小时峰值、峰值时刻、起雨/停雨分钟数与累计降水量' },
           { name: 'minutely[]', type: 'array', description: '未来 120 分钟逐分钟降水率序列（0–119 min）' },
           { name: 'step_5m[]', type: 'array', description: '未来 2 小时每 5 分钟原生光流外推序列（25 帧）' },
-          { name: 'hourly_48h[]', type: 'array', description: '未来 2–48 小时无缝融合逐时降水率趋势' },
+          { name: 'hourly_48h[]', type: 'array', description: '未来 0–48 小时连续整点融合降水率趋势（48 小时无跳点）' },
         ],
         examples: [
           {

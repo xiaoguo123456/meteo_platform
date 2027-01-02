@@ -78,9 +78,10 @@ def _make_synthetic_nowcast_run(
         # 在北京附近 (40°N, 116°E -> r=400, c=510) 仅在 +8h 后出现降雨，验证 2h 干但后续有雨的摘要
         mr_late = mr.copy()
         mr_late[390:415, 500:525] = 35
+        nwp_base = base_dt.replace(minute=0, second=0, microsecond=0)
         for h_off in range(1, 56):
             for m_off in ((0, 30) if h_off <= 8 else (0,)):
-                t = base_dt + timedelta(hours=h_off, minutes=m_off)
+                t = nwp_base + timedelta(hours=h_off, minutes=m_off)
                 iso = precip_nowcast._fmt_iso_utc(t)
                 p = nwp_dir / f"{precip_nowcast._fmt_key(t)}.u16.z"
                 precip_nowcast.write_u16_frame(p, mr_late if h_off >= 8 else mr)
@@ -233,13 +234,69 @@ class PrecipNowcastCoreTests(unittest.TestCase):
         self.assertEqual(sp2, 50)
         self.assertAlmostEqual(pk2, 3.2, places=2)
 
-        # 3. 2 小时无雨，但 5 小时后 NWP 有中雨
+        # 3. 2 小时无雨，但 5 小时后 NWP 有中雨（兼容无 time 字段的旧结构）
         vals_dry = [0.0] * 120
         hourly = [{"rain_rate_mm_h": 0.0}, {"rain_rate_mm_h": 0.0}, {"rain_rate_mm_h": 4.2}]
         s3, st3, sp3, _, _ = precip_nowcast._build_chinese_summary(vals_dry, hourly)
         self.assertIn("约 5 小时后可能有中雨", s3)
         self.assertIsNone(st3)
         self.assertIsNone(sp3)
+
+        # 4. 含完整 0–48h 时间戳时按真实时间差计算，且跳过前 2h 避免与分钟级矛盾
+        anchor = datetime(2027, 1, 1, 14, 0, tzinfo=timezone.utc)
+        hourly_ts = [
+            {"time": "2027-01-01T14:00Z", "rain_rate_mm_h": 0.3},
+            {"time": "2027-01-01T15:00Z", "rain_rate_mm_h": 0.3},
+            {"time": "2027-01-01T16:00Z", "rain_rate_mm_h": 0.0},
+            {"time": "2027-01-01T17:00Z", "rain_rate_mm_h": 0.0},
+            {"time": "2027-01-01T18:00Z", "rain_rate_mm_h": 4.2},
+        ]
+        s4, _, _, _, _ = precip_nowcast._build_chinese_summary(vals_dry, hourly_ts, anchor_dt=anchor)
+        self.assertIn("约 4 小时后可能有中雨", s4)
+
+    def test_odd_minute_obs_anchors_to_now_and_continuous_48_integer_hours(self) -> None:
+        # 复现真实场景：北京时间 22:00 (14:00Z) 查询，最新卫星实况滞后 40 分钟为 21:20 (13:20Z)
+        obs_dt = datetime(2027, 1, 1, 13, 20, tzinfo=timezone.utc)
+        _make_synthetic_nowcast_run(self.root, base_dt=obs_dt, with_nwp=True)
+
+        now_2200 = datetime(2027, 1, 1, 14, 0, tzinfo=timezone.utc)
+        res = precip_nowcast.query_point_nowcast(longitude=122.1, latitude=31.5, now_utc=now_2200)
+
+        # 1. 分钟级与 5 分钟序列必须锚定到当前真实分钟 14:00Z（22:00 BJT），而非滞后的 13:20Z
+        self.assertEqual(res["obs_time"], "2027-01-01T13:20Z")
+        self.assertEqual(res["anchor_time"], "2027-01-01T14:00Z")
+        self.assertEqual(len(res["minutely"]), 120)
+        self.assertEqual(res["minutely"][0]["time"], "2027-01-01T14:00Z")
+        self.assertEqual(res["minutely"][-1]["time"], "2027-01-01T15:59Z")
+        self.assertEqual(len(res["step_5m"]), 25)
+        self.assertEqual(res["step_5m"][0]["time"], "2027-01-01T14:00Z")
+        self.assertEqual(res["step_5m"][-1]["time"], "2027-01-01T16:00Z")
+
+        # 2. hourly_48h 必须从当前整点 14:00Z 起连续 48 个整点小时，零跳小时、零 :20/:40 混排断层
+        h48 = res["hourly_48h"]
+        self.assertEqual(len(h48), 48)
+        self.assertEqual(h48[0]["time"], "2027-01-01T14:00Z")
+        self.assertEqual(h48[0]["phase"], "nowcast")
+        prev_dt = None
+        for item in h48:
+            dt = precip_nowcast._parse_iso_utc(item["time"])
+            self.assertIsNotNone(dt)
+            assert dt is not None
+            self.assertEqual(dt.minute, 0, f"出现非整点时间戳: {item['time']}")
+            if prev_dt is not None:
+                self.assertEqual((dt - prev_dt).total_seconds(), 3600.0)
+            prev_dt = dt
+        # 包含完整三阶段衔接：nowcast -> blend -> nwp
+        self.assertEqual({item["phase"] for item in h48}, {"nowcast", "blend", "nwp"})
+
+        # 3. 小时中段查询（22:25 BJT = 14:25Z）：minutely 从 14:25Z 起，hourly_48h 仍从当小时整点 14:00Z 起
+        now_2225 = datetime(2027, 1, 1, 14, 25, tzinfo=timezone.utc)
+        res_mid = precip_nowcast.query_point_nowcast(longitude=116.4, latitude=39.9, now_utc=now_2225)
+        self.assertEqual(res_mid["minutely"][0]["time"], "2027-01-01T14:25Z")
+        self.assertEqual(len(res_mid["hourly_48h"]), 48)
+        self.assertEqual(res_mid["hourly_48h"][0]["time"], "2027-01-01T14:00Z")
+        # 北京在 nwp_base + 8h = 21:00Z 起出现 3.5 mm/h 降水，距 14:25Z 约 7 小时
+        self.assertIn("约 7 小时后可能有中雨", res_mid["summary"])
 
 
 class PrecipNowcastEndToEndTests(unittest.TestCase):
