@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent } from 'react';
 import CustomSelect from './CustomSelect';
+import ForecastAnalysisCard from './ForecastAnalysisCard';
 import { RiskRadarCard } from './PriceNexusSection';
 import { fetchJson } from './net';
 import ChartFrame from './components/ChartFrame';
@@ -570,6 +571,15 @@ export default function PriceForecastPanel({
         )}
         </>}
       </section>
+      {activeItem && (
+        <ForecastAnalysisCard
+          areaCode={activeItem.area_code}
+          areaName={activeItem.name}
+          targetDate={day}
+          model={model}
+          onInspectDate={onInspectDate}
+        />
+      )}
       {activeItem && <section className="price-card">
         <div className="price-section-head pf-lower-head">
           <div className="pf-lower-left">

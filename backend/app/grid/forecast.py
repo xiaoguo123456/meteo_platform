@@ -414,6 +414,8 @@ def _solve_and_format_dispatch(
     SCHG = np.zeros((n_nodes, T), dtype=float)
     SDIS = np.zeros((n_nodes, T), dtype=float)
     UNSERVED = np.zeros((n_nodes, T), dtype=float)
+    HYD_FLOOR = np.zeros((n_nodes, T), dtype=float)
+    NUC_FLOOR = np.zeros((n_nodes, T), dtype=float)
 
     sol_nodes = sol["nodes"]
     sol_corrs = sol["corridors"]
@@ -436,6 +438,8 @@ def _solve_and_format_dispatch(
         SCHG[i] = nr["storage_chg_mw"]
         SDIS[i] = nr["storage_dis_mw"]
         UNSERVED[i] = nr["unserved_mw"]
+        HYD_FLOOR[i] = hn_bounds["hydro_floor_mw"][nid]
+        NUC_FLOOR[i] = hn_bounds["nuclear_floor_mw"][nid]
 
     F = np.zeros((n_corrs, T), dtype=float)
     for c_i, cor in enumerate(GRID_CORRIDORS):
@@ -642,6 +646,8 @@ def _solve_and_format_dispatch(
         area_series = _build_series_rows(idxs, include_net_export=True)
         area_conv_gw = np.sum(CONV[idxs], axis=0) / 1000.0
         area_cmax_gw = np.sum(CONV_MAX[idxs], axis=0) / 1000.0
+        area_hyd_fl_gw = np.sum(HYD_FLOOR[idxs], axis=0) / 1000.0
+        area_nuc_fl_gw = np.sum(NUC_FLOOR[idxs], axis=0) / 1000.0
         area_stress = compute_price_stress_index(
             [r["load_gw"] for r in area_series],
             [r["net_load_gw"] for r in area_series],
@@ -653,16 +659,31 @@ def _solve_and_format_dispatch(
         for ti, row in enumerate(area_series):
             d_str = row["time"][:10]
             hr = int(row["time"][11:13])
+            hyd_gw = _r2(area_hyd_fl_gw[ti])
+            nuc_gw = _r2(area_nuc_fl_gw[ti])
+            bid_gw = _r2(
+                row["load_gw"]
+                + row["net_export_gw"]
+                - row["wind_actual_gw"]
+                - row["solar_actual_gw"]
+                - hyd_gw
+                - nuc_gw
+            )
             by_date.setdefault(d_str, []).append(
                 {
                     "hour": hr,
                     "time": f"{hr:02d}:00",
                     "load_gw": row["load_gw"],
                     "net_load_gw": row["net_load_gw"],
+                    "wind_actual_gw": row["wind_actual_gw"],
+                    "solar_actual_gw": row["solar_actual_gw"],
                     "re_avail_gw": row["re_avail_gw"],
                     "re_actual_gw": row["re_actual_gw"],
                     "re_curtail_gw": row["re_curtail_gw"],
                     "net_export_gw": row["net_export_gw"],
+                    "hydro_floor_gw": hyd_gw,
+                    "nuclear_floor_gw": nuc_gw,
+                    "bidding_space_gw": bid_gw,
                     "storage_net_gw": _r2(row["storage_dis_gw"] - row["storage_chg_gw"]),
                     "util_pct": row["util_pct"],
                     "price_stress": round(float(area_stress[ti]), 4),

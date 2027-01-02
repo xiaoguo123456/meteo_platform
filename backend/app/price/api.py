@@ -517,6 +517,53 @@ async def price_forecast_endpoint(
     )
 
 
+@router.get('/forecast-analysis')
+async def price_forecast_analysis_endpoint(
+    request: Request,
+    response: Response,
+    area_code: str = Query('320000000000', min_length=6, max_length=20),
+    date: str = Query('', pattern=r'^$|' + DATE),
+    model: str = Query('ensemble', pattern='^(ensemble|ifs|aifs|gfs|grapes)$'),
+    lookback_days: int = Query(45, ge=14, le=90),
+):
+    """返回单省目标日竞价空间逐项拆解、历次 6 小时起报漂移与历史量价散点拟合。"""
+    from ..grid import verification
+    from ..grid.forecast_analysis import get_province_forecast_analysis
+    from ..http_cache import precompressed_json_response
+    from . import arbitrage
+
+    rate_headers = _guard_public_price_endpoint(request, 'price-forecast-analysis')
+    try:
+        data = await get_province_forecast_analysis(
+            area_code=area_code.strip(),
+            model=model,
+            target_date=date.strip() or None,
+            lookback_days=lookback_days,
+        )
+    except ValueError as err:
+        raise HTTPException(400, str(err)) from err
+    except Exception as err:
+        raise HTTPException(503, f'单省供需与漂移分析暂不可用：{err}') from err
+
+    cache_key = (
+        'price_forecast_analysis',
+        area_code.strip(),
+        data.get('target_date'),
+        model,
+        data.get('model'),
+        lookback_days,
+        data.get('dispatch_generated_at'),
+        arbitrage.da_curves_version(),
+        verification.db_stamp(),
+    )
+    headers = {
+        **rate_headers,
+        'Cache-Control': 'public, max-age=120',
+        'CDN-Cache-Control': 'max-age=180, stale-while-revalidate=180',
+    }
+    return precompressed_json_response(request, cache_key, data, headers=headers)
+
+
 @router.get('/rules')
 def rules_list_endpoint(
     response: Response,

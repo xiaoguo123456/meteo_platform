@@ -177,6 +177,22 @@ def initialize(data_dir: Path | None = None) -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_d1_score_date ON d1_daily_scores(target_date);
             CREATE INDEX IF NOT EXISTS idx_d1_score_model ON d1_daily_scores(model, target_date);
+
+            CREATE TABLE IF NOT EXISTS forecast_revisions (
+              target_date TEXT NOT NULL,
+              model TEXT NOT NULL,
+              area_code TEXT NOT NULL,
+              revision_slot TEXT NOT NULL,
+              issued_at TEXT NOT NULL,
+              lead_hours INTEGER NOT NULL,
+              engine_version TEXT NOT NULL,
+              hours_json TEXT NOT NULL,
+              PRIMARY KEY (target_date, model, area_code, revision_slot)
+            );
+            CREATE INDEX IF NOT EXISTS idx_fc_rev_lookup
+              ON forecast_revisions(area_code, target_date, model, revision_slot);
+            CREATE INDEX IF NOT EXISTS idx_fc_rev_date
+              ON forecast_revisions(target_date);
             """
         )
         # 兼容老库无损平滑迁移 Phase G 定量电价评分列与增量签名列
@@ -257,10 +273,67 @@ def _archive_transmission(c, payload: dict, model: str, engine: str, now: dateti
           payload.get("limit_version", ""), json.dumps(day, ensure_ascii=False, allow_nan=False)))
 
 
+_REVISION_RETENTION_DAYS = 60
+
+
+def _revision_slot(dt_cst: datetime) -> str:
+    """将归档时刻对齐到 6 小时 CST 批次槽位（00/06/12/18），用于追踪历次起报漂移。"""
+    bucket = (dt_cst.hour // 6) * 6
+    return f"{dt_cst.strftime('%Y-%m-%d')}T{bucket:02d}"
+
+
+def _compact_snapshot_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {
+            "hour": int(r.get("hour", 0)),
+            "load_gw": round(float(r.get("load_gw") or 0.0), 3),
+            "net_load_gw": round(float(r.get("net_load_gw") or 0.0), 3),
+            "re_avail_gw": round(float(r.get("re_avail_gw") or 0.0), 3),
+            **{
+                k: round(float(r[k]), 4)
+                for k in (
+                    "re_actual_gw",
+                    "wind_actual_gw",
+                    "solar_actual_gw",
+                    "net_export_gw",
+                    "hydro_floor_gw",
+                    "nuclear_floor_gw",
+                    "bidding_space_gw",
+                    "price_stress_spread",
+                    "net_load_spread_gw",
+                )
+                if r.get(k) is not None
+            },
+            "re_curtail_gw": round(float(r.get("re_curtail_gw") or 0.0), 3),
+            **(
+                {"price_stress": round(float(r["price_stress"]), 4)}
+                if r.get("price_stress") is not None
+                else {}
+            ),
+            **(
+                {"price_p10": round(float(r["price_p10"]), 2)}
+                if r.get("price_p10") is not None
+                else {}
+            ),
+            **(
+                {"price_p50": round(float(r["price_p50"]), 2)}
+                if r.get("price_p50") is not None
+                else {}
+            ),
+            **(
+                {"price_p90": round(float(r["price_p90"]), 2)}
+                if r.get("price_p90") is not None
+                else {}
+            ),
+        }
+        for r in rows
+    ]
+
+
 def archive_dispatch_payload(
     payload: dict[str, Any], *, data_dir: Path | None = None, archived_at: datetime | None = None,
 ) -> int:
-    """以实际归档时刻锁定晨报版本。其他时次可留档，但不进入次日评分或训练。"""
+    """以实际归档时刻锁定晨报版本，并同步留存 6 小时批次演进快照供历次起报漂移追踪。"""
     initialize(data_dir)
     spot_signals = payload.get("spot_signals") or {}
     if not isinstance(spot_signals, dict):
@@ -273,12 +346,15 @@ def archive_dispatch_payload(
         raise ValueError("归档时刻必须含时区")
     now_cst = now_cst.astimezone(CST)
     issued_at = now_cst.isoformat(timespec="seconds")
+    rev_slot = _revision_slot(now_cst)
+    prune_cutoff = (now_cst.date() - timedelta(days=_REVISION_RETENTION_DAYS)).isoformat()
     engine_version = str(payload.get("engine_version") or "phase_d_v3")
 
     written = 0
     with _db(data_dir) as c:
         c.execute("BEGIN IMMEDIATE")
         _archive_transmission(c, payload, model, engine_version, now_cst)
+        c.execute("DELETE FROM forecast_revisions WHERE target_date < ?", (prune_cutoff,))
         for area_code, sig in spot_signals.items():
             by_date = sig.get("by_date") or {}
             if not isinstance(by_date, dict):
@@ -294,46 +370,36 @@ def archive_dispatch_payload(
                     continue
                 if t_dt <= now_cst:
                     continue
-                # 提前量向下取整，前一日 08:00 后的预测不会因四舍五入混入。
+                # 提前量向下取整，前一日 08:00 后的预测不会因四舍五入混入 d1_snapshots 晨报评分锁定。
                 lead_h = max(0, int((t_dt - now_cst).total_seconds() // 3600))
+                hours_blob = json.dumps(_compact_snapshot_rows(rows), separators=(",", ":"))
+                c.execute(
+                    """INSERT INTO forecast_revisions
+                       (target_date, model, area_code, revision_slot, issued_at, lead_hours, engine_version, hours_json)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(target_date, model, area_code, revision_slot) DO UPDATE SET
+                         issued_at=excluded.issued_at,
+                         lead_hours=excluded.lead_hours,
+                         engine_version=excluded.engine_version,
+                         hours_json=excluded.hours_json
+                       WHERE excluded.issued_at >= forecast_revisions.issued_at""",
+                    (
+                        target_date,
+                        model,
+                        area_code,
+                        rev_slot,
+                        issued_at,
+                        lead_h,
+                        engine_version,
+                        hours_blob,
+                    ),
+                )
                 existing = c.execute(
                     "SELECT issued_at FROM d1_snapshots WHERE target_date=? AND model=? AND area_code=?",
                     (target_date, model, area_code),
                 ).fetchone()
                 if existing and (lead_h < 16 or str(existing["issued_at"]) >= issued_at):
                     continue
-                compact_rows = [
-                    {
-                        "hour": int(r.get("hour", 0)),
-                        "load_gw": round(float(r.get("load_gw") or 0.0), 3),
-                        "net_load_gw": round(float(r.get("net_load_gw") or 0.0), 3),
-                        "re_avail_gw": round(float(r.get("re_avail_gw") or 0.0), 3),
-                        **{k: round(float(r[k]), 4) for k in
-                           ("re_actual_gw", "price_stress_spread", "net_load_spread_gw") if r.get(k) is not None},
-                        "re_curtail_gw": round(float(r.get("re_curtail_gw") or 0.0), 3),
-                        **(
-                            {"price_stress": round(float(r["price_stress"]), 4)}
-                            if r.get("price_stress") is not None
-                            else {}
-                        ),
-                        **(
-                            {"price_p10": round(float(r["price_p10"]), 2)}
-                            if r.get("price_p10") is not None
-                            else {}
-                        ),
-                        **(
-                            {"price_p50": round(float(r["price_p50"]), 2)}
-                            if r.get("price_p50") is not None
-                            else {}
-                        ),
-                        **(
-                            {"price_p90": round(float(r["price_p90"]), 2)}
-                            if r.get("price_p90") is not None
-                            else {}
-                        ),
-                    }
-                    for r in rows
-                ]
                 c.execute(
                     """INSERT INTO d1_snapshots
                        (target_date, model, area_code, area_name, region, issued_at, engine_version, lead_hours, hours_json)
@@ -354,7 +420,7 @@ def archive_dispatch_payload(
                         issued_at,
                         engine_version,
                         lead_h,
-                        json.dumps(compact_rows, separators=(",", ":")),
+                        hours_blob,
                     ),
                 )
                 written += 1
@@ -828,6 +894,76 @@ def load_historical_snapshots(
                 best_rank[key] = rk
                 out.setdefault(code, {})[d_str] = rows
     return out
+
+
+def load_forecast_revisions(
+    *,
+    area_code: str,
+    target_date: str,
+    model: str = "ensemble",
+    limit: int = 8,
+    data_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """只读提取目标日历次 6 小时起报演进序列（按批次升序返回，冷启动时回退 d1_snapshots）。"""
+    initialize(data_dir)
+    model_norm = str(model or "ensemble").lower().strip()
+    if model_norm not in _MODELS_ORDER:
+        model_norm = "ensemble"
+    cap = max(1, min(int(limit), 16))
+    revs: list[dict[str, Any]] = []
+    with _db(data_dir) as c:
+        rows_db = c.execute(
+            """SELECT revision_slot, issued_at, lead_hours, engine_version, hours_json
+               FROM forecast_revisions
+               WHERE area_code=? AND target_date=? AND model=?
+               ORDER BY revision_slot DESC
+               LIMIT ?""",
+            (area_code, target_date, model_norm, cap),
+        ).fetchall()
+        for r in reversed(rows_db):
+            try:
+                hours = json.loads(r["hours_json"])
+            except ValueError:
+                continue
+            if not complete_physical_day(hours):
+                continue
+            revs.append(
+                {
+                    "revision_slot": str(r["revision_slot"]),
+                    "issued_at": str(r["issued_at"]),
+                    "lead_hours": int(r["lead_hours"]),
+                    "engine_version": str(r["engine_version"]),
+                    "hours": hours,
+                }
+            )
+        if not revs:
+            snap = c.execute(
+                """SELECT issued_at, lead_hours, engine_version, hours_json
+                   FROM d1_snapshots
+                   WHERE area_code=? AND target_date=? AND model=?""",
+                (area_code, target_date, model_norm),
+            ).fetchone()
+            if snap is not None:
+                try:
+                    hours = json.loads(snap["hours_json"])
+                except ValueError:
+                    hours = []
+                if complete_physical_day(hours):
+                    issued_s = str(snap["issued_at"])
+                    try:
+                        slot_s = _revision_slot(datetime.fromisoformat(issued_s).astimezone(CST))
+                    except ValueError:
+                        slot_s = issued_s[:13]
+                    revs.append(
+                        {
+                            "revision_slot": slot_s,
+                            "issued_at": issued_s,
+                            "lead_hours": int(snap["lead_hours"]),
+                            "engine_version": str(snap["engine_version"]),
+                            "hours": hours,
+                        }
+                    )
+    return revs
 
 
 def get_verification_dashboard(

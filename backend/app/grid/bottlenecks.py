@@ -17,7 +17,8 @@ class DispatchLP:
 
         self.solver = h = hs.Highs()
         h.setOptionValue("output_flag", False)
-        h.setOptionValue("threads", 1)
+        # 用 parallel=off 保持单线程单纯形，避免同进程 scipy.linprog 已初始化全局调度器时 threads=1 触发 kError
+        h.setOptionValue("parallel", "off")
         h.setOptionValue("solver", "simplex")
         model = hs.HighsLp()
         a = sparse.vstack((a_eq, a_ub), format="csc") if a_ub is not None else a_eq
