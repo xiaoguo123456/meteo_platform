@@ -196,10 +196,8 @@ function parsePriceHashParams(): { area: string; tab: PriceViewTab | null; brief
 
 export default function PricePage({
   forecastFocus,
-  onOpenRules,
 }:{
   forecastFocus?:ForecastFocus;
-  onOpenRules?:(areaCode:string)=>void;
 }){
   const initialHash=useRef(parsePriceHashParams()).current;
   const [dates,setDates]=useState<DateItem[]>(()=>priceDatesCache),[date,setDate]=useState('');
@@ -339,15 +337,6 @@ export default function PricePage({
             </div>
             {province&&<>
               <Stats province={province}/>
-              {provinceRule&&<div className="price-rule-strip">
-                <div className="price-rule-items">
-                  <span className="price-rule-item">申报截止 <strong>{provinceRule.spot.da_cutoff}</strong></span>
-                  <span className="price-rule-item">出清限价 <strong className={provinceRule.spot.allows_negative?'is-neg':''}>{provinceRule.spot.clear_floor.toFixed(0)}~{provinceRule.spot.clear_ceiling.toFixed(0)}</strong></span>
-                  <span className="price-rule-item">136 存量 <strong>{provinceRule.mech_136.stock_price.toFixed(1)}</strong></span>
-                  <span className="price-rule-item">114 储能 <strong>{provinceRule.storage_114.policy_mode==='discharge_energy'?`${provinceRule.storage_114.discharge_comp_yuan_mwh.toFixed(0)} 元/MWh`:`${provinceRule.storage_114.capacity_base_yuan_kw_yr.toFixed(0)} 元/kW·年${provinceRule.storage_114.policy_status==='national_default'?'（参考）':''}`}</strong></span>
-                </div>
-                {onOpenRules&&<button type="button" className="price-rule-jump" onClick={()=>onOpenRules(province.area_code)}>规则与 136/114 测算</button>}
-              </div>}
               <UnifiedNexusBoard province={province} date={day.date} model={nexusModel} mechRefPrice={provinceRule?.mech_136.stock_price??null}/>
               {day.is_today&&<div className="price-note">
                 <span>{lacksRealtime?'当日实时价尚未出清，暂仅展示日前曲线':'当日实时价含预出清，以晚间结算为准'}</span>
