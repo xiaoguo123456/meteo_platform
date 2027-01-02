@@ -15,13 +15,10 @@ type Slot={start:number;end:number;label:string;day_ahead:number|null;real_time:
 type Province={area_code:string;name:string;basis:'end'|'start';points:number;resolution:number[];fetched_at:string;slots:Slot[]};
 type Average={area_code:string;area_name:string;day_ahead:number|null;real_time:number|null;solar_mechanism_price:number|null;wind_mechanism_price:number|null};
 type Day={date:string;is_today:boolean;provinces:Province[];averages:Average[]};
-type Status={state:'valid'|'expired'|'missing'|'error'|'unchecked';message:string;checked_at:string|null;token_updated_at:string|null;issued_at:string|null;estimated_expire_at:string|null;last_data_at:string|null;next_run_at:string|null};
 type DateItem={date:string;has_curve:boolean;has_average:boolean};
 
-const STATE_TEXT:Record<Status['state'],string>={valid:'数据源正常',expired:'token 已失效',missing:'未配置 token',error:'上游请求异常',unchecked:'待检查'};
 const price=(v:number|null|undefined)=>v==null?'—':v.toFixed(1);
 const clock=(iso:string|null|undefined)=>iso?new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false,timeZone:'Asia/Shanghai'}).format(new Date(iso)):'—';
-const clockWithYear=(iso:string|null|undefined)=>iso?new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false,timeZone:'Asia/Shanghai'}).format(new Date(iso)).replace(/\//g,'-'):'—';
 const dayName=(s:string)=>new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',weekday:'short',timeZone:'Asia/Shanghai'}).format(new Date(`${s}T00:00:00+08:00`));
 // 按时段时长加权：重庆等省份 5 分钟和 15 分钟的点混在一起，简单平均会偏向 5 分钟时段。
 const mean=(slots:Slot[],key:'day_ahead'|'real_time')=>{let sum=0,weight=0;for(const s of slots){const v=s[key];if(v==null)continue;sum+=v*(s.end-s.start);weight+=s.end-s.start;}return weight?sum/weight:null;};
@@ -176,7 +173,6 @@ function ProvinceSelect({provinces,value,onChange}:{provinces:Province[];value:s
   </div>;
 }
 
-let priceStatusCache:Status|null=null;
 let priceDatesCache:DateItem[]=[];
 const priceDayCache=new Map<string,Day>();
 let priceRulesMapCache:Map<string,ProvinceRuleItem>|null=null;
@@ -206,7 +202,7 @@ export default function PricePage({
   onOpenRules?:(areaCode:string)=>void;
 }){
   const initialHash=useRef(parsePriceHashParams()).current;
-  const [status,setStatus]=useState<Status|null>(()=>priceStatusCache),[dates,setDates]=useState<DateItem[]>(()=>priceDatesCache),[date,setDate]=useState('');
+  const [dates,setDates]=useState<DateItem[]>(()=>priceDatesCache),[date,setDate]=useState('');
   const [day,setDay]=useState<Day|null>(()=>priceDayCache.get('')??null);
   const [rulesMap,setRulesMap]=useState<Map<string,ProvinceRuleItem>|null>(()=>priceRulesMapCache);
   const [area,setArea]=useState(()=>{
@@ -257,7 +253,6 @@ export default function PricePage({
     return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',onVis);};
   },[]);
   useEffect(()=>{const abort=new AbortController();
-    fetchJson<Status>('/api/price/status',{signal:abort.signal}).then(v=>{priceStatusCache=v;setStatus(v);}).catch(()=>{});
     fetchJson<{items:DateItem[]}>('/api/price/dates',{signal:abort.signal}).then(v=>{priceDatesCache=v.items;setDates(v.items);}).catch(()=>{});
     return()=>abort.abort();},[tick]);
   useEffect(()=>{const abort=new AbortController();const cached=priceDayCache.get(date);if(cached){setDay(cached);setLoading(false);}else setLoading(true);setError('');
@@ -280,22 +275,6 @@ export default function PricePage({
         <h1>现货出清电价看板</h1>
       </div>
       <div className="price-heading-side">
-        {status&&(status.state==='valid'?(
-          <div
-            className="price-token price-token-valid is-compact"
-            title={`${STATE_TEXT.valid}${status.estimated_expire_at?` · 预计 ${clockWithYear(status.estimated_expire_at)} 到期`:''}${status.message?` · ${status.message}`:''}`}
-          >
-            <span className="price-token-dot"/>
-            <span>{status.last_data_at?`${clock(status.last_data_at)} 更新`:STATE_TEXT.valid}</span>
-          </div>
-        ):(
-          <div className={`price-token price-token-${status.state}`} title={status.message||undefined}>
-            <span className="price-token-dot"/>
-            <div><strong>{STATE_TEXT[status.state]}</strong>
-              <small>{status.state==='expired'?<>{clockWithYear(status.checked_at)} 检测到失效，需要更新 token</>:
-                status.state==='missing'?<>需要写入 token 后才能拉取</>:<>{status.message||'等待首次拉取'}</>}</small></div>
-          </div>
-        ))}
         {viewTab!=='forecast'&&viewTab!=='dart'&&viewTab!=='verification'&&day&&<DatePicker options={options} value={day.date} onChange={setDate}/>}
         <button type="button" className="price-briefing-btn" onClick={()=>setBriefingOpen(true)} title="查看每日盘前交易晨报">
           <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -376,7 +355,7 @@ export default function PricePage({
               </div>}
             </>}
           </section>:<div className="price-empty">{day.is_today
-            ?<>{dayName(day.date)}暂无分时曲线，{status?.state!=='valid'?'请检查数据源配置。':'等待数据更新。'}</>
+            ?<>{dayName(day.date)}暂无分时曲线，等待数据更新。</>
             :<>{dayName(day.date)}暂无分时曲线。{day.averages.length>0&&<button type="button" className="price-note-action" style={{marginLeft:10}} onClick={()=>setViewTab('compare')}>查看当日各省日均价 →</button>}</>}</div>}
         </>}
       </>}

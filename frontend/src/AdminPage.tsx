@@ -22,10 +22,14 @@ import AdminOverviewTab from './admin/AdminOverviewTab';
 import AdminSystemTab from './admin/AdminSystemTab';
 import AdminUsersTab from './admin/AdminUsersTab';
 import {
+  SPOT_PRICE_STATE_TEXT,
   fmtClockNow,
+  fmtDateTimeWithYear,
+  fmtShortClock,
   type AdminTab,
   type ApiStatsData,
   type OverviewData,
+  type SpotPriceStatus,
   type SystemData,
   type UsersListResponse,
 } from './admin/types';
@@ -161,6 +165,7 @@ export default function AdminPage({
   const [downloadStats, setDownloadStats] = useState<DownloadStatsData | null>(null);
   const [downloadRefreshNonce, setDownloadRefreshNonce] = useState(0);
   const [system, setSystem] = useState<SystemData | null>(null);
+  const [priceStatus, setPriceStatus] = useState<SpotPriceStatus | null>(null);
   const [stationRefreshNonce, setStationRefreshNonce] = useState(0);
   const [feedbackRefreshNonce, setFeedbackRefreshNonce] = useState(0);
   const [openFeedbackCount, setOpenFeedbackCount] = useState(0);
@@ -197,16 +202,22 @@ export default function AdminPage({
     });
   };
 
-  // 进入后台时顺手拉一次待处理反馈计数，方便侧栏角标即时提醒
+  // 进入后台时顺手拉一次待处理反馈计数与现货电价数据源状态，方便顶部与侧栏即时提醒
   useEffect(() => {
     if (!isAdmin) return;
     fetchJson<FeedbackListResponse>('/api/admin/feedback?status=open&limit=1', { cache: 'no-store' })
       .then((res) => setOpenFeedbackCount(res.summary?.open ?? 0))
       .catch(() => {});
+    fetchJson<SpotPriceStatus>('/api/price/status', { cache: 'no-store' })
+      .then((res) => setPriceStatus(res))
+      .catch(() => {});
   }, [isAdmin]);
 
   const loadData = useCallback(async () => {
     if (!isAdmin) return;
+    void fetchJson<SpotPriceStatus>('/api/price/status', { cache: 'no-store' })
+      .then((res) => setPriceStatus(res))
+      .catch(() => {});
     if (tab === 'stations') {
       setStationRefreshNonce((n) => n + 1);
       setUpdatedAt(fmtClockNow());
@@ -434,6 +445,35 @@ export default function AdminPage({
             </div>
 
             <div className="admin-topbar-right">
+              {priceStatus && (
+                <button
+                  type="button"
+                  className={`admin-price-status ${
+                    priceStatus.state === 'valid'
+                      ? 'is-valid'
+                      : priceStatus.state === 'expired' || priceStatus.state === 'missing'
+                        ? 'is-danger'
+                        : priceStatus.state === 'error'
+                          ? 'is-warn'
+                          : ''
+                  }`}
+                  onClick={() => setTab('system')}
+                  title={`${SPOT_PRICE_STATE_TEXT[priceStatus.state]}${
+                    priceStatus.estimated_expire_at
+                      ? ` · Token 预计 ${fmtDateTimeWithYear(priceStatus.estimated_expire_at)} 到期`
+                      : ''
+                  }${priceStatus.message ? ` · ${priceStatus.message}` : ''}`}
+                >
+                  <span className="admin-price-status-dot" aria-hidden="true" />
+                  <span>
+                    {priceStatus.state === 'valid'
+                      ? priceStatus.last_data_at
+                        ? `现货电价 ${fmtShortClock(priceStatus.last_data_at)} 更新`
+                        : `现货电价 · ${SPOT_PRICE_STATE_TEXT.valid}`
+                      : `现货电价 · ${SPOT_PRICE_STATE_TEXT[priceStatus.state]}`}
+                  </span>
+                </button>
+              )}
               {currentNav.hasDaysRange && (
                 <div className="admin-range" role="group" aria-label="统计周期">
                   {[7, 14, 30].map((d) => (
@@ -508,7 +548,7 @@ export default function AdminPage({
               />
             )}
 
-            {tab === 'system' && system && <AdminSystemTab system={system} />}
+            {tab === 'system' && system && <AdminSystemTab system={system} priceStatus={priceStatus} />}
           </div>
         </main>
       </div>

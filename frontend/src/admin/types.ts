@@ -215,6 +215,60 @@ export type SystemData = {
   admin_emails: string[];
 };
 
+export type SpotPriceStatus = {
+  state: 'valid' | 'expired' | 'missing' | 'error' | 'unchecked';
+  message: string;
+  checked_at: string | null;
+  token_updated_at: string | null;
+  issued_at: string | null;
+  estimated_expire_at: string | null;
+  last_data_at: string | null;
+  next_run_at: string | null;
+};
+
+export const SPOT_PRICE_STATE_TEXT: Record<SpotPriceStatus['state'], string> = {
+  valid: '数据源正常',
+  expired: 'token 已失效',
+  missing: '未配置 token',
+  error: '上游请求异常',
+  unchecked: '待检查',
+};
+
+export function fmtShortClock(iso?: string | null): string {
+  if (!iso) return '—';
+  try {
+    return new Intl.DateTimeFormat('zh-CN', {
+      timeZone: 'Asia/Shanghai',
+      month: 'numeric',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(new Date(iso));
+  } catch {
+    return iso.slice(5, 16);
+  }
+}
+
+export function fmtDateTimeWithYear(iso?: string | null): string {
+  if (!iso) return '—';
+  try {
+    return new Intl.DateTimeFormat('zh-CN', {
+      timeZone: 'Asia/Shanghai',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    })
+      .format(new Date(iso))
+      .replace(/\//g, '-');
+  } catch {
+    return iso.slice(0, 16);
+  }
+}
+
 export function fmtDateTime(iso?: string | null): string {
   if (!iso) return '—';
   try {

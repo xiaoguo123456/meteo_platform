@@ -413,6 +413,56 @@
   white-space: nowrap;
 }
 
+.admin-price-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--adm-border);
+  border-radius: 8px;
+  background: var(--adm-surface);
+  color: var(--adm-ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.admin-price-status:hover {
+  border-color: var(--adm-border-strong, #c9cdd4);
+  background: var(--adm-bg-subtle, #f7f8fa);
+}
+
+.admin-price-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: 0 0 7px;
+  background: #86909c;
+}
+
+.admin-price-status.is-valid .admin-price-status-dot {
+  background: #00b42a;
+  box-shadow: 0 0 0 3px rgba(0, 180, 42, 0.14);
+}
+
+.admin-price-status.is-danger {
+  border-color: #fdcdc5;
+  background: #ffecea;
+  color: #cb2634;
+}
+
+.admin-price-status.is-danger .admin-price-status-dot {
+  background: #cb2634;
+}
+
+.admin-price-status.is-warn .admin-price-status-dot {
+  background: #ff7d00;
+}
+
 .admin-loading-bar {
   position: absolute;
   left: 0;

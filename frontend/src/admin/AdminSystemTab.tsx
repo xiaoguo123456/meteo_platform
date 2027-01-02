@@ -1,5 +1,11 @@
 import AdminBriefingWebhooksCard from '../AdminBriefingWebhooksCard';
-import { fmtDateTime, type SystemData } from './types';
+import {
+  SPOT_PRICE_STATE_TEXT,
+  fmtDateTime,
+  fmtDateTimeWithYear,
+  type SpotPriceStatus,
+  type SystemData,
+} from './types';
 
 function meterTone(pct: number): string {
   if (pct >= 85) return 'is-danger';
@@ -7,7 +13,20 @@ function meterTone(pct: number): string {
   return 'is-ok';
 }
 
-export default function AdminSystemTab({ system }: { system: SystemData }) {
+function priceStatusBadgeClass(state: SpotPriceStatus['state']): string {
+  if (state === 'valid') return 'admin-badge-green';
+  if (state === 'expired' || state === 'missing') return 'admin-badge-red';
+  if (state === 'error') return 'admin-badge-amber';
+  return 'admin-badge-gray';
+}
+
+export default function AdminSystemTab({
+  system,
+  priceStatus,
+}: {
+  system: SystemData;
+  priceStatus?: SpotPriceStatus | null;
+}) {
   const readySteps = system.ensemble.ready_steps ?? 0;
   const totalSteps = Math.max(1, system.ensemble.total_steps ?? 41);
   const ensemblePct = Math.min(100, Math.round((readySteps / totalSteps) * 100));
@@ -128,6 +147,17 @@ export default function AdminSystemTab({ system }: { system: SystemData }) {
 
           <div className="admin-section-divider">
             <div className="admin-kv-list">
+              {priceStatus && (
+                <div className="admin-kv-row">
+                  <span className="admin-kv-key">现货电价数据源</span>
+                  <span
+                    className={`admin-badge admin-badge-dot ${priceStatusBadgeClass(priceStatus.state)}`}
+                    title={priceStatus.message || undefined}
+                  >
+                    {SPOT_PRICE_STATE_TEXT[priceStatus.state]}
+                  </span>
+                </div>
+              )}
               <div className="admin-kv-row">
                 <span className="admin-kv-key">现货电价最新交易日</span>
                 <span className="admin-kv-val admin-mono">{system.spot_price.latest_date || '—'}</span>
@@ -138,8 +168,30 @@ export default function AdminSystemTab({ system }: { system: SystemData }) {
               </div>
               <div className="admin-kv-row">
                 <span className="admin-kv-key">现货电价最近拉取</span>
-                <span className="admin-kv-val">{fmtDateTime(system.spot_price.last_fetched_at)}</span>
+                <span className="admin-kv-val">
+                  {fmtDateTime(priceStatus?.last_data_at || system.spot_price.last_fetched_at)}
+                </span>
               </div>
+              {priceStatus?.estimated_expire_at && (
+                <div className="admin-kv-row">
+                  <span className="admin-kv-key">电价 Token 预计到期</span>
+                  <span className="admin-kv-val admin-mono">
+                    {fmtDateTimeWithYear(priceStatus.estimated_expire_at)}
+                  </span>
+                </div>
+              )}
+              {priceStatus && priceStatus.state !== 'valid' && (
+                <div className="admin-kv-row">
+                  <span className="admin-kv-key">数据源异常说明</span>
+                  <span className="admin-kv-val" style={{ color: '#cb2634' }}>
+                    {priceStatus.state === 'expired'
+                      ? `${fmtDateTimeWithYear(priceStatus.checked_at)} 检测到失效，需更新 token`
+                      : priceStatus.state === 'missing'
+                        ? '未写入 token'
+                        : priceStatus.message || '等待首次拉取'}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         </div>
