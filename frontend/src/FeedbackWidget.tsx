@@ -1266,7 +1266,7 @@ export default function FeedbackWidget({
 
                             <div className="fb-mine-card-foot">
                               <span>{turns > 1 ? `共 ${turns} 条对话` : '等待首条回复'}</span>
-                              <span className="fb-mine-open-hint">查看 / 追问 →</span>
+                              <span className="fb-mine-open-hint">查看 / 追问</span>
                             </div>
                           </button>
                         );

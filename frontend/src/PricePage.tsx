@@ -346,7 +346,7 @@ export default function PricePage({
                   <span className="price-rule-item">136 存量 <strong>{provinceRule.mech_136.stock_price.toFixed(1)}</strong></span>
                   <span className="price-rule-item">114 储能 <strong>{provinceRule.storage_114.policy_mode==='discharge_energy'?`${provinceRule.storage_114.discharge_comp_yuan_mwh.toFixed(0)} 元/MWh`:`${provinceRule.storage_114.capacity_base_yuan_kw_yr.toFixed(0)} 元/kW·年${provinceRule.storage_114.policy_status==='national_default'?'（参考）':''}`}</strong></span>
                 </div>
-                {onOpenRules&&<button type="button" className="price-rule-jump" onClick={()=>onOpenRules(province.area_code)}>规则与 136/114 测算 →</button>}
+                {onOpenRules&&<button type="button" className="price-rule-jump" onClick={()=>onOpenRules(province.area_code)}>规则与 136/114 测算</button>}
               </div>}
               <UnifiedNexusBoard province={province} date={day.date} model={nexusModel} mechRefPrice={provinceRule?.mech_136.stock_price??null}/>
               {day.is_today&&<div className="price-note">
@@ -356,7 +356,7 @@ export default function PricePage({
             </>}
           </section>:<div className="price-empty">{day.is_today
             ?<>{dayName(day.date)}暂无分时曲线，等待数据更新。</>
-            :<>{dayName(day.date)}暂无分时曲线。{day.averages.length>0&&<button type="button" className="price-note-action" style={{marginLeft:10}} onClick={()=>setViewTab('compare')}>查看当日各省日均价 →</button>}</>}</div>}
+            :<>{dayName(day.date)}暂无分时曲线。{day.averages.length>0&&<button type="button" className="price-note-action" style={{marginLeft:10}} onClick={()=>setViewTab('compare')}>查看当日各省日均价</button>}</>}</div>}
         </>}
       </>}
     </>}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import './spot-rules.css';
 import CardHeader from './components/CardHeader';
 import { fetchJson } from './net';
@@ -92,6 +92,106 @@ function buildStorageInput(prov: ProvinceRuleItem, durationOverride?: number): S
   };
 }
 
+function RulesProvinceSelect({
+  provinces,
+  value,
+  onChange,
+}: {
+  provinces: ProvinceRuleItem[];
+  value: string;
+  onChange: (code: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const root = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const current = provinces.find((p) => p.area_code === value) ?? provinces[0];
+  const filtered = useMemo(() => {
+    const kw = query.trim().toLowerCase();
+    if (!kw) return provinces;
+    return provinces.filter(
+      (p) => p.name.toLowerCase().includes(kw) || p.region.toLowerCase().includes(kw) || p.slug.toLowerCase().includes(kw),
+    );
+  }, [provinces, query]);
+
+  useEffect(() => {
+    if (!open) return;
+    setQuery('');
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 20);
+    const close = (event: globalThis.PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    };
+    addEventListener('pointerdown', close);
+    return () => {
+      window.clearTimeout(timer);
+      removeEventListener('pointerdown', close);
+    };
+  }, [open]);
+
+  return (
+    <div
+      className="rules-select"
+      ref={root}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') setOpen(false);
+      }}
+    >
+      <button
+        type="button"
+        className="rules-select-trigger"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+      >
+        <span className="rules-select-label">省份</span>
+        <strong>{current?.name ?? '选择省份'}</strong>
+        {current && <small>{current.region}</small>}
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M4 6l4 4 4-4" />
+        </svg>
+      </button>
+      {open && (
+        <div className="rules-select-menu" role="listbox" aria-label="选择省份">
+          <div className="rules-select-search">
+            <input
+              ref={inputRef}
+              type="search"
+              placeholder="搜索省份…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+          <div className="rules-select-list">
+            {filtered.length > 0 ? (
+              filtered.map((p) => {
+                const active = p.area_code === value;
+                return (
+                  <button
+                    key={p.area_code}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    className={`rules-select-item${active ? ' selected' : ''}`}
+                    onClick={() => {
+                      onChange(p.area_code);
+                      setOpen(false);
+                    }}
+                  >
+                    <strong>{p.name}</strong>
+                    <span>{p.region}</span>
+                  </button>
+                );
+              })
+            ) : (
+              <div className="rules-select-empty">无匹配省份</div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function SpotRulesPage({
   onOpenPrice,
   onOpenVpp,
@@ -111,12 +211,6 @@ export default function SpotRulesPage({
   const [renPreset, setRenPreset] = useState<RenewablePreset>('inc_solar');
   const [renInput, setRenInput] = useState<Renewable136Input | null>(null);
   const [stoInput, setStoInput] = useState<Storage114Input | null>(null);
-
-  const [regionFilter, setRegionFilter] = useState('');
-  const [stageFilter, setStageFilter] = useState<'' | 'formal' | 'continuous'>('');
-  const [negOnly, setNegOnly] = useState(false);
-  const [capOnly, setCapOnly] = useState(false);
-  const [query, setQuery] = useState('');
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -166,39 +260,6 @@ export default function SpotRulesPage({
     setRenInput(buildRenewableInput(selected, renPreset));
     setStoInput(buildStorageInput(selected));
   }, [selected, renPreset]);
-
-  const filteredItems = useMemo(() => {
-    const kw = query.trim().toLowerCase();
-    return items.filter((p) => {
-      if (regionFilter && p.region !== regionFilter) return false;
-      if (stageFilter && p.spot.stage_code !== stageFilter) return false;
-      if (negOnly && !p.spot.allows_negative) return false;
-      if (capOnly && p.storage_114.policy_mode === 'national_114_default') return false;
-      if (kw) {
-        const refs = (p.policy_refs ?? []).join(' ');
-        const hay = `${p.name} ${p.slug} ${p.region} ${p.grid_operator} ${p.storage_114.policy_label} ${p.mech_136.status_note} ${refs}`.toLowerCase();
-        if (!hay.includes(kw)) return false;
-      }
-      return true;
-    });
-  }, [items, regionFilter, stageFilter, negOnly, capOnly, query]);
-
-  const hasActiveFilter = Boolean(regionFilter || stageFilter || negOnly || capOnly || query.trim());
-
-  const clearFilters = () => {
-    setRegionFilter('');
-    setStageFilter('');
-    setNegOnly(false);
-    setCapOnly(false);
-    setQuery('');
-  };
-
-  useEffect(() => {
-    if (!filteredItems.length || !selected) return;
-    if (!filteredItems.some((p) => p.area_code === selected.area_code)) {
-      setSelectedCode(filteredItems[0].area_code);
-    }
-  }, [filteredItems, selected]);
 
   const renResult = useMemo(() => (renInput ? calcRenewable136(renInput) : null), [renInput]);
   const stoResult = useMemo(() => (stoInput ? calcStorage114(stoInput) : null), [stoInput]);
@@ -339,44 +400,28 @@ export default function SpotRulesPage({
         ) : (
           <>
             <section className="rules-kpi-grid" aria-label="全国规则概览">
-              <button
-                type="button"
-                className={`rules-kpi-card rules-kpi-btn${!hasActiveFilter ? ' active' : ''}`}
-                onClick={clearFilters}
-              >
+              <div className="rules-kpi-card">
                 <span className="rules-kpi-label">覆盖交易区</span>
                 <strong className="rules-kpi-value">
                   {data.summary.total}
                   <small>省区</small>
                 </strong>
-              </button>
-              <button
-                type="button"
-                className={`rules-kpi-card rules-kpi-btn${stageFilter === 'formal' ? ' active' : ''}`}
-                onClick={() => setStageFilter((v) => (v === 'formal' ? '' : 'formal'))}
-              >
+              </div>
+              <div className="rules-kpi-card">
                 <span className="rules-kpi-label">现货正式运行</span>
                 <strong className="rules-kpi-value">
                   {data.summary.formal_count}
                   <small>省 · {data.summary.continuous_count} 省连续结算</small>
                 </strong>
-              </button>
-              <button
-                type="button"
-                className={`rules-kpi-card rules-kpi-btn${negOnly ? ' active-neg' : ''}`}
-                onClick={() => setNegOnly((v) => !v)}
-              >
+              </div>
+              <div className="rules-kpi-card">
                 <span className="rules-kpi-label">允许负电价出清</span>
                 <strong className="rules-kpi-value">
                   {data.summary.negative_count}
                   <small>省区</small>
                 </strong>
-              </button>
-              <button
-                type="button"
-                className={`rules-kpi-card rules-kpi-btn${capOnly ? ' active' : ''}`}
-                onClick={() => setCapOnly((v) => !v)}
-              >
+              </div>
+              <div className="rules-kpi-card">
                 <span className="rules-kpi-label">明确独立储能容量细则</span>
                 <strong className="rules-kpi-value">
                   {data.summary.explicit_storage_cap_count}
@@ -386,99 +431,7 @@ export default function SpotRulesPage({
                       : '省区'}
                   </small>
                 </strong>
-              </button>
-            </section>
-
-            <section className="rules-selector-card" aria-label="29省交易区筛选与切换">
-              <div className="rules-filter-bar">
-                <div className="rules-region-pills" role="group" aria-label="大区筛选">
-                  <button
-                    type="button"
-                    className={`rules-pill${regionFilter === '' ? ' active' : ''}`}
-                    onClick={() => setRegionFilter('')}
-                  >
-                    全部大区
-                  </button>
-                  {data.regions.map((r) => (
-                    <button
-                      key={r}
-                      type="button"
-                      className={`rules-pill${regionFilter === r ? ' active' : ''}`}
-                      onClick={() => setRegionFilter(r)}
-                    >
-                      {r}
-                    </button>
-                  ))}
-                </div>
-                <div className="rules-filter-right">
-                  <button
-                    type="button"
-                    className={`rules-pill${stageFilter === 'formal' ? ' active' : ''}`}
-                    onClick={() => setStageFilter((v) => (v === 'formal' ? '' : 'formal'))}
-                  >
-                    仅正式运行
-                  </button>
-                  <button
-                    type="button"
-                    className={`rules-toggle-btn${negOnly ? ' active' : ''}`}
-                    onClick={() => setNegOnly((v) => !v)}
-                  >
-                    仅允许负电价
-                  </button>
-                  <button
-                    type="button"
-                    className={`rules-pill${capOnly ? ' active' : ''}`}
-                    onClick={() => setCapOnly((v) => !v)}
-                  >
-                    仅 114 已明确
-                  </button>
-                  <input
-                    type="search"
-                    className="rules-search-input"
-                    placeholder="搜索省份、文号…"
-                    aria-label="搜索省份"
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                  />
-                  <span className="rules-filter-count">
-                    {filteredItems.length}/{items.length}
-                  </span>
-                </div>
               </div>
-
-              {filteredItems.length > 0 ? (
-                <div className="rules-prov-chips" role="listbox" aria-label="选择省份">
-                  {filteredItems.map((p) => {
-                    const isSel = p.area_code === selected.area_code;
-                    const dotCls = p.spot.allows_negative
-                      ? 'rules-prov-dot-neg'
-                      : p.spot.stage_code === 'formal'
-                        ? 'rules-prov-dot-formal'
-                        : 'rules-prov-dot-cont';
-                    return (
-                      <button
-                        key={p.area_code}
-                        type="button"
-                        role="option"
-                        aria-selected={isSel}
-                        className={`rules-prov-chip${isSel ? ' active' : ''}`}
-                        title={`${p.name}（${p.region} · ${p.spot.stage}${p.spot.allows_negative ? ' · 允许负电价' : ''}）`}
-                        onClick={() => selectProvince(p.area_code)}
-                      >
-                        <span className={`rules-prov-dot ${dotCls}`} aria-hidden="true" />
-                        <span>{p.name}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="rules-selector-empty">
-                  <span>未匹配到符合条件的省份</span>
-                  <button type="button" className="rules-row-btn" onClick={clearFilters}>
-                    清空筛选
-                  </button>
-                </div>
-              )}
             </section>
 
             <section className="rules-card" aria-label="136与114号文收益测算器">
@@ -486,25 +439,28 @@ export default function SpotRulesPage({
                 kicker="POLICY CALCULATOR"
                 title={`${selected.name} · ${calcTab === '136' ? '136 号文新能源收益测算' : '114 号文独立储能收益测算'}`}
                 actions={
-                  <div className="rules-mode-switch" role="tablist" aria-label="测算模式">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={calcTab === '136'}
-                      className={calcTab === '136' ? 'active' : ''}
-                      onClick={() => setCalcTab('136')}
-                    >
-                      136 号文 · 新能源
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={calcTab === '114'}
-                      className={calcTab === '114' ? 'active' : ''}
-                      onClick={() => setCalcTab('114')}
-                    >
-                      114 号文 · 独立储能
-                    </button>
+                  <div className="rules-calc-actions">
+                    <RulesProvinceSelect provinces={items} value={selected.area_code} onChange={selectProvince} />
+                    <div className="rules-mode-switch" role="tablist" aria-label="测算模式">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={calcTab === '136'}
+                        className={calcTab === '136' ? 'active' : ''}
+                        onClick={() => setCalcTab('136')}
+                      >
+                        136 号文 · 新能源
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={calcTab === '114'}
+                        className={calcTab === '114' ? 'active' : ''}
+                        onClick={() => setCalcTab('114')}
+                      >
+                        114 号文 · 独立储能
+                      </button>
+                    </div>
                   </div>
                 }
               />
@@ -933,16 +889,16 @@ export default function SpotRulesPage({
                           className="rules-jump-btn rules-jump-btn-primary"
                           onClick={() => openProvinceDocs(selected)}
                         >
-                          政策解读与原文 →
+                          政策解读与原文
                         </button>
                         {onOpenPrice && (
                           <button type="button" className="rules-jump-btn" onClick={() => onOpenPrice(selected.area_code)}>
-                            本省 96 点行情 →
+                            本省 96 点行情
                           </button>
                         )}
                         {onOpenVpp && (
                           <button type="button" className="rules-jump-btn" onClick={onOpenVpp}>
-                            虚拟电厂 →
+                            虚拟电厂
                           </button>
                         )}
                       </div>

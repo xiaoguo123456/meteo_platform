@@ -474,7 +474,7 @@ const ROUTES = [
   {
     name: 'rules',
     hash: '#rules',
-    waitSelector: '.rules-prov-chip',
+    waitSelector: '.rules-select-trigger',
   },
   {
     name: 'rules-docs-national',

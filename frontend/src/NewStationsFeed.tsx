@@ -358,7 +358,7 @@ function StationDetailModal({
                 onOpenStation(station.id);
               }}
             >
-              查看该场站气象与功率预测 →
+              查看该场站气象与功率预测
             </button>
           )}
         </footer>

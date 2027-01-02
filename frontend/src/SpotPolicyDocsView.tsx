@@ -276,7 +276,7 @@ export default function SpotPolicyDocsView({
                     className="rules-doc-cta"
                     onClick={() => onOpenCalc({ calcTab: activeNational.calc_tab! })}
                   >
-                    进入 {activeNational.calc_tab} 号文测算器 →
+                    进入 {activeNational.calc_tab} 号文测算器
                   </button>
                 )}
               </div>
@@ -459,7 +459,7 @@ export default function SpotPolicyDocsView({
                       className="rules-doc-cta"
                       onClick={() => onOpenCalc({ areaCode: prov.area_code })}
                     >
-                      带入本省测算器 →
+                      带入本省测算器
                     </button>
                     {onOpenPrice && (
                       <button
@@ -467,7 +467,7 @@ export default function SpotPolicyDocsView({
                         className="rules-jump-btn"
                         onClick={() => onOpenPrice(prov.area_code)}
                       >
-                        本省 96 点行情 →
+                        本省 96 点行情
                       </button>
                     )}
                   </div>
@@ -522,7 +522,7 @@ export default function SpotPolicyDocsView({
                         className="rules-inline-link"
                         onClick={() => handleSelect('ndrc-136')}
                       >
-                        对照国家 136 号文原文 →
+                        对照国家 136 号文原文
                       </button>
                     </div>
                     <div className="rules-topic-specs">
@@ -567,7 +567,7 @@ export default function SpotPolicyDocsView({
                         className="rules-inline-link"
                         onClick={() => handleSelect('ndrc-114')}
                       >
-                        对照国家 114 号文原文 →
+                        对照国家 114 号文原文
                       </button>
                     </div>
                     <div className="rules-topic-specs">
@@ -599,14 +599,14 @@ export default function SpotPolicyDocsView({
                           className="rules-inline-link"
                           onClick={() => handleSelect('ndrc-1217')}
                         >
-                          1217 现货规则 →
+                          1217 现货规则
                         </button>
                         <button
                           type="button"
                           className="rules-inline-link"
                           onClick={() => handleSelect('nea-411')}
                         >
-                          411 辅助服务规则 →
+                          411 辅助服务规则
                         </button>
                       </div>
                     </div>
