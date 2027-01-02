@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import math
 import time
+from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -30,7 +31,8 @@ _BASE_MODELS: tuple[str, ...] = ("ifs", "gfs", "aifs", "grapes")
 _WEEKDAY_CN: tuple[str, ...] = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 _HIST_HOURLY_CACHE: dict[str, Any] = {"stamp": None, "data": None}
 _HIST_RT_CACHE: dict[str, Any] = {"stamp": None, "data": None}
-_FORECAST_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+_FORECAST_CACHE: OrderedDict[tuple[Any, ...], tuple[float, dict[str, Any]]] = OrderedDict()
+_FORECAST_CACHE_MAX = 8
 _FORECAST_CACHE_TTL = 1800.0
 
 
@@ -1562,6 +1564,7 @@ async def get_spot_price_forecast(
     )
     cached = _FORECAST_CACHE.get(cache_key)
     if cached and (time.monotonic() - cached[0]) < _FORECAST_CACHE_TTL:
+        _FORECAST_CACHE.move_to_end(cache_key)
         return response_for_batch(cached[1])
 
     spot_signals = dispatch_payload.get("spot_signals") or {}
@@ -1747,7 +1750,8 @@ async def get_spot_price_forecast(
         verification.db_stamp(data_dir),
         gen_at,
     )
-    if len(_FORECAST_CACHE) > 48:
-        _FORECAST_CACHE.clear()
     _FORECAST_CACHE[final_key] = (time.monotonic(), result)
+    _FORECAST_CACHE.move_to_end(final_key)
+    while len(_FORECAST_CACHE) > _FORECAST_CACHE_MAX:
+        _FORECAST_CACHE.popitem(last=False)
     return response_for_batch(result)

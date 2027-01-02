@@ -488,14 +488,6 @@ async def open_api_warmup_loop() -> None:
             except Exception:
                 pass
             await asyncio.sleep(1.5)
-        try:
-            from ..site_forecast import power_outlook
-
-            await power_outlook(hours=24)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            pass
         await asyncio.sleep(1500)
 
 

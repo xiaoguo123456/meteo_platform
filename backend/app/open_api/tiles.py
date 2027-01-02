@@ -8,7 +8,7 @@
    - mode=visual：WebP / PNG 彩色渲染叠加图层（256×256 RGBA，降水/云量/辐射自带透明底图语义）；
    - mode=data：无损 PNG 数值编码瓦片（标量 16-bit RG 线性量化，风场 8-bit RGB=u/v/speed），
      配合响应头 X-Data-* 支持前端 WebGL 粒子风场与任意点击读数；
-4. 严格内存护栏：仅缓存东亚子切片（有界 64 MB LRU）+ 单飞锁防止并发冷启动雪崩。
+4. 严格内存护栏：仅缓存东亚子切片（有界 32 MB LRU）+ 单飞锁防止并发冷启动雪崩。
 """
 from __future__ import annotations
 
@@ -44,8 +44,8 @@ MIN_ZOOM = 0
 MAX_ZOOM = 8
 SATELLITE_MAX_ZOOM = 6
 
-# 有界内存缓存（东亚 float32 子切片单帧仅 0.3–2.0 MB，64 MB 可缓存 30+ 完整东亚时次）
-_FIELD_CACHE_LIMIT = max(16, min(192, int(os.getenv("TILE_FIELD_CACHE_MB", "64")))) * 1024 * 1024
+# 有界内存缓存（东亚 float32 子切片单帧仅 0.3–2.0 MB，32 MB 可缓存 15+ 完整东亚时次）
+_FIELD_CACHE_LIMIT = max(16, min(192, int(os.getenv("TILE_FIELD_CACHE_MB", "32")))) * 1024 * 1024
 _FIELD_CACHE: OrderedDict[tuple[str, str, str, str], tuple[dict[str, np.ndarray], dict[str, Any], int]] = OrderedDict()
 _FIELD_CACHE_BYTES = 0
 _FIELD_CACHE_LOCK = threading.Lock()

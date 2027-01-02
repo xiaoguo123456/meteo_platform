@@ -23,7 +23,8 @@ FULL_DISK_TILES = 48
 PRODUCTS = {'truecolor': 'REP/ETC', 'infrared': 'B13/TBB'}
 LOCAL_ZOOM = 5
 LOCAL_CACHE_TTL = 60
-LOCAL_CACHE_SIZE = 200
+LOCAL_CACHE_SIZE = 64
+LOCAL_CACHE_MAX_BYTES = 16 * 1024 * 1024
 LOCAL_CANDIDATES = 3
 _LOCAL_CACHE: 'OrderedDict[tuple[str, str], tuple[float, str, bytes]]' = OrderedDict()
 
@@ -215,9 +216,13 @@ async def _local_candidates(client, product):
 def _remember_local(cache_key, observed, result):
     _LOCAL_CACHE[cache_key] = (time.monotonic(), observed, result)
     _LOCAL_CACHE.move_to_end(cache_key)
-    # 站点上万个，按最近使用淘汰，避免进程内存随浏览站点数持续增长。
+    # 站点上万个，按最近使用与总字节双重上限淘汰，避免进程内存随浏览站点数持续增长。
     while len(_LOCAL_CACHE) > LOCAL_CACHE_SIZE:
         _LOCAL_CACHE.popitem(last=False)
+    total_bytes = sum(len(entry[2]) for entry in _LOCAL_CACHE.values())
+    while total_bytes > LOCAL_CACHE_MAX_BYTES and len(_LOCAL_CACHE) > 1:
+        _, removed = _LOCAL_CACHE.popitem(last=False)
+        total_bytes -= len(removed[2])
 
 
 async def station_image(station_key: str, latitude: float, longitude: float, product: str = 'truecolor') -> tuple[str, bytes]:

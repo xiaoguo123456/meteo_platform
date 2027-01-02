@@ -631,11 +631,11 @@ class MemoryMetricsAndCacheBoundsTests(unittest.TestCase):
             self.assertIn(("k2",), http_cache._ENCODED_CACHE)
         http_cache.clear_http_response_cache()
 
-    def test_open_api_cache_compresses_entries_and_tile_cache_limit_is_96mb(self) -> None:
+    def test_open_api_cache_compresses_entries_and_tile_cache_limit_is_48mb(self) -> None:
         from app import tile_cache
         from app.open_api import service as open_api_service
 
-        self.assertEqual(tile_cache._BLOCK_CACHE_LIMIT, 96 * 1024 * 1024)
+        self.assertEqual(tile_cache._BLOCK_CACHE_LIMIT, 48 * 1024 * 1024)
 
         open_api_service._CACHE.clear()
         sample = {

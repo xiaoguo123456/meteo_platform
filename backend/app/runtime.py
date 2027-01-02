@@ -176,36 +176,43 @@ class TaskSupervisor:
 
 
 def start_web_tasks(supervisor: TaskSupervisor) -> None:
-    """Web 进程内轻量内存预热协程（仅写进程内 RAM 缓存，不争抢磁盘/SQLite 重型写入）。"""
+    """Web 进程内轻量内存预热协程（串行预热 + 逐步归还堆内存，不执行重型网格抓取与写盘）。"""
     from .open_api.service import open_api_warmup_loop
     from .open_api.warnings import warnings_sync_loop
     from .price.arbitrage import warm_readonly_caches as warm_price_readonly
     from .province_stats import shapes as load_province_shapes
-    from .site_forecast import list_stations as warm_list_stations, power_outlook_loop
+    from .site_forecast import list_stations as warm_list_stations
     from .stations.distributed_pv import build_county_ledger as warm_county_ledger
     from .vpp.service import warm_readonly_caches as warm_vpp_readonly
 
-    async def _warm_shapes_once() -> None:
-        await asyncio.to_thread(load_province_shapes)
+    async def _warm_web_sequential() -> None:
+        steps: tuple[tuple[str, Callable[[], Any]], ...] = (
+            ("shapes", load_province_shapes),
+            ("vpp", warm_vpp_readonly),
+            ("price", warm_price_readonly),
+            ("stations", warm_list_stations),
+            ("county_ledger", warm_county_ledger),
+        )
+        for step_name, fn in steps:
+            try:
+                await asyncio.to_thread(fn)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.warning("Web 预热步骤 %s 跳过", step_name, exc_info=True)
+            trim_process_memory()
 
-    async def _warm_vpp_once() -> None:
-        await asyncio.to_thread(warm_vpp_readonly)
+    async def _periodic_memory_trim_loop() -> None:
+        """定期回收 Python 堆与 glibc arena 空闲页，防止长驻 Web 容器匿名内存缓步爬升。"""
+        interval = max(60.0, float(os.getenv("WEB_MEMORY_TRIM_SECONDS", "600")))
+        while True:
+            await asyncio.to_thread(trim_process_memory)
+            await asyncio.sleep(interval)
 
-    async def _warm_price_once() -> None:
-        await asyncio.to_thread(warm_price_readonly)
-
-    async def _warm_catalog_once() -> None:
-        await asyncio.to_thread(warm_list_stations)
-        await asyncio.to_thread(warm_county_ledger)
-        trim_process_memory()
-
-    supervisor.start("shapes_warm", _warm_shapes_once, oneshot=True)
-    supervisor.start("vpp_warm", _warm_vpp_once, oneshot=True)
-    supervisor.start("price_warm", _warm_price_once, oneshot=True)
-    supervisor.start("catalog_warm", _warm_catalog_once, oneshot=True)
-    supervisor.start("open_api_warmup", open_api_warmup_loop)
-    supervisor.start("warnings_sync", warnings_sync_loop)
-    supervisor.start("power_outlook", power_outlook_loop)
+    supervisor.start("web_warm", _warm_web_sequential, oneshot=True)
+    supervisor.start("warnings_sync", warnings_sync_loop, initial_delay=15.0)
+    supervisor.start("open_api_warmup", open_api_warmup_loop, initial_delay=30.0)
+    supervisor.start("web_memory_trim", _periodic_memory_trim_loop, initial_delay=120.0)
 
 
 def start_worker_tasks(supervisor: TaskSupervisor) -> None:
@@ -223,6 +230,7 @@ def start_worker_tasks(supervisor: TaskSupervisor) -> None:
     from .precip_nowcast import precip_nowcast_sync_loop
     from .satellite_service import satellite_loop
     from .seo import seo_push_loop
+    from .site_forecast import power_outlook_loop
     from .stations.pipeline import station_sync_loop
     from .knowledge.pipeline import knowledge_sync_loop
     from .vpp.service import vpp_loop
@@ -231,6 +239,7 @@ def start_worker_tasks(supervisor: TaskSupervisor) -> None:
     supervisor.start("nwp_sync", sync_loop, initial_delay=0.0)
     supervisor.start("price_sync", price_loop, initial_delay=5.0)
     supervisor.start("satellite_sync", satellite_loop, initial_delay=10.0)
+    supervisor.start("power_outlook", power_outlook_loop, initial_delay=12.0)
     supervisor.start("basemap_warm", warm_world_imagery, oneshot=True, initial_delay=15.0)
     supervisor.start("grid_dispatch", grid_dispatch_loop, initial_delay=20.0)
     supervisor.start("briefing_push", briefing_loop, initial_delay=25.0)
