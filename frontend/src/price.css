@@ -17,7 +17,44 @@
   color: var(--text-1);
 }
 .price-heading p { color: var(--text-2); font-size: 13px; margin: 0; }
-.price-heading-side { display: flex; align-items: stretch; gap: 12px; }
+.price-heading-side { display: flex; align-items: stretch; gap: 10px; flex-shrink: 0; }
+.price-briefing-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-sm);
+  color: var(--text-1);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color .15s ease, background-color .15s ease, color .15s ease;
+}
+.price-briefing-btn svg {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  fill: none;
+  stroke: var(--brand);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.price-briefing-btn:hover {
+  border-color: var(--brand-border);
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+.price-briefing-btn:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
 
 .price-date {
   position: relative;
@@ -142,14 +179,15 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 12px 16px;
   margin-bottom: 18px;
   padding-bottom: 14px;
   border-bottom: 1px solid var(--border-light);
 }
-.price-card-title { display: flex; align-items: baseline; gap: 10px; }
-.price-card-title h2 { margin: 0; font: 600 17px/1.3 var(--font-sans); color: var(--text-1); }
-.price-card-title span { font-size: 12px; color: var(--text-3); }
+.price-card-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 10px; min-width: 0; }
+.price-card-title h2 { margin: 0; font: 600 17px/1.3 var(--font-sans); color: var(--text-1); white-space: nowrap; }
+.price-card-title span { font-size: 12px; color: var(--text-3); white-space: nowrap; }
 
 .price-select { position: relative; }
 .price-select-trigger {
@@ -377,12 +415,14 @@
 @media (max-width: 900px) {
   .price-page { padding: 20px 20px 40px; }
   .price-heading { flex-direction: column; align-items: stretch; }
-  .price-heading-side { justify-content: space-between; }
+  .price-heading-side { justify-content: flex-start; flex-wrap: wrap; }
+  .price-briefing-btn { margin-left: auto; }
 }
 @media (max-width: 680px) {
   .price-page { padding: 16px 16px 32px; }
   .price-heading h1 { font-size: 22px; }
   .price-heading-side { flex-direction: column; align-items: stretch; }
+  .price-briefing-btn { margin-left: 0; }
   .price-date-current { flex: 1; min-width: 0; }
   .price-token { max-width: none; }
   .price-card { padding: 16px 14px; }
@@ -429,19 +469,6 @@
 
 .price-toolbar-meta { font-style: normal; font-size: 12px; color: var(--text-3); }
 .price-toolbar-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.price-nexus-toggle {
-  height: 36px;
-  padding: 0 12px;
-  border: 1px solid var(--border-default);
-  border-radius: 8px;
-  background: var(--bg-page);
-  color: var(--text-2);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: border-color .15s, background-color .15s, color .15s;
-}
-.price-nexus-toggle.active { border-color: var(--brand-border); background: var(--brand-soft); color: var(--brand); font-weight: 600; }
 
 /* 模式胶囊按钮组（工具栏模型切换 & 地图填色指标复用） */
 .nexus-model-tabs {
@@ -477,9 +504,6 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-.nexus-board.is-single-track {
-  --pane-r: 8px;
 }
 
 /* 三轨统一跟随光标浮卡（替代常驻顶部读数栏，平时零占位） */
@@ -598,14 +622,6 @@
   font-weight: 600;
   color: var(--text-1);
 }
-.nexus-pane-index {
-  font: 600 10.5px/1 var(--font-mono);
-  color: var(--text-2);
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-light);
-  padding: 3px 6px;
-  border-radius: 4px;
-}
 .nexus-legend-item {
   display: inline-flex;
   align-items: center;
@@ -721,7 +737,6 @@
 }
 .nexus-plot-box .price-guide { z-index: 1; }
 .nexus-plot-box .price-tip { z-index: 5; }
-.nexus-board.is-single-track .nexus-plot-price { height: 290px; }
 .nexus-board.is-three-track .nexus-plot-price { height: 216px; }
 .nexus-plot-power { height: 128px; }
 .nexus-plot-meteo { height: 118px; }
@@ -1257,8 +1272,9 @@
 }
 @media (max-width: 680px) {
   .radar-grid { grid-template-columns: 1fr; }
-  .price-mode-tabs { display: flex; width: 100%; }
-  .price-mode-tabs button { flex: 1; padding: 8px 10px; font-size: 12px; }
+  .price-mode-tabs { display: flex; flex-wrap: nowrap; width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .price-mode-tabs::-webkit-scrollbar { display: none; }
+  .price-mode-tabs button { flex: 0 0 auto; white-space: nowrap; padding: 7px 12px; font-size: 12.5px; }
   .price-toolbar-meta { display: none; }
   .nexus-board { --pane-l: 38px; --pane-r: 36px; }
   .nexus-pane-head { padding: 0; }
@@ -1376,18 +1392,7 @@
   .nexus-dispatch-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-/* ── Phase G & H: 定量电价预测 (P10/P50/P90)、四模式分歧、08:00 交易晨报弹窗与 VPP 实时联动 ── */
-.price-mode-tabs-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 14px;
-}
-.price-mode-tabs-row .price-mode-tabs {
-  margin-bottom: 0;
-}
+/* ── Phase G & H: 定量电价预测 (P10/P50/P90)、四模式分歧、交易晨报弹窗与 VPP 实时联动 ── */
 .pf-briefing-btn {
   border: 1px solid #165dff;
   background: linear-gradient(135deg, #165dff 0%, #3470ff 100%);

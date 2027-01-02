@@ -417,7 +417,7 @@ export default function PriceForecastPanel({
             </div>
             {onOpenBriefing && (
               <button type="button" className="pf-briefing-btn" onClick={onOpenBriefing}>
-                查看 08:00 盘前晨报
+                交易晨报
               </button>
             )}
           </div>

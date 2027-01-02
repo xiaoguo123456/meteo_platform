@@ -1018,9 +1018,9 @@ export default function GridDispatchPanel({
               type="button"
               className="gd-refresh-btn"
               onClick={() => setBriefingOpen(true)}
-              title="查看今日 08:00 盘前交易晨报"
+              title="查看每日盘前交易晨报"
             >
-              08:00 晨报
+              交易晨报
             </button>
             <button
               type="button"

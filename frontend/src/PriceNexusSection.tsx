@@ -394,13 +394,11 @@ function hourlyKnots(hourly: NexusHour[], mapY: (h: NexusHour) => number | null)
 export function UnifiedNexusBoard({
   province,
   date,
-  showNexus,
   model,
   mechRefPrice,
 }: {
   province: PriceProvince;
   date: string;
-  showNexus: boolean;
   model: NexusModelId;
   mechRefPrice?: number | null;
 }) {
@@ -410,7 +408,7 @@ export function UnifiedNexusBoard({
 
   const key = `${province.area_code}|${date}|${model}`;
   const [data, setData] = useState<NexusResponse | null>(() => nexusCache.get(key) ?? null);
-  const [loading, setLoading] = useState(() => showNexus && !nexusCache.has(key));
+  const [loading, setLoading] = useState(() => !nexusCache.has(key));
   const [error, setError] = useState('');
   const [fallbackDispatch, setFallbackDispatch] = useState<GridDispatchPayload | null>(
     () => gridDispatchClientCache.get('72:ifs') ?? null,
@@ -419,10 +417,9 @@ export function UnifiedNexusBoard({
   useEffect(() => {
     setHoverMinute(null);
     setHoverTrack('price');
-  }, [province.area_code, date, showNexus]);
+  }, [province.area_code, date]);
 
   useEffect(() => {
-    if (!showNexus) return;
     const cached = gridDispatchClientCache.get('72:ifs');
     if (cached) {
       setFallbackDispatch(cached);
@@ -442,10 +439,9 @@ export function UnifiedNexusBoard({
       })
       .catch(() => {});
     return () => abort.abort();
-  }, [showNexus]);
+  }, []);
 
   useEffect(() => {
-    if (!showNexus) return;
     const cached = nexusCache.get(key);
     if (cached) {
       setData(cached);
@@ -470,7 +466,7 @@ export function UnifiedNexusBoard({
         if (!abort.signal.aborted) setLoading(false);
       });
     return () => abort.abort();
-  }, [showNexus, key, province.area_code, date, model]);
+  }, [key, province.area_code, date, model]);
 
   const dispatchSignal = useMemo<NexusDispatchSignal | null>(() => {
     if (data?.dispatch_signal) return data.dispatch_signal;
@@ -659,8 +655,8 @@ export function UnifiedNexusBoard({
 
   const hasNegPrice = pLo < 0;
   const loadCity = data?.grid?.load_city || '负荷中心';
-  const hasTooltip = guideX != null && (activeSlot != null || (showNexus && hoveredHour != null));
-  const activeTooltipTrack: 'price' | 'power' | 'meteo' = showNexus && hourly.length > 0 ? hoverTrack : 'price';
+  const hasTooltip = guideX != null && (activeSlot != null || hoveredHour != null);
+  const activeTooltipTrack: 'price' | 'power' | 'meteo' = hourly.length > 0 ? hoverTrack : 'price';
 
   const renderUnifiedTip = (alignBottom = false) => {
     if (!hasTooltip || guideX == null) return null;
@@ -706,7 +702,7 @@ export function UnifiedNexusBoard({
             </div>
           </div>
         )}
-        {showNexus && hoveredHour && (
+        {hoveredHour && (
           <>
             <div className="nexus-tip-group">
               <div className="nexus-tip-row">
@@ -766,7 +762,7 @@ export function UnifiedNexusBoard({
             </div>
           </>
         )}
-        {showNexus && hoveredDispatchHour && (
+        {hoveredDispatchHour && (
           <div className="nexus-tip-group">
             <div className="nexus-tip-row">
               <span className="nexus-tip-key">
@@ -797,12 +793,11 @@ export function UnifiedNexusBoard({
   };
 
   return (
-    <div className={`nexus-board ${showNexus ? 'is-three-track' : 'is-single-track'}`} onPointerLeave={() => setHoverMinute(null)}>
-      {/* 轨 1：现货出清电价 */}
+    <div className="nexus-board is-three-track" onPointerLeave={() => setHoverMinute(null)}>
+      {/* 现货出清电价 */}
       <div className={`nexus-pane ${hasTooltip && activeTooltipTrack === 'price' ? 'is-hover-host' : ''}`}>
         <div className="nexus-pane-head">
           <div className="nexus-pane-title">
-            {showNexus && <span className="nexus-pane-index">轨 1</span>}
             <strong>现货出清电价</strong>
             <span className="nexus-legend-item">
               <i style={{ background: PRICE_COLORS.day_ahead }} />
@@ -899,114 +894,106 @@ export function UnifiedNexusBoard({
           </div>
 
           <div className="nexus-axis-y right" aria-hidden="true">
-            {showNexus && (
-              <>
-                <span style={{ top: `${yPrice(pHi)}%` }}>峰</span>
-                {pLo <= 0 && pHi >= 0 && <span style={{ top: `${zeroPriceY}%` }}>0</span>}
-                <span style={{ top: `${yPrice(pLo)}%` }}>谷</span>
-              </>
-            )}
+            <span style={{ top: `${yPrice(pHi)}%` }}>峰</span>
+            {pLo <= 0 && pHi >= 0 && <span style={{ top: `${zeroPriceY}%` }}>0</span>}
+            <span style={{ top: `${yPrice(pLo)}%` }}>谷</span>
           </div>
         </div>
       </div>
 
-      {/* 轨 2 & 轨 3：省域风光出力 + 物理双轴气象驱动 */}
-      {showNexus && (
-        <>
-          {loading && !data ? (
-            <div className="nexus-loading-panes">正在加载省域新能源出力与逐时气象驱动曲线…</div>
-          ) : error || !hourly.length ? (
-            <div className="nexus-loading-panes">{error || data?.weather_error || '该交易日暂未匹配到气象与出力序列'}</div>
-          ) : (
-            <div className="nexus-subpanes" style={{ opacity: loading ? 0.65 : 1, transition: 'opacity .15s ease' }}>
-              {/* 轨 2：省域风光预测出力 */}
-              <div className={`nexus-pane ${hasTooltip && activeTooltipTrack === 'power' ? 'is-hover-host' : ''}`}>
-                <div className="nexus-pane-head">
-                  <div className="nexus-pane-title">
-                    <span className="nexus-pane-index">轨 2</span>
-                    <strong>省域风光预测出力</strong>
-                    <span className="nexus-legend-item">
-                      <i className="swatch-area" style={{ background: 'rgba(14, 165, 233, 0.45)', borderColor: '#0284c7' }} />
-                      风电出力
-                    </span>
-                    <span className="nexus-legend-item">
-                      <i className="swatch-area" style={{ background: 'rgba(245, 158, 11, 0.45)', borderColor: '#d97706' }} />
-                      光伏叠加
-                    </span>
-                    <span className="nexus-legend-item">
-                      <i style={{ background: '#0f766e' }} />
-                      合计包络
-                    </span>
-                  </div>
-                  <span className="nexus-pane-meta">
-                    {data?.grid && (
-                      <>
-                        {data.grid.station_count.toLocaleString('zh-CN')} 站 · 风 {(data.grid.wind_capacity_mw / 1000).toFixed(1)} + 光{' '}
-                        {(data.grid.solar_capacity_mw / 1000).toFixed(1)} GW ·{' '}
-                      </>
-                    )}
-                    峰值 {fmtPowerShort(peakPowerMw)}（{((peakPowerMw / totalCapMw) * 100).toFixed(1)}%）
-                  </span>
-                </div>
+      {/* 省域风光出力 + 物理双轴气象驱动 */}
+      {loading && !data ? (
+        <div className="nexus-loading-panes">正在加载省域新能源出力与逐时气象驱动曲线…</div>
+      ) : error || !hourly.length ? (
+        <div className="nexus-loading-panes">{error || data?.weather_error || '该交易日暂未匹配到气象与出力序列'}</div>
+      ) : (
+        <div className="nexus-subpanes" style={{ opacity: loading ? 0.65 : 1, transition: 'opacity .15s ease' }}>
+          {/* 省域风光预测出力 */}
+          <div className={`nexus-pane ${hasTooltip && activeTooltipTrack === 'power' ? 'is-hover-host' : ''}`}>
+            <div className="nexus-pane-head">
+              <div className="nexus-pane-title">
+                <strong>省域风光预测出力</strong>
+                <span className="nexus-legend-item">
+                  <i className="swatch-area" style={{ background: 'rgba(14, 165, 233, 0.45)', borderColor: '#0284c7' }} />
+                  风电出力
+                </span>
+                <span className="nexus-legend-item">
+                  <i className="swatch-area" style={{ background: 'rgba(245, 158, 11, 0.45)', borderColor: '#d97706' }} />
+                  光伏叠加
+                </span>
+                <span className="nexus-legend-item">
+                  <i style={{ background: '#0f766e' }} />
+                  合计包络
+                </span>
+              </div>
+              <span className="nexus-pane-meta">
+                {data?.grid && (
+                  <>
+                    {data.grid.station_count.toLocaleString('zh-CN')} 站 · 风 {(data.grid.wind_capacity_mw / 1000).toFixed(1)} + 光{' '}
+                    {(data.grid.solar_capacity_mw / 1000).toFixed(1)} GW ·{' '}
+                  </>
+                )}
+                峰值 {fmtPowerShort(peakPowerMw)}（{((peakPowerMw / totalCapMw) * 100).toFixed(1)}%）
+              </span>
+            </div>
 
-                <div className="nexus-pane-row">
-                  <div className="nexus-axis-y left">
-                    <span style={{ top: '10%' }}>{fmtPowerAxis(powerCeil, useGwAxis)}</span>
-                    <span style={{ top: '53%' }}>{fmtPowerAxis(powerCeil / 2, useGwAxis)}</span>
-                    <span style={{ top: '96%' }}>0</span>
-                  </div>
-
-                  <div className="nexus-plot-box nexus-plot-power" {...plotPointerEvents('power')}>
-                    <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="省域风电与光伏预测出力堆叠曲线">
-                      <defs>
-                        <linearGradient id="qcWindAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor="#0ea5e9" stopOpacity="0.34" />
-                          <stop offset="100%" stopColor="#0ea5e9" stopOpacity="0.08" />
-                        </linearGradient>
-                        <linearGradient id="qcSolarAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor="#f59e0b" stopOpacity="0.38" />
-                          <stop offset="100%" stopColor="#f59e0b" stopOpacity="0.12" />
-                        </linearGradient>
-                      </defs>
-                      {INNER_HOUR_GUIDES.map((h) => (
-                        <path key={h} d={`M${(h / 24) * 100} 0V100`} className="nexus-vgrid" vectorEffect="non-scaling-stroke" />
-                      ))}
-                      <path d="M0 10H100M0 53H100" className="price-grid" vectorEffect="non-scaling-stroke" />
-                      <path d="M0 96H100" className="price-zero" vectorEffect="non-scaling-stroke" />
-                      <path d={windSpline.areaTo(96)} fill="url(#qcWindAreaGrad)" />
-                      <path d={solarBandPath} fill="url(#qcSolarAreaGrad)" />
-                      <path d={windSpline.path} stroke="rgba(2, 132, 199, 0.55)" strokeWidth={1.1} fill="none" vectorEffect="non-scaling-stroke" />
-                      <path d={totalSpline.path} stroke="#0f766e" strokeWidth={1.85} fill="none" vectorEffect="non-scaling-stroke" />
-                    </svg>
-
-                    {guideX != null && <span className="price-guide" style={{ left: `${guideX}%` }} />}
-                    {guideX != null && (() => {
-                      const yTot = totalSpline.evalAt(guideX);
-                      const yW = windSpline.evalAt(guideX);
-                      return (
-                        <>
-                          {yW != null && <span className="nexus-dot sm" style={{ left: `${guideX}%`, top: `${yW}%`, background: '#0284c7' }} />}
-                          {yTot != null && <span className="nexus-dot" style={{ left: `${guideX}%`, top: `${yTot}%`, background: '#0f766e' }} />}
-                        </>
-                      );
-                    })()}
-                    {activeTooltipTrack === 'power' && renderUnifiedTip(false)}
-                  </div>
-
-                  <div className="nexus-axis-y right">
-                    <span style={{ top: '10%' }}>{((powerCeil / totalCapMw) * 100).toFixed(0)}%</span>
-                    <span style={{ top: '53%' }}>{(((powerCeil / 2) / totalCapMw) * 100).toFixed(0)}%</span>
-                    <span style={{ top: '96%' }}>0%</span>
-                  </div>
-                </div>
+            <div className="nexus-pane-row">
+              <div className="nexus-axis-y left">
+                <span style={{ top: '10%' }}>{fmtPowerAxis(powerCeil, useGwAxis)}</span>
+                <span style={{ top: '53%' }}>{fmtPowerAxis(powerCeil / 2, useGwAxis)}</span>
+                <span style={{ top: '96%' }}>0</span>
               </div>
 
-              {/* 轨 3：物理双轴关键气象驱动 */}
-              <div className={`nexus-pane ${hasTooltip && activeTooltipTrack === 'meteo' ? 'is-hover-host' : ''}`}>
-                <div className="nexus-pane-head">
-                  <div className="nexus-pane-title">
-                    <span className="nexus-pane-index">轨 3</span>
-                    <strong>关键气象驱动</strong>
+              <div className="nexus-plot-box nexus-plot-power" {...plotPointerEvents('power')}>
+                <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="省域风电与光伏预测出力堆叠曲线">
+                  <defs>
+                    <linearGradient id="qcWindAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#0ea5e9" stopOpacity="0.34" />
+                      <stop offset="100%" stopColor="#0ea5e9" stopOpacity="0.08" />
+                    </linearGradient>
+                    <linearGradient id="qcSolarAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#f59e0b" stopOpacity="0.38" />
+                      <stop offset="100%" stopColor="#f59e0b" stopOpacity="0.12" />
+                    </linearGradient>
+                  </defs>
+                  {INNER_HOUR_GUIDES.map((h) => (
+                    <path key={h} d={`M${(h / 24) * 100} 0V100`} className="nexus-vgrid" vectorEffect="non-scaling-stroke" />
+                  ))}
+                  <path d="M0 10H100M0 53H100" className="price-grid" vectorEffect="non-scaling-stroke" />
+                  <path d="M0 96H100" className="price-zero" vectorEffect="non-scaling-stroke" />
+                  <path d={windSpline.areaTo(96)} fill="url(#qcWindAreaGrad)" />
+                  <path d={solarBandPath} fill="url(#qcSolarAreaGrad)" />
+                  <path d={windSpline.path} stroke="rgba(2, 132, 199, 0.55)" strokeWidth={1.1} fill="none" vectorEffect="non-scaling-stroke" />
+                  <path d={totalSpline.path} stroke="#0f766e" strokeWidth={1.85} fill="none" vectorEffect="non-scaling-stroke" />
+                </svg>
+
+                {guideX != null && <span className="price-guide" style={{ left: `${guideX}%` }} />}
+                {guideX != null && (() => {
+                  const yTot = totalSpline.evalAt(guideX);
+                  const yW = windSpline.evalAt(guideX);
+                  return (
+                    <>
+                      {yW != null && <span className="nexus-dot sm" style={{ left: `${guideX}%`, top: `${yW}%`, background: '#0284c7' }} />}
+                      {yTot != null && <span className="nexus-dot" style={{ left: `${guideX}%`, top: `${yTot}%`, background: '#0f766e' }} />}
+                    </>
+                  );
+                })()}
+                {activeTooltipTrack === 'power' && renderUnifiedTip(false)}
+              </div>
+
+              <div className="nexus-axis-y right">
+                <span style={{ top: '10%' }}>{((powerCeil / totalCapMw) * 100).toFixed(0)}%</span>
+                <span style={{ top: '53%' }}>{(((powerCeil / 2) / totalCapMw) * 100).toFixed(0)}%</span>
+                <span style={{ top: '96%' }}>0%</span>
+              </div>
+            </div>
+          </div>
+
+          {/* 物理双轴关键气象驱动 */}
+          <div className={`nexus-pane ${hasTooltip && activeTooltipTrack === 'meteo' ? 'is-hover-host' : ''}`}>
+            <div className="nexus-pane-head">
+              <div className="nexus-pane-title">
+                <strong>关键气象驱动</strong>
                     <div className="nexus-subtabs" role="tablist" aria-label="气象要素维度">
                       <button
                         type="button"
@@ -1172,8 +1159,6 @@ export function UnifiedNexusBoard({
               </div>
             </div>
           )}
-        </>
-      )}
 
       {/* 唯一共享底部时间轴（独立预留 28px 高度，绝不挤压下方归因卡片） */}
       <div className="nexus-xaxis-row">
@@ -1189,7 +1174,7 @@ export function UnifiedNexusBoard({
       </div>
 
       {/* 38 节点联调 · 省网净负荷与动态弃电风险信号 */}
-      {showNexus && dispatchSignal && (() => {
+      {dispatchSignal && (() => {
         const dispatchHourly = dispatchSignal.forecast_hourly?.length
           ? dispatchSignal.forecast_hourly
           : dispatchSignal.day_hourly;
@@ -1261,7 +1246,7 @@ export function UnifiedNexusBoard({
       })()}
 
       {/* 当日气象 × 电价归因摘要 */}
-      {showNexus && data?.insights && data.insights.length > 0 && (() => {
+      {data?.insights && data.insights.length > 0 && (() => {
         const cleaned =
           data.correlation_power_price != null && data.insights.length > 1
             ? data.insights.filter((line) => !/(?:负|正)相关（r\s*=/.test(line))

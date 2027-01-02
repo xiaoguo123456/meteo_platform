@@ -218,7 +218,6 @@ export default function PricePage({
   const [error,setError]=useState(''),[loading,setLoading]=useState(()=>!priceDayCache.has('')),[tick,setTick]=useState(0);
   const [viewTab,setViewTab]=useState<PriceViewTab>(forecastFocus?'forecast':(initialHash.tab??'single'));
   const [briefingOpen,setBriefingOpen]=useState(initialHash.briefing);
-  const [showNexus,setShowNexus]=useState(true);
   const [nexusModel,setNexusModel]=useState<NexusModelId>('ifs');
   const chartCardRef=useRef<HTMLElement>(null);
   useEffect(()=>{
@@ -278,7 +277,7 @@ export default function PricePage({
     <header className="price-heading">
       <div>
         <div className="price-eyebrow">电力现货 · 气象 × 出力 × 电价</div>
-        <h1>现货出清电价与联动看板</h1>
+        <h1>现货出清电价看板</h1>
       </div>
       <div className="price-heading-side">
         {status&&(status.state==='valid'?(
@@ -298,20 +297,22 @@ export default function PricePage({
           </div>
         ))}
         {viewTab!=='forecast'&&viewTab!=='dart'&&viewTab!=='verification'&&day&&<DatePicker options={options} value={day.date} onChange={setDate}/>}
+        <button type="button" className="price-briefing-btn" onClick={()=>setBriefingOpen(true)} title="查看每日盘前交易晨报">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M3 2.5h7.5L13 5v8.5a.5.5 0 0 1-.5.5h-9a.5.5 0 0 1-.5-.5v-11a.5.5 0 0 1 .5-.5Z"/>
+            <path d="M10 2.5V5h2.5M5.5 8h5M5.5 10.5h3.5"/>
+          </svg>
+          <span>交易晨报</span>
+        </button>
       </div>
     </header>
 
-    <div className="price-mode-tabs-row">
-      <div className="price-mode-tabs" role="tablist" aria-label="现货电价分析视图">
-        <button type="button" role="tab" aria-selected={viewTab==='single'} className={viewTab==='single'?'active':''} onClick={()=>setViewTab('single')}>单省三轨联动</button>
-        <button type="button" role="tab" aria-selected={viewTab==='forecast'} className={viewTab==='forecast'?'active':''} onClick={()=>setViewTab('forecast')}>日前预测与储能</button>
-        <button type="button" role="tab" aria-selected={viewTab==='dart'} className={viewTab==='dart'?'active':''} onClick={()=>setViewTab('dart')}>DART 价差分析</button>
-        <button type="button" role="tab" aria-selected={viewTab==='compare'} className={viewTab==='compare'?'active':''} onClick={()=>setViewTab('compare')}>跨省对比 &amp; 地图</button>
-        <button type="button" role="tab" aria-selected={viewTab==='verification'} className={viewTab==='verification'?'active':''} onClick={()=>setViewTab('verification')}>日前复盘</button>
-      </div>
-      <button type="button" className="pf-briefing-btn" onClick={()=>setBriefingOpen(true)}>
-        08:00 交易晨报
-      </button>
+    <div className="price-mode-tabs" role="tablist" aria-label="现货电价分析视图">
+      <button type="button" role="tab" aria-selected={viewTab==='single'} className={viewTab==='single'?'active':''} onClick={()=>setViewTab('single')}>单省行情</button>
+      <button type="button" role="tab" aria-selected={viewTab==='forecast'} className={viewTab==='forecast'?'active':''} onClick={()=>setViewTab('forecast')}>日前预测与储能</button>
+      <button type="button" role="tab" aria-selected={viewTab==='dart'} className={viewTab==='dart'?'active':''} onClick={()=>setViewTab('dart')}>DART 价差分析</button>
+      <button type="button" role="tab" aria-selected={viewTab==='compare'} className={viewTab==='compare'?'active':''} onClick={()=>setViewTab('compare')}>跨省对比 &amp; 地图</button>
+      <button type="button" role="tab" aria-selected={viewTab==='verification'} className={viewTab==='verification'?'active':''} onClick={()=>setViewTab('verification')}>日前复盘</button>
     </div>
 
     {viewTab==='forecast'?(
@@ -351,12 +352,9 @@ export default function PricePage({
                 {province&&<em className="price-toolbar-meta">{province.points} 点 · {province.resolution.join('/')} 分钟 · {clock(province.fetched_at)} 更新</em>}
               </div>
               <div className="price-toolbar-actions">
-                {showNexus&&<div className="nexus-model-tabs" role="group" aria-label="数值天气预报模式">
+                <div className="nexus-model-tabs" role="group" aria-label="数值天气预报模式">
                   {NEXUS_MODELS.map(([id,shortLabel,fullLabel])=><button key={id} type="button" title={fullLabel} className={nexusModel===id?'active':''} onClick={()=>setNexusModel(id)}>{shortLabel}</button>)}
-                </div>}
-                <button type="button" className={`price-nexus-toggle ${showNexus?'active':''}`} aria-pressed={showNexus} onClick={()=>setShowNexus(v=>!v)}>
-                  {showNexus?'三轨联动：开':'三轨联动：关'}
-                </button>
+                </div>
                 <ProvinceSelect provinces={day.provinces} value={area} onChange={setArea}/>
               </div>
             </div>
@@ -371,7 +369,7 @@ export default function PricePage({
                 </div>
                 {onOpenRules&&<button type="button" className="price-rule-jump" onClick={()=>onOpenRules(province.area_code)}>规则与 136/114 测算 →</button>}
               </div>}
-              <UnifiedNexusBoard province={province} date={day.date} showNexus={showNexus} model={nexusModel} mechRefPrice={provinceRule?.mech_136.stock_price??null}/>
+              <UnifiedNexusBoard province={province} date={day.date} model={nexusModel} mechRefPrice={provinceRule?.mech_136.stock_price??null}/>
               {day.is_today&&<div className="price-note">
                 <span>{lacksRealtime?'当日实时价尚未出清，暂仅展示日前曲线':'当日实时价含预出清，以晚间结算为准'}</span>
                 {latestCompletedDate&&<button type="button" className="price-note-action" onClick={()=>setDate(latestCompletedDate)}>切换最近完整日（{latestCompletedDate.slice(5)}）</button>}
