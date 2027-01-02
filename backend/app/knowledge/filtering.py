@@ -305,15 +305,15 @@ PROVINCE_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("省间", ("省间现货", "跨省跨区", "跨经营区")),
 )
 
-_LLM_STRUCTURED_RULES = """结构化台账抽取严格要求（宁缺毋滥，严禁编造原文未出现的数字或条款）：
+_LLM_STRUCTURED_RULES = """结构化台账抽取严格要求（宁缺毋滥，严禁编造原文未出现的数字或条款；输出紧凑 JSON，每条 evidence 不超过 50 字）：
 - metrics（最多 8 条）：仅抽原文明确给出「省份/全国 + 具体数值」的电价、价差、负电价、机制电价/电量、绿电价值、储能收益、预测误差、电量或消纳指标。
   metric_type 仅限：day_ahead_price | realtime_price | price_spread | negative_price | mechanism_price | green_value | storage_revenue | forecast_accuracy | market_volume | curtailment | other
-  字段：{"province":"省份或全国","period":"周期如2026-H1/2026-05/丰水期","metric_type":"枚举值","metric_label":"简短指标名","power_type":"全市场/风电/光伏/水电/火电/独立储能/用户侧","value_num":数字或null,"value_text":"原始数值或区间如263.82或0.20~0.4012","unit":"元/MWh或元/kWh或%等","evidence":"不超过80字的原文依据句"}
+  字段：{"province":"省份或全国","period":"周期如2026-H1/2026-05/丰水期","metric_type":"枚举值","metric_label":"简短指标名","power_type":"全市场/风电/光伏/水电/火电/独立储能/用户侧","value_num":数字或null,"value_text":"原始数值或区间如263.82或0.20~0.4012","unit":"元/MWh或元/kWh或%等","evidence":"不超过50字的原文依据句"}
 - policy_changes（最多 5 条）：仅抽原文明确提及的电力市场政策/规则条款或参数变动（如机制电量、考核区间、价格上下限、容量电价、储能调频/调峰补偿、分时电价、绿电直连）。
   rule_dim 仅限：mechanism_price | deviation_settlement | price_limits | capacity_price | storage_ancillary | tou_tariff | green_direct | market_entry | other
-  字段：{"province":"省份或全国","policy_name":"文号或政策简称","effective_date":"生效时间如2026-04或空字符串","rule_dim":"枚举值","change_summary":"一句话概括核心参数变化","impact_target":"受影响主体或方向如利好独立储能","evidence":"不超过80字的原文依据句"}
+  字段：{"province":"省份或全国","policy_name":"文号或政策简称","effective_date":"生效时间如2026-04或空字符串","rule_dim":"枚举值","change_summary":"一句话概括核心参数变化","impact_target":"受影响主体或方向如利好独立储能","evidence":"不超过50字的原文依据句"}
 - drivers（最多 4 条）：仅抽原文明确论述了「气象/来水/新能源出力/负荷物理因子 -> 供需/竞价空间 -> 电价异动」的因果复盘案例。
-  字段：{"province":"省份或全国","period":"时段或季节","meteo_factor":"气象或物理驱动因子","market_mechanism":"竞价空间与电价传导机制","strategy_hint":"交易或预测策略启示","evidence":"不超过80字的原文依据句"}"""
+  字段：{"province":"省份或全国","period":"时段或季节","meteo_factor":"气象或物理驱动因子","market_mechanism":"竞价空间与电价传导机制","strategy_hint":"交易或预测策略启示","evidence":"不超过50字的原文依据句"}"""
 
 _LLM_SYSTEM_PROMPT = f"""你是电力气象与电力市场投研知识库的资深审核编辑与数据抽取专家。
 你的任务是严格甄别行业文章，**只保留**对「新能源功率预测 / 气象预报建模 / 电力现货交易 / 竞价空间与电价复盘 / 储能与虚拟电厂交易优化 / 电力市场政策与规则解读」有实质信息价值的专业内容；并对保留文章同步抽取结构化台账。
@@ -332,32 +332,16 @@ _LLM_SYSTEM_PROMPT = f"""你是电力气象与电力市场投研知识库的资�
 
 {_LLM_STRUCTURED_RULES}
 
-严格仅输出一个 JSON 对象，不要附加任何解释或 Markdown 代码块，字段如下：
-{{
-  "keep": true 或 false,
-  "relevance_score": 0 到 100 的整数（>=60 才可 keep=true）,
-  "category": "power_forecast" | "spot_trading" | "storage_vpp" | "policy_rules" | "other",
-  "reject_reason": "若 keep=false，用 15-40 字说明淘汰原因；若 keep=true 则留空字符串",
-  "summary": "若 keep=true，用 80-180 字提炼核心数据、方法或政策结论；keep=false 时可简写 1 句话",
-  "key_points": ["3到5条干货要点，优先包含具体省份、数值、规则条款或策略结论"],
-  "provinces": ["涉及的省份或区域，如 山东/四川/蒙西/南方区域/全国，最多5个"],
-  "tags": ["3到6个核心专业标签，如 竞价空间/负电价/136号文/气象大模型"],
-  "metrics": [],
-  "policy_changes": [],
-  "drivers": []
-}}
-若 keep=false，metrics / policy_changes / drivers 必须均为空数组 []。"""
+严格仅输出一个紧凑单行 JSON 对象，不要附加任何解释或 Markdown 代码块，字段如下：
+{{"keep":true,"relevance_score":80,"category":"spot_trading","reject_reason":"","summary":"80-180字核心结论","key_points":["3到5条要点"],"provinces":["最多5个省份或全国"],"tags":["3到6个标签"],"metrics":[],"policy_changes":[],"drivers":[]}}
+其中 category 仅限 power_forecast | spot_trading | storage_vpp | policy_rules | other；relevance_score 为 0-100 整数（>=60 才可 keep=true）；若 keep=false，reject_reason 用 15-40 字说明原因，且 metrics/policy_changes/drivers 必须为空数组 []。"""
 
 _LLM_EXTRACT_ONLY_PROMPT = f"""你是电力气象与电力市场投研数据抽取专家。
 请从给定的已入库专业文章中，严格依据原文事实抽取三类半结构化台账。
 {_LLM_STRUCTURED_RULES}
 
-严格仅输出一个 JSON 对象，不要附加任何解释或 Markdown 代码块：
-{{
-  "metrics": [],
-  "policy_changes": [],
-  "drivers": []
-}}"""
+严格仅输出一个紧凑单行 JSON 对象，不要缩进换行、不要附加解释或 Markdown 代码块：
+{{"metrics":[],"policy_changes":[],"drivers":[]}}"""
 
 
 @dataclass
@@ -795,9 +779,11 @@ async def evaluate_article(
             _LLM_SYSTEM_PROMPT,
             user_payload,
             temperature=0.0,
-            max_tokens=1800,
-            timeout=55.0,
+            max_tokens=4096,
+            timeout=75.0,
         )
+        if isinstance(parsed, list) and len(parsed) == 1 and isinstance(parsed[0], dict):
+            parsed = parsed[0]
         if not isinstance(parsed, dict):
             return rule_res
 
@@ -883,51 +869,57 @@ async def extract_structured_only(
             "error": "未配置 LLM 模型",
         }
 
-    excerpt = (text or "").strip()
-    if len(excerpt) > 6500:
-        excerpt = excerpt[:4200] + "\n...\n" + excerpt[-2000:]
-
-    user_payload = json.dumps(
-        {
-            "source": source_name,
-            "title": (title or "").strip(),
-            "content": excerpt,
-        },
-        ensure_ascii=False,
-    )
-    try:
-        parsed, _usage = await llm_client.chat_json(
-            _LLM_EXTRACT_ONLY_PROMPT,
-            user_payload,
-            temperature=0.0,
-            max_tokens=1600,
-            timeout=55.0,
+    raw_text = (text or "").strip()
+    attempts = [
+        (raw_text[:4200] + "\n...\n" + raw_text[-2000:] if len(raw_text) > 6500 else raw_text, 4096),
+        (raw_text[:3200], 6000),
+    ]
+    last_err = ""
+    for idx, (excerpt, max_tok) in enumerate(attempts):
+        user_payload = json.dumps(
+            {
+                "source": source_name,
+                "title": (title or "").strip(),
+                "content": excerpt,
+            },
+            ensure_ascii=False,
         )
-        if not isinstance(parsed, dict):
+        try:
+            parsed, _usage = await llm_client.chat_json(
+                _LLM_EXTRACT_ONLY_PROMPT,
+                user_payload,
+                temperature=0.0,
+                max_tokens=max_tok,
+                timeout=75.0,
+            )
+            if isinstance(parsed, list) and len(parsed) == 1 and isinstance(parsed[0], dict):
+                parsed = parsed[0]
+            if not isinstance(parsed, dict):
+                last_err = "LLM 返回非 JSON 对象"
+                if idx == 0:
+                    continue
+                break
+            metrics, policy_changes, drivers = _sanitize_structured_payload(parsed)
             return {
-                "metrics": [],
-                "policy_changes": [],
-                "drivers": [],
-                "llm_called": False,
+                "metrics": metrics,
+                "policy_changes": policy_changes,
+                "drivers": drivers,
+                "llm_called": True,
                 "llm_model": str(cfg.get("model") or ""),
-                "error": "LLM 返回非 JSON 对象",
+                "error": "",
             }
-        metrics, policy_changes, drivers = _sanitize_structured_payload(parsed)
-        return {
-            "metrics": metrics,
-            "policy_changes": policy_changes,
-            "drivers": drivers,
-            "llm_called": True,
-            "llm_model": str(cfg.get("model") or ""),
-            "error": "",
-        }
-    except Exception as exc:
-        log.warning("结构化补抽失败 (%s): %s", (title or "")[:40], exc)
-        return {
-            "metrics": [],
-            "policy_changes": [],
-            "drivers": [],
-            "llm_called": False,
-            "llm_model": str(cfg.get("model") or ""),
-            "error": str(exc),
-        }
+        except Exception as exc:
+            last_err = str(exc)
+            if idx == 0:
+                log.info("结构化补抽首次异常，扩大输出预算重试 (%s): %s", (title or "")[:40], exc)
+                continue
+            log.warning("结构化补抽失败 (%s): %s", (title or "")[:40], exc)
+
+    return {
+        "metrics": [],
+        "policy_changes": [],
+        "drivers": [],
+        "llm_called": False,
+        "llm_model": str(cfg.get("model") or ""),
+        "error": last_err or "抽取失败",
+    }

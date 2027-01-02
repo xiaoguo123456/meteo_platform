@@ -2778,17 +2778,167 @@
 }
 
 .admin-kb-reader-body {
-  background: #fbfcfd;
+  background: #ffffff;
   border: 1px solid var(--adm-border);
   border-radius: 9px;
-  padding: 14px 16px;
-  max-height: 340px;
+  padding: 16px 20px;
+  max-height: 460px;
   overflow-y: auto;
-  font-size: 13px;
-  line-height: 1.72;
+  font-size: 13.5px;
+  line-height: 1.75;
   color: var(--adm-ink-1);
-  white-space: pre-wrap;
   word-break: break-word;
+}
+
+.admin-md-body > *:first-child {
+  margin-top: 0;
+}
+
+.admin-md-body > *:last-child {
+  margin-bottom: 0;
+}
+
+.admin-md-body h1 {
+  margin: 18px 0 10px;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--adm-ink-1);
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--adm-border-soft);
+}
+
+.admin-md-body h2 {
+  margin: 16px 0 8px;
+  font-size: 15.5px;
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--adm-ink-1);
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--adm-border-soft);
+}
+
+.admin-md-body h3 {
+  margin: 14px 0 6px;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.45;
+  color: var(--adm-ink-1);
+}
+
+.admin-md-body h4 {
+  margin: 12px 0 6px;
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--adm-ink-2);
+}
+
+.admin-md-body p {
+  margin: 0 0 10px;
+  line-height: 1.76;
+  color: var(--adm-ink-1);
+}
+
+.admin-md-body ul,
+.admin-md-body ol {
+  margin: 0 0 10px;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.admin-md-body li {
+  line-height: 1.68;
+}
+
+.admin-md-body blockquote {
+  margin: 10px 0 12px;
+  padding: 8px 13px;
+  border-left: 3px solid var(--adm-brand);
+  background: #f6f9ff;
+  border-radius: 0 7px 7px 0;
+  color: var(--adm-ink-2);
+}
+
+.admin-md-body blockquote p:last-child {
+  margin-bottom: 0;
+}
+
+.admin-md-body code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.admin-md-body pre {
+  margin: 10px 0 12px;
+  padding: 11px 14px;
+  border-radius: 8px;
+  background: #0f172a;
+  color: #e2e8f0;
+  overflow-x: auto;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.admin-md-body pre code {
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+}
+
+.admin-md-body hr {
+  border: none;
+  border-top: 1px solid var(--adm-border);
+  margin: 14px 0;
+}
+
+.admin-md-body a {
+  color: var(--adm-brand);
+  text-decoration: none;
+}
+
+.admin-md-body a:hover {
+  text-decoration: underline;
+}
+
+.admin-md-table-wrap {
+  margin: 10px 0 12px;
+  overflow-x: auto;
+  border: 1px solid var(--adm-border-soft);
+  border-radius: 8px;
+}
+
+.admin-md-table-wrap table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-md-table-wrap th {
+  text-align: left;
+  padding: 7px 11px;
+  background: #f8fafc;
+  color: var(--adm-ink-2);
+  font-weight: 600;
+  border-bottom: 1px solid var(--adm-border);
+  white-space: nowrap;
+}
+
+.admin-md-table-wrap td {
+  padding: 7px 11px;
+  border-bottom: 1px solid var(--adm-border-soft);
+  color: var(--adm-ink-1);
+}
+
+.admin-md-table-wrap tbody tr:last-child td {
+  border-bottom: none;
 }
 
 .admin-kb-textarea {
