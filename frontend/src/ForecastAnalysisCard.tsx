@@ -186,6 +186,10 @@ function fmtAxisNum(v: number): string {
   return Math.abs(v) >= 100 || Number.isInteger(v) ? String(Math.round(v)) : v.toFixed(1);
 }
 
+function axisTop(pct: number): string {
+  return `clamp(7px, ${pct.toFixed(2)}%, calc(100% - 7px))`;
+}
+
 function BiddingSpaceView({ section, areaName }: { section: BiddingSpaceSection; areaName: string }) {
   const [hover, setHover] = useState<number | null>(null);
   const { hourly, summary, has_wind_solar_split } = section;
@@ -326,7 +330,7 @@ function BiddingSpaceView({ section, areaName }: { section: BiddingSpaceSection;
           leftAxis={
             <>
               {yTicks.map((v) => (
-                <span key={v} style={{ top: `${y(v)}%` }}>
+                <span key={v} style={{ top: axisTop(y(v)) }}>
                   {fmtAxisNum(v)}
                 </span>
               ))}
@@ -571,7 +575,7 @@ function ForecastDriftView({
           leftAxis={
             <>
               {yTicks.map((v) => (
-                <span key={v} style={{ top: `${y(v)}%` }}>
+                <span key={v} style={{ top: axisTop(y(v)) }}>
                   {fmtAxisNum(v)}
                 </span>
               ))}
@@ -660,7 +664,7 @@ function ForecastDriftView({
               leftAxis={
                 <>
                   {dTicks.map((v) => (
-                    <span key={v} style={{ top: `${dy(v)}%` }}>
+                    <span key={v} style={{ top: axisTop(dy(v)) }}>
                       {v > 0 ? `+${fmtAxisNum(v)}` : fmtAxisNum(v)}
                     </span>
                   ))}
@@ -945,7 +949,7 @@ function PriceScatterView({
           leftAxis={
             <>
               {yTicks.map((v) => (
-                <span key={v} style={{ top: `${py(v)}%` }}>
+                <span key={v} style={{ top: axisTop(py(v)) }}>
                   {fmtAxisNum(v)}
                 </span>
               ))}
