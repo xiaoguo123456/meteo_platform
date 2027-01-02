@@ -3,7 +3,7 @@ import copy
 import json
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -109,6 +109,87 @@ class AnnualTests(unittest.TestCase):
         self.assertEqual(collector.candidates("呼丰、呼包断面极限为820、520万千瓦")["sec_mx"]["mentions"],
                          ["820、520万千瓦"])
         self.assertFalse((self.root / "grid_limits.csv").exists())
+
+    def test_feeds_csg_january_rollover(self):
+        jan_feeds = collector.feeds(2027, month=1)
+        self.assertIn("https://www.csg.cn/xwzx/2027/2027gsyw/", jan_feeds)
+        self.assertIn("https://www.csg.cn/xwzx/2027/2027yxcz/", jan_feeds)
+        self.assertIn("https://www.csg.cn/xwzx/2026/2026gsyw/", jan_feeds)
+        self.assertIn("https://www.csg.cn/xwzx/2026/2026yxcz/", jan_feeds)
+        for non_jan in (collector.feeds(2027), collector.feeds(2027, month=2), collector.feeds(2027, month=12)):
+            self.assertIn("https://www.csg.cn/xwzx/2027/2027gsyw/", non_jan)
+            self.assertIn("https://www.csg.cn/xwzx/2027/2027yxcz/", non_jan)
+            self.assertNotIn("https://www.csg.cn/xwzx/2026/2026gsyw/", non_jan)
+            self.assertNotIn("https://www.csg.cn/xwzx/2026/2026yxcz/", non_jan)
+
+    def test_collect_news_csg_rollover_fallback_and_errors(self):
+        default_page = '<a href="/notice.html">公告</a>'.encode()
+        art_2026 = "https://www.csg.cn/xwzx/2026/2026gsyw/202612/t20261231_1.html"
+        art_2027 = "https://www.csg.cn/xwzx/2027/2027gsyw/202701/t20270105_2.html"
+        body_2026 = "闽粤联网累计输送电量106.06亿千瓦时".encode()
+        body_2027 = "东西两翼至珠三角送出能力由1550万千瓦提升至3266万千瓦".encode()
+
+        def run_case(now: datetime, overrides: dict[str, tuple[int, bytes]]):
+            def respond(request):
+                url = str(request.url)
+                if url in overrides:
+                    code, content = overrides[url]
+                    return httpx.Response(code, content=content)
+                return httpx.Response(200, content=default_page)
+
+            with tempfile.TemporaryDirectory() as td:
+                folder = Path(td)
+                with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+                    summary = collector.collect_news(client, folder, now)
+                cand_path = folder / "candidates.json"
+                saved = json.loads(cand_path.read_text(encoding="utf-8")) if cand_path.exists() else {}
+                return summary, saved
+
+        jan_now = datetime(2027, 1, 2, 0, 10, tzinfo=timezone.utc)
+        # 1) 1 月当年栏目 404 或空栏目，上一年同栏目成功：零告警且继续捕获去年底文章
+        summary, saved = run_case(jan_now, {
+            "https://www.csg.cn/xwzx/2027/2027gsyw/": (404, b"not found"),
+            "https://www.csg.cn/xwzx/2026/2026gsyw/": (200, f'<a href="{art_2026}">闽粤联网输电通道运行情况</a>'.encode()),
+            art_2026: (200, body_2026),
+            "https://www.csg.cn/xwzx/2027/2027yxcz/": (200, b"<html></html>"),
+            "https://www.csg.cn/xwzx/2026/2026yxcz/": (200, default_page),
+        })
+        self.assertEqual(summary["errors"], [])
+        self.assertIn(art_2026, saved)
+
+        # 2) 1 月当年与上一年栏目同时可用：两个年度文章均被捕获
+        summary, saved = run_case(jan_now, {
+            "https://www.csg.cn/xwzx/2027/2027gsyw/": (200, f'<a href="{art_2027}">珠三角送出能力通道提升</a>'.encode()),
+            "https://www.csg.cn/xwzx/2026/2026gsyw/": (200, f'<a href="{art_2026}">闽粤联网输电通道运行情况</a>'.encode()),
+            art_2026: (200, body_2026),
+            art_2027: (200, body_2027),
+        })
+        self.assertEqual(summary["errors"], [])
+        self.assertIn(art_2026, saved)
+        self.assertIn(art_2027, saved)
+
+        # 3) 1 月当年与上一年同栏目双双 404：不可静默吞错，两条错误均保留
+        summary, _ = run_case(jan_now, {
+            "https://www.csg.cn/xwzx/2027/2027gsyw/": (404, b"not found"),
+            "https://www.csg.cn/xwzx/2026/2026gsyw/": (404, b"not found"),
+        })
+        err_urls = [item[0] for item in summary["errors"]]
+        self.assertIn("https://www.csg.cn/xwzx/2027/2027gsyw/", err_urls)
+        self.assertIn("https://www.csg.cn/xwzx/2026/2026gsyw/", err_urls)
+
+        # 4) 1 月非 404 错误（如 500）照常记录告警
+        summary, _ = run_case(jan_now, {
+            "https://www.csg.cn/xwzx/2027/2027gsyw/": (500, b"server error"),
+            "https://www.csg.cn/xwzx/2026/2026gsyw/": (200, default_page),
+        })
+        self.assertEqual([item[0] for item in summary["errors"]], ["https://www.csg.cn/xwzx/2027/2027gsyw/"])
+
+        # 5) 非 1 月（如 2 月）当年栏目 404 照常报错，不回退去年目录
+        feb_now = datetime(2027, 2, 1, 0, 10, tzinfo=timezone.utc)
+        summary, _ = run_case(feb_now, {
+            "https://www.csg.cn/xwzx/2027/2027gsyw/": (404, b"not found"),
+        })
+        self.assertEqual([item[0] for item in summary["errors"]], ["https://www.csg.cn/xwzx/2027/2027gsyw/"])
 
 
 class FeedTests(unittest.IsolatedAsyncioTestCase):

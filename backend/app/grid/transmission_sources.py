@@ -161,10 +161,18 @@ def collect_report(client, folder: Path) -> dict:
     return dict(year=year, url=url, sha256=digest, status=promote(folder, old, report))
 
 
-def feeds(year: int) -> list[str]:
+CSG_CHANNELS = ("gsyw", "yxcz")
+
+
+def _csg_feed(year: int, channel: str) -> str:
+    return f"https://www.csg.cn/xwzx/{year}/{year}{channel}/"
+
+
+def feeds(year: int, month: int | None = None) -> list[str]:
     hosts = "jsb hbj hdj sdb dbj xbj hzj xjb sxb gsb zjb scb henb hunb gzb fjb".split()
     notices = "dbj xbj hzj gsb xjb fjb zjb sxb scb sdb".split()
     industry = "xbj hdj hunb xjb fjb sxb sdb".split()
+    csg_years = (year, year - 1) if month == 1 else (year,)
     return [f"https://{h}.nea.gov.cn/dtyw/jgdt/" for h in hosts] + [
         f"https://{h}.nea.gov.cn/dtyw/tzgg/" for h in notices
     ] + [f"https://{h}.nea.gov.cn/dtyw/hyxx/" for h in industry] + [
@@ -174,7 +182,7 @@ def feeds(year: int) -> list[str]:
         "https://jsb.nea.gov.cn/dtyw/hyxx/", "https://jsb.nea.gov.cn/dtyw/tz/",
         "https://nfj.nea.gov.cn/xwzx/jgdt/", "https://ynb.nea.gov.cn/dtyw/gzdt/",
         "https://www.impc.com.cn/node_1058.html", "https://www.impc.com.cn/node_1052.html",
-        f"https://www.csg.cn/xwzx/{year}/{year}gsyw/", f"https://www.csg.cn/xwzx/{year}/{year}yxcz/",
+        *[_csg_feed(y, ch) for y in csg_years for ch in CSG_CHANNELS],
         "https://www.nea.gov.cn/",
     ]
 
@@ -227,21 +235,44 @@ def evidence(text: str) -> dict:
     return result
 
 
+def _is_not_found(exc: Exception) -> bool:
+    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 404
+
+
 def collect_news(client, folder: Path, now: datetime) -> dict:
     urls, errors = {}, []
     path = folder / "candidates.json"
     old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    sources = feeds(now.year)
+    sources = feeds(now.year, now.month)
+    # 跨年 1 月期间，南网当年栏目尚未建档时常返回 404 或空栏目；若同栏目另一年度抓取成功则不记为告警。
+    rollover_peer: dict[str, str] = {}
+    if now.month == 1:
+        for ch in CSG_CHANNELS:
+            curr, prev = _csg_feed(now.year, ch), _csg_feed(now.year - 1, ch)
+            rollover_peer[curr] = prev
+            rollover_peer[prev] = curr
+    succeeded: set[str] = set()
+    pending_rollover_errors: list[tuple[str, str, str]] = []
     for address in sources:
         try:
             page = Page(address, download(client, address))
             if not page.links:
+                if address in rollover_peer:
+                    pending_rollover_errors.append((address, rollover_peer[address], "栏目未读到链接"))
+                    continue
                 raise ValueError("栏目未读到链接")
+            succeeded.add(address)
             for url, title in page.links.items():
                 if TOPIC.search(title) and re.fullmatch(r"/[\w./-]+\.html?", urlsplit(url).path):
                     urls[url] = title[:120]
         except (httpx.HTTPError, ValueError) as exc:
-            errors.append([address, str(exc)[:150]])
+            if address in rollover_peer and _is_not_found(exc):
+                pending_rollover_errors.append((address, rollover_peer[address], str(exc)[:150]))
+            else:
+                errors.append([address, str(exc)[:150]])
+    for address, peer, reason in pending_rollover_errors:
+        if peer not in succeeded:
+            errors.append([address, reason])
     found = {}
     articles = list(urls.items())
     if len(articles) > 40:
