@@ -15,9 +15,17 @@
 - 数据：`/opt/qingchuan/data/forecasts` 挂载到后端 `/data/forecasts`。
 - Open-Meteo：不在本机，跑在原服务器 `192.236.166.152:8090`（站点预测、新能源态势使用）。`deploy/.env` 的 `OPEN_METEO_ORIGIN` 指向它；原服务器用 `DOCKER-USER` 链只放行本机 IP（已用 `netfilter-persistent` 持久化）。
 
-## GitHub Actions 自动部署
+## GitHub Actions 手动部署
 
-推送 `main` 触发 `.github/workflows/deploy.yml`，只更新 `/opt/qingchuan` 下的服务，不碰 Open-Meteo。
+生产部署工作流 `.github/workflows/deploy.yml` 仅通过 **手动触发（`workflow_dispatch`）** 执行，推送或合并到 `main` 只会触发 `.github/workflows/ci.yml`（后端单测、前端构建与无头浏览器 UI 冒烟），**不会自动部署到生产环境**。
+
+需要发布上线时，可在 GitHub Actions 页面点击「部署晴川观象 → Run workflow」，或使用 CLI 触发：
+
+```bash
+gh workflow run deploy.yml -R xiaoguo123456/meteo_platform --ref main
+```
+
+部署只更新 `/opt/qingchuan` 下的服务，不碰 Open-Meteo。
 
 在 **Settings → Secrets and variables → Actions** 配置：
 

@@ -1,19 +1,12 @@
 name: 部署晴川观象
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       qc_meteo_version:
-        description: '可选：强制升级安装的 qc-meteo 版本号（如 1.3.2）'
+        description: '可选：强制升级安装的 qc-meteo 版本号（如 1.3.2），留空则自动解析 PyPI 最新 1.x'
         required: false
         default: ''
-  repository_dispatch:
-    types: [qc-meteo-published]
-  schedule:
-    # 每 6 小时免密巡检 PyPI 上的 qc-meteo 是否有新版 1.x；仅检测到更新时才触发增量部署。
-    - cron: '17 */6 * * *'
 
 concurrency:
   group: 晴川观象生产部署
@@ -21,18 +14,18 @@ concurrency:
 
 jobs:
   gate:
-    name: 检查部署触发条件
+    name: 解析部署参数
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       should_deploy: ${{ steps.decide.outputs.should_deploy }}
       qc_meteo_version: ${{ steps.decide.outputs.qc_meteo_version }}
     steps:
-      - name: 判断是否需要部署及目标 qc-meteo 版本
+      - name: 解析目标 qc-meteo 版本
         id: decide
         env:
           EVENT_NAME: ${{ github.event_name }}
-          REQUESTED_VERSION: ${{ github.event.client_payload.version || inputs.qc_meteo_version || '' }}
+          REQUESTED_VERSION: ${{ inputs.qc_meteo_version || '' }}
         run: |
           python3 - <<'PY'
           import json
@@ -67,44 +60,16 @@ jobs:
                       candidates.append((parsed, ver))
               return max(candidates) if candidates else None
 
-          if event_name != "schedule":
-              target = requested
-              if not target:
-                  try:
-                      latest = latest_pypi_v1()
-                      if latest:
-                          target = latest[1]
-                  except Exception as exc:
-                      print(f"[gate] PyPI lookup skipped on {event_name} ({exc}); using requirements.txt default.")
-              print(f"[gate] event={event_name} target_qc_meteo={target or '(default)'} -> deploy")
-              emit(True, target)
-              raise SystemExit(0)
-
-          try:
-              latest = latest_pypi_v1()
-              if not latest:
-                  print("[gate] No stable 1.x qc-meteo release found on PyPI; skipping.")
-                  emit(False)
-                  raise SystemExit(0)
-              latest_tuple, latest_ver = latest
-
-              live_script = fetch_text("https://meteo.weishenai.cn/api/v1/cli/qc-meteo")
-              m_live = re.search(r'^CLI_VERSION\s*=\s*"([^"]+)"', live_script, re.MULTILINE)
-              live_ver = m_live.group(1) if m_live else ""
-              live_tuple = parse_stable_v1(live_ver) if live_ver else None
-
-              if live_tuple is None:
-                  print(f"[gate] Could not parse live CLI_VERSION ({live_ver!r}); skipping to avoid false deploy.")
-                  emit(False)
-              elif latest_tuple > live_tuple:
-                  print(f"[gate] New qc-meteo detected on PyPI: {live_ver} -> {latest_ver}; triggering deploy.")
-                  emit(True, latest_ver)
-              else:
-                  print(f"[gate] Live qc-meteo is already up to date ({live_ver} >= {latest_ver}); skipping.")
-                  emit(False)
-          except Exception as exc:
-              print(f"[gate] Schedule check failed ({exc}); skipping deploy.")
-              emit(False)
+          target = requested
+          if not target:
+              try:
+                  latest = latest_pypi_v1()
+                  if latest:
+                      target = latest[1]
+              except Exception as exc:
+                  print(f"[gate] PyPI lookup skipped on {event_name} ({exc}); using requirements.txt default.")
+          print(f"[gate] event={event_name} target_qc_meteo={target or '(default)'} -> deploy")
+          emit(True, target)
           PY
 
   deploy:

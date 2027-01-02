@@ -2,7 +2,7 @@
 
 | 文档 | 内容 |
 |---|---|
-| [deployment.md](deployment.md) | 生产服务器、缓存预取、运维命令、GitHub Actions 自动部署 |
+| [deployment.md](deployment.md) | 生产服务器、缓存预取、运维命令、GitHub Actions 手动部署 |
 | [rendering.md](rendering.md) | 首页风场渲染、视野分块传输与动画缓存 |
 | [home.md](home.md) | 首页功能：省平均、四模型对比、分享链接、导出动图 |
 | [satellites.md](satellites.md) | 葵花卫星观测与卫星轨迹 |
