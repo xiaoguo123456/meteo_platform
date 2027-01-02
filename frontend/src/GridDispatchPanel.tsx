@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { fetchJson } from './net';
 import WatershedDemMap, { type HydroBasinDemItem } from './WatershedDemMap';
-import TradingBriefingModal from './TradingBriefingModal';
 import { corridorAt, HIGH_LOADING_PCT } from './gridFlow';
 import { gridDispatchClientCache } from './gridDispatchCache';
 import {
@@ -472,12 +471,16 @@ export default function GridDispatchPanel({
   const [model, setModel] = useState<ModelId>('ifs');
   const cacheKey = `${hours}:${model}`;
 
+  const DISPATCH_REFRESH_MS = 15 * 60_000;
   const [data, setData] = useState<GridDispatchPayload | null>(
     () => initialData ?? gridDispatchClientCache.get(cacheKey) ?? null,
   );
   const [loading, setLoading] = useState<boolean>(() => !(initialData ?? gridDispatchClientCache.get(cacheKey)));
   const [error, setError] = useState<string>('');
   const [refreshTick, setRefreshTick] = useState<number>(0);
+  const [autoRefreshTick, setAutoRefreshTick] = useState<number>(0);
+  const lastManualRetryRef = useRef<number>(0);
+  const lastAutoRefreshRef = useRef<number>(0);
 
   // 区域 / 节点选择：selectedRegion='' 表示全国；selectedNodeId!=null 表示精确下钻某节点
   const [selectedRegion, setSelectedRegion] = useState<string>(() => initialDrill?.region ?? '');
@@ -489,7 +492,6 @@ export default function GridDispatchPanel({
   const [alertsExpanded, setAlertsExpanded] = useState<boolean>(false);
   const [basinsExpanded, setBasinsExpanded] = useState<boolean>(false);
   const [selectedBasinId, setSelectedBasinId] = useState<string>('jinsha_lower');
-  const [briefingOpen, setBriefingOpen] = useState<boolean>(false);
   const chartCardRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -500,14 +502,44 @@ export default function GridDispatchPanel({
   }, [initialDrill, onConsumeDrill]);
 
   useEffect(() => {
+    let lastRefresh = Date.now();
+    const maybeRefresh = () => {
+      if (document.hidden) return;
+      if (Date.now() - lastRefresh >= DISPATCH_REFRESH_MS) {
+        lastRefresh = Date.now();
+        setAutoRefreshTick((t) => t + 1);
+      }
+    };
+    const timer = window.setInterval(maybeRefresh, DISPATCH_REFRESH_MS);
+    const onVis = () => maybeRefresh();
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [cacheKey]);
+
+  useEffect(() => {
+    const isSilentRefresh = autoRefreshTick !== lastAutoRefreshRef.current;
+    const isManualRetry = refreshTick !== lastManualRetryRef.current;
+    if (isSilentRefresh) lastAutoRefreshRef.current = autoRefreshTick;
+    if (isManualRetry) lastManualRetryRef.current = refreshTick;
+    const bypassCache = isSilentRefresh || isManualRetry;
+
     const cached = gridDispatchClientCache.get(cacheKey);
-    if (cached && refreshTick === 0 && Date.now() - Date.parse(cached.generated_at) < 15 * 60_000) {
+    if (!bypassCache && cached && Date.now() - Date.parse(cached.generated_at) < DISPATCH_REFRESH_MS) {
       setData(cached);
       setLoading(false);
       setError('');
       return;
     }
-    if (initialData && Date.now() - Date.parse(initialData.generated_at) < 15 * 60_000 && initialData.hours === hours && initialData.model === model && refreshTick === 0) {
+    if (
+      !bypassCache &&
+      initialData &&
+      Date.now() - Date.parse(initialData.generated_at) < DISPATCH_REFRESH_MS &&
+      initialData.hours === hours &&
+      initialData.model === model
+    ) {
       gridDispatchClientCache.set(cacheKey, initialData);
       setData(initialData);
       setLoading(false);
@@ -515,12 +547,15 @@ export default function GridDispatchPanel({
       return;
     }
     const abort = new AbortController();
-    setData(null);
-    setLoading(true);
-    setError('');
+    if (!isSilentRefresh) {
+      setData(null);
+      setLoading(true);
+      setError('');
+    }
     fetchJson<GridDispatchPayload>(`/api/grid/dispatch?hours=${hours}&model=${model}`, {
       signal: abort.signal,
       timeout: 60000,
+      ...(bypassCache ? { cache: 'no-cache' as const } : {}),
     })
       .then((res) => {
         if (abort.signal.aborted) return;
@@ -529,15 +564,15 @@ export default function GridDispatchPanel({
         setLockedHour((prev) => Math.min(prev, Math.max(0, res.times.length - 1)));
       })
       .catch((err) => {
-        if (!abort.signal.aborted) {
+        if (!abort.signal.aborted && !isSilentRefresh) {
           setError(err instanceof Error ? err.message : '全国动态消纳调度加载失败');
         }
       })
       .finally(() => {
-        if (!abort.signal.aborted) setLoading(false);
+        if (!abort.signal.aborted && !isSilentRefresh) setLoading(false);
       });
     return () => abort.abort();
-  }, [hours, model, cacheKey, refreshTick, initialData]);
+  }, [hours, model, cacheKey, refreshTick, autoRefreshTick, initialData]);
 
   // 解析当前聚焦对象（节点 > 区域 > 全国）
   const activeTarget = useMemo(() => {
@@ -777,15 +812,22 @@ export default function GridDispatchPanel({
       const nd = data.nodes.find((n) => n.node_id === targetNid);
       if (nd) selectNodeDrill(nd.node_id, nd.region);
     };
-    const nucByProv = new Map<string, { label: string; gw: number; units: number; nodeId: string }>();
+    const nucByProv = new Map<string, { label: string; gw: number; units: number; bases: number; nodeId: string }>();
     for (const nb of hn.nuclear_bases) {
       const shortProv = nb.province.replace(/省|市|壮族自治区|自治区/g, '');
       const prev = nucByProv.get(shortProv);
       if (prev) {
         prev.gw += nb.installed_gw;
         prev.units += nb.units;
+        prev.bases += 1;
       } else {
-        nucByProv.set(shortProv, { label: shortProv, gw: nb.installed_gw, units: nb.units, nodeId: nb.node_id });
+        nucByProv.set(shortProv, {
+          label: shortProv,
+          gw: nb.installed_gw,
+          units: nb.units,
+          bases: 1,
+          nodeId: nb.node_id,
+        });
       }
     }
     const nucGroups = Array.from(nucByProv.values()).sort((a, b) => b.gw - a.gw);
@@ -796,9 +838,7 @@ export default function GridDispatchPanel({
           <div className="gd-section-head">
             <div>
               <span className="outlook-card-kicker">{hn.target_date} · 更新于 {fmtTime(data.generated_at)}</span>
-              <h3>
-                {hn.basin_count} 个流域来水与 {hn.nuclear_base_count} 座核电基地
-              </h3>
+              <h3>全国 {hn.basin_count} 个主要流域来水</h3>
             </div>
             <div className="gd-hn-pills">
               <span className={`gd-hn-pill ${natTone}`}>
@@ -841,29 +881,6 @@ export default function GridDispatchPanel({
                   </span>
                 </span>
               )}
-              <span
-                className="gd-hn-pill has-tip"
-                tabIndex={0}
-                aria-describedby="gd-nuc-avail-tip"
-              >
-                核电基荷 <b>{hn.national_nuclear_gw.toFixed(1)} GW</b>（{hn.nuclear_unit_count} 台 · 可用率 {hn.nuclear_seasonal_avail_pct.toFixed(0)}%）
-                <i className="gd-info-dot" aria-hidden="true">?</i>
-                <span id="gd-nuc-avail-tip" className="gd-hn-tip" role="tooltip">
-                  <span className="gd-hn-tip-head">
-                    <strong>当月核电季节可用率 {hn.nuclear_seasonal_avail_pct.toFixed(0)}%</strong>
-                    <em>可用约 {((hn.national_nuclear_gw * hn.nuclear_seasonal_avail_pct) / 100).toFixed(1)} GW</em>
-                  </span>
-                  <span className="gd-hn-tip-desc">
-                    {hn.national_nuclear_gw.toFixed(1)} GW 为全国 {hn.nuclear_unit_count} 台机组总装机，可用率反映换料大修对实际在运基荷的影响：
-                  </span>
-                  <span className="gd-hn-tip-rows">
-                    <span><b>7–8 月（迎峰度夏）</b><em>96%</em></span>
-                    <span><b>12–1 月（迎峰度冬）</b><em>94%</em></span>
-                    <span><b>3–5 / 10–11 月（大修季）</b><em>84%–87%</em></span>
-                  </span>
-                  <span className="gd-hn-tip-foot">沿海遇 ≥ 24 m/s 强风/台风时自动叠加减载。</span>
-                </span>
-              </span>
               {hn.basins.length > 9 && (
                 <button type="button" className="gd-link-btn" onClick={() => setBasinsExpanded((v) => !v)}>
                   {basinsExpanded ? '收起流域' : `展开全部 ${hn.basins.length} 流域`}
@@ -878,25 +895,6 @@ export default function GridDispatchPanel({
             onSelectBasin={(bid) => setSelectedBasinId(bid)}
             onDrillBasin={drillBasinNode}
           />
-
-          <div className="gd-nuc-strip" aria-label="沿海在运核电基地分布">
-            <span className="gd-nuc-label">沿海核电基荷：</span>
-            {nucGroups.map((g) => (
-              <button
-                key={g.label}
-                type="button"
-                className="gd-nuc-chip"
-                onClick={() => {
-                  const nd = data.nodes.find((n) => n.node_id === g.nodeId);
-                  if (nd) selectNodeDrill(nd.node_id, nd.region);
-                }}
-              >
-                <span>{g.label}</span>
-                <b>{g.gw.toFixed(1)} GW</b>
-                <span>({g.units}台)</span>
-              </button>
-            ))}
-          </div>
 
           <div className="gd-basin-grid">
             {visibleBasins.map((b) => {
@@ -970,6 +968,81 @@ export default function GridDispatchPanel({
             })}
           </div>
         </section>
+
+        {nucGroups.length > 0 && (
+          <section className="outlook-card gd-hn-card gd-nuc-card">
+            <div className="gd-section-head">
+              <div>
+                <span className="outlook-card-kicker">
+                  {hn.nuclear_base_count} 座在运基地 · {hn.nuclear_unit_count} 台机组
+                </span>
+                <h3>沿海核电基荷</h3>
+              </div>
+              <div className="gd-hn-pills">
+                <span
+                  className="gd-hn-pill has-tip"
+                  tabIndex={0}
+                  aria-describedby="gd-nuc-avail-tip"
+                >
+                  总装机 <b>{hn.national_nuclear_gw.toFixed(1)} GW</b>（可用率 {hn.nuclear_seasonal_avail_pct.toFixed(0)}%）
+                  <i className="gd-info-dot" aria-hidden="true">?</i>
+                  <span id="gd-nuc-avail-tip" className="gd-hn-tip" role="tooltip">
+                    <span className="gd-hn-tip-head">
+                      <strong>当月核电季节可用率 {hn.nuclear_seasonal_avail_pct.toFixed(0)}%</strong>
+                      <em>可用约 {((hn.national_nuclear_gw * hn.nuclear_seasonal_avail_pct) / 100).toFixed(1)} GW</em>
+                    </span>
+                    <span className="gd-hn-tip-desc">
+                      {hn.national_nuclear_gw.toFixed(1)} GW 为全国 {hn.nuclear_unit_count} 台机组总装机，可用率反映换料大修对实际在运基荷的影响：
+                    </span>
+                    <span className="gd-hn-tip-rows">
+                      <span><b>7–8 月（迎峰度夏）</b><em>96%</em></span>
+                      <span><b>12–1 月（迎峰度冬）</b><em>94%</em></span>
+                      <span><b>3–5 / 10–11 月（大修季）</b><em>84%–87%</em></span>
+                    </span>
+                    <span className="gd-hn-tip-foot">沿海遇 ≥ 24 m/s 强风/台风时自动叠加减载。</span>
+                  </span>
+                </span>
+              </div>
+            </div>
+
+            <div className="gd-nuc-grid" aria-label="沿海在运核电基地分布">
+              {nucGroups.map((g) => {
+                const availGw = (g.gw * hn.nuclear_seasonal_avail_pct) / 100;
+                const sharePct = hn.national_nuclear_gw > 0 ? (g.gw / hn.national_nuclear_gw) * 100 : 0;
+                return (
+                  <button
+                    key={g.label}
+                    type="button"
+                    className="gd-nuc-item"
+                    title={`点击下钻 ${g.label} 所在电网调度`}
+                    onClick={() => {
+                      const nd = data.nodes.find((n) => n.node_id === g.nodeId);
+                      if (nd) selectNodeDrill(nd.node_id, nd.region);
+                    }}
+                  >
+                    <div className="gd-nuc-item-top">
+                      <strong>{g.label}</strong>
+                      <span className="gd-nuc-units">{g.units} 台</span>
+                    </div>
+                    <div className="gd-nuc-item-metrics">
+                      <span className="gd-nuc-gw">
+                        <b>{g.gw.toFixed(1)}</b> <small>GW</small>
+                      </span>
+                      <span className="gd-nuc-avail">可用 {availGw.toFixed(1)} GW</span>
+                    </div>
+                    <div className="gd-nuc-bar-row">
+                      <span>占比 {sharePct.toFixed(0)}%</span>
+                      <span className="gd-nuc-bar-track">
+                        <i style={{ width: `${Math.max(4, Math.min(100, sharePct))}%` }} />
+                      </span>
+                      <span>{g.bases} 基地</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
       </div>
     );
   }
@@ -1014,22 +1087,6 @@ export default function GridDispatchPanel({
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              className="gd-refresh-btn"
-              onClick={() => setBriefingOpen(true)}
-              title="查看每日盘前交易晨报"
-            >
-              交易晨报
-            </button>
-            <button
-              type="button"
-              className="gd-refresh-btn"
-              onClick={() => setRefreshTick((t) => t + 1)}
-              title={`更新于 ${fmtTime(data.generated_at)}`}
-            >
-              刷新
-            </button>
           </div>
         </div>
 
@@ -1603,8 +1660,6 @@ export default function GridDispatchPanel({
           )}
         </article>
       </section>
-
-      <TradingBriefingModal open={briefingOpen} onClose={() => setBriefingOpen(false)} />
     </div>
   );
 }

@@ -704,6 +704,377 @@ function makeVppDayDetail() {
   };
 }
 
+function makeGridDispatch() {
+  const times = Array.from({ length: 72 }, (_, idx) => {
+    const dayOffset = Math.floor(idx / 24);
+    const hr = idx % 24;
+    return `${addDays(BASE_DATE, dayOffset)}T${pad2(hr)}:00:00+08:00`;
+  });
+  const makeSummary = (overrides = {}) => ({
+    wind_cap_gw: 520,
+    solar_cap_gw: 880,
+    total_re_cap_gw: 1400,
+    load_gwh: 72000,
+    peak_load_gw: 1120,
+    wind_avail_gwh: 12800,
+    wind_actual_gwh: 12420,
+    wind_curtail_gwh: 380,
+    wind_util_pct: 97.0,
+    solar_avail_gwh: 10800,
+    solar_actual_gwh: 10214,
+    solar_curtail_gwh: 585.6,
+    solar_util_pct: 94.6,
+    re_avail_gwh: 23600,
+    re_actual_gwh: 22634.4,
+    re_curtail_gwh: 965.6,
+    re_util_pct: 95.9,
+    re_share_pct: 31.4,
+    curtail_hours: 18,
+    peak_curtail_gw: 144.8,
+    peak_curtail_time: times[12],
+    peak_curtail_index: 12,
+    storage_charge_gwh: 420,
+    storage_discharge_gwh: 360,
+    net_export_gwh: 0,
+    min_net_load_gw: 560,
+    max_net_load_gw: 940,
+    max_net_load_ramp_gw: 86,
+    risk_level: 'medium',
+    ...overrides,
+  });
+  const makeSeries = (scale = 1) =>
+    times.map((t, idx) => {
+      const hr = idx % 24;
+      const load = Number(((960 + 140 * Math.sin(((hr - 8) / 24) * Math.PI * 2)) * scale).toFixed(2));
+      const windA = Number(((185 + 32 * Math.cos((idx / 24) * Math.PI * 2)) * scale).toFixed(2));
+      const solarA =
+        hr >= 7 && hr <= 17
+          ? Number((320 * Math.sin(((hr - 7) / 10) * Math.PI) * scale).toFixed(2))
+          : 0;
+      const curt = hr >= 11 && hr <= 14 ? Number((28 * scale).toFixed(2)) : 0;
+      const reA = Number((windA + solarA).toFixed(2));
+      const reAct = Number(Math.max(0, reA - curt).toFixed(2));
+      const windAct = Number(Math.max(0, windA - curt * 0.35).toFixed(2));
+      const solarAct = Number(Math.max(0, reAct - windAct).toFixed(2));
+      const conv = Number(Math.max(120 * scale, load - reAct).toFixed(2));
+      return {
+        time: t,
+        load_gw: load,
+        net_load_gw: Number((load - reAct).toFixed(2)),
+        wind_avail_gw: windA,
+        wind_actual_gw: windAct,
+        wind_curtail_gw: Number((windA - windAct).toFixed(2)),
+        solar_avail_gw: solarA,
+        solar_actual_gw: solarAct,
+        solar_curtail_gw: Number((solarA - solarAct).toFixed(2)),
+        dpv_actual_gw: Number((solarAct * 0.38).toFixed(2)),
+        re_avail_gw: reA,
+        re_actual_gw: reAct,
+        re_curtail_gw: curt,
+        conv_gw: conv,
+        storage_chg_gw: hr >= 11 && hr <= 14 ? Number((14 * scale).toFixed(2)) : 0,
+        storage_dis_gw: hr >= 18 && hr <= 21 ? Number((12 * scale).toFixed(2)) : 0,
+        util_pct: reA > 0 ? Number(((reAct / reA) * 100).toFixed(1)) : 100,
+        net_export_gw: 0,
+      };
+    });
+  const natSeries = makeSeries(1);
+  const makeNode = (node_id, name, region, province, load_lat, load_lon, scale, extra = {}) => {
+    const s = makeSeries(scale);
+    return {
+      ...makeSummary({ re_curtail_gwh: Number((95 * scale).toFixed(1)), net_export_gwh: extra.net_export_gwh ?? 12.5, ...extra }),
+      node_id,
+      name,
+      region,
+      province,
+      load_lat,
+      load_lon,
+      dpv_red_share_pct: 22,
+      hourly: {
+        load_gw: s.map((p) => p.load_gw),
+        net_load_gw: s.map((p) => p.net_load_gw),
+        wind_avail_gw: s.map((p) => p.wind_avail_gw),
+        wind_actual_gw: s.map((p) => p.wind_actual_gw),
+        solar_avail_gw: s.map((p) => p.solar_avail_gw),
+        solar_actual_gw: s.map((p) => p.solar_actual_gw),
+        dpv_actual_gw: s.map((p) => p.dpv_actual_gw),
+        re_avail_gw: s.map((p) => p.re_avail_gw),
+        re_actual_gw: s.map((p) => p.re_actual_gw),
+        re_curtail_gw: s.map((p) => p.re_curtail_gw),
+        conv_gw: s.map((p) => p.conv_gw),
+        net_export_gw: s.map(() => 2.4),
+        storage_chg_gw: s.map((p) => p.storage_chg_gw),
+        storage_dis_gw: s.map((p) => p.storage_dis_gw),
+        util_pct: s.map((p) => p.util_pct),
+      },
+    };
+  };
+  const nodes = [
+    makeNode('sc', '四川电网', '西南', '四川省', 30.67, 104.06, 0.14, { re_util_pct: 96.4 }),
+    makeNode('hb_c', '湖北电网', '华中', '湖北省', 30.59, 114.3, 0.12, { re_util_pct: 98.1 }),
+    makeNode('yn', '云南电网', '南方', '云南省', 25.04, 102.71, 0.11, { re_util_pct: 95.8 }),
+    makeNode('gd_prd', '广东珠三角', '南方', '广东省', 23.13, 113.26, 0.16, { re_util_pct: 99.2, net_export_gwh: -84 }),
+    makeNode('fj', '福建电网', '华东', '福建省', 26.07, 119.3, 0.09, { re_util_pct: 98.6 }),
+    makeNode('zj', '浙江电网', '华东', '浙江省', 30.27, 120.15, 0.15, { re_util_pct: 98.8, net_export_gwh: -62 }),
+    makeNode('ln', '辽宁电网', '东北', '辽宁省', 41.8, 123.43, 0.08, { re_util_pct: 92.4 }),
+    makeNode('js_north', '江苏苏北', '华东', '江苏省', 33.96, 119.12, 0.12, { re_util_pct: 95.2 }),
+    makeNode('sd', '山东电网', '华北', '山东省', 36.65, 117.12, 0.14, { re_util_pct: 93.8 }),
+    makeNode('gx', '广西电网', '南方', '广西壮族自治区', 22.82, 108.37, 0.07, { re_util_pct: 97.1 }),
+    makeNode('hi', '海南电网', '南方', '海南省', 20.04, 110.2, 0.04, { re_util_pct: 99.1 }),
+  ];
+  const regions = [
+    { ...makeSummary({ re_util_pct: 97.6, risk_level: 'low' }), region: '华东', operator: '国家电网华东分部', role: '核心受端', node_ids: ['zj', 'js_north', 'fj'], node_count: 3, provinces: ['浙江省', '江苏省', '福建省'], series: makeSeries(0.36) },
+    { ...makeSummary({ re_util_pct: 98.1, risk_level: 'low' }), region: '南方', operator: '南方电网', role: '西电东送受端', node_ids: ['gd_prd', 'yn', 'gx', 'hi'], node_count: 4, provinces: ['广东省', '云南省', '广西壮族自治区', '海南省'], series: makeSeries(0.38) },
+    { ...makeSummary({ re_util_pct: 96.4, risk_level: 'medium' }), region: '西南', operator: '国家电网西南分部', role: '水电送端', node_ids: ['sc'], node_count: 1, provinces: ['四川省'], series: makeSeries(0.14) },
+    { ...makeSummary({ re_util_pct: 92.4, risk_level: 'high' }), region: '东北', operator: '国家电网东北分部', role: '新能源送端', node_ids: ['ln'], node_count: 1, provinces: ['辽宁省'], series: makeSeries(0.08) },
+  ];
+  const basins = [
+    {
+      basin_id: 'jinsha_lower',
+      name: '金沙江下游',
+      region_label: '川滇界',
+      gauge_lat: 27.9,
+      gauge_lon: 103.6,
+      centroid_lat: 27.6,
+      centroid_lon: 102.9,
+      major_station_count: 4,
+      major_installed_gw: 46.5,
+      reg_storage_100m3: 245,
+      discharge_m3s: 1780,
+      clim_m3s: 1600,
+      anomaly_pct: 11,
+      wetness_pct: 20,
+      wetness_30d_pct: 22,
+      status: '平水',
+      ice_regime: 'none',
+      excl_area_km2: 128000,
+      total_up_area_km2: 458000,
+      elev_mean_m: 1874,
+      elev_bands: [0.22, 0.44, 0.28, 0.06],
+      routing_lag_hours: 18,
+      rain_72h_mm: 0.2,
+      snowmelt_72h_mm: 0,
+      soil_wetness_pct: 36,
+      swe_mm: 1.2,
+      hourly_q_m3s: Array.from({ length: 24 }, (_, i) => Math.round(1720 + 90 * Math.sin(i / 4))),
+      outline: [[101.2, 26.4], [104.2, 26.4], [104.5, 29.0], [101.5, 29.0]],
+    },
+    {
+      basin_id: 'yangtze_tg',
+      name: '长江干流(三峡)',
+      region_label: '湖北/华中',
+      gauge_lat: 30.8,
+      gauge_lon: 111.0,
+      centroid_lat: 30.5,
+      centroid_lon: 109.6,
+      major_station_count: 2,
+      major_installed_gw: 25.2,
+      reg_storage_100m3: 221,
+      discharge_m3s: 7600,
+      clim_m3s: 5240,
+      anomaly_pct: 45,
+      wetness_pct: 26,
+      wetness_30d_pct: 28,
+      status: '偏丰',
+      ice_regime: 'none',
+      excl_area_km2: 184000,
+      total_up_area_km2: 1000000,
+      elev_mean_m: 820,
+      elev_bands: [0.68, 0.26, 0.06, 0],
+      routing_lag_hours: 24,
+      upstream_basin_ids: ['jinsha_lower'],
+      rain_72h_mm: 3.0,
+      snowmelt_72h_mm: 0,
+      soil_wetness_pct: 48,
+      swe_mm: 0,
+      hourly_q_m3s: Array.from({ length: 24 }, (_, i) => Math.round(7400 + 320 * Math.sin(i / 5))),
+      outline: [[106.8, 29.2], [111.8, 29.2], [111.8, 31.6], [106.8, 31.6]],
+    },
+    {
+      basin_id: 'lancang',
+      name: '澜沧江',
+      region_label: '云南',
+      gauge_lat: 24.7,
+      gauge_lon: 100.1,
+      centroid_lat: 25.8,
+      centroid_lon: 99.6,
+      major_station_count: 8,
+      major_installed_gw: 22.8,
+      reg_storage_100m3: 237,
+      discharge_m3s: 883,
+      clim_m3s: 536,
+      anomaly_pct: 65,
+      wetness_pct: 49,
+      wetness_30d_pct: 45,
+      status: '偏丰',
+      ice_regime: 'none',
+      excl_area_km2: 142000,
+      elev_mean_m: 3189,
+      elev_bands: [0.12, 0.34, 0.36, 0.18],
+      routing_lag_hours: 20,
+      rain_72h_mm: 0,
+      snowmelt_72h_mm: 0,
+      soil_wetness_pct: 42,
+      swe_mm: 3.4,
+      hourly_q_m3s: Array.from({ length: 24 }, (_, i) => Math.round(860 + 45 * Math.sin(i / 4))),
+      outline: [[98.6, 22.8], [100.9, 22.8], [100.9, 28.4], [98.6, 28.4]],
+    },
+    {
+      basin_id: 'songhua_yalu',
+      name: '松花江/鸭绿江',
+      region_label: '东北',
+      gauge_lat: 43.2,
+      gauge_lon: 126.9,
+      centroid_lat: 43.5,
+      centroid_lon: 127.0,
+      major_station_count: 4,
+      major_installed_gw: 4.8,
+      reg_storage_100m3: 170,
+      discharge_m3s: 310,
+      clim_m3s: 295,
+      anomaly_pct: 5,
+      wetness_pct: 18,
+      wetness_30d_pct: 19,
+      status: '平水',
+      ice_regime: 'frozen',
+      ice_regime_label: '冰封期',
+      ice_peak_cap_pct: 88,
+      ice_small_ror_pct: 28,
+      temp_mean_c: -11.4,
+      excl_area_km2: 96000,
+      elev_mean_m: 480,
+      elev_bands: [0.92, 0.08, 0, 0],
+      routing_lag_hours: 16,
+      rain_72h_mm: 0.4,
+      snowmelt_72h_mm: 0,
+      soil_wetness_pct: 28,
+      swe_mm: 24.5,
+      hourly_q_m3s: Array.from({ length: 24 }, () => 310),
+      outline: [[124.8, 41.4], [129.8, 41.4], [129.8, 45.6], [124.8, 45.6]],
+    },
+  ];
+  const nuclear_bases = [
+    { base_id: 'nuc_dayawan', name: '大亚湾/岭澳', node_id: 'gd_prd', province: '广东省', installed_gw: 6.12, units: 6, reactor_tech: 'M310', avail_pct: 94 },
+    { base_id: 'nuc_taipingling', name: '惠州太平岭', node_id: 'gd_prd', province: '广东省', installed_gw: 1.2, units: 1, reactor_tech: '华龙一号', avail_pct: 94 },
+    { base_id: 'nuc_yangjiang', name: '阳江核电', node_id: 'gd_prd', province: '广东省', installed_gw: 6.52, units: 6, reactor_tech: 'CPR1000', avail_pct: 94 },
+    { base_id: 'nuc_taishan', name: '台山核电', node_id: 'gd_prd', province: '广东省', installed_gw: 3.5, units: 2, reactor_tech: 'EPR', avail_pct: 94 },
+    { base_id: 'nuc_ningde', name: '宁德核电', node_id: 'fj', province: '福建省', installed_gw: 4.36, units: 4, reactor_tech: 'CPR1000', avail_pct: 94 },
+    { base_id: 'nuc_fuqing', name: '福清核电', node_id: 'fj', province: '福建省', installed_gw: 6.67, units: 6, reactor_tech: '华龙一号', avail_pct: 94 },
+    { base_id: 'nuc_zhangzhou', name: '漳州核电', node_id: 'fj', province: '福建省', installed_gw: 2.42, units: 2, reactor_tech: '华龙一号', avail_pct: 94 },
+    { base_id: 'nuc_qinshan', name: '秦山/方家山', node_id: 'zj', province: '浙江省', installed_gw: 6.66, units: 9, reactor_tech: 'CNP', avail_pct: 94 },
+    { base_id: 'nuc_sanmen', name: '三门核电', node_id: 'zj', province: '浙江省', installed_gw: 2.5, units: 2, reactor_tech: 'AP1000', avail_pct: 94 },
+    { base_id: 'nuc_sanao', name: '苍南三澳', node_id: 'zj', province: '浙江省', installed_gw: 2.42, units: 2, reactor_tech: '华龙一号', avail_pct: 94 },
+    { base_id: 'nuc_hongyanhe', name: '红沿河核电', node_id: 'ln', province: '辽宁省', installed_gw: 6.71, units: 6, reactor_tech: 'CPR1000', avail_pct: 94 },
+    { base_id: 'nuc_tianwan', name: '田湾核电', node_id: 'js_north', province: '江苏省', installed_gw: 6.61, units: 6, reactor_tech: 'VVER', avail_pct: 94 },
+    { base_id: 'nuc_haiyang', name: '海阳核电', node_id: 'sd', province: '山东省', installed_gw: 2.5, units: 2, reactor_tech: 'AP1000', avail_pct: 94 },
+    { base_id: 'nuc_shidaowan', name: '石岛湾核电', node_id: 'sd', province: '山东省', installed_gw: 3.21, units: 3, reactor_tech: 'HTR-PM', avail_pct: 94 },
+    { base_id: 'nuc_fangchenggang', name: '防城港核电', node_id: 'gx', province: '广西壮族自治区', installed_gw: 4.52, units: 4, reactor_tech: '华龙一号', avail_pct: 94 },
+    { base_id: 'nuc_changjiang', name: '昌江核电', node_id: 'hi', province: '海南省', installed_gw: 2.63, units: 4, reactor_tech: '华龙一号', avail_pct: 94 },
+  ];
+  return {
+    generated_at: new Date().toISOString(),
+    hours: 72,
+    model: 'ifs',
+    model_requested: 'ifs',
+    station_count: 17842,
+    county_count: 2846,
+    grid_point_count: 1420,
+    region_count: regions.length,
+    node_count: nodes.length,
+    corridor_count: 2,
+    fetch_ms: 42,
+    solve_ms: 18,
+    times,
+    national: {
+      summary: makeSummary(),
+      series: natSeries,
+    },
+    regions,
+    nodes,
+    corridors: [
+      {
+        corridor_id: 'sc_zj_uhvdc',
+        name: '白鹤滩—浙江直流',
+        kind: 'uhvdc',
+        from_node: 'sc',
+        from_name: '四川电网',
+        from_region: '西南',
+        to_node: 'zj',
+        to_name: '浙江电网',
+        to_region: '华东',
+        cap_gw: 8.0,
+        eff_cap_gw: 8.0,
+        net_gwh: 412,
+        peak_gw: 7.4,
+        avg_loading_pct: 72.5,
+        peak_loading_pct: 92.5,
+        peak_time: times[12],
+        peak_index: 12,
+        congested_hours: 4,
+        hourly_gw: times.map((_, i) => Number((5.2 + 2.2 * Math.sin((i / 24) * Math.PI * 2)).toFixed(2))),
+      },
+      {
+        corridor_id: 'yn_gd_uhvdc',
+        name: '楚穗直流',
+        kind: 'uhvdc',
+        from_node: 'yn',
+        from_name: '云南电网',
+        from_region: '南方',
+        to_node: 'gd_prd',
+        to_name: '广东珠三角',
+        to_region: '南方',
+        cap_gw: 5.0,
+        eff_cap_gw: 5.0,
+        net_gwh: 290,
+        peak_gw: 4.5,
+        avg_loading_pct: 80.5,
+        peak_loading_pct: 90.0,
+        peak_time: times[13],
+        peak_index: 13,
+        congested_hours: 2,
+        hourly_gw: times.map((_, i) => Number((3.8 + 0.7 * Math.sin((i / 24) * Math.PI * 2)).toFixed(2))),
+      },
+    ],
+    intra_bottlenecks: [],
+    alerts: [
+      {
+        id: 'al-1',
+        kind: 'curtailment',
+        severity: 'high',
+        region: '东北',
+        node_id: 'ln',
+        node_name: '辽宁电网',
+        corridor_id: null,
+        time: times[12],
+        time_index: 12,
+        curtail_gw: 2.8,
+        curtail_gwh: 18.4,
+        util_pct: 89.2,
+        title: '辽宁午间新能源消纳承压',
+        detail: '午间风电高发叠加供热机组必开约束，预计出现阶段性弃风。',
+      },
+    ],
+    spot_signals: {},
+    hydro_nuclear: {
+      hydrology_source: 'copernicus_glofas_v4',
+      target_date: BASE_DATE,
+      basin_count: basins.length,
+      major_hydro_station_count: 18,
+      major_hydro_installed_gw: 99.3,
+      national_hydro_gw: 375.0,
+      national_hydro_anomaly_pct: 28.4,
+      nuclear_base_count: nuclear_bases.length,
+      nuclear_unit_count: nuclear_bases.reduce((acc, b) => acc + b.units, 0),
+      national_nuclear_gw: Number(nuclear_bases.reduce((acc, b) => acc + b.installed_gw, 0).toFixed(1)),
+      nuclear_seasonal_avail_pct: 94,
+      storm_alert_basin_count: 0,
+      frozen_basin_count: 1,
+      basins,
+      nuclear_bases,
+    },
+  };
+}
+
 const STATION_FORECAST = makeStationForecast();
 const STATION_TRADING = makeStationTrading();
 const PRICE_DAY = makePriceDay();
@@ -711,6 +1082,7 @@ const PRICE_NEXUS = makePriceNexus();
 const PRICE_FORECAST = makePriceForecast();
 const PRICE_DART = makePriceDart();
 const POWER_OUTLOOK = makePowerOutlook();
+const GRID_DISPATCH = makeGridDispatch();
 const VPP_OVERVIEW = makeVppDemoOverview();
 const VPP_DAY = makeVppDayDetail();
 
@@ -967,6 +1339,9 @@ export function resolveMockApi(rawUrl) {
   }
   if (p === '/api/power-outlook') {
     return { status: 200, json: POWER_OUTLOOK };
+  }
+  if (p === '/api/grid/dispatch') {
+    return { status: 200, json: GRID_DISPATCH };
   }
   if (p === '/api/power-outlook/stations') {
     return {

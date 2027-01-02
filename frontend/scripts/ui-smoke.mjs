@@ -453,6 +453,49 @@ const ROUTES = [
     name: 'outlook',
     hash: '#outlook',
     waitSelector: '.outlook-map-card',
+    postCheck: async (cdp) =>
+      cdp.eval(`document.querySelector('.outlook-dispatch-ribbon') ? '概览页仍渲染了重复的 72h 联合出清入口条' : null`),
+  },
+  {
+    name: 'outlook-dispatch',
+    hash: '#outlook',
+    waitSelector: '.outlook-module-tabs button',
+    beforeAudit: async (cdp) => {
+      await cdp.eval(`(() => {
+        const btn = Array.from(document.querySelectorAll('.outlook-module-tabs button')).find((b) => b.textContent?.includes('消纳与调度'));
+        if (btn) btn.click();
+      })()`);
+      await waitForSelector(cdp, '.gd-control-card');
+    },
+    postCheck: async (cdp) =>
+      cdp.eval(`(() => {
+        const labels = Array.from(document.querySelectorAll('.gd-control-actions button')).map((b) => b.textContent?.trim() || '');
+        if (labels.includes('交易晨报') || labels.includes('刷新')) {
+          return '消纳与调度控制栏仍包含已移除的交易晨报或手动刷新按钮';
+        }
+        return null;
+      })()`),
+  },
+  {
+    name: 'outlook-hydro',
+    hash: '#outlook',
+    waitSelector: '.outlook-module-tabs button',
+    beforeAudit: async (cdp) => {
+      await cdp.eval(`(() => {
+        const btn = Array.from(document.querySelectorAll('.outlook-module-tabs button')).find((b) => b.textContent?.includes('水电与核电'));
+        if (btn) btn.click();
+      })()`);
+      await waitForSelector(cdp, '.gd-nuc-grid');
+    },
+    postCheck: async (cdp) =>
+      cdp.eval(`(() => {
+        const hydroCard = document.querySelector('.gd-hn-card:not(.gd-nuc-card)');
+        const nucCard = document.querySelector('.gd-nuc-card');
+        if (!hydroCard || !nucCard) return '水电与核电未拆分为两张独立卡片';
+        const gap = nucCard.getBoundingClientRect().top - hydroCard.getBoundingClientRect().bottom;
+        if (gap < 12) return \`水电与核电卡片间距过窄 (\${gap.toFixed(1)}px < 12px)\`;
+        return null;
+      })()`),
   },
   {
     name: 'vpp-rank',
