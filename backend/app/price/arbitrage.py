@@ -338,7 +338,7 @@ def _eval_schedule(price: list[float], charge: list[float] | tuple[float, ...],
     }
 
 
-@lru_cache(maxsize=32768)
+@lru_cache(maxsize=4096)
 def _solve_day_unit(
     curve_sig: tuple[bytes | None, bytes | None],
     area_code: str,
@@ -365,13 +365,9 @@ def _solve_day_unit(
     tou_metrics = _eval_schedule(da, c_tou, d_tou, params)
 
     rt_metrics = None
-    c_rt_t: tuple[float, ...] | None = None
-    d_rt_t: tuple[float, ...] | None = None
     if rt is not None:
         c_rt, d_rt = optimize.solve(rt, params, adjust=True)
         rt_metrics = _eval_schedule(rt, c_rt, d_rt, params)
-        c_rt_t = tuple(c_rt)
-        d_rt_t = tuple(d_rt)
 
     da_arr = np.asarray(da, dtype=float)
     da_avg = float(np.mean(da_arr))
@@ -393,10 +389,6 @@ def _solve_day_unit(
         'tou': tou_metrics,
         'rt_oracle': rt_metrics,
         'has_rt': rt is not None,
-        'da_charge': tuple(c_da),
-        'da_discharge': tuple(d_da),
-        'rt_charge': c_rt_t,
-        'rt_discharge': d_rt_t,
     }
 
 
@@ -675,13 +667,11 @@ def storage_detail(
     )
 
     day_results = []
-    solved_by_date: dict[str, dict[str, Any]] = {}
     for d in prov_dates:
         sig = digests.get((area_code, d), (None, None))
         solved = _solve_day_unit(sig, area_code, d, duration, eff_key, cyc_key, deg_key)
         if solved is not None:
             day_results.append(solved)
-            solved_by_date[d] = solved
 
     summary = _aggregate_province(area_code, name, day_results, power_mw, capacity_mwh, capex_per_kwh, om_rate, market)
 
@@ -711,18 +701,7 @@ def storage_detail(
         use_rt = market == 'real_time' and rt is not None
         target_price = rt if use_rt else da
         unit_p = _unit_params(duration, eff_key, cyc_key, deg_key)
-        cached_solved = solved_by_date.get(selected_date)
-        if cached_solved is None:
-            sig = digests.get((area_code, selected_date), (None, None))
-            cached_solved = _solve_day_unit(sig, area_code, selected_date, duration, eff_key, cyc_key, deg_key)
-        if cached_solved is not None and use_rt and cached_solved.get('rt_charge') is not None:
-            c_u = cached_solved['rt_charge']
-            d_u = cached_solved['rt_discharge']
-        elif cached_solved is not None and not use_rt:
-            c_u = cached_solved['da_charge']
-            d_u = cached_solved['da_discharge']
-        else:
-            c_u, d_u = optimize.solve(target_price, unit_p, adjust=True)
+        c_u, d_u = optimize.solve(target_price, unit_p, adjust=True)
         charge = [round(v * power_mw, 4) for v in c_u]
         discharge = [round(v * power_mw, 4) for v in d_u]
         full_p = {**unit_p, 'power_mw': power_mw, 'capacity_mwh': capacity_mwh}

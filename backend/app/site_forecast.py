@@ -50,6 +50,7 @@ _FORECAST_CACHE: OrderedDict[tuple[str, str, bool], tuple[float, dict[str, Any]]
 _SATELLITE_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
 _POWER_OUTLOOK_CACHE: dict[tuple[int, str], tuple[float, dict[str, Any]]] = {}
 _COUNTY_FORECAST_CACHE: dict[int, tuple[float, dict[str, dict[str, Any]]]] = {}
+_OUTLOOK_DISK_MTIME: dict[int, int | None] = {}
 _WEATHER_GRID_STEP_DEG = 0.25
 _WEATHER_CHUNK_SIZE = 100
 _WEATHER_MAX_CONCURRENCY = 12
@@ -236,6 +237,7 @@ def reload_station_catalog() -> None:
     list_station_points.cache_clear()
     list_station_points_compact.cache_clear()
     _POWER_OUTLOOK_CACHE.clear()
+    _OUTLOOK_DISK_MTIME.clear()
     try:
         from .grid.forecast import invalidate_grid_dispatch_cache
 
@@ -501,6 +503,7 @@ def create_station(payload: SiteCreate) -> dict[str, Any]:
         list_station_points.cache_clear()
         list_station_points_compact.cache_clear()
         _POWER_OUTLOOK_CACHE.clear()
+        _OUTLOOK_DISK_MTIME.clear()
     return row
 
 
@@ -894,12 +897,43 @@ def _load_outlook_disk_cache(hours: int) -> tuple[dict[str, Any], dict[str, dict
     return None
 
 
+def _outlook_disk_mtime(hours: int) -> int | None:
+    try:
+        return _outlook_disk_path(hours).stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def _should_run_outlook_bg_refresh() -> bool:
+    """web 角色由独立 worker 容器定时刷新落盘，避免在 Web 容器内重复抓取 4,500+ 格点。"""
+    from .runtime import normalized_role
+
+    return normalized_role(get_settings().role) != "web"
+
+
 def cached_county_forecasts(hours: int = 24) -> dict[str, dict[str, Any]]:
     """返回最近一次逐县计算缓存的 2,846 县分布式实时出力与 24h 峰值，供县级下钻 API 直接关联。"""
+    disk_mtime = _outlook_disk_mtime(hours)
+    if disk_mtime is not None and disk_mtime != _OUTLOOK_DISK_MTIME.get(hours):
+        disk = _load_outlook_disk_cache(hours)
+        _OUTLOOK_DISK_MTIME[hours] = disk_mtime
+        if disk:
+            res, cfc = disk
+            disk_age = max(0.0, time.time() - disk_mtime / 1e9)
+            cache_ts = (
+                time.monotonic() - disk_age
+                if not _should_run_outlook_bg_refresh()
+                else (time.monotonic() - _POWER_OUTLOOK_SOFT_TTL - 1.0)
+            )
+            _POWER_OUTLOOK_CACHE[(hours, "full-catalog")] = (cache_ts, res)
+            if cfc:
+                _COUNTY_FORECAST_CACHE[hours] = (time.monotonic(), cfc)
+                return cfc
     entry = _COUNTY_FORECAST_CACHE.get(hours)
     if entry and entry[1]:
         return entry[1]
     disk = _load_outlook_disk_cache(hours)
+    _OUTLOOK_DISK_MTIME[hours] = disk_mtime
     if disk and disk[1]:
         _COUNTY_FORECAST_CACHE[hours] = (time.monotonic(), disk[1])
         return disk[1]
@@ -1535,6 +1569,7 @@ async def _compute_power_outlook(hours: int) -> dict[str, Any]:
     _POWER_OUTLOOK_CACHE[cache_key] = (time.monotonic(), result)
     if weather_by_model:
         _save_outlook_disk_cache(hours, result, county_forecasts)
+        _OUTLOOK_DISK_MTIME[hours] = _outlook_disk_mtime(hours)
     return result
 
 
@@ -1558,26 +1593,59 @@ async def power_outlook(hours: int = 24, limit: int = 12) -> dict[str, Any]:
     del limit  # 保留旧参数，兼容已有前端和外部调用方。
     hours = max(6, min(hours, 48))
     cache_key = (hours, "full-catalog")
+    allow_bg_refresh = _should_run_outlook_bg_refresh()
+
+    # 若 worker 已向磁盘写入更新的态势快照，优先热重载磁盘，确保 web 端免计算且实时同步
+    disk_mtime = _outlook_disk_mtime(hours)
+    if disk_mtime is not None and disk_mtime != _OUTLOOK_DISK_MTIME.get(hours):
+        disk_fresh = _load_outlook_disk_cache(hours)
+        _OUTLOOK_DISK_MTIME[hours] = disk_mtime
+        if disk_fresh:
+            res, cfc = disk_fresh
+            disk_age = max(0.0, time.time() - disk_mtime / 1e9)
+            cache_ts = (
+                time.monotonic() - disk_age
+                if not allow_bg_refresh
+                else (time.monotonic() - _POWER_OUTLOOK_SOFT_TTL - 1.0)
+            )
+            _POWER_OUTLOOK_CACHE[cache_key] = (cache_ts, res)
+            if cfc:
+                _COUNTY_FORECAST_CACHE[hours] = (time.monotonic(), cfc)
+            if allow_bg_refresh:
+                bg = _start_outlook_refresh(hours, cache_key)
+                bg.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+            return res
+
     cached = _POWER_OUTLOOK_CACHE.get(cache_key)
     if cached:
         age = time.monotonic() - cached[0]
         if age < _POWER_OUTLOOK_SOFT_TTL:
             return cached[1]
-        if age < _POWER_OUTLOOK_HARD_TTL:
-            # 软过期：立刻返回上一帧，后台静默刷新避免用户长等待触发 499
-            bg = _start_outlook_refresh(hours, cache_key)
-            bg.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+        max_serve_age = _POWER_OUTLOOK_HARD_TTL if allow_bg_refresh else _POWER_OUTLOOK_DISK_MAX_AGE
+        if age < max_serve_age:
+            if allow_bg_refresh:
+                # 软过期：立刻返回上一帧，后台静默刷新避免用户长等待触发 499
+                bg = _start_outlook_refresh(hours, cache_key)
+                bg.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
             return cached[1]
 
-    # 内存未预热时，优先读取 6 小时内磁盘快照瞬间响应，并立刻触发后台细网格刷新
+    # 内存未预热时，优先读取 6 小时内磁盘快照瞬间响应；非 web 角色静默刷新，web 角色交由 worker 维护
     disk = _load_outlook_disk_cache(hours)
+    _OUTLOOK_DISK_MTIME[hours] = disk_mtime
     if disk:
         res, cfc = disk
-        _POWER_OUTLOOK_CACHE[cache_key] = (time.monotonic() - _POWER_OUTLOOK_SOFT_TTL - 1.0, res)
+        disk_age = max(0.0, time.time() - disk_mtime / 1e9) if disk_mtime is not None else 0.0
+        cache_ts = (
+            time.monotonic() - disk_age
+            if not allow_bg_refresh
+            else (time.monotonic() - _POWER_OUTLOOK_SOFT_TTL - 1.0)
+        )
+        _POWER_OUTLOOK_CACHE[cache_key] = (cache_ts, res)
         if cfc:
             _COUNTY_FORECAST_CACHE[hours] = (time.monotonic(), cfc)
-        bg = _start_outlook_refresh(hours, cache_key)
-        bg.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+        if allow_bg_refresh:
+            bg = _start_outlook_refresh(hours, cache_key)
+            bg.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
         return res
 
     task = _start_outlook_refresh(hours, cache_key)
@@ -1586,6 +1654,8 @@ async def power_outlook(hours: int = 24, limit: int = 12) -> dict[str, Any]:
 
 async def power_outlook_loop() -> None:
     """服务启动后立刻预热 24h 细网格全国功率态势，并每 15 分钟静默刷新，确保用户访问始终毫秒级命中缓存。"""
+    from .runtime import trim_process_memory
+
     await asyncio.sleep(2.0)
     while True:
         try:
@@ -1594,5 +1664,6 @@ async def power_outlook_loop() -> None:
             raise
         except Exception:
             pass
+        trim_process_memory()
         await asyncio.sleep(_POWER_OUTLOOK_SOFT_TTL)
 

@@ -861,9 +861,15 @@ def _load_disk_cache(hours: int, model: str) -> dict[str, Any] | None:
             return None
         if not _current_limits(payload) or _source_age(payload) >= _DISPATCH_DISK_MAX_AGE:
             return None
-        # 重启后尚未建聚类时，也必须检查磁盘快照与本地最新台账是否一致。
+        # 重启后尚未建聚类时，也必须检查磁盘快照与本地最新台账是否一致；
+        # web 进程仅校验轻量台账版本戳，不构建常驻聚类对象以降低匿名内存占用。
         if not _CLUSTER_CACHE["stamp"]:
-            _get_live_clusters()
+            if _should_run_background_refresh():
+                _get_live_clusters()
+            else:
+                _CLUSTER_CACHE["stamp"] = load_grid_catalog()[2]
+        elif not _should_run_background_refresh() and payload.get("catalog_version") != _CLUSTER_CACHE["stamp"]:
+            _CLUSTER_CACHE["stamp"] = load_grid_catalog()[2]
         if not _CLUSTER_CACHE["stamp"] or payload.get("catalog_version") != _CLUSTER_CACHE["stamp"]:
             return None
         return payload

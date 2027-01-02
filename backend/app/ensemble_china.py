@@ -47,6 +47,83 @@ SUPPORTED_VARIABLES: dict[str, dict[str, str]] = {
 
 VAR_ORDER = ("temperature_2m", "wind_speed_100m", "ssrd_mj", "tp_mm")
 VAR_INDEX = {name: idx for idx, name in enumerate(VAR_ORDER)}
+_API_VAR_TO_CUBE_IDX: dict[str, int] = {
+    "temperature_2m": VAR_INDEX["temperature_2m"],
+    "wind_speed_100m": VAR_INDEX["wind_speed_100m"],
+    "shortwave_radiation": VAR_INDEX["ssrd_mj"],
+    "precipitation": VAR_INDEX["tp_mm"],
+}
+
+
+def _fadvise_safe(fd: int, advice_name: str) -> None:
+    """安全下发 Linux posix_fadvise 提示，避免大网格随机点读污染容器页缓存。"""
+    fadvise = getattr(os, "posix_fadvise", None)
+    advice = getattr(os, advice_name, None)
+    if fadvise is None or advice is None:
+        return
+    try:
+        fadvise(fd, 0, 0, advice)
+    except OSError:
+        pass
+
+
+def _pack_point_cube(
+    t2m: np.ndarray,
+    wind100: np.ndarray,
+    ssrd_mj: np.ndarray,
+    tp_mm: np.ndarray,
+) -> np.ndarray:
+    """打包为点局部连续布局 (N_LAT, N_LON, 4, N_MEMBERS) float16，单点查询仅需 2 次 ~816 B 连续读。"""
+    cube = np.empty((N_LAT, N_LON, len(VAR_ORDER), N_MEMBERS), dtype=np.float16)
+    for idx, arr in enumerate((t2m, wind100, ssrd_mj, tp_mm)):
+        cube[:, :, idx, :] = np.transpose(arr, (1, 2, 0))
+    return cube
+
+
+def _save_npy_atomic(out_file: Path, cube: np.ndarray) -> None:
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_file.with_suffix(".tmp.npy")
+    with tmp_path.open("wb") as fp:
+        np.save(fp, cube)
+        fp.flush()
+        _fadvise_safe(fp.fileno(), "POSIX_FADV_DONTNEED")
+    tmp_path.replace(out_file)
+
+
+def _read_npy_header(fp: Any) -> tuple[tuple[int, ...], bool, np.dtype[Any], int]:
+    version = np.lib.format.read_magic(fp)
+    if version == (1, 0):
+        shape, fortran_order, dtype = np.lib.format.read_array_header_1_0(fp)
+    elif version == (2, 0):
+        shape, fortran_order, dtype = np.lib.format.read_array_header_2_0(fp)
+    elif hasattr(np.lib.format, "read_array_header_3_0") and version == (3, 0):
+        shape, fortran_order, dtype = np.lib.format.read_array_header_3_0(fp)
+    else:
+        shape, fortran_order, dtype = np.lib.format._read_array_header(fp, version)
+    return shape, fortran_order, dtype, fp.tell()
+
+
+def _pread_exact(fd: int, fp: Any, offset: int, size: int) -> bytes:
+    pread = getattr(os, "pread", None)
+    if pread is not None:
+        chunk = pread(fd, size, offset)
+        if len(chunk) == size:
+            return chunk
+        buf = bytearray(chunk)
+        pos = offset + len(chunk)
+        while len(buf) < size:
+            part = pread(fd, size - len(buf), pos)
+            if not part:
+                raise EOFError(f"unexpected EOF reading {size} bytes at offset {offset}")
+            buf.extend(part)
+            pos += len(part)
+        return bytes(buf)
+    fp.seek(offset)
+    data = fp.read(size)
+    if len(data) != size:
+        raise EOFError(f"unexpected EOF reading {size} bytes at offset {offset}")
+    return data
+
 
 POLL_SECONDS = int(os.getenv("ENSEMBLE_POLL_SECONDS", "1800"))
 # 完整切换新起报后仅保留 1 批（新批次未同步完整时由 keep_run_ids 临时同时保留旧起报兜底）
@@ -278,7 +355,7 @@ def _decode_and_crop_grib_message(raw_msg: bytes) -> np.ndarray:
 
 
 async def _sync_one_step(client: httpx.AsyncClient, day_str: str, hh_str: str, step: int, out_file: Path) -> bool:
-    """拉取单个预报时次的 51 成员核心变量并保存为未压缩 float16 .npy（支持 mmap 零拷贝随机读）。"""
+    """拉取单个预报时次的 51 成员核心变量并保存为点局部 float16 .npy（支持极低页缓存随机点读）。"""
     if out_file.exists():
         return True
     # 兼容迁移：如果旧版 .npz 存在，直接转为 .npy 后删除 .npz
@@ -286,10 +363,8 @@ async def _sync_one_step(client: httpx.AsyncClient, day_str: str, hh_str: str, s
     if legacy_npz.exists():
         def _convert_legacy() -> None:
             with np.load(legacy_npz) as z:
-                cube = np.stack([z[k].astype(np.float16) for k in VAR_ORDER], axis=0)
-            tmp_path = out_file.with_suffix(".tmp.npy")
-            np.save(tmp_path, cube)
-            tmp_path.replace(out_file)
+                cube = _pack_point_cube(*(z[k] for k in VAR_ORDER))
+            _save_npy_atomic(out_file, cube)
             legacy_npz.unlink(missing_ok=True)
         await asyncio.to_thread(_convert_legacy)
         return True
@@ -368,19 +443,8 @@ async def _sync_one_step(client: httpx.AsyncClient, day_str: str, hh_str: str, s
         tp_mm = tp * 1000.0
 
         def _write_npy() -> None:
-            out_file.parent.mkdir(parents=True, exist_ok=True)
-            cube = np.stack(
-                [
-                    t2m.astype(np.float16),
-                    wind100.astype(np.float16),
-                    ssrd_mj.astype(np.float16),
-                    tp_mm.astype(np.float16),
-                ],
-                axis=0,
-            )
-            tmp_path = out_file.with_suffix(".tmp.npy")
-            np.save(tmp_path, cube)
-            tmp_path.replace(out_file)
+            cube = _pack_point_cube(t2m, wind100, ssrd_mj, tp_mm)
+            _save_npy_atomic(out_file, cube)
 
         await asyncio.to_thread(_write_npy)
         return True
@@ -543,25 +607,113 @@ async def ensemble_sync_loop() -> None:
         await asyncio.sleep(sleep_s)
 
 
-def _bilinear_sample(grid: np.ndarray, lat: float, lon: float) -> np.ndarray:
-    """对 (51, 161, 273) 网格在 (lat, lon) 处做双线性插值，返回 (51,) 成员向量。"""
+def _grid_bilinear_coords(lat: float, lon: float) -> tuple[int, int, float, float]:
     fy = (LAT_MAX - lat) / GRID_STEP
     fx = (lon - LON_MIN) / GRID_STEP
     y0 = max(0, min(N_LAT - 2, int(math.floor(fy))))
     x0 = max(0, min(N_LON - 2, int(math.floor(fx))))
     wy = max(0.0, min(1.0, fy - y0))
     wx = max(0.0, min(1.0, fx - x0))
+    return y0, x0, wy, wx
 
-    v00 = grid[:, y0, x0].astype(np.float32)
-    v01 = grid[:, y0, x0 + 1].astype(np.float32)
-    v10 = grid[:, y0 + 1, x0].astype(np.float32)
-    v11 = grid[:, y0 + 1, x0 + 1].astype(np.float32)
+
+def _bilinear_combine(
+    v00: np.ndarray,
+    v01: np.ndarray,
+    v10: np.ndarray,
+    v11: np.ndarray,
+    wy: float,
+    wx: float,
+) -> np.ndarray:
     return (
         v00 * (1 - wy) * (1 - wx)
         + v01 * (1 - wy) * wx
         + v10 * wy * (1 - wx)
         + v11 * wy * wx
     )
+
+
+def _bilinear_sample(grid: np.ndarray, lat: float, lon: float) -> np.ndarray:
+    """对 (51, 161, 273) 网格在 (lat, lon) 处做双线性插值，返回 (51,) 成员向量。"""
+    y0, x0, wy, wx = _grid_bilinear_coords(lat, lon)
+    v00 = grid[:, y0, x0].astype(np.float32)
+    v01 = grid[:, y0, x0 + 1].astype(np.float32)
+    v10 = grid[:, y0 + 1, x0].astype(np.float32)
+    v11 = grid[:, y0 + 1, x0 + 1].astype(np.float32)
+    return _bilinear_combine(v00, v01, v10, v11, wy, wx)
+
+
+def _sample_npy_file(
+    fpath: Path,
+    latitude: float,
+    longitude: float,
+    req_vars: list[str],
+) -> dict[str, np.ndarray]:
+    """用 pread + posix_fadvise 精确读取目标 4 格点，兼容新版点局部布局与旧版变量优先布局，避免触发 128 KB 顺序预读撑爆页缓存。"""
+    if not req_vars:
+        return {}
+    y0, x0, wy, wx = _grid_bilinear_coords(latitude, longitude)
+    sampled: dict[str, np.ndarray] = {}
+    with fpath.open("rb") as fp:
+        fd = fp.fileno()
+        _fadvise_safe(fd, "POSIX_FADV_RANDOM")
+        try:
+            shape, fortran_order, dtype, data_offset = _read_npy_header(fp)
+            itemsize = dtype.itemsize
+            n_vars = len(VAR_ORDER)
+
+            if not fortran_order and shape == (N_LAT, N_LON, n_vars, N_MEMBERS):
+                # v2 点局部布局：同格点 4 变量 × 51 成员连续存放（408 B），相邻两列仅需 2 次 816 B pread
+                point_bytes = n_vars * N_MEMBERS * itemsize
+                pair_bytes = 2 * point_bytes
+                row_bytes = N_LON * point_bytes
+                off0 = data_offset + (y0 * N_LON + x0) * point_bytes
+                off1 = off0 + row_bytes
+                row0 = np.frombuffer(_pread_exact(fd, fp, off0, pair_bytes), dtype=dtype).reshape(2, n_vars, N_MEMBERS)
+                row1 = np.frombuffer(_pread_exact(fd, fp, off1, pair_bytes), dtype=dtype).reshape(2, n_vars, N_MEMBERS)
+                for var in req_vars:
+                    v_idx = _API_VAR_TO_CUBE_IDX[var]
+                    sampled[var] = _bilinear_combine(
+                        row0[0, v_idx, :].astype(np.float32),
+                        row0[1, v_idx, :].astype(np.float32),
+                        row1[0, v_idx, :].astype(np.float32),
+                        row1[1, v_idx, :].astype(np.float32),
+                        wy,
+                        wx,
+                    )
+                return sampled
+
+            if not fortran_order and shape == (n_vars, N_MEMBERS, N_LAT, N_LON):
+                # v1 旧布局兼容：按 (v, m) 单次 pread 跨两行 550 B（禁止 mmap 与 128 KB 顺序预读），读完即释放页缓存
+                span_elems = N_LON + 2
+                span_bytes = span_elems * itemsize
+                var_stride = N_MEMBERS * N_LAT * N_LON
+                member_stride = N_LAT * N_LON
+                cell_base = y0 * N_LON + x0
+                for var in req_vars:
+                    v_idx = _API_VAR_TO_CUBE_IDX[var]
+                    v_base = v_idx * var_stride + cell_base
+                    v00 = np.empty(N_MEMBERS, dtype=np.float32)
+                    v01 = np.empty(N_MEMBERS, dtype=np.float32)
+                    v10 = np.empty(N_MEMBERS, dtype=np.float32)
+                    v11 = np.empty(N_MEMBERS, dtype=np.float32)
+                    for m in range(N_MEMBERS):
+                        off = data_offset + (v_base + m * member_stride) * itemsize
+                        vals = np.frombuffer(_pread_exact(fd, fp, off, span_bytes), dtype=dtype)
+                        v00[m] = vals[0]
+                        v01[m] = vals[1]
+                        v10[m] = vals[N_LON]
+                        v11[m] = vals[N_LON + 1]
+                    sampled[var] = _bilinear_combine(v00, v01, v10, v11, wy, wx)
+                return sampled
+
+            # 兜底：非预期布局或 Fortran 顺序时回退标准 mmap 读取
+            cube = np.load(fpath, mmap_mode="r")
+            for var in req_vars:
+                sampled[var] = _bilinear_sample(cube[_API_VAR_TO_CUBE_IDX[var]], latitude, longitude)
+            return sampled
+        finally:
+            _fadvise_safe(fd, "POSIX_FADV_DONTNEED")
 
 
 def query_point_ensemble(
@@ -626,15 +778,15 @@ def query_point_ensemble(
         times_iso.append(valid_dt.strftime("%Y-%m-%dT%H:%M"))
         fpath = step_files[step]
         if fpath.suffix == ".npy":
-            cube = np.load(fpath, mmap_mode="r")
-            if "temperature_2m" in req_vars:
-                raw_t2m.append(_bilinear_sample(cube[VAR_INDEX["temperature_2m"]], latitude, longitude))
-            if "wind_speed_100m" in req_vars:
-                raw_w100.append(_bilinear_sample(cube[VAR_INDEX["wind_speed_100m"]], latitude, longitude))
-            if "shortwave_radiation" in req_vars:
-                raw_ssrd.append(_bilinear_sample(cube[VAR_INDEX["ssrd_mj"]], latitude, longitude))
-            if "precipitation" in req_vars:
-                raw_tp.append(_bilinear_sample(cube[VAR_INDEX["tp_mm"]], latitude, longitude))
+            sampled = _sample_npy_file(fpath, latitude, longitude, req_vars)
+            if "temperature_2m" in sampled:
+                raw_t2m.append(sampled["temperature_2m"])
+            if "wind_speed_100m" in sampled:
+                raw_w100.append(sampled["wind_speed_100m"])
+            if "shortwave_radiation" in sampled:
+                raw_ssrd.append(sampled["shortwave_radiation"])
+            if "precipitation" in sampled:
+                raw_tp.append(sampled["precipitation"])
         else:
             with np.load(fpath) as z:
                 if "temperature_2m" in req_vars:
